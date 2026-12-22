@@ -1,0 +1,437 @@
+// vsag (HGraph) behind the C interface of bakeoff.h (humemai/tiervec#752). C++ adapter over vsag's C++ API at the release in PIN (Apache-2.0); the source is
+// fetched by fetch.sh and built by build-deps.sh, never copied here. The C API of vsag is not used: its remove takes no mode and only marks.
+//
+// params: {"base":"sq8"|"sq4"|"sq8_uniform"|"sq4_uniform"|"fp16"|"fp32", "rerank":"fp16"|"fp32"|"none", "max_degree":32, "ef_construction":200}.
+//   base       the codes the graph walk reads (sq8 and sq4 are trained per dimension, once, in bk_build)
+//   rerank     the exact copy that the final candidates are scored with again ("use_reorder"); "none": the codes are all that is stored
+//   max_degree out-degree of the base layer (the layers above get max_degree / 2), the same meaning as R of DiskANN3 and 2*M of hnswlib and FAISS
+// The graph is built on the exact copy when there is one, else on the codes (vsag's default, build_by_base false).
+// Deletes: FORCE_REMOVE, one id per call, with "support_force_remove" and "use_reverse_edges" set: the neighbours of the row are pruned again, the last
+// row moves into the hole, and every call shrinks the storage (whole blocks are returned). Nothing is marked, so nothing can come back after a load.
+// Updates: no call here; the driver removes and adds (vsag's UpdateVector rewrites the vector without this repair, so it is not used).
+// Threads: vsag lets searches run beside adds, and a force remove takes an exclusive lock. The driver calls from one thread, so no two calls overlap.
+// Cosine: vsag's own "cosine" metric (distance 1 - cosine similarity), L2 is squared Euclidean.
+// Training: the codes need data, so bk_add before any bk_build is BK_E_STATE ("add_before_build": false).
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <string>
+#include <unordered_set>
+#include <vector>
+
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <vsag/vsag.h>
+
+#include "../../include/bakeoff.h"
+
+#ifndef VSAG_TAG
+#define VSAG_TAG "unknown"
+#endif
+#ifndef VSAG_COMMIT
+#define VSAG_COMMIT "unknown"
+#endif
+
+namespace {
+
+thread_local std::string tls_error;
+
+struct Params {
+  std::string base = "sq8", rerank = "fp16";
+  size_t max_degree = 32, ef_construction = 200;
+};
+
+// ---- a parser for a flat JSON object (numbers, strings, booleans, null; nested values skipped); the value is kept as text
+struct Json {
+  const char* p;
+  const char* end;
+  void ws() { while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) ++p; }
+  bool str(std::string* out) {
+    if (p >= end || *p != '"') return false;
+    ++p;
+    while (p < end && *p != '"') {
+      if (*p == '\\') ++p;
+      if (p < end && out) out->push_back(*p);
+      ++p;
+    }
+    if (p >= end) return false;
+    ++p;
+    return true;
+  }
+  bool skip_value(int depth = 0) {
+    ws();
+    if (p >= end || depth > 16) return false;
+    if (*p == '"') return str(nullptr);
+    if (*p == '{' || *p == '[') {
+      char close = *p == '{' ? '}' : ']';
+      ++p;
+      ws();
+      if (p < end && *p == close) { ++p; return true; }
+      for (;;) {
+        ws();
+        if (close == '}') { if (!str(nullptr)) return false; ws(); if (p >= end || *p != ':') return false; ++p; }
+        if (!skip_value(depth + 1)) return false;
+        ws();
+        if (p < end && *p == ',') { ++p; continue; }
+        if (p < end && *p == close) { ++p; return true; }
+        return false;
+      }
+    }
+    for (const char* lit : {"true", "false", "null"}) {
+      size_t n = std::strlen(lit);
+      if ((size_t)(end - p) >= n && std::strncmp(p, lit, n) == 0) { p += n; return true; }
+    }
+    const char* s = p;
+    if (p < end && *p == '-') ++p;
+    if (p >= end || !std::isdigit((unsigned char)*p)) return false;
+    if (*p == '0') ++p; else while (p < end && std::isdigit((unsigned char)*p)) ++p;
+    if (p < end && *p == '.') {
+      ++p;
+      if (p >= end || !std::isdigit((unsigned char)*p)) return false;
+      while (p < end && std::isdigit((unsigned char)*p)) ++p;
+    }
+    if (p < end && (*p == 'e' || *p == 'E')) {
+      ++p;
+      if (p < end && (*p == '+' || *p == '-')) ++p;
+      if (p >= end || !std::isdigit((unsigned char)*p)) return false;
+      while (p < end && std::isdigit((unsigned char)*p)) ++p;
+    }
+    return p > s;
+  }
+  bool parse(std::map<std::string, std::string>* kv) {
+    ws();
+    if (p >= end || *p != '{') return false;
+    ++p;
+    ws();
+    if (p < end && *p == '}') { ++p; ws(); return p == end; }
+    for (;;) {
+      std::string key;
+      ws();
+      if (!str(&key)) return false;
+      ws();
+      if (p >= end || *p != ':') return false;
+      ++p;
+      ws();
+      const char* vs = p;
+      std::string sval;
+      if (p < end && *p == '"') { const char* q = p; if (!str(&sval)) return false; (void)q; }
+      else { if (!skip_value()) return false; sval.assign(vs, p); }
+      (*kv)[key] = sval;
+      ws();
+      if (p < end && *p == ',') { ++p; continue; }
+      if (p < end && *p == '}') { ++p; ws(); return p == end; }
+      return false;
+    }
+  }
+};
+
+bool num(const std::map<std::string, std::string>& kv, const char* key, double lo, double hi, double* out, bool* bad) {
+  auto it = kv.find(key);
+  if (it == kv.end()) return false;
+  char* e = nullptr;
+  double v = std::strtod(it->second.c_str(), &e);
+  if (!e || *e || it->second.empty() || !(v >= lo && v <= hi)) { *bad = true; return false; }
+  *out = v;
+  return true;
+}
+
+bool parse_params(const char* json, Params* prm) {
+  std::map<std::string, std::string> kv;
+  if (json && *json) {
+    Json j{json, json + std::strlen(json)};
+    if (!j.parse(&kv)) return false;
+  }
+  bool bad = false;
+  double v;
+  if (num(kv, "max_degree", 4, 128, &v, &bad)) prm->max_degree = (size_t)v;
+  if (num(kv, "ef_construction", 1, 1000, &v, &bad)) prm->ef_construction = (size_t)v;
+  auto pick = [&](const char* key, std::string* to, std::initializer_list<const char*> allowed) {
+    auto it = kv.find(key);
+    if (it == kv.end()) return;
+    for (const char* a : allowed)
+      if (it->second == a) { *to = a; return; }
+    bad = true;
+  };
+  pick("base", &prm->base, {"sq8", "sq4", "sq8_uniform", "sq4_uniform", "fp16", "fp32"});
+  pick("rerank", &prm->rerank, {"fp16", "fp32", "none"});
+  return !bad && prm->max_degree <= prm->ef_construction;
+}
+
+}  // namespace
+
+struct bk_index {
+  uint32_t dim = 0;
+  int metric = 0;
+  bool cosine = false;
+  uint32_t threads = 1;
+  Params prm;
+  vsag::IndexPtr index;
+  bool built = false;
+  uint64_t force_removes = 0;
+  std::string err;
+};
+
+namespace {
+
+int fail(bk_index* h, int code, const std::string& msg) {
+  if (h) h->err = msg; else tls_error = msg;
+  return code;
+}
+
+#define GUARD_BEGIN try {
+#define GUARD_END(h)                                                                         \
+  }                                                                                          \
+  catch (const std::exception& e) { return fail(h, BK_E_INTERNAL, std::string("vsag: ") + e.what()); } \
+  catch (...) { return fail(h, BK_E_INTERNAL, "vsag: unknown exception"); }
+
+bool finite_vec(const float* v, uint32_t dim) {
+  for (uint32_t i = 0; i < dim; ++i) if (!std::isfinite(v[i])) return false;
+  return true;
+}
+
+bool has_length(const float* v, uint32_t dim) {
+  double s = 0;
+  for (uint32_t i = 0; i < dim; ++i) s += (double)v[i] * v[i];
+  return s > 0 && std::isfinite(s);
+}
+
+std::string create_json(const bk_index* h) {
+  const Params& p = h->prm;
+  std::string s = std::string("{\"dtype\":\"float32\",\"metric_type\":\"") + (h->cosine ? "cosine" : "l2") + "\",\"dim\":" + std::to_string(h->dim) +
+                  ",\"index_param\":{\"base_quantization_type\":\"" + p.base + "\",\"max_degree\":" + std::to_string(p.max_degree) +
+                  ",\"ef_construction\":" + std::to_string(p.ef_construction) + ",\"build_thread_count\":" + std::to_string(h->threads) +
+                  ",\"use_reverse_edges\":true,\"support_force_remove\":true";
+  if (p.rerank != "none") s += ",\"use_reorder\":true,\"precise_quantization_type\":\"" + p.rerank + "\"";
+  return s + "}}";
+}
+
+bool new_index(bk_index* h) {
+  auto made = vsag::Factory::CreateIndex("hgraph", create_json(h));
+  if (!made.has_value()) { h->err = "vsag create: " + made.error().message; return false; }
+  h->index = made.value();
+  return true;
+}
+
+vsag::DatasetPtr rows(const bk_index* h, int64_t n, const int64_t* ids, const float* vectors) {
+  auto d = vsag::Dataset::Make();
+  d->NumElements(n)->Dim(h->dim)->Ids(ids)->Float32Vectors(vectors)->Owner(false);
+  return d;
+}
+
+int make(uint32_t dim, int metric, const char* params, uint32_t threads, bk_index** out, const char* load_path) {
+  if (!out) return fail(nullptr, BK_E_ARG, "out is NULL");
+  *out = nullptr;
+  if (dim == 0 || dim > 65536) return fail(nullptr, BK_E_ARG, "dim must be 1..65536");
+  if (metric != BK_METRIC_L2 && metric != BK_METRIC_COSINE) return fail(nullptr, BK_E_ARG, "unknown metric");
+  if (threads == 0) return fail(nullptr, BK_E_ARG, "threads must be >= 1");
+  static const bool initialized = [] { vsag::Options::Instance().logger()->SetLevel(vsag::Logger::kERR); vsag::init(); return true; }();
+  (void)initialized;
+  auto h = std::make_unique<bk_index>();
+  h->dim = dim; h->metric = metric; h->cosine = metric == BK_METRIC_COSINE; h->threads = threads;
+  if (!parse_params(params, &h->prm)) return fail(nullptr, BK_E_ARG, "params: broken JSON or a value out of range");
+  if (load_path) {
+    std::ifstream meta(std::string(load_path) + "/meta.txt");
+    std::string tag, base, rerank;
+    uint32_t sdim = 0;
+    int smetric = -1;
+    size_t md = 0, ef = 0;
+    if (!(meta >> tag >> sdim >> smetric >> base >> rerank >> md >> ef) || tag != "bk-vsag-1") return fail(nullptr, BK_E_IO, "no saved vsag index at this path");
+    if (sdim != dim || smetric != metric) return fail(nullptr, BK_E_ARG, "the saved index has another dimension or metric");
+    h->prm = Params{base, rerank, md, ef};
+    if (!new_index(h.get())) return fail(nullptr, BK_E_IO, h->err);
+    std::ifstream in(std::string(load_path) + "/index.vsag", std::ios::binary);
+    if (!in) return fail(nullptr, BK_E_IO, "no index.vsag at this path");
+    auto r = h->index->Deserialize(in);
+    if (!r.has_value()) return fail(nullptr, BK_E_IO, "vsag load: " + r.error().message);
+    h->built = true;
+  } else if (!new_index(h.get())) {
+    return fail(nullptr, BK_E_ARG, h->err);
+  }
+  *out = h.release();
+  return BK_OK;
+}
+
+}  // namespace
+
+extern "C" {
+
+uint32_t bk_abi_version(void) { return BK_ABI_VERSION; }
+
+const char* bk_capabilities(void) {
+  return "{\"name\":\"vsag\",\"version\":\"" VSAG_TAG "\",\"commit\":\"" VSAG_COMMIT "\",\"license\":\"Apache-2.0\",\"language\":\"c++\","
+         "\"metrics\":[\"l2\",\"cosine\"],\"code_widths\":[4,8,16,32],\"code_note\":\"HGraph; scalar codes trained per dimension\","
+         "\"rerank\":\"a float16 (or float32) copy in ram, or none: by params\",\"vectors\":\"ram\",\"borrows_vectors\":false,"
+         "\"native_update\":false,\"native_delete\":true,"
+         "\"delete_note\":\"FORCE_REMOVE: neighbours are pruned again, the last row moves into the hole, storage shrinks on every call\","
+         "\"filters\":true,\"add_before_build\":false,\"maintain\":false,\"maintain_concurrent\":false,\"persist\":true,"
+         "\"effort_name\":\"ef_search\",\"effort_grid\":[10,20,30,40,60,80,100,120,160,200,240,320,400,480,640,800,1000],\"effort_auto\":false,\"abi\":1}";
+}
+
+int bk_open(uint32_t dim, int metric, const char* params_json, uint32_t threads, bk_index** out) {
+  GUARD_BEGIN
+  return make(dim, metric, params_json, threads, out, nullptr);
+  GUARD_END(nullptr)
+}
+
+int bk_load(const char* path, uint32_t dim, int metric, const char* params_json, uint32_t threads, bk_index** out) {
+  if (!path) return fail(nullptr, BK_E_ARG, "path is NULL");
+  try {
+    return make(dim, metric, params_json, threads, out, path);
+  } catch (const std::exception& e) {
+    return fail(nullptr, BK_E_IO, std::string("vsag load: ") + e.what());
+  } catch (...) {
+    return fail(nullptr, BK_E_IO, "vsag load failed");
+  }
+}
+
+int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors) {
+  if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
+  GUARD_BEGIN
+  if (n && (!ids || !vectors)) return fail(h, BK_E_ARG, "ids or vectors is NULL");
+  if (h->built) return fail(h, BK_E_STATE, "bk_build needs an empty index");
+  if (n == 0) return BK_OK;
+  std::vector<int64_t> labels(n);
+  {
+    std::unordered_set<uint64_t> seen;
+    seen.reserve(n * 2);
+    for (uint64_t i = 0; i < n; ++i) {
+      if (ids[i] >= (1ULL << 63)) return fail(h, BK_E_ARG, "id must be below 2^63");
+      if (!seen.insert(ids[i]).second) return fail(h, BK_E_ARG, "duplicate id in bk_build");
+      labels[i] = (int64_t)ids[i];
+    }
+  }
+  for (uint64_t i = 0; i < n; ++i) {
+    const float* v = vectors + i * h->dim;
+    if (!finite_vec(v, h->dim)) return fail(h, BK_E_ARG, "a vector has a non-finite component");
+    if (h->cosine && !has_length(v, h->dim)) return fail(h, BK_E_ARG, "a zero vector under cosine");
+  }
+  auto r = h->index->Build(rows(h, (int64_t)n, labels.data(), vectors));
+  if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag build: " + r.error().message);
+  if (!r.value().empty()) return fail(h, BK_E_INTERNAL, "vsag build rejected " + std::to_string(r.value().size()) + " rows");
+  h->built = true;
+  return BK_OK;
+  GUARD_END(h)
+}
+
+int bk_add(bk_index* h, uint64_t id, const float* vector) {
+  if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
+  GUARD_BEGIN
+  if (!vector) return fail(h, BK_E_ARG, "vector is NULL");
+  if (id >= (1ULL << 63)) return fail(h, BK_E_ARG, "id must be below 2^63");
+  if (!finite_vec(vector, h->dim)) return fail(h, BK_E_ARG, "a vector has a non-finite component");
+  if (h->cosine && !has_length(vector, h->dim)) return fail(h, BK_E_ARG, "a zero vector under cosine");
+  if (!h->built) return fail(h, BK_E_STATE, "the codes are trained in bk_build: add before build is not supported");
+  const int64_t label = (int64_t)id;
+  if (h->index->CheckIdExist(label)) return fail(h, BK_E_EXISTS, "id is live");
+  auto r = h->index->Add(rows(h, 1, &label, vector));
+  if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag add: " + r.error().message);
+  if (!r.value().empty()) return fail(h, BK_E_INTERNAL, "vsag add rejected the row");
+  return BK_OK;
+  GUARD_END(h)
+}
+
+int bk_update(bk_index* h, uint64_t, const float*) {
+  if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
+  return fail(h, BK_E_UNSUPPORTED, "no update: remove and add");
+}
+
+int bk_remove(bk_index* h, uint64_t id) {
+  if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
+  GUARD_BEGIN
+  if (id >= (1ULL << 63)) return fail(h, BK_E_ARG, "id must be below 2^63");
+  if (!h->built || !h->index->CheckIdExist((int64_t)id)) return fail(h, BK_E_NOT_FOUND, "id is not live");
+  auto r = h->index->Remove((int64_t)id, vsag::RemoveMode::FORCE_REMOVE);
+  if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag remove: " + r.error().message);
+  if (r.value() != 1) return fail(h, BK_E_INTERNAL, "vsag removed " + std::to_string(r.value()) + " rows");
+  ++h->force_removes;
+  return BK_OK;
+  GUARD_END(h)
+}
+
+int bk_search(bk_index* h, const float* query, uint32_t k, double effort, uint64_t* out_ids, float* out_distances, uint32_t* out_n) {
+  if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
+  GUARD_BEGIN
+  if (!query || !out_ids || !out_distances || !out_n) return fail(h, BK_E_ARG, "NULL argument");
+  if (k == 0) return fail(h, BK_E_ARG, "k must be >= 1");
+  if (!(effort > 0) || !std::isfinite(effort)) return fail(h, BK_E_ARG, "effort must be a positive number");
+  if (!finite_vec(query, h->dim)) return fail(h, BK_E_ARG, "the query has a non-finite component");
+  *out_n = 0;
+  if (h->cosine && !has_length(query, h->dim)) return fail(h, BK_E_ARG, "a zero query under cosine");
+  if (!h->built || h->index->GetNumElements() == 0) return BK_OK;
+  size_t ef = std::max<size_t>((size_t)std::min(effort, 1e7), k);
+  auto q = vsag::Dataset::Make();
+  q->NumElements(1)->Dim(h->dim)->Float32Vectors(query)->Owner(false);
+  auto r = h->index->KnnSearch(q, k, "{\"hgraph\":{\"ef_search\":" + std::to_string(ef) + "}}");
+  if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag search: " + r.error().message);
+  const auto& res = r.value();
+  uint32_t n = (uint32_t)std::min<int64_t>(res->GetDim(), k);
+  for (uint32_t i = 0; i < n; ++i) {
+    out_ids[i] = (uint64_t)res->GetIds()[i];
+    out_distances[i] = res->GetDistances()[i];
+  }
+  *out_n = n;
+  return BK_OK;
+  GUARD_END(h)
+}
+
+int bk_maintain(bk_index* h, uint64_t, uint32_t* did_work) {
+  if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
+  if (!did_work) return fail(h, BK_E_ARG, "did_work is NULL");
+  *did_work = 0;
+  return BK_OK;
+}
+
+int bk_stats(bk_index* h, char* buf, size_t cap, size_t* needed) {
+  if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
+  GUARD_BEGIN
+  const int bits = h->prm.base.rfind("sq8", 0) == 0 ? 8 : h->prm.base.rfind("sq4", 0) == 0 ? 4 : h->prm.base == "fp16" ? 16 : 32;
+  std::string s = "{\"code_bits\":" + std::to_string(bits) + ",\"base\":\"" + h->prm.base + "\",\"rerank\":\"" + h->prm.rerank +
+                  "\",\"elements\":" + std::to_string(h->built ? h->index->GetNumElements() : 0) +
+                  ",\"max_degree\":" + std::to_string(h->prm.max_degree) + ",\"ef_construction\":" + std::to_string(h->prm.ef_construction) +
+                  ",\"force_removes\":" + std::to_string(h->force_removes) +
+                  ",\"bytes_held\":" + std::to_string(h->built ? h->index->GetMemoryUsage() : 0) +
+                  ",\"threads_build\":" + std::to_string(h->threads) + "}";
+  if (needed) *needed = s.size() + 1;
+  if (!buf || cap < s.size() + 1) return fail(h, BK_E_ARG, "stats buffer too small");
+  std::memcpy(buf, s.c_str(), s.size() + 1);
+  return BK_OK;
+  GUARD_END(h)
+}
+
+int bk_save(bk_index* h, const char* path) {
+  if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
+  if (!path) return fail(h, BK_E_ARG, "path is NULL");
+  if (access(path, F_OK) == 0) return fail(h, BK_E_IO, "path exists already");
+  if (!h->built) return fail(h, BK_E_STATE, "nothing to save before bk_build");
+  try {
+    if (mkdir(path, 0777) != 0) return fail(h, BK_E_IO, "cannot create the directory");
+    std::ofstream out(std::string(path) + "/index.vsag", std::ios::binary);
+    auto r = h->index->Serialize(out);
+    if (!r.has_value()) return fail(h, BK_E_IO, "vsag save: " + r.error().message);
+    out.close();
+    std::ofstream meta(std::string(path) + "/meta.txt");
+    meta << "bk-vsag-1 " << h->dim << " " << h->metric << " " << h->prm.base << " " << h->prm.rerank << " " << h->prm.max_degree << " "
+         << h->prm.ef_construction << "\n";
+    meta.close();
+    if (!out || !meta) return fail(h, BK_E_IO, "cannot write the index");
+    return BK_OK;
+  } catch (const std::exception& e) {
+    return fail(h, BK_E_IO, std::string("vsag save: ") + e.what());
+  } catch (...) {
+    return fail(h, BK_E_IO, "vsag save failed");
+  }
+}
+
+const char* bk_last_error(bk_index* h) { return h ? h->err.c_str() : tls_error.c_str(); }
+
+int bk_close(bk_index* h) {
+  try { delete h; } catch (...) {}
+  return BK_OK;
+}
+
+}  // extern "C"

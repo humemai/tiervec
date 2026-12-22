@@ -6,14 +6,20 @@
 //! The adapter keeps the set of live ids, because the library replaces on `add` and the interface says BK_E_EXISTS; the set is saved beside the index
 //! (`live.ids`), because the library has no call that lists the ids. The settings are the Java names of `Config::to_map` in `params`
 //! (`{"graph.sq8": true}`, `{"graph.codes": "rabitq4"}`, `{"graph.fp16": true}`, `{"tailLimit": 4000}`).
+//!
+//! `mappedDir` (a directory, not a key of the library; humemai/tiervec#646) keeps the full-precision vectors on disk: it sets `vectorStorage`
+//! to `MAPPED` and gives each index of this process a new directory under `mappedDir` from the start, because a tier cannot map a segment
+//! before it has a directory. The segments are written there and mapped; `bk_close` removes that directory. `bk_save` records the tier in its
+//! own directory and copies the files to the save path, so the tier stays in its directory. An index that `bk_load` opens maps the saved files
+//! in place.
 #![allow(non_camel_case_types, clippy::missing_safety_doc)]
 
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tiervec::{Config, Error, IdVector, Metric, Scratch, SearchParams, TieredIndex};
 
 const OK: c_int = 0;
@@ -37,6 +43,22 @@ pub struct bk_index {
     touched: AtomicBool,
     threads: u32,
     params: String,
+    /// the directory that this index made under `mappedDir`, `None` without one (and for a loaded index, whose home is the saved path)
+    home: Option<PathBuf>,
+}
+
+/// a new directory under `parent` for one index
+fn new_home(parent: &Path) -> R<PathBuf> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    std::fs::create_dir_all(parent).map_err(|e| (E_IO, format!("mappedDir: {e}")))?;
+    let dir = parent.join(format!(
+        "tiervec-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    // fails when it is there: what is removed at close is only what was made here
+    std::fs::create_dir(&dir).map_err(|e| (E_IO, format!("{}: {e}", dir.display())))?;
+    Ok(dir)
 }
 
 thread_local! {
@@ -97,7 +119,7 @@ fn check_cos(h: &bk_index, v: &[f32]) -> R<()> {
     Ok(())
 }
 
-fn config_of(params: *const c_char, threads: u32) -> R<(Config, String)> {
+fn config_of(params: *const c_char, threads: u32) -> R<(Config, String, Option<PathBuf>)> {
     let text = if params.is_null() {
         String::new()
     } else {
@@ -131,8 +153,16 @@ fn config_of(params: *const c_char, threads: u32) -> R<(Config, String)> {
         map.insert(k.clone(), s);
     }
     map.insert("buildThreads".into(), threads.to_string());
+    let mapped_dir = match obj.get("mappedDir") {
+        None => None,
+        Some(serde_json::Value::String(s)) if !s.is_empty() => Some(PathBuf::from(s)),
+        Some(_) => return arg("params: `mappedDir` is the path of a directory"),
+    };
+    if mapped_dir.is_some() {
+        map.insert("vectorStorage".into(), "MAPPED".into());
+    }
     let cfg = Config::from_map(map).map_err(lib_err)?;
-    Ok((cfg, text))
+    Ok((cfg, text, mapped_dir))
 }
 
 fn metric_of(m: c_int) -> R<(Metric, bool)> {
@@ -163,12 +193,18 @@ fn make(
         return arg("threads must be >= 1");
     }
     let (metric, cosine) = metric_of(metric)?;
-    let (cfg, text) = config_of(params, threads)?;
+    let (cfg, text, mapped_dir) = config_of(params, threads)?;
+    let mut home = None;
     let (tier, live) = match load {
-        None => (
-            TieredIndex::create(dim as usize, metric, cfg).map_err(lib_err)?,
-            HashSet::new(),
-        ),
+        None => {
+            let tier = TieredIndex::create(dim as usize, metric, cfg).map_err(lib_err)?;
+            if let Some(parent) = &mapped_dir {
+                let dir = new_home(parent)?;
+                tier.checkpoint(&dir).map_err(lib_err)?;
+                home = Some(dir);
+            }
+            (tier, HashSet::new())
+        }
         Some(p) => {
             let t = TieredIndex::open(p.join("index"), cfg).map_err(lib_err)?;
             if t.dim() != dim as usize || t.metric() != metric {
@@ -208,6 +244,7 @@ fn make(
         err: Mutex::new(CString::default()),
         threads,
         params: text,
+        home,
     });
     // SAFETY: out is writable
     unsafe { *out = Box::into_raw(h) };
@@ -226,7 +263,7 @@ pub extern "C" fn bk_capabilities() -> *const c_char {
         let v = serde_json::json!({
             "name": "tiervec", "version": env!("CARGO_PKG_VERSION"), "commit": COMMIT, "license": "Apache-2.0", "language": "rust",
             "metrics": ["l2", "cosine"], "code_widths": [32, 8, 4, 2, 1],
-            "code_note": "default: float32 graph, no codes; params graph.sq8=true (8 bit), graph.codes=rabitq1|rabitq2|rabitq4, graph.fp16=true (fp16 vectors), graph.sq8Only=true",
+            "code_note": "default: float32 graph, no codes; params graph.sq8=true (8 bit), graph.codes=rabitq1|rabitq2|rabitq4, graph.fp16=true (fp16 vectors), graph.sq8Only=true, mappedDir=<dir> (vectors on disk, mapped)",
             "rerank": "fp32 (or fp16) vectors of the segment, in RAM or mapped (vectorStorage AUTO)",
             "vectors": "ram", "borrows_vectors": false,
             "native_update": false, "native_delete": true,
@@ -511,7 +548,14 @@ pub unsafe extern "C" fn bk_save(h: *mut bk_index, path: *const c_char) -> c_int
             return Err((E_IO, format!("{}: exists already", p.display())));
         }
         std::fs::create_dir_all(&p).map_err(|e| (E_IO, e.to_string()))?;
-        ix.tier.checkpoint(p.join("index")).map_err(lib_err)?;
+        match &ix.home {
+            None => ix.tier.checkpoint(p.join("index")).map_err(lib_err)?,
+            Some(home) => {
+                // a checkpoint elsewhere would move the tier there, and the driver removes the saved directory
+                ix.tier.checkpoint(home).map_err(lib_err)?;
+                copy_files(home, &p.join("index")).map_err(|e| (E_IO, e.to_string()))?;
+            }
+        }
         let live = ix.live.lock().unwrap_or_else(|e| e.into_inner());
         let mut bytes = Vec::with_capacity(live.len() * 8);
         for id in live.iter() {
@@ -520,6 +564,24 @@ pub unsafe extern "C" fn bk_save(h: *mut bk_index, path: *const c_char) -> c_int
         std::fs::write(p.join("live.ids"), bytes).map_err(|e| (E_IO, e.to_string()))?;
         Ok(())
     })
+}
+
+/// the files of a checkpointed directory, without its lock file
+fn copy_files(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        if entry.file_name() == "LOCK" {
+            continue;
+        }
+        match std::fs::copy(entry.path(), to.join(entry.file_name())) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {} // removed by a merge since it was listed
+            done => {
+                done?;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[unsafe(no_mangle)]
@@ -539,7 +601,11 @@ pub unsafe extern "C" fn bk_close(h: *mut bk_index) -> c_int {
         let b = unsafe { Box::from_raw(h) };
         let _ = catch_unwind(AssertUnwindSafe(|| {
             b.tier.close();
+            let home = b.home.clone();
             drop(b);
+            if let Some(dir) = home {
+                let _ = std::fs::remove_dir_all(dir);
+            }
         }));
     }
     OK

@@ -29,6 +29,7 @@ use crate::index::{self, Generation, Part};
 use crate::kernel::{Kernel, SumOrder};
 use crate::lock::DirectoryLock;
 use crate::manifest::{self, Manifest, NONE, TailRows};
+use crate::mapped::Mapping;
 use crate::pending::{self, PendingFile};
 use crate::segment::{Metric, Segment};
 use crate::sync::{
@@ -114,6 +115,15 @@ fn check_tail(parts: &[Part], tail: &TailRows, m: &Manifest) -> Result<(), Error
 }
 
 pub(crate) mod layout;
+/// what a load maps under `cfg` when AUTO does not choose: `MAPPED` leaves fp32 and the fp16 copy in the file. A segment that AUTO spills or
+/// reopens in the compact layout takes `Mapping::Fp32`
+fn mapping_of(cfg: &Config) -> Mapping {
+    match cfg.vector_storage {
+        VectorStorage::Mapped => Mapping::Full,
+        _ => Mapping::Fp32,
+    }
+}
+
 mod maintain;
 pub(crate) mod merge;
 mod persist;
@@ -466,7 +476,7 @@ impl TieredIndex {
             crate::heap_share::total(),
         );
         // AUTO: the layout that the rows of the directory need in the room that is free now (`restore` of Java): compact when they do not fit
-        // in fp32 on the heap, which reads every segment mapped
+        // in fp32 on the heap, which reads the fp32 vectors of every segment mapped
         let compact = std::cell::Cell::new(false);
         let Generation {
             manifest: m,
@@ -495,9 +505,15 @@ impl TieredIndex {
                     budget,
                     false,
                 ));
-                compact.get()
+                if compact.get() {
+                    Mapping::Fp32
+                } else {
+                    Mapping::Heap
+                }
+            } else if cfg.vector_storage == VectorStorage::Mapped {
+                Mapping::Full
             } else {
-                cfg.vector_storage == VectorStorage::Mapped
+                Mapping::Heap
             }
         })?;
         let compact = compact.get();
@@ -525,7 +541,7 @@ impl TieredIndex {
         }
         if automatic {
             for p in &mut parts {
-                // as `inOtherLayout` and relayout: compact makes codes for an fp32 segment only, an fp16 copy is never mapped and codes beside it grow the heap
+                // as `inOtherLayout` and relayout: compact makes codes for an fp32 segment only, AUTO does not map an fp16 copy and codes beside it grow the heap
                 let codes = (compact && !p.segment.info().fp16) || cfg.graph.sq8;
                 if codes && p.segment.sq8.is_none() {
                     // the file lacks the codes: they are made in memory from its vectors, as `g.as(g.vectors, true)` of Java does
@@ -772,6 +788,7 @@ impl TieredIndex {
             sq8: cfg.graph.sq8,
             mapped: cfg.vector_storage == VectorStorage::Mapped && !cfg.graph.sq8_only,
             fp16: cfg.graph.fp16,
+            half_mapped: cfg.vector_storage == VectorStorage::Mapped && !cfg.graph.sq8_only,
             codes_only: cfg.graph.sq8_only,
         };
         self.estimate_in(rows, cfg, how)
@@ -1385,7 +1402,7 @@ impl TieredIndex {
                 out.push((segment, None));
                 continue;
             };
-            out.push(self.spill_image(spill, &bytes)?);
+            out.push(self.spill_image(spill, &bytes, mapping_of(cfg))?);
         }
         Ok(out)
     }
@@ -1457,12 +1474,18 @@ impl TieredIndex {
             let segment = Segment::from_image(bytes, Path::new("<built segment>"), self.order)?;
             return Ok((segment, None));
         };
-        self.spill_image(spill, &bytes)
+        let mapping = mapping_of(&lock(&self.write).cfg);
+        self.spill_image(spill, &bytes, mapping)
     }
 
     /// writes the bytes of a segment file to a new file of the directory, as the next id, and maps it; the file is removed again when the segment is
     /// dropped before a manifest names it
-    fn spill_image(&self, spill: &(PathBuf, i64), bytes: &[u8]) -> Result<Built, Error> {
+    fn spill_image(
+        &self,
+        spill: &(PathBuf, i64),
+        bytes: &[u8],
+        mapping: Mapping,
+    ) -> Result<Built, Error> {
         let (dir, floor) = spill;
         self.check_open()?; // after a close the directory may belong to another process
         let id = pending::reserve(dir, *floor)?;
@@ -1475,7 +1498,7 @@ impl TieredIndex {
         };
         StdFs.write_file(&path, bytes, true).map_err(io)?;
         StdFs.sync_file(&path).map_err(io)?;
-        let segment = Segment::load_mapped(&path, self.order)?;
+        let segment = Segment::load_mapped(&path, self.order, mapping)?;
         Ok((segment, Some(file)))
     }
 

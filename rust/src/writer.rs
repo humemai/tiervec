@@ -492,7 +492,8 @@ mod tests {
                 .length;
             let heap = Segment::load_with(&f, SumOrder::Scalar).unwrap();
             assert_eq!(heap.heap_bytes() as u64, sum + vec, "{}", f.display());
-            let mapped = Segment::load_mapped(&f, SumOrder::Scalar).unwrap();
+            let mapped =
+                Segment::load_mapped(&f, SumOrder::Scalar, crate::mapped::Mapping::Full).unwrap();
             assert_eq!(mapped.heap_bytes() as u64, sum, "{}", f.display());
         }
     }

@@ -67,6 +67,8 @@ cargo build --release --manifest-path adapters/diskann3/Cargo.toml # adapters/di
 
 `run_check.sh` runs `gen` and then `run` for each adapter and mix at 100,000 vectors and 20,000 operations. Its numbers show that the program works.
 
+tiervec's adapter keeps the full-precision vectors on disk (mapped) with `--params '{"mappedDir": "<scratch dir>", ...}'` (humemai/tiervec#646); the header of [`adapters/tiervec/src/lib.rs`](adapters/tiervec/src/lib.rs) says what it does.
+
 ## The `aging` workload
 
 The stream `write` renews about 27 percent of 1,000,000 rows in 600,000 operations. An index that only marks deleted rows can pass it and still get worse with age, because most of its rows were never touched. `--mix aging` is a second, smaller workload that renews the whole collection several times, so that a library that gets worse with age shows it within an hour. It does not replace `read` and `write`: those two streams are unchanged to the bit (`research/stream-common/tests/frozen_streams.rs` pins their operations, the exact answers and the bytes of a truth file to hashes taken before this workload existed), and the #723 harness keeps using them.

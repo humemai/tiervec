@@ -24,7 +24,7 @@ The expected design, to be confirmed or changed by the runs: codes and graph in 
 
 1. [#773](https://github.com/humemai/tiervec/issues/773): merges that insert into the large graph instead of building it again. In the first run with 4-bit codes, the memory peaked at 11.0 GiB and was 2.4 GiB at the end, and the merges are the likely cause.
 2. [#642](https://github.com/humemai/tiervec/issues/642): builds that read only the codes, so that a build or a merge does not hold the vectors.
-3. [#646](https://github.com/humemai/tiervec/issues/646): the fp16 copy on disk. It is read into memory today.
+3. [#646](https://github.com/humemai/tiervec/issues/646): the fp16 copy on disk. It can be set (`graph.fp16` with `vectorStorage` `MAPPED`); the comparison at 1,000,000 vectors is next, also under a tight memory limit.
 4. One version with the best of the three choices, run at 1M against the best other library, because the choices affect each other. Then ten large merges in a row and a collection that is renewed several times, for the aging of the graph. Then 10M.
 
 For 100 million vectors, 2-bit codes come first and a graph on disk ([#405](https://github.com/humemai/tiervec/issues/405)) after that.

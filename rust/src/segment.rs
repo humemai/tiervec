@@ -1,4 +1,4 @@
-//! The reader of a segment file (`docs/SEGMENT-FORMAT.md`). Every section is checksummed and copied to the heap.
+//! The reader of a segment file (`docs/SEGMENT-FORMAT.md`). Every section is checksummed and copied to the heap, except the vectors that a load maps.
 //!
 //! The checks are those of the Java `SegmentReader`, and a few more on the row numbers inside the graph sections: Java would throw out of a
 //! search on a row number that is out of range, and this reader refuses the file instead, so that a search cannot panic.
@@ -6,12 +6,14 @@
 use std::fs::File;
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::OnceLock;
 
 use crate::crc32c::{Crc32c, crc32c};
 use crate::error::Error;
 use crate::graph::{self, Hit, Scratch, SearchParams};
 use crate::kernel::{Kernel, SumOrder};
-use crate::mapped::{Map, Vectors};
+use crate::mapped::{HalfWords, Map, Mapping, Vectors};
+use crate::quantkernel::{QuantKernel, Widen};
 
 pub(crate) const MAGIC: &[u8; 8] = b"TVSEG001";
 pub(crate) const LOCATOR_MAGIC: &[u8; 8] = b"TVSEGEND";
@@ -689,16 +691,20 @@ impl Segment {
     pub fn load_with(path: impl AsRef<Path>, order: SumOrder) -> Result<Segment, Error> {
         let path = path.as_ref();
         let mut file = File::open(path).map_err(Error::io(path))?;
-        Segment::read_from(&mut file, path, order, false, false, false)
+        Segment::read_from(&mut file, path, order, Mapping::Heap, false, false)
     }
 
-    /// Loads a segment file with its fp32 vectors mapped from the file, not read into memory (`vectorStorage MAPPED`). Every section is
-    /// checked first, the vectors included (read once through the file), and the section is mapped only after every check has passed. Read
-    /// the module `mapped` for what the caller may not do to the file while the segment lives.
-    pub(crate) fn load_mapped(path: impl AsRef<Path>, order: SumOrder) -> Result<Segment, Error> {
+    /// Loads a segment file with its full-precision vectors mapped from the file, not read into memory, as far as `mapping` says. Every
+    /// other section is checked first, and the vectors are mapped only after every check has passed. Read the module `mapped` for what the
+    /// caller may not do to the file while the segment lives.
+    pub(crate) fn load_mapped(
+        path: impl AsRef<Path>,
+        order: SumOrder,
+        mapping: Mapping,
+    ) -> Result<Segment, Error> {
         let path = path.as_ref();
         let mut file = File::open(path).map_err(Error::io(path))?;
-        Segment::read_from(&mut file, path, order, true, false, false)
+        Segment::read_from(&mut file, path, order, mapping, false, false)
     }
 
     /// The bytes that this segment owns: the length of every array that it holds (the vectors only when they are on the heap). With the
@@ -720,14 +726,16 @@ impl Segment {
             })
     }
 
-    /// Checks the CRC32C of the fp32 vectors against the file's section table. A segment whose vectors are on the heap checked it when it was
+    /// Checks the CRC32C of the mapped vectors (`VEC` or `VEC16`) against the file's section table. A segment whose vectors are on the heap checked it when it was
     /// read; a mapped one did not (`open` reads no vector byte, issue #716), so this reads the mapping once. A damaged page is an
-    /// `Error::Corrupt` naming `VEC`.
+    /// `Error::Corrupt` naming the section.
     pub(crate) fn verify_vectors(&self) -> Result<(), Error> {
-        let Vectors::Mapped(m) = &self.vectors else {
-            return Ok(());
+        let (m, id) = match &self.vectors {
+            Vectors::Mapped(m) => (m, VEC),
+            Vectors::Half(HalfWords::Mapped(m)) => (m, VEC16),
+            _ => return Ok(()),
         };
-        let Some(s) = self.info.section(VEC) else {
+        let Some(s) = self.info.section(id) else {
             return Ok(());
         };
         let mut crc = Crc32c::new();
@@ -735,12 +743,12 @@ impl Segment {
             crc.update(chunk);
         }
         if crc.value() != s.crc {
-            return Err(Error::corrupt(&section_name(VEC), "CRC32C mismatch"));
+            return Err(Error::corrupt(&section_name(id), "CRC32C mismatch"));
         }
         Ok(())
     }
 
-    /// whether the fp32 vectors are read from a mapped file
+    /// whether the full-precision vectors (fp32, or the fp16 copy) are read from a mapped file
     pub fn is_mapped(&self) -> bool {
         self.vectors.is_mapped()
     }
@@ -751,7 +759,14 @@ impl Segment {
         path: &Path,
         order: SumOrder,
     ) -> Result<Segment, Error> {
-        Segment::read_from(&mut Cursor::new(image), path, order, false, false, false)
+        Segment::read_from(
+            &mut Cursor::new(image),
+            path,
+            order,
+            Mapping::Heap,
+            false,
+            false,
+        )
     }
 
     /// `from_image_ref` without reading the rows: the segment is as one with external vectors, and a search of it needs a `VectorSource`
@@ -761,7 +776,14 @@ impl Segment {
         path: &Path,
         order: SumOrder,
     ) -> Result<Segment, Error> {
-        Segment::read_from(&mut Cursor::new(image), path, order, false, false, true)
+        Segment::read_from(
+            &mut Cursor::new(image),
+            path,
+            order,
+            Mapping::Heap,
+            false,
+            true,
+        )
     }
 
     /// `from_image` over borrowed bytes (a build that measures its segment keeps the bytes to patch them), with external vectors when `hosted`
@@ -771,7 +793,14 @@ impl Segment {
         order: SumOrder,
         hosted: bool,
     ) -> Result<Segment, Error> {
-        Segment::read_from(&mut Cursor::new(image), path, order, false, hosted, false)
+        Segment::read_from(
+            &mut Cursor::new(image),
+            path,
+            order,
+            Mapping::Heap,
+            hosted,
+            false,
+        )
     }
 
     /// Like `from_image`, and accepts a segment with external vectors (issue #577): a host that keeps the image in its own storage and the
@@ -782,14 +811,21 @@ impl Segment {
         path: &Path,
         order: SumOrder,
     ) -> Result<Segment, Error> {
-        Segment::read_from(&mut Cursor::new(image), path, order, false, true, false)
+        Segment::read_from(
+            &mut Cursor::new(image),
+            path,
+            order,
+            Mapping::Heap,
+            true,
+            false,
+        )
     }
 
     fn read_from<R: Read + Seek>(
         file: &mut R,
         path: &Path,
         order: SumOrder,
-        mapped: bool,
+        mapping: Mapping,
         hosted: bool,
         skip_vectors: bool,
     ) -> Result<Segment, Error> {
@@ -814,11 +850,11 @@ impl Segment {
             .map(|s| read_array(f, path, s, i64::from_le_bytes))
             .transpose()?;
         let by_id = read_array(f, path, need(BYID)?, u32::from_le_bytes)?;
-        // the fp16 copy (`VEC16`) is read onto the heap whatever `mapped` says, and stays as half words (2 * dim bytes a row, as `SealedVectors.Half`
-        // of Java); a row is widened when a distance reads it
+        // the fp16 copy (`VEC16`) stays as half words (2 * dim bytes a row, as `SealedVectors.Half` of Java), on the heap or mapped
+        // (`Mapping::Full`); a row is widened when a distance reads it
         let vec_section = section(VEC).copied();
         let vec_offset = vec_section.map_or(0, |s| s.offset);
-        let mapped = mapped && vec_section.is_some();
+        let mapped = mapping != Mapping::Heap && vec_section.is_some();
         // `skip_vectors`: the rows are not read, and the segment is as one with external vectors (a caller that supplies them)
         info.external |= skip_vectors;
         let (vec_section, vec16_section) = if skip_vectors {
@@ -826,6 +862,7 @@ impl Segment {
         } else {
             (vec_section, section(VEC16).copied())
         };
+        let half_section = vec16_section.filter(|_| mapping == Mapping::Full);
         let mut half: Vec<u16> = Vec::new();
         let vectors = match (&vec_section, vec16_section.as_ref()) {
             (Some(s), _) if mapped => {
@@ -842,6 +879,16 @@ impl Segment {
                 Vec::new()
             }
             (Some(s), _) => read_array(f, path, s, f32::from_le_bytes)?,
+            (None, Some(s)) if half_section.is_some() => {
+                // as for `VEC`: the bounds and the length only, the CRC32C is checked by `verify_vectors`
+                if Some(s.length) != (n as u64 * dim as u64).checked_mul(2) {
+                    return Err(Error::corrupt(
+                        "VEC16",
+                        "the length of the section is not rows * dimensions * 2",
+                    ));
+                }
+                Vec::new()
+            }
             (None, Some(s)) => {
                 half = read_array(f, path, s, u16::from_le_bytes)?;
                 Vec::new()
@@ -913,7 +960,17 @@ impl Segment {
         }
         let up_off = below(up_off, up_edges.len() + 1, "UP_OFF")?;
         let up_edges = below(up_edges, n, "UP_EDGES")?;
-        let vectors = if mapped && n * dim > 0 {
+        let vectors = if let Some(s) = half_section.filter(|_| n * dim > 0) {
+            let again = File::open(path).map_err(Error::io(path))?;
+            Vectors::Half(HalfWords::Mapped(Map::new(
+                &again,
+                path,
+                s.offset,
+                n * dim,
+                2,
+                info.file_length,
+            )?))
+        } else if mapped && n * dim > 0 {
             // after every check: a segment that is refused is not mapped
             let again = File::open(path).map_err(Error::io(path))?;
             Vectors::Mapped(Map::new(
@@ -921,6 +978,7 @@ impl Segment {
                 path,
                 vec_offset,
                 n * dim,
+                4,
                 info.file_length,
             )?)
         } else if info.external || skip_vectors {
@@ -928,7 +986,7 @@ impl Segment {
         } else if info.sq8_only {
             Vectors::Codes
         } else if info.fp16 {
-            Vectors::Half(half)
+            Vectors::Half(HalfWords::Heap(half))
         } else {
             Vectors::Heap(vectors)
         };
@@ -966,8 +1024,11 @@ impl Segment {
         let at = row * dim..(row + 1) * dim;
         match &self.vectors {
             Vectors::Half(h) => {
-                buf.clear();
-                buf.extend(h[at].iter().map(|&w| f16_to_f32(w)));
+                // exact, with the same bits on every CPU (F16C where it is there)
+                static WIDEN: OnceLock<Widen> = OnceLock::new();
+                let widen = *WIDEN.get_or_init(|| QuantKernel::detect().widen_f16);
+                buf.resize(dim, 0.0);
+                widen(&h[at], buf);
                 buf
             }
             Vectors::External => {
@@ -1154,7 +1215,7 @@ mod tests {
             .iter()
             .map(|b| u16::from_le_bytes(*b))
             .collect();
-        assert_eq!(&on_disk, words);
+        assert_eq!(on_disk[..], words[..]);
         // a row widens exactly
         for row in [0, 17, n - 1] {
             let wide = seg.row_vector(row);

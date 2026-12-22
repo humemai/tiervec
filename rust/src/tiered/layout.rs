@@ -21,21 +21,24 @@ const MIN_TAIL: usize = 64;
 pub(crate) struct Layout {
     pub(crate) sq8: bool,
     pub(crate) mapped: bool,
-    /// the sealed vectors are the fp16 copy: 2 * dim bytes a row on the heap, never mapped (`Layout.fp16`)
+    /// the sealed vectors are the fp16 copy: 2 * dim bytes a row (`Layout.fp16`), on the heap unless `half_mapped`
     pub(crate) fp16: bool,
+    /// the fp16 copy is read from the mapped file, so it is not held: `vectorStorage MAPPED` only, never under AUTO
+    pub(crate) half_mapped: bool,
     /// a sealed row holds its SQ8 codes and no vector at all, on the heap (`graph.sq8Only`, `Layout.codesOnly`): no layout is smaller, so a tier of
     /// this mode has one layout under any `vectorStorage`
     pub(crate) codes_only: bool,
 }
 
 impl Layout {
-    /// the layout that a tier under AUTO takes when its rows do not fit in fp32 on the heap. The fp16 copy is never mapped and codes beside it
+    /// the layout that a tier under AUTO takes when its rows do not fit in fp32 on the heap. AUTO does not map the fp16 copy and codes beside it
     /// add heap, so for it this is the heap layout (`sq8` as configured): a change to it never grows the heap
     pub(crate) fn compact(sq8: bool, fp16: bool) -> Layout {
         Layout {
             sq8: sq8 || !fp16,
             mapped: true,
             fp16,
+            half_mapped: false,
             codes_only: false,
         }
     }
@@ -45,6 +48,7 @@ impl Layout {
             sq8: cfg.graph.sq8,
             mapped: false,
             fp16: cfg.graph.fp16,
+            half_mapped: false,
             codes_only: cfg.graph.sq8_only,
         }
     }
@@ -54,9 +58,9 @@ impl Layout {
     }
 
     /// the heap of the full-precision vector of a sealed row (`Layout.sealedVectorBytes`): the fp16 copy keeps its half words on the heap
-    /// (2 * dim, never mapped, as `SealedVectors.Half`); otherwise the fp32 vector unless it is mapped
+    /// (2 * dim, as `SealedVectors.Half`) unless it is mapped; otherwise the fp32 vector unless it is mapped
     pub(crate) fn sealed_vector_bytes(&self, dim: u64) -> u64 {
-        if self.codes_only {
+        if self.codes_only || (self.fp16 && self.half_mapped) {
             0
         } else if self.fp16 {
             2 * dim
@@ -88,8 +92,8 @@ impl Layout {
 }
 
 /// the permit of a change of layout of a segment of `n` rows: its image besides the original, and what the conversion makes: the codes of a
-/// compact segment, or the vectors (and codes) of one that comes back to the heap. The fp16 copy is never mapped, so the image that a compact
-/// conversion reloads (`Segment::load_mapped`) holds a new resident array of half words, `2 * dim` a row, while the old segment lives.
+/// compact segment, or the vectors (and codes) of one that comes back to the heap. AUTO does not map the fp16 copy, so the image that a compact
+/// conversion reloads (`Mapping::Fp32`) holds a new resident array of half words, `2 * dim` a row, while the old segment lives.
 pub(super) fn relayout_bytes(
     image: u64,
     n: u64,
@@ -116,7 +120,7 @@ pub(super) fn relayout_bytes(
 }
 
 /// Whether a change to the compact layout (`compact`) or back would change `seg` (`inOtherLayout` of Java). A compact conversion maps the fp32
-/// vectors from the file; the fp16 copy is never mapped and codes beside it grow the heap, so it is never converted to compact (#573): a segment
+/// vectors from the file; AUTO does not map the fp16 copy and codes beside it grow the heap, so it is never converted to compact (#573): a segment
 /// with fp16 goes back to the heap form (drops its codes) only when the configuration has none.
 pub(super) fn in_other_layout(cfg: &Config, seg: &Segment, compact: bool) -> bool {
     // the precision that the segment records decides, not the configuration: a segment of fp32 from before is mapped when it is compact
@@ -207,12 +211,13 @@ impl TieredIndex {
     pub(super) fn layout_of(&self, w: &Writer) -> Layout {
         let cfg = &w.cfg;
         if !Self::automatic(cfg) {
+            let mapped =
+                cfg.vector_storage == VectorStorage::Mapped && w.spills() && !cfg.graph.sq8_only;
             return Layout {
                 sq8: cfg.graph.sq8,
-                mapped: cfg.vector_storage == VectorStorage::Mapped
-                    && w.spills()
-                    && !cfg.graph.sq8_only,
+                mapped,
                 fp16: cfg.graph.fp16,
+                half_mapped: mapped,
                 codes_only: cfg.graph.sq8_only,
             };
         }
@@ -347,7 +352,7 @@ impl TieredIndex {
                 self.order,
                 cfg.build_threads as usize,
             );
-            self.spill_image(&spill, &bytes)?
+            self.spill_image(&spill, &bytes, Mapping::Fp32)?
         } else {
             let computed;
             let codes = if cfg.graph.sq8 {
@@ -475,6 +480,7 @@ mod tests {
                     sq8,
                     mapped: false,
                     fp16,
+                    half_mapped: false,
                     codes_only: false,
                 };
                 assert!(
@@ -521,6 +527,7 @@ mod tests {
             sq8,
             mapped,
             fp16,
+            half_mapped: false,
             codes_only: false,
         };
         let (heap, mapped) = (at(false, false, false), at(false, true, false));
@@ -528,7 +535,7 @@ mod tests {
         let fp32_row = 2 * (4 * dim + 12 * m) + 200;
         assert_eq!(heap.build_bytes_per_row(dim, m), fp32_row);
         assert_eq!(mapped.build_bytes_per_row(dim, m), fp32_row - 4 * dim);
-        // the sealed segment holds 2 * dim bytes a row (as `Layout.sealedVectorBytes` of Java), mapped or not: the copy is never mapped
+        // the sealed segment holds 2 * dim bytes a row (as `Layout.sealedVectorBytes` of Java) when only fp32 is mapped, as under AUTO
         assert_eq!(heap16.build_bytes_per_row(dim, m), fp32_row - 2 * dim);
         assert_eq!(mapped16.build_bytes_per_row(dim, m), fp32_row - 2 * dim);
         assert_eq!(mapped.build_bytes(100_000, dim, m), 368_766_208);
@@ -540,6 +547,16 @@ mod tests {
         assert_eq!(mapped.row_bytes(dim, m), 12 * m + 100);
         assert_eq!(heap16.row_bytes(dim, m), 2 * dim + 12 * m + 100);
         assert_eq!(mapped16.row_bytes(dim, m), 2 * dim + 12 * m + 100);
+        // `vectorStorage MAPPED` maps the copy: the row then holds no vector, as with a mapped fp32
+        let half_mapped = Layout {
+            half_mapped: true,
+            ..mapped16
+        };
+        assert_eq!(half_mapped.row_bytes(dim, m), mapped.row_bytes(dim, m));
+        assert_eq!(
+            half_mapped.build_bytes(100_000, dim, m),
+            mapped.build_bytes(100_000, dim, m)
+        );
     }
 
     /// a relayout that measures the segment (issue #746) reads the new image back without its rows: the codes and their parameters, and the
@@ -564,7 +581,7 @@ mod tests {
     fn a_compact_relayout_of_the_fp16_copy_is_charged_its_new_half_array() {
         let (image, n, dim) = (1_000_000u64, 500u64, 768u64);
         let heap = Layout::compact(false, false);
-        // fp32: mapped on reload, no new array; fp16: never mapped, so 2 * dim a row more
+        // fp32: mapped on reload, no new array; fp16: not mapped by AUTO, so 2 * dim a row more
         let fp32 = relayout_bytes(image, n, dim, true, false, heap, false);
         let fp16 = relayout_bytes(image, n, dim, true, true, heap, false);
         assert_eq!(fp32, image + n * (dim + 12));

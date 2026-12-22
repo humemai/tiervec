@@ -6,15 +6,15 @@ The bake-off compares vector index **libraries** (cores), not databases, at 1,00
 | --- | --- |
 | The C interface, with the exact rules | [`include/bakeoff.h`](include/bakeoff.h) |
 | The driver (`gen`, `run`, `conformance`, `caps`) | [`src/`](src), Rust |
-| The stream, the exact answers, the pacing, the scorer | [`../stream-common`](../stream-common), shared with the #723 harness (`../723-reuse/diskann3`), not copied |
+| The stream, the exact answers, the pacing, the scorer, the aging workload | [`../stream-common`](../stream-common), shared with the #723 harness (`../723-reuse/diskann3`), not copied |
 | Reference adapter, C++ | [`adapters/hnswlib`](adapters/hnswlib) |
 | Reference adapter, Rust: tiervec's own core, no SQLite | [`adapters/tiervec`](adapters/tiervec) |
 | Adapter, Rust: DiskANN3's in-memory index | [`adapters/diskann3`](adapters/diskann3) |
-| End-to-end check at 100,000 vectors | [`run_check.sh`](run_check.sh) |
+| End-to-end check at 100,000 vectors (and the smaller `aging` check) | [`run_check.sh`](run_check.sh) |
 
 ## What the driver does
 
-`bakeoff run` replays the stream of #723 against one adapter and writes one JSON line in the shape of the #723 result line (same keys where they mean the same: `arm`, `ops_done`, `achieved_ops_s`, `search`, `add`, `update`, `delete`, `checkpoints`, `violations_deleted_returned`, `probe_not_found`, `size_after_load`, `load_s`). What is the same as in #723, because the code is the same:
+`bakeoff run` replays the stream of #723 (or the `aging` workload, below) against one adapter and writes one JSON line in the shape of the #723 result line (same keys where they mean the same: `arm`, `ops_done`, `achieved_ops_s`, `search`, `add`, `update`, `delete`, `checkpoints`, `violations_deleted_returned`, `probe_not_found`, `size_after_load`, `load_s`). What is the same as in #723, because the code is the same:
 
 - the seeded stream (`Workload`: 50 percent adds, 30 updates, 20 deletes of the writes; mixes `read` and `write`), the initial rows (ids 1 to n over the first n rows of the pool file), and the exact answers (`gen`, cosine or L2) at the load and after each tenth of the stream: ten checkpoints, scored on queries 0 to 99;
 - the pacing: 200 operations per second by default, each operation is due at `i / rate` seconds, its latency counts from that due time (a late operation counts its wait), untimed work (probes, checkpoints) moves the schedule, and a run that is more than 30 seconds behind is stopped;
@@ -55,6 +55,35 @@ cargo build --release --manifest-path adapters/diskann3/Cargo.toml # adapters/di
 `run` options: `--rate 200`, `--seed 1`, `--target 0.97` (the recall at which the effort is chosen; the limit that is judged stays 0.95), `--params '{"M":16}'` (the adapter's own settings, see its capabilities and source), `--effort tune|auto|<n>`, `--label <name>` (the `arm` of the result line, for several settings of one library), `--rep`, `--tune-queries 1000`, `--max-lag-s 30`, `--no-save`. The pool file is a big-ann style file (u32 n, u32 d, then n times d float32): the 768-d Wikipedia Cohere prefix of tiervec#338. It must hold the rows to load plus the fresh rows of the stream (about 1.43 million rows for 1,000,000 and 600,000 operations).
 
 `run_check.sh` runs `gen` and then `run` for each adapter and mix at 100,000 vectors and 20,000 operations. Its numbers show that the program works.
+
+## The `aging` workload
+
+The stream `write` renews about 27 percent of 1,000,000 rows in 600,000 operations. An index that only marks deleted rows can pass it and still get worse with age, because most of its rows were never touched. `--mix aging` is a second, smaller workload that renews the whole collection several times, so that a library that gets worse with age shows it within an hour. It does not replace `read` and `write`: those two streams are unchanged to the bit (`research/stream-common/tests/frozen_streams.rs` pins their operations, the exact answers and the bytes of a truth file to hashes taken before this workload existed), and the #723 harness keeps using them.
+
+What it does, in plain words:
+
+- **Constant size, oldest out.** 100,000 rows at the start and 100,000 live all the time (one more for the length of one operation). A write is an add of a new row, and at once the delete of the oldest live row: first in, first out, like a memory whose old facts expire. 10 percent of the writes are instead updates of a random live row to a *nearby* vector (its old vector moved 10 to 30 percent towards a fresh one, deterministic from the seed), as when a text is edited and embedded again. The mean cosine between an old and a new vector is printed by `aging-pool`.
+- **Mix.** 80 percent writes and 20 percent searches of the operations (an add and its delete are two operations). With 100,000 rows and 810,000 operations that is about three renewals of the collection (the number of deletes divided by `n` is in the result line as `aging.renewals`), at 300 operations per second 45 minutes.
+- **New rows arrive in blocks, and the blocks drift.** The order of the Wikipedia Cohere pool file is clustered only at the scale of an article (tens of rows); over thousands of rows it is as mixed as a random order, and the data at the end looks like the data at the start (see "Is the pool file clustered?" below). So `aging-pool` writes a derived pool file: k-means (cosine) with about one cluster per 4,000 rows, the clusters sorted along the first principal axis of their centres so that one block follows a similar block, the rows of a block in file order. The load is the first 100,000 rows of that order, the added rows follow, so the data at the end differs from the data at the start. The updated vectors are in the same file, after the rows. The stream itself is only ids and row numbers, so the driver and the exact answers read vectors the way they do for the other mixes, and a library that borrows vectors from the file can keep the pointers of the updated ones too.
+- **One burst.** After half of the operations, the oldest 10 percent of the rows (10,000) are deleted back to back, not paced. The writes that follow refill the collection to 100,000 without deletes. The burst deletes are left out of the slowest-operation limit and of the delete latency record; their total time and their p50, p99 and maximum are reported in `aging.burst`. The schedule goes on from the time the burst took.
+- **Checkpoints.** The ten along the stream as for the other mixes, one directly after the burst, and one a minute later (18,000 operations at 300 per second; `--settle-ops` at `gen` sets it, and the truth file records it). 500 queries are scored at each checkpoint (the other mixes: 100), because the exact answers over 100,000 rows are cheap (about 10 seconds a checkpoint) and 100 queries gave chance failures.
+- **The limits are the same:** recall@10 at least 0.95 at every checkpoint, search p99 at most 100 ms, slowest operation at most 1 s, no deleted row returned, a new row found at once. The lowest recall includes the checkpoint after the burst.
+- **What is added to the result line,** under `aging`: recall at the start (the load) and at the end (the tenth checkpoint), the lowest recall and where it was, the recall after the burst and a minute later, the slope of the recall over the renewals (least squares over the load and the ten tenths, recall per renewal; negative means the recall falls with age), the burst, and `growth`: anonymous memory at the start and at the end, size on disk after the load and at the end with their ratios, and the peak memory of the load and of the stream. The collection has the same number of rows at the start and at the end, so memory or size that grows is age. Every checkpoint also carries its current memory and the adapter's own stats. `summarize.py` prints a second table for these lines.
+- The default rate is 300 operations per second (200 for the other mixes). `capacity_hint` is 1.5 n (the other mixes: n plus the operations), room for a library that frees slots late.
+
+```
+# the derived pool file (once, about a minute), then the exact answers (13 checkpoints of 500 queries, a few minutes), then the run
+./target/release/bakeoff aging-pool --pool <pool.bin> --out aging-pool.bin --n 100000 --ops 810000
+./target/release/bakeoff gen --pool aging-pool.bin --queries <q.bin> --n 100000 --ops 810000 --mix aging --metric cos --out truth-aging.bin
+./target/release/bakeoff run --adapter <lib.so> --pool aging-pool.bin --queries <q.bin> --truth truth-aging.bin --n 100000 --ops 810000 \
+                     --mix aging --metric cos --threads 3 --cpus 0-3 --work <scratch dir> --out results.jsonl
+```
+
+`run_check.sh` with `MIXES=aging` does the three steps at 10,000 rows and 40,000 operations (about two and a half minutes per adapter; `AGING_N`, `AGING_OPS` and `AGING_SETTLE_OPS` change the size).
+
+### Is the pool file clustered?
+
+A check of the first 200,000 rows of `wikipedia_base_prefix1M.bin`, by [`check_pool_order.py`](check_pool_order.py): the mean cosine between row `i` and row `i + 1` is 0.84, against 0.69 for two random rows; at a distance of 100 rows it is 0.70, at 1,000 rows 0.69 (no better than random). Ten windows of 10,000 rows spread over the whole file have mean vectors with cosine 0.998 to 0.999 to the first window. The file is clustered by article, in runs of tens of rows, and does not drift. Plain file order would give an arrival of tiny blocks with no change of topic over time, which is the uniform case that hides trouble for partition-based indexes, so the derived order is used.
 
 ## The conformance test
 

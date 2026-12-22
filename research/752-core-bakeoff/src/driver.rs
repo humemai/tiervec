@@ -5,12 +5,14 @@ use crate::Args;
 use crate::ffi::{Adapter, Index};
 use crate::memstat::{self, Sampler};
 use bakeoff_stream::Res;
+use bakeoff_stream::aging::{Aging, AgingSpec, SCORED, read_truth_aging, slope};
 use bakeoff_stream::data::{Bin, K, NCK, Op, Workload, check_ops, exact, read_queries, read_truth};
 use bakeoff_stream::pace::Pacer;
 use bakeoff_stream::proc::{cpu_s, status};
 use bakeoff_stream::score::{Lat, choose_effort, meets_limits, pct, recall};
 use memmap2::Mmap;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -139,6 +141,38 @@ impl Drop for MaintThread {
     }
 }
 
+/// The stream of the run: one of the frozen mixes, or the aging workload (`--mix aging`).
+enum Stream {
+    Std(Workload),
+    Age(Box<Aging>),
+}
+impl Stream {
+    fn next_op(&mut self) -> Op {
+        match self {
+            Stream::Std(w) => w.next_op(),
+            Stream::Age(w) => w.next_op(),
+        }
+    }
+    fn map(&self) -> &HashMap<u32, usize> {
+        match self {
+            Stream::Std(w) => &w.map,
+            Stream::Age(w) => &w.map,
+        }
+    }
+    fn len(&self) -> usize {
+        match self {
+            Stream::Std(w) => w.len(),
+            Stream::Age(w) => w.len(),
+        }
+    }
+    fn initial(&self) -> Vec<(u32, usize)> {
+        match self {
+            Stream::Std(w) => w.initial(),
+            Stream::Age(w) => w.initial(),
+        }
+    }
+}
+
 fn as_json(s: &str) -> Value {
     serde_json::from_str(s).unwrap_or_else(|_| Value::String(s.to_string()))
 }
@@ -151,7 +185,10 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     // the effort is chosen at a small margin above the limit of 0.95 that is judged: the choice is made once, after the load, on other queries
     // than the scored ones, and the data changes afterwards. Without it a library sits on the limit and passes or fails by chance.
     let target: f64 = a.num("target", Some(0.97));
-    let (mix, rate): (String, f64) = (a.req("mix"), a.num("rate", Some(200.0)));
+    let mix = a.req("mix");
+    let aging = mix == "aging";
+    // the stream of #723 runs at 200 operations per second, the aging stream at 300 (see README)
+    let rate: f64 = a.num("rate", Some(if aging { 300.0 } else { 200.0 }));
     let max_lag_s: f64 = a.num("max-lag-s", Some(30.0));
     let threads: u32 = a.num("threads", Some(3));
     let tune_n: usize = a.num("tune-queries", Some(1000));
@@ -169,7 +206,8 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     if !pj.is_object() {
         return Err("--params is a JSON object".into());
     }
-    pj["capacity_hint"] = json!(n + ops);
+    // the frozen mixes grow the collection (adds outnumber deletes), the aging stream keeps it at n: a library that frees slots late needs some room
+    pj["capacity_hint"] = json!(if aging { n + n / 2 } else { n + ops });
     let label = a.get("label").unwrap_or_else(|| caps.name.clone());
     let (fixed_effort, auto_effort): (Option<f64>, bool) = match a.get("effort").as_deref() {
         None | Some("tune") => (None, false),
@@ -193,30 +231,57 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let pool = Pool::open(&a.req("pool"))?;
     let bin = Bin::open(&a.req("pool"))?;
     let dim = pool.d;
-    if n + ops > pool.rows && n + (ops as f64 * 0.72) as usize > pool.rows {
+    if !aging && n + ops > pool.rows && n + (ops as f64 * 0.72) as usize > pool.rows {
         return Err(format!("the pool file holds {} rows: {n} to load and up to {ops} fresh vectors to write do not fit", pool.rows).into());
     }
     check_ops(ops)?;
+    let nsc = if aging { SCORED } else { NCK }; // queries scored at each checkpoint
     let qs = read_queries(&a.req("queries"), 5000)?;
     if qs.first().is_none_or(|q| q.len() != dim) {
         return Err(format!("the query file has another dimension than the pool ({dim})").into());
     }
-    if tune_n == 0 || qs.len() < NCK + tune_n {
+    if tune_n == 0 || qs.len() < nsc + tune_n {
         return Err(format!(
-            "--tune-queries {tune_n}: the {} queries must hold the {NCK} scored ones and, after them, at least one tuning query",
+            "--tune-queries {tune_n}: the {} queries must hold the {nsc} scored ones and, after them, at least one tuning query",
             qs.len()
         )
         .into());
     }
-    let truth = read_truth(&a.req("truth"))?;
-    if truth.len() != 11 {
+    // the checkpoints after the load: (operation, label). The frozen mixes score at each tenth; the aging stream also right after its burst
+    // and a while later (the length of that wait is in the header of its truth file).
+    let (truth, mut w, ck_ops): (_, Stream, Vec<(usize, &str)>) = if aging {
+        let (settle_ops, truth) = read_truth_aging(&a.req("truth"), n, ops)?;
+        let spec = AgingSpec {
+            n,
+            ops,
+            settle_ops,
+            seed,
+        };
+        let layout = Aging::layout(spec);
+        if pool.rows != layout.total() {
+            return Err(format!("the pool file holds {} rows, the aging stream of n={n} ops={ops} needs the {} of `bakeoff aging-pool`", pool.rows, layout.total()).into());
+        }
+        (
+            truth,
+            Stream::Age(Box::new(Aging::new(spec, layout.ordered))),
+            spec.checkpoints(),
+        )
+    } else {
+        let step = (ops / 10).max(1);
+        (
+            read_truth(&a.req("truth"))?,
+            Stream::Std(Workload::new(seed, n, 5000, &mix)),
+            (1..=10).map(|c| (c * step, "tenth")).collect(),
+        )
+    };
+    if truth.len() != 1 + ck_ops.len() {
         return Err(format!(
-            "the truth file has {} checkpoints, 11 expected",
-            truth.len()
+            "the truth file has {} checkpoints, {} expected",
+            truth.len(),
+            1 + ck_ops.len()
         )
         .into());
     }
-    let mut w = Workload::new(seed, n, 5000, &mix);
     let init = w.initial();
     if !init
         .iter()
@@ -230,7 +295,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     // the tuning queries: the last ones of the query file, separate from the scored ones (0..NCK) at every checkpoint; the effort is
     // chosen on them, the same way for every adapter, and they are never scored
     let tune: Vec<Vec<f32>> = qs[qs.len() - tune_n..].to_vec();
-    let tune_truth = exact(&bin, &tune, &w.map, metric == 0);
+    let tune_truth = exact(&bin, &tune, w.map(), metric == 0);
 
     let work = Path::new(&a.req("work")).to_path_buf();
     fs::create_dir_all(&work)?;
@@ -292,8 +357,15 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         None => choose_effort(&recalls, target).ok_or("empty effort grid")?,
     };
     // the first checkpoint, scored (not used for the choice)
-    let (r0, mut lat0) = recall_on(&idx, &qs[..NCK], &truth[0], effort, 3)?;
-    let ckpt0 = json!({"ckpt": 0, "op": 0, "live": w.len(), "recall": r0, "idle_p50_us": pct(&mut lat0, 0.5), "idle_p99_us": pct(&mut lat0, 0.99)});
+    let (r0, mut lat0) = recall_on(&idx, &qs[..nsc], &truth[0], effort, 3)?;
+    let mut ckpt0 = json!({"ckpt": 0, "op": 0, "live": w.len(), "recall": r0, "idle_p50_us": pct(&mut lat0, 0.5), "idle_p99_us": pct(&mut lat0, 0.99)});
+    if aging {
+        let m = memstat::now();
+        ckpt0["label"] = json!("load");
+        ckpt0["renewals"] = json!(0.0);
+        ckpt0["mem"] = json!({"rss_anon_kib": m.anon_kib, "rss_file_kib": m.file_kib});
+        ckpt0["adapter_stats"] = as_json(&idx.stats()?);
+    }
 
     // ---- the stream
     let stop = Arc::new(AtomicBool::new(false));
@@ -330,7 +402,16 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let mut cls: [Lat; 4] = Default::default(); // search, add, update, delete
     let (mut viol, mut notfound, mut checked, mut written) = (0u64, 0u64, 0u64, 0usize);
     let mut ck: Vec<Value> = vec![ckpt0];
-    let step = (ops / 10).max(1);
+    let (mut next_ck, mut dels, mut burst_us, mut burst_s) =
+        (0usize, 0usize, Vec::<u64>::new(), 0f64);
+    let burst_len = AgingSpec {
+        n,
+        ops,
+        settle_ops: 1,
+        seed,
+    }
+    .burst_len();
+    let (mut burst_t0, mut skipped) = (None::<Instant>, 0usize);
     let cpu0 = cpu_s();
     let mut pace = Pacer::start(rate);
     let (mut aborted, mut done) = (0usize, 0usize);
@@ -338,12 +419,26 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let mut rss_max = status("VmRSS:");
     for i in 1..=ops {
         let op = w.next_op();
-        pace.wait_for(i);
+        // the burst of the aging stream is not paced: its deletes run back to back and the schedule goes on from the time it took
+        let in_burst = aging
+            && AgingSpec {
+                n,
+                ops,
+                settle_ops: 1,
+                seed,
+            }
+            .in_burst(i);
+        if in_burst {
+            burst_t0.get_or_insert_with(Instant::now);
+            skipped += 1;
+        } else {
+            pace.wait_for(i - skipped);
+        }
         let t = Instant::now();
         let (c, probe): (usize, Option<(u32, usize)>) = match op {
             Op::Search(qi) => {
                 let (ids, _) = idx.search(&qs[qi], K, effort)?;
-                viol += violations(&ids, &w.map);
+                viol += violations(&ids, w.map());
                 (0, None)
             }
             Op::Add(id, pi) => {
@@ -361,6 +456,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             }
             Op::Delete(id) => {
                 idx.remove(id as u64)?;
+                dels += 1;
                 (3, None)
             }
         };
@@ -372,12 +468,24 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             maint_busy_us.fetch_add(t.elapsed().as_micros() as u64, Relaxed);
         }
         let us = t.elapsed().as_micros() as u64;
-        let sch = pace.latency_us(us);
-        cls[c].push(us, sch, i, 0, 0);
-        done = i;
-        if rate > 0.0 && sch as f64 > max_lag_s * 1e6 {
-            aborted = i;
-            break;
+        if in_burst {
+            // not in the latency record, so not in the slowest-operation limit: reported by itself
+            burst_us.push(us);
+            done = i;
+            if skipped == burst_len {
+                // the schedule goes on from the time the burst took
+                let took = burst_t0.take().map_or(Duration::ZERO, |t| t.elapsed());
+                burst_s = took.as_secs_f64();
+                pace.untimed(took);
+            }
+        } else {
+            let sch = pace.latency_us(us);
+            cls[c].push(us, sch, i, 0, 0);
+            done = i;
+            if rate > 0.0 && sch as f64 > max_lag_s * 1e6 {
+                aborted = i;
+                break;
+            }
         }
         if c == 1 || c == 2 {
             written += 1;
@@ -397,16 +505,25 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         if i % 500 == 0 {
             rss_max = rss_max.max(status("VmRSS:"));
         }
-        if i % step == 0 {
-            let c = i / step;
-            let (r, mut lat) = recall_on(&idx, &qs[..NCK], &truth[c], effort, 3)?;
+        if let Some((c, label)) = ck_ops
+            .get(next_ck)
+            .filter(|c| c.0 == i)
+            .map(|c| (next_ck + 1, c.1))
+        {
+            next_ck = c;
+            let (r, mut lat) = recall_on(&idx, &qs[..nsc], &truth[c], effort, 3)?;
             let m = memstat::now();
-            ck.push(json!({
+            let mut entry = json!({
                 "ckpt": c, "op": i, "live": w.len(), "written_over_n": written as f64 / n as f64, "recall": r,
                 "idle_p50_us": pct(&mut lat, 0.5), "idle_p99_us": pct(&mut lat, 0.99),
                 "mem": {"rss_anon_kib": m.anon_kib, "rss_file_kib": m.file_kib},
                 "adapter_stats": as_json(&idx.stats()?),
-            }));
+            });
+            if aging {
+                entry["label"] = json!(label);
+                entry["renewals"] = json!(dels as f64 / n as f64);
+            }
+            ck.push(entry);
             rss_max = rss_max.max(status("VmRSS:"));
         }
         pace.untimed(u0.elapsed());
@@ -457,7 +574,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             .unwrap_or(0),
     );
     let verdict = maint_failed.is_none() && meets_limits(recall_min, p99, slowest, aborted > 0);
-    let line = json!({
+    let mut line = json!({
         "arm": label, "kind": "core", "adapter": caps.raw, "vectors_borrowed": caps.borrows_vectors, "params": pj, "metric": metric_name,
         "aborted_at_op": aborted, "ops_done": done, "cpu_s_per_1000_ops": cpu_per_1k,
         "mix": mix, "rate": rate, "n": n, "ops": ops, "seed": seed, "rep": rep, "threads": threads,
@@ -483,6 +600,51 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         "recall_min": recall_min, "meets_limits": verdict,
         "pin": PIN,
     });
+    if aging {
+        let recall_of = |label: &str| {
+            ck.iter()
+                .rev()
+                .find(|c| c["label"] == label)
+                .and_then(|c| c["recall"].as_f64())
+        };
+        let steady: Vec<(f64, f64)> = ck
+            .iter()
+            .filter(|c| c["label"] == "load" || c["label"] == "tenth")
+            .filter_map(|c| Some((c["renewals"].as_f64()?, c["recall"].as_f64()?)))
+            .collect();
+        let lowest = ck.iter().min_by(|a, b| {
+            a["recall"]
+                .as_f64()
+                .unwrap()
+                .total_cmp(&b["recall"].as_f64().unwrap())
+        });
+        let start_anon = ck[0]["mem"]["rss_anon_kib"].as_u64().unwrap_or(0);
+        let ratio = |a: u64, b: u64| {
+            if b == 0 {
+                Value::Null
+            } else {
+                json!(a as f64 / b as f64)
+            }
+        };
+        let mut bu = burst_us.clone();
+        line["aging"] = json!({
+            "renewals": dels as f64 / n as f64,
+            "recall_start": recall_of("load"), "recall_end": recall_of("tenth"),
+            "recall_after_burst": recall_of("burst"), "recall_settled": recall_of("settled"),
+            "recall_lowest": lowest.map(|c| c["recall"].clone()), "recall_lowest_at": lowest.map(|c| json!({"ckpt": c["ckpt"], "op": c["op"], "label": c["label"]})),
+            "recall_slope_per_renewal": slope(&steady),
+            "burst": {
+                "deletes": bu.len(), "total_s": burst_s, "p50_us": pct(&mut bu, 0.5), "p99_us": pct(&mut bu, 0.99), "max_us": pct(&mut bu, 1.0),
+                "note": "unpaced, left out of the slowest-operation limit and of the delete latency record; the schedule goes on from the time it took",
+            },
+            "growth": {
+                "rss_anon_kib_start": start_anon, "rss_anon_kib_end": end.anon_kib, "rss_anon_end_over_start": ratio(end.anon_kib, start_anon),
+                "size_after_load": size_after_load, "size_end": size_end, "size_end_over_after_load": ratio(size_end, size_after_load),
+                "peak_load_total_kib": b_total, "peak_stream_total_kib": r_total,
+                "note": "the collection has the same number of rows at the start and at the end: memory or size that grows is age",
+            },
+        });
+    }
     let mut f = fs::OpenOptions::new()
         .create(true)
         .append(true)

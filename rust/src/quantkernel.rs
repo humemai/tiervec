@@ -8,7 +8,7 @@
 //! halves (`kernel::reduce`), and the rest goes in one by one without a fused multiply-add. The widening of an fp16 word is exact, in the
 //! instruction and in the portable converter alike.
 //!
-//! Forms, picked once per builder from the CPU features: x86-64 AVX-VNNI (`vpdpbusd`), AVX2 (`vpmovsxbw` and `vpmaddwd`), aarch64 NEON
+//! Forms, picked once per builder from the CPU features: x86-64 AVX-512 VNNI and AVX-VNNI (`vpdpbusd`), AVX2 (`vpmovsxbw` and `vpmaddwd`), aarch64 NEON
 //! `sdot` (feature `dotprod`), and the portable form. fp16: F16C on x86-64, else the portable form. The environment variable
 //! `TIERVEC_QUANT_KERNEL=portable` forces the portable forms (for a run that must say what the portable form costs); nothing else reads it.
 
@@ -33,7 +33,7 @@ pub(crate) struct QuantKernel {
     pub(crate) l2_f16: DotF16,
     /// a row of fp16 words as fp32
     pub(crate) widen_f16: Widen,
-    /// the form of the int8 dot that runs: `avxvnni`, `avx2`, `neon-dotprod`, or `portable`
+    /// the form of the int8 dot that runs: `avx512vnni`, `avxvnni`, `avx2`, `neon-dotprod`, or `portable`
     pub(crate) name_i8: &'static str,
     /// the form of the fp16 kernels that run: `f16c` or `portable`
     pub(crate) name_f16: &'static str,
@@ -73,7 +73,7 @@ impl QuantKernel {
     }
 }
 
-/// The name of the kernel that a build of `precision` runs on this CPU, for a result file: `avxvnni`, `avx2`, `neon-dotprod`, `f16c`,
+/// The name of the kernel that a build of `precision` runs on this CPU, for a result file: `avx512vnni`, `avxvnni`, `avx2`, `neon-dotprod`, `f16c`,
 /// `avx2-fma`, `neon`, `scalar`, or `portable`. The precisions `Fp32` and `Sq8` read the kernels of the walk, which the order of the
 /// sums picks; `Fp16` and `Sq8Sym` read the kernels of this module.
 pub fn build_kernel_name(
@@ -116,6 +116,12 @@ pub(crate) fn dot_i8_forms() -> Vec<(&'static str, DotI8)> {
             && std::arch::is_x86_feature_detected!("avxvnni")
         {
             v.push(("avxvnni", x86::dot_i8_vnni));
+        }
+        if std::arch::is_x86_feature_detected!("avx512f")
+            && std::arch::is_x86_feature_detected!("avx512bw")
+            && std::arch::is_x86_feature_detected!("avx512vnni")
+        {
+            v.push(("avx512vnni", x86::dot_i8_vnni512));
         }
     }
     #[cfg(target_arch = "aarch64")]
@@ -259,6 +265,45 @@ mod x86 {
     pub(super) fn dot_i8_vnni(a: &[i8], b: &[i8]) -> i32 {
         // SAFETY: `dot_i8_forms` hands this function out only on a CPU with AVX2 and AVX-VNNI
         unsafe { dot_vnni_in(a, b) }
+    }
+
+    /// As `dot_vnni_in` on 512-bit registers: 64 codes per step with `vpdpbusd`, the same offset of 128 taken off at the end. The last bytes
+    /// (fewer than 64) are one masked load of each side: a masked-off byte of `b` is 0, so its product and its share of the sum are 0 whatever
+    /// the flipped byte of `a` holds.
+    #[target_feature(enable = "avx512f,avx512bw,avx512vnni")]
+    fn dot_vnni512_in(a: &[i8], b: &[i8]) -> i32 {
+        let n = a.len();
+        let b = &b[..n];
+        let (pa, pb) = (a.as_ptr(), b.as_ptr());
+        let mut at = 0;
+        // SAFETY: every full load reads 64 bytes below n, the masked load reads only the bytes below n; the features are those of this function
+        unsafe {
+            let flip = _mm512_set1_epi8(i8::MIN);
+            let ones = _mm512_set1_epi8(1);
+            let mut acc = _mm512_setzero_si512();
+            let mut sum = _mm512_setzero_si512();
+            while at + 64 <= n {
+                let u = _mm512_xor_si512(_mm512_loadu_si512(pa.add(at).cast()), flip);
+                let s = _mm512_loadu_si512(pb.add(at).cast());
+                acc = _mm512_dpbusd_epi32(acc, u, s);
+                sum = _mm512_dpbusd_epi32(sum, ones, s);
+                at += 64;
+            }
+            if at < n {
+                let mask: __mmask64 = (1u64 << (n - at)) - 1;
+                let u = _mm512_xor_si512(_mm512_maskz_loadu_epi8(mask, pa.add(at)), flip);
+                let s = _mm512_maskz_loadu_epi8(mask, pb.add(at));
+                acc = _mm512_dpbusd_epi32(acc, u, s);
+                sum = _mm512_dpbusd_epi32(sum, ones, s);
+            }
+            _mm512_reduce_add_epi32(acc)
+                .wrapping_sub(_mm512_reduce_add_epi32(sum).wrapping_mul(128))
+        }
+    }
+
+    pub(super) fn dot_i8_vnni512(a: &[i8], b: &[i8]) -> i32 {
+        // SAFETY: `dot_i8_forms` hands this function out only on a CPU with AVX-512 F, BW and VNNI
+        unsafe { dot_vnni512_in(a, b) }
     }
 
     /// 16 codes per step: both sides sign-extended to 16 bits (`vpmovsxbw`) and `vpmaddwd`, which adds the products of pairs into `i32`
@@ -549,7 +594,7 @@ mod tests {
     #[test]
     fn the_detected_forms_are_named() {
         let k = QuantKernel::detect();
-        assert!(["avxvnni", "avx2", "neon-dotprod", "portable"].contains(&k.name_i8));
+        assert!(["avx512vnni", "avxvnni", "avx2", "neon-dotprod", "portable"].contains(&k.name_i8));
         assert!(["f16c", "portable"].contains(&k.name_f16));
         let p = QuantKernel::portable();
         assert_eq!((p.name_i8, p.name_f16), ("portable", "portable"));

@@ -2,173 +2,21 @@
 //! stream (one transaction per write, searches in between) and write one JSON line with per-operation latency, the slowest
 //! operations, recall at each checkpoint against the exact answers of `gen`, file size, bytes written, and memory.
 use crate::arms::{Arm, make};
-use crate::data::{Bin, K, NCK, Op, Workload, read_queries, read_truth};
+use crate::data::{Bin, NCK, Op, Workload, read_queries, read_truth};
 use crate::{Args, Res};
+use bakeoff_stream::pace::Pacer;
+use bakeoff_stream::proc::{cpu_s, status, wchar};
+use bakeoff_stream::score::{Lat, pct, recall};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::time::Instant;
 
-fn status(k: &str) -> u64 {
-    fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|s| {
-            s.lines()
-                .find(|l| l.starts_with(k))
-                .and_then(|l| l.split_whitespace().nth(1)?.parse().ok())
-        })
-        .unwrap_or(0)
-}
-fn cpu_s() -> f64 {
-    #[repr(C)]
-    struct Ts {
-        s: i64,
-        n: i64,
-    }
-    unsafe extern "C" {
-        fn clock_gettime(c: i32, t: *mut Ts) -> i32;
-    }
-    let mut t = Ts { s: 0, n: 0 };
-    // SAFETY: t is a valid timespec; 2 is CLOCK_PROCESS_CPUTIME_ID
-    unsafe { clock_gettime(2, &mut t) };
-    t.s as f64 + t.n as f64 * 1e-9
-}
-fn wchar() -> u64 {
-    fs::read_to_string("/proc/self/io")
-        .ok()
-        .and_then(|s| {
-            s.lines()
-                .find(|l| l.starts_with("wchar:"))
-                .and_then(|l| l.split_whitespace().nth(1)?.parse().ok())
-        })
-        .unwrap_or(0)
-}
 fn fsize(p: &Path, ext: &str) -> u64 {
     fs::metadata(format!("{}{ext}", p.display()))
         .map(|m| m.len())
         .unwrap_or(0)
-}
-fn pct(v: &mut [u64], p: f64) -> u64 {
-    if v.is_empty() {
-        return 0;
-    }
-    v.sort_unstable();
-    v[((v.len() - 1) as f64 * p).round() as usize]
-}
-#[derive(Default)]
-struct Lat {
-    us: Vec<u64>,
-    /// latency from the scheduled start (service time plus the wait behind late operations)
-    sch: Vec<u64>,
-    /// the index (1-based) of each operation in the stream, parallel to `us`
-    at: Vec<u32>,
-    /// the time of each operation that went into waiting for the write gate and for SQLite's write lock (microseconds), and the sums of the two
-    wait: Vec<u64>,
-    wait_gate: u64,
-    wait_lock: u64,
-    bytes: u64,
-    cnt: [u64; 3],
-    slow: Vec<(u64, usize)>,
-}
-impl Lat {
-    fn push(&mut self, us: u64, sch: u64, idx: usize, wg: u64, wl: u64) {
-        self.wait.push(wg + wl);
-        self.wait_gate += wg;
-        self.wait_lock += wl;
-        self.us.push(us);
-        self.sch.push(sch);
-        self.at.push(idx as u32);
-        self.slow.push((sch, idx));
-        if self.slow.len() > 64 {
-            self.slow.sort_unstable_by(|a, b| b.cmp(a));
-            self.slow.truncate(5);
-        }
-    }
-    /// latency of these operations in each tenth of the operations that were done (also when the run stopped early): n, p50 and p99 of the
-    /// service time and of the time from the schedule, so a slow growth shows
-    fn by_tenth(&self, done: usize) -> String {
-        let mut parts = Vec::new();
-        for t in 0..10usize {
-            let (mut us, mut sch) = (Vec::new(), Vec::new());
-            for k in 0..self.at.len() {
-                if (self.at[k] as usize - 1) * 10 / done.max(1) == t {
-                    us.push(self.us[k]);
-                    sch.push(self.sch[k]);
-                }
-            }
-            parts.push(format!(
-                "{{\"tenth\":{},\"n\":{},\"p50_us\":{},\"p99_us\":{},\"sched_p50_us\":{},\"sched_p99_us\":{}}}",
-                t + 1,
-                us.len(),
-                pct(&mut us, 0.5),
-                pct(&mut us, 0.99),
-                pct(&mut sch, 0.5),
-                pct(&mut sch, 0.99)
-            ));
-        }
-        format!("[{}]", parts.join(","))
-    }
-    fn json(&mut self) -> String {
-        let n = self.us.len();
-        let mean = if n == 0 {
-            0.0
-        } else {
-            self.us.iter().sum::<u64>() as f64 / n as f64
-        };
-        let (over100, over1000) = (
-            self.sch.iter().filter(|x| **x > 100_000).count(),
-            self.sch.iter().filter(|x| **x > 1_000_000).count(),
-        );
-        // the work of an operation: its service time without the waits
-        let work: Vec<u64> = self
-            .us
-            .iter()
-            .zip(&self.wait)
-            .map(|(u, w)| u.saturating_sub(*w))
-            .collect();
-        self.slow.sort_unstable_by(|a, b| b.cmp(a));
-        let slow: Vec<String> = self
-            .slow
-            .iter()
-            .take(3)
-            .map(|(u, i)| format!("[{u},{i}]"))
-            .collect();
-        format!(
-            "{{\"n\":{n},\"mean_us\":{mean:.1},\"p50_us\":{},\"p99_us\":{},\"max_us\":{},\"sched_p50_us\":{},\"sched_p99_us\":{},\"sched_max_us\":{},\"over_100ms\":{over100},\"over_1s\":{over1000},\"slowest\":[{}],\"wait_p50_us\":{},\"wait_p99_us\":{},\"wait_max_us\":{},\"wait_gate_sum_us\":{},\"wait_lock_sum_us\":{},\"work_p50_us\":{},\"work_p99_us\":{},\"work_max_us\":{},\"bytes_per_op\":{:.0},\"nbr_reads_per_op\":{:.1},\"nbr_writes_per_op\":{:.1},\"vec_reads_per_op\":{:.1}}}",
-            pct(&mut self.us, 0.5),
-            pct(&mut self.us, 0.99),
-            self.us.iter().max().copied().unwrap_or(0),
-            pct(&mut self.sch, 0.5),
-            pct(&mut self.sch, 0.99),
-            self.sch.iter().max().copied().unwrap_or(0),
-            slow.join(","),
-            pct(&mut self.wait.clone(), 0.5),
-            pct(&mut self.wait.clone(), 0.99),
-            self.wait.iter().max().copied().unwrap_or(0),
-            self.wait_gate,
-            self.wait_lock,
-            pct(&mut work.clone(), 0.5),
-            pct(&mut work.clone(), 0.99),
-            work.iter().max().copied().unwrap_or(0),
-            if n == 0 {
-                0.0
-            } else {
-                self.bytes as f64 / n as f64
-            },
-            self.cnt[0] as f64 / n.max(1) as f64,
-            self.cnt[1] as f64 / n.max(1) as f64,
-            self.cnt[2] as f64 / n.max(1) as f64
-        )
-    }
-}
-
-fn recall(got: &[Vec<u32>], truth: &[Vec<u32>]) -> f64 {
-    let mut hit = 0usize;
-    for (g, t) in got.iter().zip(truth) {
-        hit += g.iter().take(K).filter(|x| t.contains(x)).count();
-    }
-    hit as f64 / (got.len() * K) as f64
 }
 fn sweep(arm: &mut dyn Arm, qs: &[Vec<f32>], truth: &[Vec<u32>]) -> Res<(f64, Vec<u64>)> {
     sweep_work(arm, qs, truth).map(|(r, l, _)| (r, l))
@@ -338,21 +186,11 @@ pub fn stream_cmd(a: &Args) -> Res<()> {
     let step = (ops / 10).max(1);
     arm.start_background()?;
     arm.profile_reset();
-    let (t1, cpu0, wc0) = (Instant::now(), cpu_s(), wchar());
+    let (mut pace, cpu0, wc0) = (Pacer::start(rate), cpu_s(), wchar());
     let (mut aborted, mut done) = (0usize, 0usize);
-    let mut shift = std::time::Duration::ZERO; // untimed work (probes, checkpoints) moves the schedule
     for i in 1..=ops {
         let op = w.next_op();
-        let sched = if rate > 0.0 {
-            std::time::Duration::from_secs_f64(i as f64 / rate) + shift
-        } else {
-            std::time::Duration::ZERO
-        };
-        if rate > 0.0
-            && let Some(wait) = (t1 + sched).checked_duration_since(Instant::now())
-        {
-            std::thread::sleep(wait);
-        }
+        pace.wait_for(i);
         let w0 = wchar();
         let (wg0, wl0) = (
             crate::arms::WAIT_GATE_US.load(std::sync::atomic::Ordering::Relaxed),
@@ -381,11 +219,7 @@ pub fn stream_cmd(a: &Args) -> Res<()> {
             }
         };
         let us = t.elapsed().as_micros() as u64;
-        let sch = if rate > 0.0 {
-            t1.elapsed().saturating_sub(sched).as_micros() as u64
-        } else {
-            us
-        };
+        let sch = pace.latency_us(us);
         let (wg, wl) = (
             crate::arms::WAIT_GATE_US.load(std::sync::atomic::Ordering::Relaxed) - wg0,
             crate::arms::WAIT_LOCK_US.load(std::sync::atomic::Ordering::Relaxed) - wl0,
@@ -432,9 +266,9 @@ pub fn stream_cmd(a: &Args) -> Res<()> {
             );
             rss_max = rss_max.max(status("VmRSS:"));
         }
-        shift += u0.elapsed();
+        pace.untimed(u0.elapsed()); // untimed work (probes, checkpoints) moves the schedule
     }
-    let stream_s = t1.elapsed().as_secs_f64();
+    let stream_s = pace.elapsed().as_secs_f64();
     let bytes_per_write = (wchar() - wc0) as f64 / written.max(1) as f64;
     let cpu_per_1k = (cpu_s() - cpu0) / done.max(1) as f64 * 1000.0;
     arm.conn()
@@ -456,7 +290,7 @@ pub fn stream_cmd(a: &Args) -> Res<()> {
         if crate::arms::is_l2() { "l2" } else { "cos" },
         target_met,
         w.len(),
-        done as f64 / (stream_s - shift.as_secs_f64()).max(1e-9),
+        done as f64 / (stream_s - pace.shift().as_secs_f64()).max(1e-9),
         status("VmHWM:"),
         status("RssAnon:"),
         status("RssFile:"),

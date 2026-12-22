@@ -1,0 +1,795 @@
+//! `conformance`: what every adapter must pass before it may be measured. Small, synthetic, self-contained (no data files): 32-d random
+//! vectors of unequal length, for cosine and L2 where the adapter supports them. Each test prints RUN before it starts, so a crash shows where.
+use crate::Args;
+use crate::driver::metric_code;
+use crate::ffi::{self, Adapter, Index};
+use bakeoff_stream::Res;
+use std::collections::HashSet;
+use std::io::Write;
+use std::sync::Arc;
+
+const DIM: usize = 32;
+const NBASE: usize = 1500;
+const NADD: usize = 500;
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E3779B97F4A7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+        z ^ (z >> 31)
+    }
+    fn unit(&mut self) -> f32 {
+        (self.next() >> 40) as f32 / (1u64 << 24) as f32
+    }
+    /// roughly normal (sum of 4 uniforms), centred
+    fn gauss(&mut self) -> f32 {
+        (self.unit() + self.unit() + self.unit() + self.unit() - 2.0) * 1.7
+    }
+    fn vector(&mut self) -> Vec<f32> {
+        let scale = 0.5 + 3.0 * self.unit(); // unequal lengths: cosine and L2 must differ
+        (0..DIM).map(|_| self.gauss() * scale).collect()
+    }
+}
+
+fn dist(a: &[f32], b: &[f32], cos: bool) -> f64 {
+    let dot: f64 = a.iter().zip(b).map(|(x, y)| *x as f64 * *y as f64).sum();
+    if cos {
+        let na: f64 = a.iter().map(|x| (*x as f64).powi(2)).sum::<f64>().sqrt();
+        let nb: f64 = b.iter().map(|x| (*x as f64).powi(2)).sum::<f64>().sqrt();
+        1.0 - dot / (na * nb)
+    } else {
+        a.iter()
+            .zip(b)
+            .map(|(x, y)| ((*x - *y) as f64).powi(2))
+            .sum()
+    }
+}
+fn exact_top(rows: &[(u64, Vec<f32>)], q: &[f32], k: usize, cos: bool) -> Vec<u64> {
+    let mut d: Vec<(f64, u64)> = rows.iter().map(|(id, v)| (dist(q, v, cos), *id)).collect();
+    d.sort_by(|a, b| a.0.total_cmp(&b.0));
+    d.iter().take(k).map(|x| x.1).collect()
+}
+/// Vectors that an adapter with "borrows_vectors" may keep are never freed: the test data is tiny, so every vector given to an adapter is leaked.
+fn keep(v: &[f32]) -> &'static [f32] {
+    Vec::leak(v.to_vec())
+}
+type Rows = Vec<(u64, Vec<f32>)>;
+type Test = fn(&Run) -> T;
+
+fn flat(rows: &[(u64, Vec<f32>)]) -> (Vec<u64>, Vec<f32>) {
+    (
+        rows.iter().map(|r| r.0).collect(),
+        rows.iter().flat_map(|r| r.1.iter().copied()).collect(),
+    )
+}
+fn overlap(a: &[u64], b: &[u64]) -> f64 {
+    // each correct id counts once, however often the adapter returned it
+    let mut seen = HashSet::new();
+    a.iter()
+        .filter(|x| b.contains(x) && seen.insert(**x))
+        .count() as f64
+        / b.len().max(1) as f64
+}
+
+struct Run<'a> {
+    a: &'a Arc<Adapter>,
+    metric: i32,
+    cos: bool,
+    work: &'a std::path::Path,
+    threads: u32,
+    params: String,
+}
+impl Run<'_> {
+    fn open(&self) -> Result<Index, String> {
+        self.a
+            .open(DIM as u32, self.metric, &self.params, self.threads)
+            .map_err(|e| format!("bk_open: {e}"))
+    }
+    fn max_effort(&self) -> f64 {
+        *self.a.caps.effort_grid.last().unwrap()
+    }
+    fn min_effort(&self) -> f64 {
+        self.a.caps.effort_grid[0]
+    }
+    /// base rows 1500 by build and 500 by add, ids that are not dense
+    fn data(&self, seed: u64) -> (Rows, Rows, Vec<Vec<f32>>) {
+        let mut r = Rng(seed);
+        let base = (0..NBASE)
+            .map(|i| (10_000 + i as u64 * 3, r.vector()))
+            .collect();
+        let more = (0..NADD)
+            .map(|i| (900_000 + i as u64, r.vector()))
+            .collect();
+        let qs = (0..60).map(|_| r.vector()).collect();
+        (base, more, qs)
+    }
+    fn filled(&self, seed: u64) -> Result<(Index, Rows, Vec<Vec<f32>>), String> {
+        let (base, more, qs) = self.data(seed);
+        let idx = self.open()?;
+        let (ids, vs) = flat(&base);
+        idx.build(&ids, keep(&vs))
+            .map_err(|e| format!("bk_build: {e}"))?;
+        for (id, v) in &more {
+            idx.add(*id, keep(v))
+                .map_err(|e| format!("bk_add {id}: {e}"))?;
+        }
+        let mut all = base;
+        all.extend(more);
+        Ok((idx, all, qs))
+    }
+    fn settle(&self, idx: &Index) -> T {
+        if self.a.caps.maintain {
+            for _ in 0..2000 {
+                match idx.maintain(50_000) {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(e) => return Err(format!("bk_maintain: {e}")),
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+type T = Result<(), String>;
+
+fn t_recall(r: &Run) -> T {
+    let (idx, all, qs) = r.filled(1)?;
+    r.settle(&idx)?;
+    let mut sum = 0.0;
+    for q in &qs {
+        let (ids, d) = idx
+            .search(q, 10, r.max_effort())
+            .map_err(|e| format!("search: {e}"))?;
+        if ids.len() != 10 {
+            return Err(format!(
+                "returned {} of 10 rows from {} live rows",
+                ids.len(),
+                all.len()
+            ));
+        }
+        if d.windows(2).any(|w| w[0] > w[1] + 1e-6) {
+            return Err(format!("distances are not ascending: {d:?}"));
+        }
+        if ids.iter().collect::<HashSet<_>>().len() != ids.len() {
+            return Err("an id is returned twice".into());
+        }
+        sum += overlap(&ids, &exact_top(&all, q, 10, r.cos));
+    }
+    let rec = sum / qs.len() as f64;
+    if rec < 0.95 {
+        return Err(format!(
+            "recall@10 {rec:.3} against exact search at the highest effort, at least 0.95 is required"
+        ));
+    }
+    // a stored vector finds itself first
+    let mut hit = 0;
+    for (id, v) in all.iter().step_by(25) {
+        if idx
+            .search(v, 1, r.max_effort())
+            .map_err(|e| e.to_string())?
+            .0
+            .first()
+            == Some(id)
+        {
+            hit += 1;
+        }
+    }
+    let tried = all.iter().step_by(25).count();
+    if (hit as f64) < 0.95 * tried as f64 {
+        return Err(format!(
+            "a stored vector found itself first {hit} of {tried} times"
+        ));
+    }
+    println!("     recall@10 {rec:.3} at effort {}", r.max_effort());
+    Ok(())
+}
+
+fn t_removed(r: &Run) -> T {
+    let (idx, all, qs) = r.filled(2)?;
+    let removed: Vec<u64> = all.iter().step_by(4).map(|x| x.0).collect();
+    for id in &removed {
+        idx.remove(*id)
+            .map_err(|e| format!("bk_remove {id}: {e}"))?;
+    }
+    let gone: HashSet<u64> = removed.iter().copied().collect();
+    let live: Vec<(u64, Vec<f32>)> = all
+        .iter()
+        .filter(|x| !gone.contains(&x.0))
+        .cloned()
+        .collect();
+    // before and after maintenance, at the lowest and the highest effort, and with the removed rows' own vectors as queries
+    for round in 0..2 {
+        for e in [r.min_effort(), r.max_effort()] {
+            let probes = qs
+                .iter()
+                .cloned()
+                .chain(all.iter().step_by(4).take(60).map(|x| x.1.clone()));
+            for q in probes {
+                let (ids, _) = idx.search(&q, 10, e).map_err(|x| format!("search: {x}"))?;
+                if ids.iter().collect::<HashSet<_>>().len() != ids.len() {
+                    return Err(format!(
+                        "an id was returned twice after removals (effort {e})"
+                    ));
+                }
+                if let Some(bad) = ids.iter().find(|i| gone.contains(i)) {
+                    return Err(format!(
+                        "removed id {bad} was returned (effort {e}, maintenance round {round})"
+                    ));
+                }
+            }
+        }
+        r.settle(&idx)?;
+    }
+    let mut sum = 0.0;
+    for q in &qs {
+        sum += overlap(
+            &idx.search(q, 10, r.max_effort())
+                .map_err(|e| e.to_string())?
+                .0,
+            &exact_top(&live, q, 10, r.cos),
+        );
+    }
+    if sum / (qs.len() as f64) < 0.9 {
+        return Err(format!(
+            "recall@10 after 25 percent deletes is {:.3}",
+            sum / qs.len() as f64
+        ));
+    }
+    match idx.remove(removed[0]) {
+        Err(e) if e.code == ffi::E_NOT_FOUND => {}
+        other => {
+            return Err(format!(
+                "remove of a removed id: expected BK_E_NOT_FOUND, got {other:?}"
+            ));
+        }
+    }
+    // an id that was removed can be added again, with another vector
+    let mut g = Rng(77);
+    let v = g.vector();
+    idx.add(removed[1], keep(&v))
+        .map_err(|e| format!("re-add of a removed id: {e}"))?;
+    if idx
+        .search(&v, 1, r.max_effort())
+        .map_err(|e| e.to_string())?
+        .0
+        .first()
+        != Some(&removed[1])
+    {
+        return Err("a re-added id was not found by its new vector".into());
+    }
+    Ok(())
+}
+
+fn t_add_visible(r: &Run) -> T {
+    let (idx, _, _) = r.filled(3)?;
+    let mut g = Rng(99);
+    for i in 0..40u64 {
+        let v = g.vector();
+        let id = 5_000_000 + i;
+        idx.add(id, keep(&v)).map_err(|e| format!("bk_add: {e}"))?;
+        let (ids, _) = idx
+            .search(&v, 5, r.max_effort())
+            .map_err(|e| e.to_string())?;
+        if ids.first() != Some(&id) {
+            return Err(format!(
+                "row {id} was not the nearest to its own vector right after its add: {ids:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn t_update(r: &Run) -> T {
+    let (idx, all, _) = r.filled(4)?;
+    let mut g = Rng(5);
+    for (id, old) in all.iter().step_by(37).take(30) {
+        let newv = g.vector();
+        if r.a.caps.native_update {
+            idx.update(*id, keep(&newv))
+                .map_err(|e| format!("bk_update: {e}"))?;
+        } else {
+            match idx.update(*id, keep(&newv)) {
+                Err(e) if e.code == ffi::E_UNSUPPORTED => {}
+                other => {
+                    return Err(format!(
+                        "native_update is false: bk_update must return BK_E_UNSUPPORTED, got {other:?}"
+                    ));
+                }
+            }
+            idx.remove(*id).map_err(|e| e.to_string())?;
+            idx.add(*id, keep(&newv)).map_err(|e| e.to_string())?;
+        }
+        let first = idx
+            .search(&newv, 1, r.max_effort())
+            .map_err(|e| e.to_string())?
+            .0;
+        if first.first() != Some(id) {
+            return Err(format!("id {id} is not found by its new vector: {first:?}"));
+        }
+        let at_old = idx
+            .search(old, 5, r.max_effort())
+            .map_err(|e| e.to_string())?
+            .0;
+        if at_old.contains(id) {
+            return Err(format!(
+                "id {id} is still found by its old vector: {at_old:?}"
+            ));
+        }
+    }
+    if r.a.caps.native_update {
+        match idx.update(42, keep(&all[0].1)) {
+            Err(e) if e.code == ffi::E_NOT_FOUND => {}
+            other => {
+                return Err(format!(
+                    "bk_update of an unknown id: expected BK_E_NOT_FOUND, got {other:?}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn t_save_load(r: &Run) -> T {
+    if !r.a.caps.persist {
+        println!("     skipped: persist is false");
+        return Ok(());
+    }
+    let (idx, all, qs) = r.filled(6)?;
+    let removed: HashSet<u64> = all.iter().step_by(9).map(|x| x.0).collect();
+    for id in &removed {
+        idx.remove(*id).map_err(|e| e.to_string())?;
+    }
+    r.settle(&idx)?;
+    let p = r
+        .work
+        .join(format!("conf-save-{}", if r.cos { "cos" } else { "l2" }));
+    let _ = std::fs::remove_dir_all(&p);
+    let _ = std::fs::remove_file(&p);
+    let before: Vec<Vec<u64>> = qs
+        .iter()
+        .map(|q| idx.search(q, 10, r.max_effort()).map(|x| x.0))
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    idx.save(p.to_str().unwrap())
+        .map_err(|e| format!("bk_save: {e}"))?;
+    let bytes = crate::memstat::size_under(&p);
+    if bytes == 0 {
+        return Err("bk_save wrote nothing at the path".into());
+    }
+    if idx.save(p.to_str().unwrap()).is_ok() {
+        return Err("bk_save to a path that exists already returned BK_OK".into());
+    }
+    // the handle still answers after a save
+    if idx
+        .search(&qs[0], 10, r.max_effort())
+        .map_err(|e| format!("search after save: {e}"))?
+        .0
+        != before[0]
+    {
+        return Err("a search after bk_save answers differently".into());
+    }
+    drop(idx); // a library may keep the path locked until its handle is closed
+    // a saved index is not loaded under another dimension or metric
+    for (what, d, m) in [
+        ("dimension", DIM as u32 + 1, r.metric),
+        ("metric", DIM as u32, 1 - r.metric),
+    ] {
+        match r
+            .a
+            .load_index(p.to_str().unwrap(), d, m, &r.params, r.threads)
+        {
+            Err(e) if e.code == ffi::E_ARG => {}
+            Err(e) => {
+                return Err(format!(
+                    "bk_load with another {what}: expected BK_E_ARG, got {e}"
+                ));
+            }
+            Ok(_) => return Err(format!("bk_load with another {what} succeeded")),
+        }
+    }
+    let back =
+        r.a.load_index(
+            p.to_str().unwrap(),
+            DIM as u32,
+            r.metric,
+            &r.params,
+            r.threads,
+        )
+        .map_err(|e| format!("bk_load: {e}"))?;
+    let mut sum = 0.0;
+    for (q, a) in qs.iter().zip(&before) {
+        let b = back
+            .search(q, 10, r.max_effort())
+            .map_err(|e| format!("search after load: {e}"))?
+            .0;
+        if let Some(bad) = b.iter().find(|i| removed.contains(i)) {
+            return Err(format!("removed id {bad} came back after save and load"));
+        }
+        sum += overlap(&b, a);
+    }
+    if sum / (qs.len() as f64) < 0.95 {
+        return Err(format!(
+            "after load the top 10 agrees with the saved index for {:.3} only",
+            sum / qs.len() as f64
+        ));
+    }
+    // ids that were live stay live: a second add of one is refused
+    let live_id = all.iter().find(|x| !removed.contains(&x.0)).unwrap();
+    if !matches!(back.add(live_id.0, keep(&live_id.1)), Err(e) if e.code == ffi::E_EXISTS) {
+        return Err(
+            "after load a live id can be added again (the set of live ids was lost)".into(),
+        );
+    }
+    // a loaded index takes writes
+    let v = Rng(8).vector();
+    back.add(7_000_000, keep(&v))
+        .map_err(|e| format!("add after load: {e}"))?;
+    if back
+        .search(&v, 1, r.max_effort())
+        .map_err(|e| e.to_string())?
+        .0
+        .first()
+        != Some(&7_000_000)
+    {
+        return Err("a row added after load was not found".into());
+    }
+    match r.a.load_index(
+        r.work.join("does-not-exist").to_str().unwrap(),
+        DIM as u32,
+        r.metric,
+        &r.params,
+        r.threads,
+    ) {
+        Err(e) if e.code != ffi::OK => {}
+        Ok(_) => return Err("bk_load of a missing path succeeded".into()),
+        _ => {}
+    }
+    let _ = std::fs::remove_dir_all(&p);
+    let _ = std::fs::remove_file(&p);
+    println!(
+        "     {bytes} bytes on disk for {} rows",
+        all.len() - removed.len()
+    );
+    Ok(())
+}
+
+fn t_errors(r: &Run) -> T {
+    let a = r.a;
+    let good = Rng(11).vector();
+    let idx = r.open()?;
+    // build and add before any rows
+    let mut v2 = Rng(12).vector();
+    let mut bad = vec![
+        ("NaN component", {
+            let mut v = good.clone();
+            v[3] = f32::NAN;
+            v
+        }),
+        ("infinite component", {
+            v2[0] = f32::INFINITY;
+            v2.clone()
+        }),
+    ];
+    if r.cos {
+        bad.push(("zero vector under cosine", vec![0.0; DIM]));
+    }
+    for (what, v) in &bad {
+        match idx.add(77, keep(v)) {
+            Err(e) if e.code == ffi::E_ARG => {}
+            other => {
+                return Err(format!(
+                    "add with a {what}: expected BK_E_ARG, got {other:?}"
+                ));
+            }
+        }
+    }
+    // search with bad input
+    let mut nan_q = good.clone();
+    nan_q[0] = f32::NAN;
+    if !matches!(idx.search(&nan_q, 5, r.max_effort()), Err(e) if e.code == ffi::E_ARG) {
+        return Err("search with a NaN query is not BK_E_ARG".into());
+    }
+    if !matches!(idx.search(&good, 0, r.max_effort()), Err(e) if e.code == ffi::E_ARG) {
+        return Err("search with k = 0 is not BK_E_ARG".into());
+    }
+    if !matches!(idx.search(&good, 5, f64::NAN), Err(e) if e.code == ffi::E_ARG) {
+        return Err("search with a NaN effort is not BK_E_ARG".into());
+    }
+    // empty index
+    let (ids, _) = idx
+        .search(&good, 5, r.max_effort())
+        .map_err(|e| format!("search of an empty index: {e}"))?;
+    if !ids.is_empty() {
+        return Err("search of an empty index returned rows".into());
+    }
+    if !matches!(idx.remove(5), Err(e) if e.code == ffi::E_NOT_FOUND) {
+        return Err("remove of an unknown id is not BK_E_NOT_FOUND".into());
+    }
+    if a.caps.add_before_build {
+        idx.add(1, keep(&good)).map_err(|e| e.to_string())?;
+    } else {
+        if !matches!(idx.add(1, keep(&good)), Err(e) if e.code == ffi::E_STATE) {
+            return Err(
+                "add_before_build is false: bk_add before any bk_build must return BK_E_STATE"
+                    .into(),
+            );
+        }
+        idx.build(&[1], keep(&good))
+            .map_err(|e| format!("bk_build of one row: {e}"))?;
+    }
+    if !matches!(idx.add(1, keep(&good)), Err(e) if e.code == ffi::E_EXISTS) {
+        return Err("add of a live id is not BK_E_EXISTS".into());
+    }
+    if idx
+        .search(&good, 5, r.max_effort())
+        .map_err(|e| e.to_string())?
+        .0
+        != vec![1]
+    {
+        return Err("a failed add changed the index".into());
+    }
+    // build on a non-empty index
+    if !matches!(idx.build(&[9], keep(&good)), Err(e) if e.code == ffi::E_STATE) {
+        return Err("bk_build on a non-empty index is not BK_E_STATE".into());
+    }
+    // k larger than the live rows
+    let (ids, _) = idx
+        .search(&good, 50, r.max_effort())
+        .map_err(|e| e.to_string())?;
+    if ids != vec![1] {
+        return Err(format!("k = 50 over one row returned {ids:?}"));
+    }
+    // C-level misuse: NULL pointers and handles must not crash
+    let f = &a.f;
+    let mut n = 0u32;
+    let (mut oi, mut od) = ([0u64; 4], [0f32; 4]);
+    unsafe {
+        let h = idx.raw();
+        let checks: Vec<(&str, i32)> = vec![
+            ("add(NULL vector)", (f.add)(h, 5, std::ptr::null())),
+            ("update(NULL vector)", (f.update)(h, 1, std::ptr::null())),
+            (
+                "build(NULL ids, n=1)",
+                (f.build)(h, 1, std::ptr::null(), good.as_ptr()),
+            ),
+            (
+                "search(NULL query)",
+                (f.search)(
+                    h,
+                    std::ptr::null(),
+                    4,
+                    r.max_effort(),
+                    oi.as_mut_ptr(),
+                    od.as_mut_ptr(),
+                    &mut n,
+                ),
+            ),
+            (
+                "search(NULL out_ids)",
+                (f.search)(
+                    h,
+                    good.as_ptr(),
+                    4,
+                    r.max_effort(),
+                    std::ptr::null_mut(),
+                    od.as_mut_ptr(),
+                    &mut n,
+                ),
+            ),
+            (
+                "search(NULL out_n)",
+                (f.search)(
+                    h,
+                    good.as_ptr(),
+                    4,
+                    r.max_effort(),
+                    oi.as_mut_ptr(),
+                    od.as_mut_ptr(),
+                    std::ptr::null_mut(),
+                ),
+            ),
+            (
+                "add(NULL handle)",
+                (f.add)(std::ptr::null_mut(), 5, good.as_ptr()),
+            ),
+            ("remove(NULL handle)", (f.remove)(std::ptr::null_mut(), 5)),
+            (
+                "search(NULL handle)",
+                (f.search)(
+                    std::ptr::null_mut(),
+                    good.as_ptr(),
+                    4,
+                    1.0,
+                    oi.as_mut_ptr(),
+                    od.as_mut_ptr(),
+                    &mut n,
+                ),
+            ),
+            ("save(NULL path)", (f.save)(h, std::ptr::null())),
+        ];
+        for (what, rc) in checks {
+            if rc == ffi::OK {
+                return Err(format!("{what} returned BK_OK"));
+            }
+            if rc == ffi::E_UNSUPPORTED && what.starts_with("save") && !a.caps.persist {
+                continue;
+            }
+            if rc >= 0 {
+                return Err(format!("{what} returned {rc}, not an error code"));
+            }
+        }
+        // the handle still works after all of that
+        let (ids, _) = idx
+            .search(&good, 1, r.max_effort())
+            .map_err(|e| format!("the handle is unusable after bad calls: {e}"))?;
+        if ids != vec![1] {
+            return Err("bad calls changed the index".into());
+        }
+        let json_bad = std::ffi::CString::new("{not json").unwrap();
+        let (m, th) = (r.metric, r.threads);
+        type OpenCall<'a> = Box<dyn Fn(*mut *mut std::ffi::c_void) -> i32 + 'a>;
+        let calls: Vec<(&str, OpenCall)> = vec![
+            (
+                "open(dim 0)",
+                Box::new(|o| (f.open)(0, m, c"{}".as_ptr(), th, o)),
+            ),
+            (
+                "open(unknown metric 9)",
+                Box::new(|o| (f.open)(DIM as u32, 9, c"{}".as_ptr(), th, o)),
+            ),
+            (
+                "open(broken JSON)",
+                Box::new(|o| (f.open)(DIM as u32, m, json_bad.as_ptr(), th, o)),
+            ),
+        ];
+        // each call is made and checked on its own, with its own out pointer
+        for (what, call) in calls {
+            let mut h2: *mut std::ffi::c_void = std::ptr::null_mut();
+            let rc = call(&mut h2);
+            if rc != ffi::E_ARG {
+                return Err(format!("{what}: expected BK_E_ARG, got {rc}"));
+            }
+            if !h2.is_null() {
+                return Err(format!("{what} wrote a handle"));
+            }
+        }
+        let rc = (f.open)(DIM as u32, m, c"{}".as_ptr(), th, std::ptr::null_mut());
+        if rc != ffi::E_ARG {
+            return Err(format!("open(NULL out): expected BK_E_ARG, got {rc}"));
+        }
+        (f.close)(std::ptr::null_mut()); // a no-op
+    }
+    // a too small stats buffer is an error and says how much is needed
+    let mut tiny = [0 as std::ffi::c_char; 2];
+    let mut need = 0usize;
+    // SAFETY: a 2-byte buffer is passed with capacity 2
+    let rc = unsafe { (f.stats)(idx.raw(), tiny.as_mut_ptr(), 2, &mut need) };
+    if rc != ffi::E_ARG || need < 3 {
+        return Err(format!(
+            "stats with a 2-byte buffer: expected BK_E_ARG and a size, got {rc} and {need}"
+        ));
+    }
+    let s = idx.stats().map_err(|e| e.to_string())?;
+    serde_json::from_str::<serde_json::Value>(&s)
+        .map_err(|e| format!("stats is not JSON ({e}): {s}"))?;
+    Ok(())
+}
+
+fn t_two_instances(r: &Run) -> T {
+    // two handles at once, each used from its own thread, with different rows; neither may see the other's ids
+    let (one, all1, qs1) = r.filled(21)?;
+    let two = r.open()?;
+    let mut g = Rng(22);
+    let rows2: Vec<(u64, Vec<f32>)> = (0..800).map(|i| (3_000_000 + i, g.vector())).collect();
+    let (ids2, vs2) = flat(&rows2);
+    two.build(&ids2, keep(&vs2)).map_err(|e| e.to_string())?;
+    let ids1: HashSet<u64> = all1.iter().map(|x| x.0).collect();
+    let e = r.max_effort();
+    let res: Result<(), String> = std::thread::scope(|s| {
+        let t1 = s.spawn(|| -> T {
+            for _ in 0..5 {
+                for q in &qs1 {
+                    let (ids, _) = one.search(q, 10, e).map_err(|x| x.to_string())?;
+                    if let Some(b) = ids.iter().find(|i| !ids1.contains(i)) {
+                        return Err(format!(
+                            "instance one returned {b}, which only instance two holds"
+                        ));
+                    }
+                }
+            }
+            Ok(())
+        });
+        let t2 = s.spawn(|| -> T {
+            for i in 0..200u64 {
+                let v = Rng(1000 + i).vector();
+                two.add(4_000_000 + i, keep(&v))
+                    .map_err(|x| x.to_string())?;
+                let (ids, _) = two.search(&v, 5, e).map_err(|x| x.to_string())?;
+                if ids.first() != Some(&(4_000_000 + i)) {
+                    return Err("instance two did not find a row right after its add".into());
+                }
+                if let Some(b) = ids.iter().find(|i| ids1.contains(i)) {
+                    return Err(format!(
+                        "instance two returned {b}, which only instance one holds"
+                    ));
+                }
+            }
+            Ok(())
+        });
+        t1.join().map_err(|_| "thread one panicked".to_string())??;
+        t2.join().map_err(|_| "thread two panicked".to_string())??;
+        Ok(())
+    });
+    res?;
+    drop(two); // closing one leaves the other working
+    let (ids, _) = one
+        .search(&qs1[0], 10, e)
+        .map_err(|x| format!("after closing the other instance: {x}"))?;
+    if ids.len() != 10 {
+        return Err("instance one lost rows when instance two closed".into());
+    }
+    Ok(())
+}
+
+pub fn conformance_cmd(a: &Args) -> Res<()> {
+    let adapter = Adapter::load(&a.req("adapter"))?;
+    let work = std::path::PathBuf::from(a.req("work"));
+    std::fs::create_dir_all(&work)?;
+    let threads: u32 = a.num("threads", Some(2));
+    let params = a.get("params").unwrap_or_else(|| "{}".into());
+    println!(
+        "CONFORMANCE adapter {} ({})",
+        adapter.caps.name, adapter.path
+    );
+    println!("capabilities: {}", adapter.caps.raw);
+    let (mut pass, mut fail) = (0, 0);
+    for m in adapter.caps.metrics.clone() {
+        let (code, _) = metric_code(if m == "l2" { "l2" } else { "cos" })?;
+        let run = Run {
+            a: &adapter,
+            metric: code,
+            cos: m == "cosine",
+            work: &work,
+            threads,
+            params: params.clone(),
+        };
+        let tests: [(&str, Test); 7] = [
+            ("results against exact search", t_recall),
+            ("removed ids are never returned", t_removed),
+            ("a new row is found right after its add", t_add_visible),
+            (
+                "an updated row is found by its new vector and not by its old one",
+                t_update,
+            ),
+            ("save and load", t_save_load),
+            ("errors instead of crashes on wrong input", t_errors),
+            ("two instances at once", t_two_instances),
+        ];
+        for (name, f) in tests {
+            println!("RUN  [{m}] {name}");
+            std::io::stdout().flush().ok();
+            match f(&run) {
+                Ok(()) => {
+                    pass += 1;
+                    println!("PASS [{m}] {name}");
+                }
+                Err(e) => {
+                    fail += 1;
+                    println!("FAIL [{m}] {name}: {e}");
+                }
+            }
+        }
+    }
+    println!(
+        "CONFORMANCE {}: {pass} passed, {fail} failed",
+        adapter.caps.name
+    );
+    if fail > 0 {
+        return Err(format!("{fail} conformance test(s) failed").into());
+    }
+    Ok(())
+}

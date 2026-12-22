@@ -1,0 +1,11 @@
+[package]
+name = "bakeoff-stream"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.98"
+license = "Apache-2.0"
+publish = false
+description = "The update stream, the exact answers and the scorer of tiervec#723, shared by the #723 harness and the #752 bake-off driver"
+
+# no dependencies, and its own workspace: not a member of rust/
+[workspace]

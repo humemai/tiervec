@@ -1,0 +1,82 @@
+//! The common test driver of the core bake-off (humemai/tiervec#752). Subcommands:
+//!   gen          the exact answers of the stream (the `gen` of #723, same code)
+//!   run          one adapter, one stream, one result line
+//!   conformance  what an adapter must pass before it may be measured
+//!   caps         print the capabilities of an adapter
+//! Options are `--key value`. See README.md.
+#![recursion_limit = "512"]
+mod conformance;
+mod driver;
+mod ffi;
+mod memstat;
+
+use bakeoff_stream::Res;
+use bakeoff_stream::data::{TruthSpec, write_truth};
+
+pub struct Args(Vec<(String, String)>);
+impl Args {
+    pub fn get(&self, k: &str) -> Option<String> {
+        self.0.iter().find(|(a, _)| a == k).map(|(_, v)| v.clone())
+    }
+    pub fn req(&self, k: &str) -> String {
+        self.get(k)
+            .unwrap_or_else(|| die(&format!("--{k} is required")))
+    }
+    pub fn num<T: std::str::FromStr>(&self, k: &str, d: Option<T>) -> T {
+        match self.get(k) {
+            Some(v) => v
+                .parse()
+                .unwrap_or_else(|_| die(&format!("--{k}: not a number"))),
+            None => d.unwrap_or_else(|| die(&format!("--{k} is required"))),
+        }
+    }
+}
+pub fn die(m: &str) -> ! {
+    eprintln!("error: {m}");
+    std::process::exit(2)
+}
+
+fn gen_cmd(a: &Args) -> Res<()> {
+    let (pool, queries, mix) = (a.req("pool"), a.req("queries"), a.req("mix"));
+    let (_, name) = driver::metric_code(&a.get("metric").unwrap_or_else(|| "cos".into()))?;
+    write_truth(
+        &TruthSpec {
+            pool: &pool,
+            queries: &queries,
+            n: a.num("n", None),
+            ops: a.num("ops", None),
+            seed: a.num("seed", Some(1)),
+            mix: &mix,
+            l2: name == "l2",
+        },
+        &a.req("out"),
+    )
+}
+
+fn main() {
+    let v: Vec<String> = std::env::args().collect();
+    if v.len() < 2 {
+        die("usage: bakeoff gen|run|conformance|caps --key value ...");
+    }
+    if !v.len().is_multiple_of(2) {
+        die("every --key needs a value");
+    }
+    let kv = v[2..]
+        .chunks(2)
+        .map(|c| (c[0].trim_start_matches("--").to_string(), c[1].clone()))
+        .collect();
+    let a = Args(kv);
+    let r = match v[1].as_str() {
+        "gen" => gen_cmd(&a),
+        "run" => driver::run_cmd(&a),
+        "conformance" => conformance::conformance_cmd(&a),
+        "caps" => ffi::Adapter::load(&a.req("adapter"))
+            .map(|x| println!("{}", x.caps.raw))
+            .map_err(Into::into),
+        _ => die("unknown subcommand"),
+    };
+    if let Err(e) = r {
+        eprintln!("FAILED: {e}");
+        std::process::exit(1);
+    }
+}

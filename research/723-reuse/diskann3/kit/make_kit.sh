@@ -18,11 +18,11 @@ if [ -n "$REF" ]; then
   mkdir -p "$SRC/bench/vec1" "$SRC/research/723-reuse"
   tar -C "$ROOT" --exclude=target --exclude='*.db' -cf - rust | tar -C "$SRC" -xf -
   tar -C "$ROOT" -cf - bench/vec1/vec1 | tar -C "$SRC" -xf -
-  tar -C "$ROOT" --exclude=target -cf - research/723-reuse/diskann3 | tar -C "$SRC" -xf -
+  tar -C "$ROOT" --exclude=target -cf - research/723-reuse/diskann3 research/stream-common | tar -C "$SRC" -xf -
   git -C "$ROOT" show "$REF:rust/src/sqlite.rs" > "$SRC/rust/src/sqlite.rs"
 fi
 tar -C "$SRC" --exclude=target --exclude=kit --exclude='*.db' --exclude=research/723-reuse/diskann3/results --exclude=research/723-reuse/diskann3/README.md --exclude=research/723-reuse/diskann3/README.in.md --exclude=research/723-reuse/diskann3/gen_readme.sh --exclude=research/723-reuse/diskann3/compare.py --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf "$DEST/src.tar" \
-  rust bench/vec1/vec1 research/723-reuse/diskann3
+  rust bench/vec1/vec1 research/723-reuse/diskann3 research/stream-common
 PIN="$(sha256sum "$DEST/src.tar" | cut -c1-12)"
 sed "s/@PIN@/$PIN/" "$K/config.env" > "$DEST/config.env"
 if [ -n "$LABEL" ]; then

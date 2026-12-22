@@ -28,6 +28,13 @@ pub(crate) struct Layout {
     /// a sealed row holds its SQ8 codes and no vector at all, on the heap (`graph.sq8Only`, `Layout.codesOnly`): no layout is smaller, so a tier of
     /// this mode has one layout under any `vectorStorage`
     pub(crate) codes_only: bool,
+    /// a build of this index holds the codes and no fp32 row (`graph.sq8Only` with no named fp32 precision, issue #784)
+    pub(crate) from_codes: bool,
+}
+
+/// whether a build of a codes-only index holds no fp32 row (`packed_params`)
+pub(super) fn builds_from_codes(graph: &GraphParams) -> bool {
+    graph.sq8_only && packed_params(graph).is_some()
 }
 
 impl Layout {
@@ -40,6 +47,7 @@ impl Layout {
             fp16,
             half_mapped: false,
             codes_only: false,
+            from_codes: false,
         }
     }
 
@@ -50,6 +58,7 @@ impl Layout {
             fp16: cfg.graph.fp16,
             half_mapped: false,
             codes_only: cfg.graph.sq8_only,
+            from_codes: builds_from_codes(&cfg.graph),
         }
     }
 
@@ -71,9 +80,16 @@ impl Layout {
         }
     }
 
+    /// what the builder holds of the vector of a row: none of the fp32 row when it builds from the codes
+    fn builder_vector_bytes(&self, dim: u64) -> u64 {
+        self.graph_vector_bytes(dim) - if self.from_codes { 4 * dim } else { 0 }
+    }
+
     /// the peak of a build per row (`Layout.buildBytesPerRow`)
     fn build_bytes_per_row(&self, dim: u64, m: u64) -> u64 {
-        2 * (self.graph_vector_bytes(dim) + 12 * m) + 200 - 4 * dim + self.sealed_vector_bytes(dim)
+        // the `4 * dim` that is taken off again is the fp32 row of the builder, which the sealed segment's own term stands for
+        let rows = if self.from_codes { 0 } else { 4 * dim };
+        2 * (self.builder_vector_bytes(dim) + 12 * m) + 200 - rows + self.sealed_vector_bytes(dim)
     }
 
     /// the estimate of a build of `rows` rows (`Layout.buildBytes`); no rows, no build. It counts rows only: the visited-stamp array of every
@@ -82,7 +98,7 @@ impl Layout {
         if rows == 0 {
             return 0;
         }
-        rows * self.build_bytes_per_row(dim, m) + CHUNK * (self.graph_vector_bytes(dim) + 20)
+        rows * self.build_bytes_per_row(dim, m) + CHUNK * (self.builder_vector_bytes(dim) + 20)
     }
 
     /// the heap that a row of a sealed segment holds (`Layout.rowBytes`)
@@ -219,6 +235,7 @@ impl TieredIndex {
                 fp16: cfg.graph.fp16,
                 half_mapped: mapped,
                 codes_only: cfg.graph.sq8_only,
+                from_codes: builds_from_codes(&cfg.graph),
             };
         }
         if !w.spills() {
@@ -267,7 +284,10 @@ impl TieredIndex {
         whole: bool,
     ) -> u64 {
         let small = if w.spills() {
-            Layout::compact(w.cfg.graph.sq8, w.cfg.graph.fp16)
+            Layout {
+                from_codes: builds_from_codes(&w.cfg.graph),
+                ..Layout::compact(w.cfg.graph.sq8, w.cfg.graph.fp16)
+            }
         } else {
             Layout::on_heap(&w.cfg)
         };
@@ -482,6 +502,7 @@ mod tests {
                     fp16,
                     half_mapped: false,
                     codes_only: false,
+                    from_codes: false,
                 };
                 assert!(
                     Layout::compact(sq8, fp16).row_bytes(dim, 16) <= heap.row_bytes(dim, 16),
@@ -529,6 +550,7 @@ mod tests {
             fp16,
             half_mapped: false,
             codes_only: false,
+            from_codes: false,
         };
         let (heap, mapped) = (at(false, false, false), at(false, true, false));
         let (heap16, mapped16) = (at(false, false, true), at(false, true, true));

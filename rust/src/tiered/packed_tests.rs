@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
 
 use super::*;
-use crate::build::{Built, Packed, graph_form, packed_params};
+use crate::build::{Built, Packed, graph_form, level_value, levels16, packed_params};
 use crate::config::{BuildPrecision, MergeMode};
 use crate::segment::{RabitqSeg, f16_to_f32, f32_to_f16};
 use crate::sq8mean::{mean_of, quantize_about};
@@ -608,4 +608,185 @@ fn centered_packed_builds_code_the_fp16_rows_about_the_mean_of_their_segment() {
     let mut p = config(Codes::Rabitq(4)).graph;
     p.sq8_centered = true;
     assert!(!packed_params(&p).unwrap().sq8_centered);
+}
+
+/// `graph.sq8Only` (issue #784): the build holds the codes and no fp32 row
+fn codes_only(centered: bool, mode: MergeMode) -> Config {
+    let mut cfg = config(Codes::Sq8);
+    cfg.graph.fp16 = false;
+    cfg.graph.sq8_only = true;
+    cfg.graph.sq8_centered = centered;
+    cfg.merge_mode = mode;
+    cfg
+}
+
+/// the segment holds the graph and the codes of `want`, and no vector
+fn assert_codes_segment(seg: &Segment, want: &Built, what: &str) {
+    assert_eq!(seg.ids, want.ids, "{what}: ids");
+    assert_eq!(seg.level, want.level, "{what}: levels");
+    assert_eq!(seg.off0, want.off0, "{what}: layer 0 offsets");
+    assert_eq!(seg.edges0, want.edges0, "{what}: layer 0 edges");
+    assert_eq!(seg.up_off, want.up_off, "{what}");
+    assert_eq!(seg.up_edges, want.up_edges, "{what}: upper edges");
+    assert_eq!(seg.info().entry_row, want.entry_row, "{what}");
+    let (q, w) = (seg.sq8.as_ref().unwrap(), want.sq8.as_ref().unwrap());
+    assert!(q.codes == w.codes, "{what}: codes");
+    let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    assert_eq!(bits(&q.base), bits(&w.base), "{what}");
+    assert_eq!(bits(&q.delta), bits(&w.delta), "{what}");
+    assert_eq!(bits(&q.norm), bits(&w.norm), "{what}");
+    assert_eq!(bits(&q.mean), bits(&w.mean), "{what}: mean");
+}
+
+#[test]
+fn a_codes_only_index_is_built_from_its_codes_unless_a_precision_is_named() {
+    let p = codes_only(true, MergeMode::Rebuild).graph;
+    let got = packed_params(&p).unwrap();
+    assert_eq!(got.build_precision, Some(BuildPrecision::Sq8Sym));
+    assert!(got.sq8_only && got.sq8_centered);
+    for named in [
+        BuildPrecision::Fp32,
+        BuildPrecision::Fp16,
+        BuildPrecision::Sq8,
+    ] {
+        let p = GraphParams {
+            build_precision: Some(named),
+            ..p
+        };
+        assert!(packed_params(&p).is_none());
+    }
+}
+
+#[test]
+fn sixteen_bit_levels_hold_a_row_whose_range_exceeds_fp32() {
+    let row = [-3.0e38f32, -1.0, 0.0, 1.5e38, 3.0e38];
+    let mut levels = [0u16; 5];
+    let (lo, step) = levels16(&row, &mut levels);
+    for (&x, &l) in row.iter().zip(&levels) {
+        let off = (f64::from(level_value(lo, step, l)) - f64::from(x)).abs();
+        assert!(off <= 0.51 * f64::from(step), "{x}: off by {off}");
+    }
+    assert_eq!((levels[0], levels[4]), (0, 65_535));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn codes_only_builds_give_the_graph_of_an_sq8sym_build_that_holds_the_fp32_rows() {
+    for metric in [Metric::L2, Metric::Cosine, Metric::Dot] {
+        for centered in [false, true] {
+            for mode in [MergeMode::Rebuild, MergeMode::Insert] {
+                let cfg = codes_only(centered, mode);
+                let what = format!("{metric:?} centered {centered} {mode:?}");
+                // a rebuild in pieces, with later duplicates of some ids
+                let mut pieces = cfg.clone();
+                pieces.max_segment_rows = 150;
+                let recs = records(400);
+                let t = tier(metric, pieces);
+                t.rebuild_from(recs.clone()).unwrap();
+                let view = t.view().unwrap();
+                assert_eq!(view.segments().len(), 3, "{what}");
+                for (seg, part) in view
+                    .segments()
+                    .iter()
+                    .zip(rows_of(metric, &recs).chunks(150))
+                {
+                    // centered codes wait for the mean of the segment, in 16-bit levels: they are the codes of the rows read back from those
+                    let part: Vec<(i64, Vec<f32>)> = part
+                        .iter()
+                        .map(|(id, v)| {
+                            let mut row = graph_form(metric, v);
+                            if centered {
+                                let mut levels = vec![0u16; DIM];
+                                let (lo, step) = levels16(&row, &mut levels);
+                                row = levels.iter().map(|&l| level_value(lo, step, l)).collect();
+                            }
+                            (*id, row)
+                        })
+                        .collect();
+                    let (mut b, _) = fp32_builder(metric, &cfg);
+                    add(&mut b, &part, true);
+                    assert_codes_segment(seg, &b.finish(), &format!("{what} rebuild"));
+                }
+                // a seal and a merge read fp32 rows: the codes are those of the rows themselves
+                let t = tier(metric, cfg.clone());
+                for i in 0..500 {
+                    t.add(i, &vec_of(i as u64)).unwrap();
+                }
+                t.seal_now().unwrap();
+                let rows: Vec<(i64, Vec<f32>)> = (0..500)
+                    .map(|i| {
+                        let v =
+                            stored_form(&Kernel::of(SumOrder::Scalar), metric, &vec_of(i as u64));
+                        (i, v)
+                    })
+                    .collect();
+                let (mut b, _) = fp32_builder(metric, &cfg);
+                add(&mut b, &rows, false);
+                assert_codes_segment(
+                    t.view().unwrap().segments()[0],
+                    &b.finish(),
+                    &format!("{what} seal"),
+                );
+                for i in 500..650 {
+                    t.add(i, &vec_of(i as u64)).unwrap();
+                }
+                for i in (0..500).step_by(17) {
+                    t.add(i, &vec_of(5_000 + i as u64)).unwrap();
+                }
+                t.seal_now().unwrap();
+                let parts = lock(&t.write).segs.clone();
+                let (mut b, p) = fp32_builder(metric, &cfg);
+                let mut rows: Vec<(i64, i64, Vec<f32>)> = if mode == MergeMode::Insert {
+                    let big = &parts[0];
+                    b = GraphBuilder::from_segment(DIM, metric, t.kernel, &p, &big.segment)
+                        .unwrap();
+                    let bits = big.hidden_bits();
+                    for r in 0..big.rows() {
+                        if bits[r >> 6] >> (r & 63) & 1 != 0 {
+                            b.delete(big.segment.ids[r]);
+                        }
+                    }
+                    visible(&parts[1])
+                } else {
+                    // a rebuild of decoded codes keeps the mean of the input with the most visible rows
+                    b.set_mean(parts[0].segment.sq8.as_ref().unwrap().mean.clone());
+                    parts.iter().flat_map(|p| visible(p)).collect()
+                };
+                rows.sort_by_key(|r| r.0);
+                let rows: Vec<(i64, Vec<f32>)> = rows.into_iter().map(|r| (r.1, r.2)).collect();
+                add(&mut b, &rows, true);
+                assert!(t.merge_now().unwrap(), "{what}");
+                assert_codes_segment(
+                    t.view().unwrap().segments()[0],
+                    &b.finish(),
+                    &format!("{what} merge"),
+                );
+            }
+        }
+    }
+}
+
+/// fp16 ends below 65,504 and loses values near zero: the copy that centered codes wait in does neither
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_centered_codes_only_rebuild_takes_values_that_fp16_cannot_hold() {
+    for scale in [1.0e6f32, 1.0e-9] {
+        let t = tier(Metric::L2, codes_only(true, MergeMode::Rebuild));
+        let row = |i: u64| -> Vec<f32> { vec_of(i).iter().map(|x| x * scale).collect() };
+        t.rebuild_from((0..300).map(|i| IdVector {
+            id: i,
+            v: row(i as u64),
+        }))
+        .unwrap();
+        let view = t.view().unwrap();
+        let q = view.segments()[0].sq8.as_ref().unwrap();
+        assert!(q.mean.iter().all(|m| m.is_finite()), "{scale}");
+        assert!(q.delta.iter().all(|d| d.is_finite() && *d > 0.0), "{scale}");
+        let p = SearchParams::new(1, 300).compact_ef(300);
+        let mut s = Scratch::new();
+        let found = (0..300)
+            .filter(|&i| t.search(&row(i), &p, &mut s).unwrap()[0].id == i as i64)
+            .count();
+        assert!(found >= 290, "{scale}: {found} of 300");
+    }
 }

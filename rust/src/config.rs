@@ -78,8 +78,8 @@ pub struct GraphParams {
     /// issue #779, docs/SEGMENT-FORMAT.md, "Centered SQ8 codes"); false by default. It needs `sq8`
     pub sq8_centered: bool,
     /// the vectors that construction reads (not stored, not in the fingerprint). `None` lets the library choose: the in-memory tiers read fp32,
-    /// except an index with an fp16 copy and codes, which reads the SQ8 codes of both sides (`Sq8Sym`) and holds no fp32 rows while it builds
-    /// (issue #642); the SQLite adapter reads them when the index has codes (issue #747). `Some(Fp32)` is fp32 everywhere
+    /// except an index with an fp16 copy and codes (issue #642) or with `sq8_only` (issue #784), which reads the SQ8 codes of both sides
+    /// (`Sq8Sym`) and holds no fp32 rows while it builds; the SQLite adapter reads them when the index has codes (issue #747). `Some(Fp32)` is fp32 everywhere
     pub build_precision: Option<BuildPrecision>,
 }
 

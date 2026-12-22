@@ -51,6 +51,9 @@ impl SumOrder {
 
 type FloatKernel = fn(&[f32], &[f32]) -> f32;
 type CodeKernel = fn(&[f32], &[i8]) -> f32;
+/// One query against four rows: element `r` of the result is the bits of the single-row kernel on row `r`.
+type FloatKernel4 = fn(&[f32], [&[f32]; 4]) -> [f32; 4];
+type CodeKernel4 = fn(&[f32], [&[i8]; 4]) -> [f32; 4];
 
 /// The three kernels of one order, picked once. Both slices of a call have the same length.
 #[derive(Clone, Copy)]
@@ -64,6 +67,13 @@ pub(crate) struct Kernel {
     /// first accumulator, as a masked vector step, instead of one by one after the lane sum. For the scalar order it is the same as `dot`.
     pub(crate) flat_dot: FloatKernel,
     pub(crate) flat_l2: FloatKernel,
+    /// The same five kernels for one query against four rows (issue #722): each row keeps the accumulators, the order and the tail of the
+    /// single-row kernel, so every score has the same bits as there. The four loads of the rows are in flight together.
+    pub(crate) dot4: FloatKernel4,
+    pub(crate) l2_4: FloatKernel4,
+    pub(crate) dot_q8_4: CodeKernel4,
+    pub(crate) flat_dot4: FloatKernel4,
+    pub(crate) flat_l2_4: FloatKernel4,
 }
 
 impl Kernel {
@@ -75,6 +85,11 @@ impl Kernel {
                 dot_q8: scalar::dot_q8,
                 flat_dot: scalar::dot,
                 flat_l2: scalar::l2,
+                dot4: scalar::dot4,
+                l2_4: scalar::l2_4,
+                dot_q8_4: scalar::dot_q8_4,
+                flat_dot4: scalar::dot4,
+                flat_l2_4: scalar::l2_4,
             };
         }
         simd(order).unwrap_or_else(|| portable_kernel(order))
@@ -89,6 +104,11 @@ fn portable_kernel(order: SumOrder) -> Kernel {
             dot_q8: scalar::dot_q8,
             flat_dot: scalar::dot,
             flat_l2: scalar::l2,
+            dot4: scalar::dot4,
+            l2_4: scalar::l2_4,
+            dot_q8_4: scalar::dot_q8_4,
+            flat_dot4: scalar::dot4,
+            flat_l2_4: scalar::l2_4,
         },
         // below 8 lanes the JVM has no vector SQ8 dot of VKern: aarch64 takes the narrow form, any other JVM the scalar twin
         SumOrder::Lanes4 => Kernel {
@@ -101,6 +121,15 @@ fn portable_kernel(order: SumOrder) -> Kernel {
             },
             flat_dot: portable::flat_dot::<4>,
             flat_l2: portable::flat_l2::<4>,
+            dot4: portable::dot4::<4>,
+            l2_4: portable::l2_4::<4>,
+            dot_q8_4: if cfg!(target_arch = "aarch64") {
+                portable::dot_q8_narrow4
+            } else {
+                scalar::dot_q8_4
+            },
+            flat_dot4: portable::flat_dot4::<4>,
+            flat_l2_4: portable::flat_l2_4::<4>,
         },
         SumOrder::Lanes8 => Kernel {
             dot: portable::dot::<8>,
@@ -108,6 +137,11 @@ fn portable_kernel(order: SumOrder) -> Kernel {
             dot_q8: portable::dot_q8::<8>,
             flat_dot: portable::flat_dot::<8>,
             flat_l2: portable::flat_l2::<8>,
+            dot4: portable::dot4::<8>,
+            l2_4: portable::l2_4::<8>,
+            dot_q8_4: portable::dot_q8_4::<8>,
+            flat_dot4: portable::flat_dot4::<8>,
+            flat_l2_4: portable::flat_l2_4::<8>,
         },
         SumOrder::Lanes16 => Kernel {
             dot: portable::dot::<16>,
@@ -115,6 +149,11 @@ fn portable_kernel(order: SumOrder) -> Kernel {
             dot_q8: portable::dot_q8::<16>,
             flat_dot: portable::flat_dot::<16>,
             flat_l2: portable::flat_l2::<16>,
+            dot4: portable::dot4::<16>,
+            l2_4: portable::l2_4::<16>,
+            dot_q8_4: portable::dot_q8_4::<16>,
+            flat_dot4: portable::flat_dot4::<16>,
+            flat_l2_4: portable::flat_l2_4::<16>,
         },
     }
 }
@@ -198,6 +237,19 @@ mod scalar {
         let c = &c[..q.len()];
         four(q.len(), |i| q[i] * f32::from(c[i]))
     }
+
+    // the four-row forms of the scalar order are four calls: there is no register to share
+    pub(super) fn dot4(a: &[f32], rows: [&[f32]; 4]) -> [f32; 4] {
+        rows.map(|b| dot(a, b))
+    }
+
+    pub(super) fn l2_4(a: &[f32], rows: [&[f32]; 4]) -> [f32; 4] {
+        rows.map(|b| l2(a, b))
+    }
+
+    pub(super) fn dot_q8_4(q: &[f32], rows: [&[i8]; 4]) -> [f32; 4] {
+        rows.map(|c| dot_q8(q, c))
+    }
 }
 
 /// The vector orders with plain arrays; `f32::mul_add` rounds once, like the instruction.
@@ -266,6 +318,31 @@ mod portable {
 
     pub(super) fn flat_l2<const L: usize>(a: &[f32], b: &[f32]) -> f32 {
         l2_in::<L, true>(a, b)
+    }
+
+    // the four-row forms of the portable orders are four calls of the single-row form
+    pub(super) fn dot4<const L: usize>(a: &[f32], rows: [&[f32]; 4]) -> [f32; 4] {
+        rows.map(|b| dot::<L>(a, b))
+    }
+
+    pub(super) fn l2_4<const L: usize>(a: &[f32], rows: [&[f32]; 4]) -> [f32; 4] {
+        rows.map(|b| l2::<L>(a, b))
+    }
+
+    pub(super) fn flat_dot4<const L: usize>(a: &[f32], rows: [&[f32]; 4]) -> [f32; 4] {
+        rows.map(|b| flat_dot::<L>(a, b))
+    }
+
+    pub(super) fn flat_l2_4<const L: usize>(a: &[f32], rows: [&[f32]; 4]) -> [f32; 4] {
+        rows.map(|b| flat_l2::<L>(a, b))
+    }
+
+    pub(super) fn dot_q8_4<const L: usize>(q: &[f32], rows: [&[i8]; 4]) -> [f32; 4] {
+        rows.map(|c| dot_q8::<L>(q, c))
+    }
+
+    pub(super) fn dot_q8_narrow4(q: &[f32], rows: [&[i8]; 4]) -> [f32; 4] {
+        rows.map(|c| dot_q8_narrow(q, c))
     }
 
     /// VKern.dotQ8: one accumulator of L lanes.
@@ -442,12 +519,183 @@ mod registers {
             q8_tail(lane_sum(s), &q[i..], &c[i..])
         }
     }
+
+    /// Runs `f` on the four rows in groups of `G`.
+    #[inline(always)]
+    pub(super) fn by_groups<const G: usize, T: Copy>(
+        rows: [T; 4],
+        f: impl Fn([T; G]) -> [f32; G],
+    ) -> [f32; 4] {
+        let mut out = [0.0f32; 4];
+        for (g, group) in rows.as_chunks::<G>().0.iter().enumerate() {
+            let part = f(*group);
+            out[g * G..(g + 1) * G].copy_from_slice(&part);
+        }
+        out
+    }
+
+    /// `dot` of one query against `M` rows in one loop: the same accumulators, order and tail for every row (`dot` is this with `M = 1`),
+    /// so a score has the same bits as the single-row kernel. The loads of the query are shared; the loads of the rows are independent.
+    #[inline(always)]
+    pub(super) unsafe fn dot_rows<R: Reg, const N: usize, const FLAT: bool, const M: usize>(
+        a: &[f32],
+        rows: [&[f32]; M],
+    ) -> [f32; M] {
+        let n = a.len();
+        let l = R::W * N;
+        let pa = a.as_ptr();
+        let pb: [*const f32; M] = rows.map(|b| b[..n].as_ptr());
+        // SAFETY: every load reads W elements below n of a slice of n elements; the caller checked the CPU features
+        unsafe {
+            let mut s0 = [[R::zero(); N]; M];
+            let mut s1 = [[R::zero(); N]; M];
+            let mut i = 0;
+            while i + 2 * l <= n {
+                for j in 0..N {
+                    let at = i + j * R::W;
+                    let (x0, x1) = (R::load(pa.add(at)), R::load(pa.add(at + l)));
+                    for m in 0..M {
+                        s0[m][j] = R::fma(x0, R::load(pb[m].add(at)), s0[m][j]);
+                        s1[m][j] = R::fma(x1, R::load(pb[m].add(at + l)), s1[m][j]);
+                    }
+                }
+                i += 2 * l;
+            }
+            while i + l <= n {
+                for j in 0..N {
+                    let at = i + j * R::W;
+                    let x0 = R::load(pa.add(at));
+                    for m in 0..M {
+                        s0[m][j] = R::fma(x0, R::load(pb[m].add(at)), s0[m][j]);
+                    }
+                }
+                i += l;
+            }
+            let mut out = [0.0f32; M];
+            for m in 0..M {
+                let mut at_end = i;
+                if FLAT && i < n {
+                    let (mut ta, mut tb) = ([0.0f32; 16], [0.0f32; 16]);
+                    ta[..n - i].copy_from_slice(&a[i..]);
+                    tb[..n - i].copy_from_slice(&rows[m][i..n]);
+                    for j in 0..N {
+                        let at = j * R::W;
+                        s0[m][j] = R::fma(
+                            R::load(ta.as_ptr().add(at)),
+                            R::load(tb.as_ptr().add(at)),
+                            s0[m][j],
+                        );
+                    }
+                    at_end = n;
+                }
+                for j in 0..N {
+                    s0[m][j] = R::add(s0[m][j], s1[m][j]);
+                }
+                out[m] = dot_tail(lane_sum(s0[m]), &a[at_end..], &rows[m][at_end..n]);
+            }
+            out
+        }
+    }
+
+    /// `l2` of one query against `M` rows; see `dot_rows`.
+    #[inline(always)]
+    pub(super) unsafe fn l2_rows<R: Reg, const N: usize, const FLAT: bool, const M: usize>(
+        a: &[f32],
+        rows: [&[f32]; M],
+    ) -> [f32; M] {
+        let n = a.len();
+        let l = R::W * N;
+        let pa = a.as_ptr();
+        let pb: [*const f32; M] = rows.map(|b| b[..n].as_ptr());
+        // SAFETY: as in `dot_rows`
+        unsafe {
+            let mut s0 = [[R::zero(); N]; M];
+            let mut s1 = [[R::zero(); N]; M];
+            let mut i = 0;
+            while i + 2 * l <= n {
+                for j in 0..N {
+                    let at = i + j * R::W;
+                    let (x0, x1) = (R::load(pa.add(at)), R::load(pa.add(at + l)));
+                    for m in 0..M {
+                        let d0 = R::sub(x0, R::load(pb[m].add(at)));
+                        let d1 = R::sub(x1, R::load(pb[m].add(at + l)));
+                        s0[m][j] = R::fma(d0, d0, s0[m][j]);
+                        s1[m][j] = R::fma(d1, d1, s1[m][j]);
+                    }
+                }
+                i += 2 * l;
+            }
+            while i + l <= n {
+                for j in 0..N {
+                    let at = i + j * R::W;
+                    let x0 = R::load(pa.add(at));
+                    for m in 0..M {
+                        let d0 = R::sub(x0, R::load(pb[m].add(at)));
+                        s0[m][j] = R::fma(d0, d0, s0[m][j]);
+                    }
+                }
+                i += l;
+            }
+            let mut out = [0.0f32; M];
+            for m in 0..M {
+                let mut at_end = i;
+                if FLAT && i < n {
+                    let (mut ta, mut tb) = ([0.0f32; 16], [0.0f32; 16]);
+                    ta[..n - i].copy_from_slice(&a[i..]);
+                    tb[..n - i].copy_from_slice(&rows[m][i..n]);
+                    for j in 0..N {
+                        let at = j * R::W;
+                        let d0 = R::sub(R::load(ta.as_ptr().add(at)), R::load(tb.as_ptr().add(at)));
+                        s0[m][j] = R::fma(d0, d0, s0[m][j]);
+                    }
+                    at_end = n;
+                }
+                for j in 0..N {
+                    s0[m][j] = R::add(s0[m][j], s1[m][j]);
+                }
+                out[m] = l2_tail(lane_sum(s0[m]), &a[at_end..], &rows[m][at_end..n]);
+            }
+            out
+        }
+    }
+
+    /// `dot_q8` of one query against `M` rows of codes: one accumulator per row, so the `M` chains of fused multiply-adds run side by side.
+    #[inline(always)]
+    pub(super) unsafe fn dot_q8_rows<R: Reg, const N: usize, const M: usize>(
+        q: &[f32],
+        rows: [&[i8]; M],
+    ) -> [f32; M] {
+        let n = q.len();
+        let l = R::W * N;
+        let pq = q.as_ptr();
+        let pc: [*const i8; M] = rows.map(|c| c[..n].as_ptr());
+        // SAFETY: as in `dot_rows`
+        unsafe {
+            let mut s = [[R::zero(); N]; M];
+            let mut i = 0;
+            while i + l <= n {
+                for j in 0..N {
+                    let at = i + j * R::W;
+                    let x = R::load(pq.add(at));
+                    for m in 0..M {
+                        s[m][j] = R::fma(x, R::load_i8(pc[m].add(at)), s[m][j]);
+                    }
+                }
+                i += l;
+            }
+            let mut out = [0.0f32; M];
+            for m in 0..M {
+                out[m] = q8_tail(lane_sum(s[m]), &q[i..], &rows[m][i..n]);
+            }
+            out
+        }
+    }
 }
 
 /// Safe functions around the generic kernels for one register type. They are reachable through `simd` only, after its feature check.
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 macro_rules! wrap {
-    ($features:literal, $reg:ty, $n:literal, $module:ident) => {
+    ($features:literal, $reg:ty, $n:literal, $g:literal, $module:ident) => {
         pub(super) mod $module {
             use super::*;
 
@@ -491,6 +739,50 @@ macro_rules! wrap {
             pub(in super::super) fn l2(a: &[f32], b: &[f32]) -> f32 {
                 // SAFETY: as above
                 unsafe { l2_in(a, b) }
+            }
+            // the four-row forms: `$g` rows per pass (a register file that holds four rows of accumulators takes four, a wider order
+            // takes pairs), each group with the accumulators of the single-row kernel
+            #[target_feature(enable = $features)]
+            fn dot4_in<const FLAT: bool>(a: &[f32], rows: [&[f32]; 4]) -> [f32; 4] {
+                // SAFETY: this function has the features of the register
+                registers::by_groups::<$g, _>(rows, |g| unsafe {
+                    registers::dot_rows::<$reg, $n, FLAT, $g>(a, g)
+                })
+            }
+            #[target_feature(enable = $features)]
+            fn l2_4_in<const FLAT: bool>(a: &[f32], rows: [&[f32]; 4]) -> [f32; 4] {
+                // SAFETY: as above
+                registers::by_groups::<$g, _>(rows, |g| unsafe {
+                    registers::l2_rows::<$reg, $n, FLAT, $g>(a, g)
+                })
+            }
+            #[target_feature(enable = $features)]
+            fn q8_4_in(q: &[f32], rows: [&[i8]; 4]) -> [f32; 4] {
+                // SAFETY: as above
+                registers::by_groups::<$g, _>(rows, |g| unsafe {
+                    registers::dot_q8_rows::<$reg, $n, $g>(q, g)
+                })
+            }
+            pub(in super::super) fn dot4(a: &[f32], rows: [&[f32]; 4]) -> [f32; 4] {
+                // SAFETY: `simd` hands this function out only on a CPU with the features
+                unsafe { dot4_in::<false>(a, rows) }
+            }
+            pub(in super::super) fn l2_4(a: &[f32], rows: [&[f32]; 4]) -> [f32; 4] {
+                // SAFETY: as above
+                unsafe { l2_4_in::<false>(a, rows) }
+            }
+            pub(in super::super) fn flat_dot4(a: &[f32], rows: [&[f32]; 4]) -> [f32; 4] {
+                // SAFETY: as above
+                unsafe { dot4_in::<true>(a, rows) }
+            }
+            pub(in super::super) fn flat_l2_4(a: &[f32], rows: [&[f32]; 4]) -> [f32; 4] {
+                // SAFETY: as above
+                unsafe { l2_4_in::<true>(a, rows) }
+            }
+            #[allow(dead_code)] // x86-64 has no SQ8 dot of 4 lanes: the JVM uses the scalar twin there
+            pub(in super::super) fn dot_q8_4(q: &[f32], rows: [&[i8]; 4]) -> [f32; 4] {
+                // SAFETY: as above
+                unsafe { q8_4_in(q, rows) }
             }
             #[allow(dead_code)] // x86-64 has no SQ8 dot of 4 lanes: the JVM uses the scalar twin there
             pub(in super::super) fn dot_q8(q: &[f32], c: &[i8]) -> f32 {
@@ -575,9 +867,9 @@ mod x86 {
         }
     }
 
-    wrap!("avx2,fma", __m128, 1, l4);
-    wrap!("avx2,fma", __m256, 1, l8);
-    wrap!("avx2,fma", __m256, 2, l16);
+    wrap!("avx2,fma", __m128, 1, 4, l4);
+    wrap!("avx2,fma", __m256, 1, 4, l8);
+    wrap!("avx2,fma", __m256, 2, 2, l16);
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -622,9 +914,9 @@ mod arm {
         }
     }
 
-    wrap!("neon", float32x4_t, 1, l4);
-    wrap!("neon", float32x4_t, 2, l8);
-    wrap!("neon", float32x4_t, 4, l16);
+    wrap!("neon", float32x4_t, 1, 4, l4);
+    wrap!("neon", float32x4_t, 2, 4, l8);
+    wrap!("neon", float32x4_t, 4, 2, l16);
 
     #[target_feature(enable = "neon")]
     fn narrow_in(q: &[f32], c: &[i8]) -> f32 {
@@ -654,6 +946,10 @@ mod arm {
         // SAFETY: NEON is part of every aarch64 CPU this crate runs on; `simd` checks it
         unsafe { narrow_in(q, c) }
     }
+
+    pub(super) fn dot_q8_narrow4(q: &[f32], rows: [&[i8]; 4]) -> [f32; 4] {
+        rows.map(|c| dot_q8_narrow(q, c))
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -670,6 +966,11 @@ fn simd(order: SumOrder) -> Option<Kernel> {
             flat_dot: x86::l4::flat_dot,
             flat_l2: x86::l4::flat_l2,
             dot_q8: scalar::dot_q8,
+            dot4: x86::l4::dot4,
+            l2_4: x86::l4::l2_4,
+            flat_dot4: x86::l4::flat_dot4,
+            flat_l2_4: x86::l4::flat_l2_4,
+            dot_q8_4: scalar::dot_q8_4,
         },
         SumOrder::Lanes8 => Kernel {
             dot: x86::l8::dot,
@@ -677,6 +978,11 @@ fn simd(order: SumOrder) -> Option<Kernel> {
             flat_dot: x86::l8::flat_dot,
             flat_l2: x86::l8::flat_l2,
             dot_q8: x86::l8::dot_q8,
+            dot4: x86::l8::dot4,
+            l2_4: x86::l8::l2_4,
+            flat_dot4: x86::l8::flat_dot4,
+            flat_l2_4: x86::l8::flat_l2_4,
+            dot_q8_4: x86::l8::dot_q8_4,
         },
         SumOrder::Lanes16 => Kernel {
             dot: x86::l16::dot,
@@ -684,6 +990,11 @@ fn simd(order: SumOrder) -> Option<Kernel> {
             flat_dot: x86::l16::flat_dot,
             flat_l2: x86::l16::flat_l2,
             dot_q8: x86::l16::dot_q8,
+            dot4: x86::l16::dot4,
+            l2_4: x86::l16::l2_4,
+            flat_dot4: x86::l16::flat_dot4,
+            flat_l2_4: x86::l16::flat_l2_4,
+            dot_q8_4: x86::l16::dot_q8_4,
         },
     })
 }
@@ -701,6 +1012,11 @@ fn simd(order: SumOrder) -> Option<Kernel> {
             flat_dot: arm::l4::flat_dot,
             flat_l2: arm::l4::flat_l2,
             dot_q8: arm::dot_q8_narrow,
+            dot4: arm::l4::dot4,
+            l2_4: arm::l4::l2_4,
+            flat_dot4: arm::l4::flat_dot4,
+            flat_l2_4: arm::l4::flat_l2_4,
+            dot_q8_4: arm::dot_q8_narrow4,
         },
         SumOrder::Lanes8 => Kernel {
             dot: arm::l8::dot,
@@ -708,6 +1024,11 @@ fn simd(order: SumOrder) -> Option<Kernel> {
             flat_dot: arm::l8::flat_dot,
             flat_l2: arm::l8::flat_l2,
             dot_q8: arm::l8::dot_q8,
+            dot4: arm::l8::dot4,
+            l2_4: arm::l8::l2_4,
+            flat_dot4: arm::l8::flat_dot4,
+            flat_l2_4: arm::l8::flat_l2_4,
+            dot_q8_4: arm::l8::dot_q8_4,
         },
         SumOrder::Lanes16 => Kernel {
             dot: arm::l16::dot,
@@ -715,6 +1036,11 @@ fn simd(order: SumOrder) -> Option<Kernel> {
             flat_dot: arm::l16::flat_dot,
             flat_l2: arm::l16::flat_l2,
             dot_q8: arm::l16::dot_q8,
+            dot4: arm::l16::dot4,
+            l2_4: arm::l16::l2_4,
+            flat_dot4: arm::l16::flat_dot4,
+            flat_l2_4: arm::l16::flat_l2_4,
+            dot_q8_4: arm::l16::dot_q8_4,
         },
     })
 }
@@ -779,6 +1105,115 @@ mod tests {
                         (slow.flat_l2)(a, b).to_bits(),
                         "flat l2 {order:?} n {n}"
                     );
+                }
+            }
+        }
+    }
+
+    /// Scoring four rows in one pass gives, for every row, the bits of the single-row kernel (issue #722): every order, the SIMD and the
+    /// portable form, every length from 0 to 130 and a few large ones, rows that start at any offset and differ in length from the offset.
+    #[test]
+    fn four_row_kernels_give_the_bits_of_the_single_row_kernels() {
+        let mut seed = 0x1234_5678_9ABC_DEF1u64;
+        let mut float = || ((next(&mut seed) >> 40) as f32 / (1u32 << 23) as f32 - 1.0) * 3.0;
+        let len = 4 * 4096 + 64;
+        let q: Vec<f32> = (0..len).map(|_| float()).collect();
+        let rows: Vec<Vec<f32>> = (0..4)
+            .map(|_| (0..len).map(|_| float()).collect())
+            .collect();
+        let codes: Vec<Vec<i8>> = (0..4)
+            .map(|r| {
+                (0..len)
+                    .map(|i| (((i * 73 + r * 31 + 11) % 255) - 127) as i8)
+                    .collect()
+            })
+            .collect();
+        let lengths: Vec<usize> = (0..=130)
+            .chain([255, 256, 257, 768, 1000, 1536, 4096])
+            .collect();
+        for order in [
+            SumOrder::Scalar,
+            SumOrder::Lanes4,
+            SumOrder::Lanes8,
+            SumOrder::Lanes16,
+        ] {
+            let mut kernels = vec![Kernel::of(order)];
+            if order != SumOrder::Scalar {
+                kernels.push(portable_kernel(order));
+            }
+            for k in kernels {
+                for &n in &lengths {
+                    for from in 0..3 {
+                        let a = &q[from..from + n];
+                        let f: [&[f32]; 4] =
+                            std::array::from_fn(|r| &rows[r][from + r..from + r + n]);
+                        let c: [&[i8]; 4] =
+                            std::array::from_fn(|r| &codes[r][from + r..from + r + n]);
+                        let cases: [(&str, FloatKernel4, FloatKernel); 4] = [
+                            ("dot", k.dot4, k.dot),
+                            ("l2", k.l2_4, k.l2),
+                            ("flat dot", k.flat_dot4, k.flat_dot),
+                            ("flat l2", k.flat_l2_4, k.flat_l2),
+                        ];
+                        for (name, four, one) in cases {
+                            let got = four(a, f);
+                            for r in 0..4 {
+                                assert_eq!(
+                                    got[r].to_bits(),
+                                    one(a, f[r]).to_bits(),
+                                    "{name} {order:?} n {n} from {from} row {r}"
+                                );
+                            }
+                        }
+                        let got = (k.dot_q8_4)(a, c);
+                        for r in 0..4 {
+                            assert_eq!(
+                                got[r].to_bits(),
+                                (k.dot_q8)(a, c[r]).to_bits(),
+                                "dot_q8 {order:?} n {n} from {from} row {r}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A score does not depend on the other three rows of its group: rows that cancel badly (large terms that nearly offset) get the same bits
+    /// at every position of a group, with other rows beside them, and as the one row.
+    #[test]
+    fn a_four_row_score_does_not_depend_on_the_other_rows() {
+        let n = 17;
+        let q = vec![1.0f32; n];
+        let mut hard = vec![0.0f32; n];
+        hard[..3].copy_from_slice(&[16_777_216.0, 1.0, -16_777_216.0]);
+        let easy: Vec<f32> = (0..n).map(|i| i as f32 * 0.25 - 2.0).collect();
+        let other: Vec<f32> = (0..n).map(|i| ((i * 7) % 5) as f32 - 2.5).collect();
+        for order in [
+            SumOrder::Scalar,
+            SumOrder::Lanes4,
+            SumOrder::Lanes8,
+            SumOrder::Lanes16,
+        ] {
+            let k = Kernel::of(order);
+            let rows = [&hard[..], &easy[..], &other[..], &easy[..]];
+            let cases: [(&str, FloatKernel4, FloatKernel); 4] = [
+                ("dot", k.dot4, k.dot),
+                ("l2", k.l2_4, k.l2),
+                ("flat dot", k.flat_dot4, k.flat_dot),
+                ("flat l2", k.flat_l2_4, k.flat_l2),
+            ];
+            for (name, four, one) in cases {
+                for shift in 0..4 {
+                    let turned: [&[f32]; 4] = std::array::from_fn(|i| rows[(i + shift) % 4]);
+                    let got = four(&q, turned);
+                    for i in 0..4 {
+                        assert_eq!(
+                            got[i].to_bits(),
+                            one(&q, turned[i]).to_bits(),
+                            "{name} {order:?} shift {shift} slot {i}"
+                        );
+                    }
                 }
             }
         }

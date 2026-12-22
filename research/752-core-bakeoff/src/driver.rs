@@ -148,11 +148,13 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let caps = &adapter.caps;
     let (n, ops): (usize, usize) = (a.num("n", None), a.num("ops", None));
     let (seed, rep): (u64, usize) = (a.num("seed", Some(1)), a.num("rep", Some(1)));
-    let target: f64 = a.num("target", Some(0.95));
+    // the effort is chosen at a small margin above the limit of 0.95 that is judged: the choice is made once, after the load, on other queries
+    // than the scored ones, and the data changes afterwards. Without it a library sits on the limit and passes or fails by chance.
+    let target: f64 = a.num("target", Some(0.97));
     let (mix, rate): (String, f64) = (a.req("mix"), a.num("rate", Some(200.0)));
     let max_lag_s: f64 = a.num("max-lag-s", Some(30.0));
     let threads: u32 = a.num("threads", Some(3));
-    let tune_n: usize = a.num("tune-queries", Some(100));
+    let tune_n: usize = a.num("tune-queries", Some(1000));
     let (metric, metric_name) = metric_code(&a.get("metric").unwrap_or_else(|| "cos".into()))?;
     if !caps.metrics.iter().any(|m| m == metric_name) {
         return Err(format!(

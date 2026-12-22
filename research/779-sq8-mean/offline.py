@@ -20,6 +20,7 @@ def unit(a):
 def per_vector(a):
     lo = a.min(1, keepdims=True)
     d = (a.max(1, keepdims=True) - lo) / L
+    d[d == 0] = 1  # a row of one value decodes to itself
     return (lo + d * np.floor((a - lo) / d + 0.5)).astype("f4")
 
 

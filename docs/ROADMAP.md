@@ -10,7 +10,7 @@ Until the bake-off picks the core, these wait: the 0.2.0 release, the ArcadeDB a
 
 ### Three choices, each compared alone
 
-The core comes down to three choices. A comparison changes one of them and keeps the rest equal: the same vectors, stream, cores, and limits.
+The core comes down to three choices. A comparison changes one of them and keeps the rest equal: the same vectors, stream, cores, and limits. Each library makes its codes in its own way, so a pair at 8 or 4 bits compares the algorithm together with its codes, and only the 32-bit pairs compare the algorithm alone.
 
 | Choice | How it is compared | A setting for the user? |
 |---|---|---|
@@ -20,9 +20,9 @@ The core comes down to three choices. A comparison changes one of them and keeps
 
 There is one algorithm because each has to be tested, kept safe through crashes, and maintained for every host. By default a host gives a memory budget and nothing else, and the library chooses the code width and the layout ([#774](https://github.com/humemai/tiervec/issues/774)). Today the budget chooses between fp32 in memory and SQ8 codes with mapped fp32 only.
 
-The expected design, to be confirmed or changed by the runs: codes and graph in memory, an fp16 copy on disk for the exact recheck, immutable segments, and merges that keep the large graph. What it still needs, in this order:
+The expected design, to be confirmed or changed by the runs: codes and graph in memory, an fp16 copy on disk for the recheck (fp16 rounds an fp32 input, so the recheck is exact only for vectors given as fp16), immutable segments, and merges that keep the large graph. What it still needs, in this order:
 
-1. [#773](https://github.com/humemai/tiervec/issues/773): merges that insert into the large graph instead of building it again. In the first run with 4-bit codes, the memory peaked at 11.0 GiB and was 2.4 GiB at the end.
+1. [#773](https://github.com/humemai/tiervec/issues/773): merges that insert into the large graph instead of building it again. In the first run with 4-bit codes, the memory peaked at 11.0 GiB and was 2.4 GiB at the end, and the merges are the likely cause.
 2. [#642](https://github.com/humemai/tiervec/issues/642): builds that read only the codes, so that a build or a merge does not hold the vectors.
 3. [#646](https://github.com/humemai/tiervec/issues/646): the fp16 copy on disk. It is read into memory today.
 4. One version with the best of the three choices, run at 1M against the best other library, because the choices affect each other. Then ten large merges in a row and a collection that is renewed several times, for the aging of the graph. Then 10M.

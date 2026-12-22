@@ -174,6 +174,42 @@ pub(crate) struct GraphBuilder {
     id_map: Option<HashMap<i64, u32>>,
 }
 
+/// The distances that graph construction has computed in this process (measurements only, feature `dist-count`).
+#[cfg(feature = "dist-count")]
+pub mod distances {
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TOTAL: AtomicU64 = AtomicU64::new(0);
+
+    struct Local(Cell<u64>);
+
+    impl Drop for Local {
+        fn drop(&mut self) {
+            TOTAL.fetch_add(self.0.get(), Ordering::Relaxed);
+        }
+    }
+
+    thread_local! {
+        static LOCAL: Local = const { Local(Cell::new(0)) };
+    }
+
+    pub(crate) fn add(n: u64) {
+        LOCAL.with(|l| l.0.set(l.0.get() + n));
+    }
+
+    /// The count of the threads that have ended and of the calling thread.
+    pub fn total() -> u64 {
+        TOTAL.load(Ordering::Relaxed) + LOCAL.with(|l| l.0.get())
+    }
+}
+
+#[inline]
+fn counted(_n: u64) {
+    #[cfg(feature = "dist-count")]
+    distances::add(_n);
+}
+
 /// no row: an empty outside slot
 const NO_ROW: u32 = u32::MAX;
 
@@ -325,6 +361,35 @@ impl GraphBuilder {
         p: &GraphParams,
         seg: &Segment,
     ) -> Result<GraphBuilder, Error> {
+        GraphBuilder::copy_segment(dim, metric, kernel, p, seg, true)
+    }
+
+    /// `from_segment` for a segment whose rows are not read: codes, links and levels are copied and the builder holds no fp32 row.
+    /// The segment must have SQ8 codes and `p` must build on them alone (`Sq8Sym`).
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
+    pub(crate) fn from_segment_codes(
+        dim: usize,
+        metric: Metric,
+        kernel: Kernel,
+        p: &GraphParams,
+        seg: &Segment,
+    ) -> Result<GraphBuilder, Error> {
+        if p.build_precision != Some(BuildPrecision::Sq8Sym) || !p.sq8 || seg.sq8.is_none() {
+            return Err(Error::Argument(
+                "from_segment_codes takes an Sq8Sym build and a segment with codes".into(),
+            ));
+        }
+        GraphBuilder::copy_segment(dim, metric, kernel, p, seg, false)
+    }
+
+    fn copy_segment(
+        dim: usize,
+        metric: Metric,
+        kernel: Kernel,
+        p: &GraphParams,
+        seg: &Segment,
+        rows: bool,
+    ) -> Result<GraphBuilder, Error> {
         let mut b = GraphBuilder::new(dim, metric, kernel, p)?;
         let n = seg.info().n;
         let mut map = HashMap::with_capacity(n);
@@ -332,7 +397,11 @@ impl GraphBuilder {
             let id = seg.ids[r];
             b.ids.push(id);
             map.insert(id, r as u32);
-            let v = seg.row_vector(r);
+            let v = if rows {
+                seg.row_vector(r)
+            } else {
+                Default::default()
+            };
             b.vectors.extend_from_slice(&v);
             if b.precision == BuildPrecision::Fp16 {
                 b.half.extend(v.iter().map(|&x| f32_to_f16(x)));
@@ -424,6 +493,7 @@ impl GraphBuilder {
     }
 
     fn dist(&self, a: &[f32], b: &[f32]) -> f32 {
+        counted(1);
         match self.metric {
             Metric::L2 => (self.kernel.l2)(a, b),
             Metric::Cosine => 1.0 - (self.kernel.dot)(a, b),
@@ -509,6 +579,7 @@ impl GraphBuilder {
 
     /// the distance of a decoded vector to row `x`, from the fp16 copy or the SQ8 codes (`GraphIndex.distDecoded`)
     fn dist_decoded(&self, q: &[f32], sumq: f32, qq: f32, x: u32) -> f32 {
+        counted(1);
         if self.precision == BuildPrecision::Sq8 {
             let dv = self.qbase[x as usize] * sumq
                 + self.qdelta[x as usize] * (self.kernel.dot_q8)(q, self.row_codes(x));
@@ -530,6 +601,7 @@ impl GraphBuilder {
     /// `base + delta * code`, so the dot of two rows is `dim * b1 * b2 + b1 * d2 * sum(c2) + b2 * d1 * sum(c1) + d1 * d2 * (c1 . c2)`; the
     /// last factor is the exact int8 dot, the rest is a few operations in `f64`.
     fn sym(&self, codes: &[i8], (base, delta, norm): (f32, f32, f32), csum: i32, x: u32) -> f32 {
+        counted(1);
         let xi = x as usize;
         let dot = f64::from((self.qk.dot_i8)(codes, self.row_codes(x)));
         let (b2, d2) = (f64::from(self.qbase[xi]), f64::from(self.qdelta[xi]));
@@ -547,6 +619,7 @@ impl GraphBuilder {
 
     /// `dist(a, row)` for four rows through one pass of the four-row kernel: every score has the bits of the single-row form
     fn dist4(&self, a: &[f32], rows: [u32; 4]) -> [f32; 4] {
+        counted(4);
         let v = rows.map(|r| self.vec(r));
         match self.metric {
             Metric::L2 => (self.kernel.l2_4)(a, v),
@@ -557,6 +630,7 @@ impl GraphBuilder {
 
     /// `dist_decoded` on the SQ8 codes (precision `Sq8`) for four rows: the same terms in the same order, from one pass of the four-row kernel
     fn dist_decoded4(&self, q: &[f32], sumq: f32, qq: f32, rows: [u32; 4]) -> [f32; 4] {
+        counted(4);
         let dots = (self.kernel.dot_q8_4)(q, rows.map(|r| self.row_codes(r)));
         let mut out = [0.0f32; 4];
         for (i, &x) in rows.iter().enumerate() {
@@ -908,7 +982,7 @@ impl GraphBuilder {
     ) -> Result<(), Error> {
         let n = ids.len();
         let d = self.dim;
-        if !self.ids.is_empty()
+        if (!self.ids.is_empty() && (self.id_map.is_none() || !self.vectors.is_empty()))
             || self.precision != BuildPrecision::Sq8Sym
             || !self.p.sq8
             || codes.len() != n * d
@@ -917,14 +991,23 @@ impl GraphBuilder {
             || norm.len() != n
         {
             return Err(Error::Argument(
-                "add_many_codes takes an empty Sq8Sym builder and the rows of ids as codes".into(),
+                "add_many_codes takes an Sq8Sym builder without fp32 rows and the rows of ids as codes"
+                    .into(),
             ));
         }
-        self.qsum = codes.chunks_exact(d.max(1)).map(code_sum).collect();
-        self.codes = codes;
-        self.qbase = base;
-        self.qdelta = delta;
-        self.qnorm = norm;
+        self.qsum.extend(codes.chunks_exact(d.max(1)).map(code_sum));
+        if self.ids.is_empty() {
+            self.codes = codes;
+            self.qbase = base;
+            self.qdelta = delta;
+            self.qnorm = norm;
+        } else {
+            self.codes.reserve_exact(codes.len());
+            self.codes.extend_from_slice(&codes);
+            self.qbase.extend_from_slice(&base);
+            self.qdelta.extend_from_slice(&delta);
+            self.qnorm.extend_from_slice(&norm);
+        }
         self.ids.reserve_exact(n);
         let mut todo: Vec<(u32, usize)> = Vec::with_capacity(n);
         let mut replaced = Vec::new();
@@ -1760,7 +1843,7 @@ impl GraphBuilder {
         } else {
             let dim = self.dim;
             let mut ids = Vec::with_capacity(n);
-            let mut vectors = Vec::with_capacity(n * dim);
+            let mut vectors = Vec::with_capacity(if self.vectors.is_empty() { 0 } else { n * dim });
             let mut sq8 = self.p.sq8.then(|| Sq8 {
                 codes: Vec::with_capacity(n * dim),
                 base: Vec::with_capacity(n),
@@ -1772,7 +1855,9 @@ impl GraphBuilder {
                     continue;
                 }
                 ids.push(self.ids[o]);
-                vectors.extend_from_slice(&self.vectors[o * dim..(o + 1) * dim]);
+                if !self.vectors.is_empty() {
+                    vectors.extend_from_slice(&self.vectors[o * dim..(o + 1) * dim]);
+                }
                 if let Some(q) = sq8.as_mut() {
                     q.codes
                         .extend_from_slice(&self.codes[o * dim..(o + 1) * dim]);

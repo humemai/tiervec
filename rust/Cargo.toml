@@ -37,6 +37,8 @@ sqlite = ["dep:rusqlite", "rusqlite/limits"]
 sqlite-bundled = ["sqlite", "rusqlite/bundled", "rusqlite/hooks"]
 # tests only: named kill points inside a publish (src/sqlite.rs, `kill_point!`); no host enables it
 kill-points = ["sqlite"]
+# measurements only: graph construction counts its distances (src/build.rs, `distances`)
+dist-count = []
 # the example mem164 (issue #164) counts the host rows that a search fetches with SQLite's row trace; no library user pays for it
 bench-trace = ["sqlite-bundled", "rusqlite/trace"]
 # the time of the parts of a search (sqlite.rs `profile`), for the test of issue #735; no library user pays for it
@@ -91,3 +93,8 @@ name = "churn645"
 [[example]]
 name = "small_gate"
 test = true
+
+# merges of the SQLite adapter, rebuild against insert (tiervec#752): counts and memory
+[[example]]
+name = "insert_merge"
+required-features = ["sqlite-bundled", "dist-count"]

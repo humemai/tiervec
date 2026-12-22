@@ -50,6 +50,9 @@
 //! ```
 
 mod build;
+#[cfg(feature = "dist-count")]
+#[doc(hidden)]
+pub use build::distances;
 mod config;
 mod context;
 mod crc32c;
@@ -108,7 +111,8 @@ pub use source::VectorSource;
 pub use sqlite::profile;
 #[cfg(feature = "sqlite")]
 pub use sqlite::{
-    HostPrecision, Maintained, MergePlan, SealPlan, SqliteError, SqliteIndex, encode_fp16,
+    DEFAULT_INSERT_LIMIT, HostPrecision, InsertStats, Maintained, MergePlan, SealPlan,
+    SegmentStats, SqliteError, SqliteIndex, encode_fp16,
 };
 #[cfg(not(any(loom, shuttle)))]
 pub use tiered::MergeWorker;

@@ -266,7 +266,11 @@ mod steps {
         let host = std::env::var("TIERVEC_CHILD_HOST").unwrap() == "1";
         let op = std::env::var("TIERVEC_CHILD_OP").unwrap();
         let mut c = open_small(&path);
-        let ix = SqliteIndex::open(&c, "v", cfg(host)).unwrap();
+        let mut config = cfg(host);
+        if op.ends_with("_insert") {
+            config.merge_mode = tiervec::MergeMode::Insert;
+        }
+        let ix = SqliteIndex::open(&c, "v", config).unwrap();
         match op.as_str() {
             "seal" => assert!(ix.seal(&c).unwrap()),
             "seal_in_transaction" => {
@@ -275,6 +279,11 @@ mod steps {
                 tx.commit().unwrap();
             }
             "merge" => assert!(ix.merge_now(&c).unwrap()),
+            "merge_insert" => {
+                let plan = ix.prepare_merge(&c, true).unwrap().unwrap();
+                assert!(plan.inserted().is_some(), "not an insert merge");
+                assert!(ix.publish_merge(&c, &plan).unwrap());
+            }
             // the staged publish (issue #735): the image is written first, in small transactions, then the publish flips the metadata
             "stage_seal" => {
                 let mut plan = ix.prepare_seal(&c).unwrap().unwrap();
@@ -386,7 +395,7 @@ mod steps {
     /// the steps of a publish that the kill covers; `image_part.N` runs on while the image has an N-th part
     fn points(op: &str, host: bool) -> Vec<String> {
         let kind = match op {
-            "merge" => "merge",
+            "merge" | "merge_insert" => "merge",
             "settle" => "settle",
             _ => "seal",
         };
@@ -417,7 +426,7 @@ mod steps {
     fn a_kill_at_each_step_of_a_publish_leaves_the_state_before_the_call() {
         let mut covered = Vec::new();
         for host in [false, true] {
-            for op in ["seal", "seal_in_transaction", "merge"] {
+            for op in ["seal", "seal_in_transaction", "merge", "merge_insert"] {
                 let path = std::env::temp_dir().join(format!(
                     "tiervec-sqlite-steps-{}-{host}-{op}.db",
                     std::process::id()

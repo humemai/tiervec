@@ -118,6 +118,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::build::{GraphBuilder, Pace, graph_form_in_place, quantize};
 use crate::config::BuildPrecision;
 use crate::config::Config;
+use crate::config::MergeMode;
 use crate::context::Freshness;
 use crate::effort::{measured_image, measured_image_on_codes};
 use crate::error::Error;
@@ -851,6 +852,8 @@ pub struct SqliteIndex {
     /// was made before the stamp: it reads the tail again at every search
     stamped: bool,
     cache: Mutex<HashMap<i64, (i64, Arc<Segment>)>>,
+    /// see [`SqliteIndex::set_insert_limit`]
+    insert_limit: f64,
     /// what the last search of a stamped index read, with the tag of the snapshot it read it in (see `search`)
     kept: Mutex<Option<(Tag, Arc<Snapshot>)>>,
     /// how many searches read a snapshot instead of taking the kept one (for the tests)
@@ -1070,6 +1073,65 @@ impl SqliteIndex {
             handed: Mutex::new(Handed::default()),
             image_reads: AtomicU64::new(0),
             cleanup_longest_ns: AtomicU64::new(0),
+            insert_limit: DEFAULT_INSERT_LIMIT,
+        })
+    }
+
+    /// With `Config::merge_mode` `Insert`: a merge that would take the rows hidden and inserted since the last build from all rows above
+    /// `limit` times the rows of its result builds from all rows instead. A setting of this handle, not stored in the database.
+    pub fn set_insert_limit(&mut self, limit: f64) {
+        self.insert_limit = limit;
+    }
+
+    /// the churn that is stored for segment `seg` (see `CHURN`), 0 for a segment that was built from all its rows
+    fn churn_of(&self, conn: &Connection, seg: i64) -> Result<u64> {
+        let v: Option<i64> = conn
+            .query_row(
+                &format!("SELECT ver FROM {} WHERE seg = ?1 AND id = ?2", self.t_del),
+                [CHURN, seg],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(v.unwrap_or(0).max(0) as u64)
+    }
+
+    /// per segment, oldest first: a test and measurement hook
+    #[doc(hidden)]
+    pub fn segment_stats(&self, conn: &Connection) -> Result<Vec<SegmentStats>> {
+        reading(conn, || {
+            let segments = self.segments(conn, &mut || false)?.unwrap_or_default();
+            let mut out = Vec::new();
+            for (id, segment) in &segments {
+                let (bits, hidden) = self.hidden_bits(conn, *id, segment)?;
+                let info = segment.info();
+                let mut seen = vec![false; info.n];
+                let mut queue = Vec::new();
+                if info.n > 0 {
+                    seen[info.entry_row] = true;
+                    queue.push(info.entry_row);
+                }
+                while let Some(u) = queue.pop() {
+                    let span = segment.off0[u] as usize..segment.off0[u + 1] as usize;
+                    for &v in &segment.edges0[span] {
+                        if !seen[v as usize] {
+                            seen[v as usize] = true;
+                            queue.push(v as usize);
+                        }
+                    }
+                }
+                let unreached = (0..info.n)
+                    .filter(|&r| !seen[r] && bits[r >> 6] >> (r & 63) & 1 == 0)
+                    .count();
+                out.push(SegmentStats {
+                    id: *id,
+                    rows: info.n,
+                    hidden,
+                    unreached,
+                    effort: info.measured_effort,
+                    churn: self.churn_of(conn, *id)?,
+                });
+            }
+            Ok(out)
         })
     }
 
@@ -3403,9 +3465,17 @@ pub struct MergePlan {
     seen: Vec<Vec<u64>>,
     /// the new segments, in id order; none when every row of the inputs was hidden: the merge only drops them
     outputs: Vec<MergeOut>,
+    /// set when the output is a copy of an input's graph that the other rows were inserted into
+    insert: Option<InsertStats>,
 }
 
 impl MergePlan {
+    /// what the insert merge did, `None` for a build from all rows
+    #[doc(hidden)]
+    pub fn inserted(&self) -> Option<InsertStats> {
+        self.insert
+    }
+
     /// the id of the first output when every output is staged under consecutive ids (`stage_merge`)
     fn staged_first(&self) -> Option<i64> {
         let first = self.outputs.first()?.staged.as_ref()?.seg;
@@ -3432,8 +3502,56 @@ impl MergePlan {
     }
 }
 
+/// An insert merge (`MergeMode::Insert`) rebuilds instead when the rows hidden and inserted since the last build from all rows would be more
+/// than this share of the rows of the result. See [`SqliteIndex::set_insert_limit`].
+pub const DEFAULT_INSERT_LIMIT: f64 = 1.0;
+
+/// `seg` of the rows of `<name>_tv_del` that count, per segment made by an insert merge (`id`), the rows hidden and inserted since its graph
+/// was last built from all rows (`ver`). No row of the table with a `seg` below 0 hides anything.
+const CHURN: i64 = -3;
+
+/// the segment whose graph an insert merge copies
+struct InsertBase {
+    segment: Arc<Segment>,
+    /// the rows of it that a mark hid when the plan read it
+    hidden: Vec<u64>,
+    /// the ids of the other live rows of the inputs, in increasing order: the rows that are inserted
+    added: Vec<i64>,
+    /// the churn of the result (see `CHURN`)
+    churn: u64,
+}
+
+/// What an insert merge did, for tests and measurements.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InsertStats {
+    /// rows of the copied graph that stayed
+    pub kept: usize,
+    /// hidden rows that were removed from it
+    pub dropped: usize,
+    /// rows inserted into it
+    pub added: usize,
+    /// rows hidden and inserted since the last build from all rows
+    pub churn: u64,
+}
+
+/// One segment as a test or a measurement sees it.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct SegmentStats {
+    pub id: i64,
+    pub rows: usize,
+    pub hidden: usize,
+    /// live rows that no chain of layer 0 links from the entry row reaches
+    pub unreached: usize,
+    pub effort: u32,
+    pub churn: u64,
+}
+
 /// what `prepare_merge` reads of one snapshot
 struct MergeRead {
+    /// set when the merge copies the graph of one input; `stored` then holds the rows of `added` only
+    insert: Option<InsertBase>,
     /// the segments that the pick took, with their `uid` and hidden rows
     inputs: Vec<(i64, i64)>,
     seen: Vec<Vec<u64>>,
@@ -3569,12 +3687,25 @@ impl SqliteIndex {
             return Ok(None);
         };
         let MergeRead {
+            insert,
             inputs,
             seen,
             rows,
             mut stored,
             inherited,
         } = read;
+        if let Some(base) = insert {
+            let (out, stats) = self.build_insert(conn, base, &rows, stored, inherited)?;
+            crate::trim::give_back_freed();
+            return Ok(Some(MergePlan {
+                source: self.t_vec.clone(),
+                instance: self.instance,
+                inputs,
+                seen,
+                outputs: vec![out],
+                insert: Some(stats),
+            }));
+        }
         let cap = self.row_cap();
         let graph = self.cfg.graph;
         // the graph reads the 8-bit codes when the index has them (issue #747); the image keeps the parameters of the index
@@ -3705,7 +3836,109 @@ impl SqliteIndex {
             inputs,
             seen,
             outputs,
+            insert: None,
         }))
+    }
+
+    /// The output of an insert merge: the graph of `base` without its hidden rows, with the rows of `base.added` (which `stored` holds)
+    /// inserted. `rows` are the live `(id, ver)` of all inputs, by id. Over codes no fp32 row of the copied graph is read; the effort
+    /// measurement reads every row from the host, one at a time, as after a build from all rows.
+    fn build_insert(
+        &self,
+        conn: &Connection,
+        base: InsertBase,
+        rows: &[(i64, i64)],
+        stored: MergeRows,
+        inherited: u32,
+    ) -> Result<(MergeOut, InsertStats)> {
+        let InsertBase {
+            segment,
+            hidden,
+            added,
+            churn,
+        } = base;
+        let graph = self.cfg.graph;
+        let build = self.build_graph();
+        let threads = self.cfg.build_threads as usize;
+        let on_codes = matches!(stored, MergeRows::Codes(..));
+        let copy = if on_codes {
+            GraphBuilder::from_segment_codes
+        } else {
+            GraphBuilder::from_segment
+        };
+        let mut builder = copy(self.dim, self.metric, self.kernel, &build, &segment)?;
+        // the hidden rows leave before the inserts: an added row may be the newer vector of the same id
+        let mut dropped = 0;
+        for (row, &id) in segment.ids.iter().enumerate() {
+            if hidden[row >> 6] >> (row & 63) & 1 != 0 {
+                builder.delete(id);
+                dropped += 1;
+            }
+        }
+        let stats = InsertStats {
+            kept: segment.ids.len() - dropped,
+            dropped,
+            added: added.len(),
+            churn,
+        };
+        drop(segment);
+        match stored {
+            MergeRows::Codes(h) => builder.add_many_codes(
+                &added,
+                h.codes,
+                h.base,
+                h.delta,
+                h.norm,
+                threads,
+                &mut Pace::new(),
+                &|_, _| Ok(()),
+            )?,
+            MergeRows::F32(vectors) => builder.add_many(
+                added.len(),
+                &|i| (added[i], &vectors[i * self.dim..(i + 1) * self.dim]),
+                false,
+                threads,
+                &mut Pace::new(),
+                &|_, _| Ok(()),
+            )?,
+            MergeRows::Half(_) => unreachable!("an insert merge is not planned on fp16 rows"),
+        }
+        let built = builder.finish();
+        let by_id: HashMap<i64, i64> = rows.iter().copied().collect();
+        let vers: Vec<i64> = built.ids.iter().map(|id| by_id[id]).collect();
+        let image = if on_codes {
+            let ids = built.ids.clone();
+            let mut reread = self.reread(conn, &ids)?;
+            measured_image_on_codes(
+                built,
+                self.dim,
+                self.metric,
+                graph,
+                &vers,
+                self.order,
+                threads,
+                Some(&mut reread),
+                inherited,
+            )
+        } else {
+            measured_image(
+                built,
+                self.dim,
+                self.metric,
+                graph,
+                &vers,
+                self.external(),
+                self.order,
+                threads,
+            )
+        };
+        let out = MergeOut {
+            rows: rows.to_vec(),
+            image,
+            staged: None,
+            segment: None,
+        };
+        Ok((out, stats))
     }
 
     /// what a merge must be able to read of tiervec's own tables, checked at the plan and again at the publish: the segment column of the
@@ -3799,8 +4032,22 @@ impl SqliteIndex {
             }
         }
         rows.sort_by_key(|r| r.0);
+        let insert = self.plan_insert(conn, &segments, &shapes, &idx, &hidden, &rows)?;
+        // an insert merge reads the rows of the other inputs only
+        let others: Vec<(i64, i64)>;
+        let read_rows: &[(i64, i64)] = match &insert {
+            Some(base) => {
+                others = rows
+                    .iter()
+                    .filter(|r| base.added.binary_search(&r.0).is_ok())
+                    .copied()
+                    .collect();
+                &others
+            }
+            None => &rows,
+        };
         // as in a seal: the page cache is let go of before the array of the rows is made
-        release_for_array(conn, rows.len() * self.dim * 4);
+        release_for_array(conn, read_rows.len() * self.dim * 4);
         let prec = match &self.host {
             None => HostPrecision::F32,
             Some(_) => self.host_precision(),
@@ -3816,10 +4063,10 @@ impl SqliteIndex {
             && self.cfg.graph.sq8
             && self.cfg.graph.build_precision == Some(BuildPrecision::Fp16);
         let stored = if self.codes_on_read() {
-            self.scan_codes(conn, &mut read, &rows, prec)?
+            self.scan_codes(conn, &mut read, read_rows, prec)?
         } else {
             match if half_ok {
-                self.scan_half(conn, &mut read, &rows, prec)?
+                self.scan_half(conn, &mut read, read_rows, prec)?
             } else {
                 None
             } {
@@ -3827,7 +4074,7 @@ impl SqliteIndex {
                     HALF_MERGE_READS.fetch_add(1, Ordering::Relaxed);
                     MergeRows::Half(h)
                 }
-                None => MergeRows::F32(self.scan_f32(conn, &mut read, &rows, prec)?),
+                None => MergeRows::F32(self.scan_f32(conn, &mut read, read_rows, prec)?),
             }
         };
         let inherited = idx
@@ -3836,11 +4083,95 @@ impl SqliteIndex {
             .max()
             .unwrap_or(0);
         Ok(Some(MergeRead {
+            insert,
             inputs,
             seen,
             rows,
             stored,
             inherited,
+        }))
+    }
+
+    /// The segment whose graph the merge of the inputs `idx` copies, `None` when it builds from all rows. It copies when the mode asks for
+    /// it, the inputs include the largest segment, the share of it that is hidden is at most `dead_fraction`, its graph has the settings of
+    /// the index, the result fits one segment, and the churn stays within the limit of the handle.
+    fn plan_insert(
+        &self,
+        conn: &Connection,
+        segments: &Loaded,
+        shapes: &[Shape],
+        idx: &[usize],
+        hidden: &[(Vec<u64>, usize)],
+        rows: &[(i64, i64)],
+    ) -> Result<Option<InsertBase>> {
+        if self.cfg.merge_mode != MergeMode::Insert
+            || rows.is_empty()
+            || rows.len() > self.row_cap()
+        {
+            return Ok(None);
+        }
+        // the largest has the most live rows; ties go to the oldest (as `pick`)
+        let big = (0..shapes.len()).fold(0, |b, i| {
+            if shapes[i].live() > shapes[b].live() {
+                i
+            } else {
+                b
+            }
+        });
+        if !idx.contains(&big)
+            || shapes[big].dead as f64 > self.cfg.dead_fraction * shapes[big].n as f64
+        {
+            return Ok(None);
+        }
+        let (seg, segment) = &segments[big];
+        let info = segment.info();
+        let graph = self.cfg.graph;
+        let same_graph = info.m == graph.m
+            && info.ef_construction == graph.ef_construction
+            && info.alpha == graph.alpha;
+        // codes-only rows over a host column are built on `Sq8Sym`; a segment of an index with its own vectors holds them
+        let layout = if self.host.is_some() {
+            self.codes_on_read() && info.external && segment.sq8.is_some()
+        } else {
+            !info.external && !info.sq8_only
+        };
+        if !same_graph || !layout {
+            return Ok(None);
+        }
+        let bits = &hidden[big].0;
+        let mut kept: Vec<i64> = segment
+            .ids
+            .iter()
+            .enumerate()
+            .filter(|(row, _)| bits[row >> 6] >> (row & 63) & 1 == 0)
+            .map(|(_, &id)| id)
+            .collect();
+        kept.sort_unstable();
+        // own-vector mode reads the live rows from the vector table: every row of the copied graph that stays must be one of them
+        if kept
+            .iter()
+            .any(|id| rows.binary_search_by_key(id, |r| r.0).is_err())
+        {
+            return Ok(None);
+        }
+        let added: Vec<i64> = rows
+            .iter()
+            .map(|r| r.0)
+            .filter(|id| kept.binary_search(id).is_err())
+            .collect();
+        if added.len() + kept.len() != rows.len() {
+            // an id visible in two inputs: the build from all rows handles it as before
+            return Ok(None);
+        }
+        let churn = self.churn_of(conn, *seg)? + (shapes[big].dead + added.len()) as u64;
+        if churn as f64 > self.insert_limit * rows.len() as f64 {
+            return Ok(None);
+        }
+        Ok(Some(InsertBase {
+            segment: Arc::clone(segment),
+            hidden: bits.clone(),
+            added,
+            churn,
         }))
     }
 
@@ -4106,6 +4437,24 @@ impl SqliteIndex {
                 [],
             )?;
             kill_point!("merge.inputs_removed");
+            if self.cfg.merge_mode == MergeMode::Insert {
+                conn.execute(
+                    &format!(
+                        "DELETE FROM {} WHERE seg = {CHURN} AND id IN ({list})",
+                        self.t_del
+                    ),
+                    [],
+                )?;
+                if let Some(insert) = plan.insert {
+                    conn.execute(
+                        &format!(
+                            "INSERT INTO {} (seg, id, ver) VALUES ({CHURN}, ?1, ?2)",
+                            self.t_del
+                        ),
+                        [first_seg, insert.churn as i64],
+                    )?;
+                }
+            }
             for (k, out) in plan.outputs.iter().enumerate() {
                 let new_seg = first_seg + k as i64;
                 let uid: Option<i64> = conn

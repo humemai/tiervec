@@ -1,0 +1,23 @@
+[package]
+name = "diskann3-memory-proto"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.98"
+license = "Apache-2.0"
+publish = false
+description = "Prototype for humemai/tiervec#723: DiskANN3 (MIT) with 8-bit codes in RAM, a change log in SQLite, and a snapshot file"
+
+# its own workspace: not a member of rust/
+[workspace]
+
+[dependencies]
+diskann = "=0.64.0"
+diskann-utils = { version = "=0.64.0", default-features = false }
+diskann-vector = "=0.64.0"
+diskann-quantization = { version = "=0.64.0", default-features = false }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+crc32fast = "1"
+bakeoff-stream = { path = "../../stream-common" }
+
+[profile.release]
+debug = "line-tables-only"

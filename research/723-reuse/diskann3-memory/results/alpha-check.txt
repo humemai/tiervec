@@ -1,0 +1,20 @@
+== alpha 1.2, saturate_after_prune 0
+NOTE mean degree after the build (alpha 1.2): 16.3
+FAIL after the build: 1500 rows, ids equal true, codes current true, self-search misses 8, recall@10 0.887, integrity ok, errors 0 , opened from no triggers: the first open, or they were dropped
+FAIL after the churn: 1487 rows, ids equal true, codes current true, self-search misses 31, recall@10 0.605, integrity ok, errors 0 , opened from no triggers: the first open, or they were dropped
+SUMMARY 39 checks, 17 failed (cos)
+== alpha 1.44, saturate_after_prune 0
+NOTE mean degree after the build (alpha 1.44): 31.1
+FAIL after the build: 1500 rows, ids equal true, codes current true, self-search misses 3, recall@10 0.971, integrity ok, errors 0 , opened from no triggers: the first open, or they were dropped
+PASS after the churn: 1487 rows, ids equal true, codes current true, self-search misses 1, recall@10 0.985, integrity ok, errors 0 , opened from no triggers: the first open, or they were dropped
+SUMMARY 39 checks, 13 failed (cos)
+== alpha 2.0, saturate_after_prune 0
+NOTE mean degree after the build (alpha 2): 36.3
+PASS after the build: 1500 rows, ids equal true, codes current true, self-search misses 0, recall@10 0.989, integrity ok, errors 0 , opened from no triggers: the first open, or they were dropped
+PASS after the churn: 1487 rows, ids equal true, codes current true, self-search misses 0, recall@10 0.999, integrity ok, errors 0 , opened from no triggers: the first open, or they were dropped
+SUMMARY 39 checks, 0 failed (cos)
+== alpha 1.2, saturate_after_prune 1
+NOTE mean degree after the build (alpha 1.2): 36.1
+PASS after the build: 1500 rows, ids equal true, codes current true, self-search misses 0, recall@10 0.981, integrity ok, errors 0 , opened from no triggers: the first open, or they were dropped
+PASS after the churn: 1487 rows, ids equal true, codes current true, self-search misses 0, recall@10 0.999, integrity ok, errors 0 , opened from no triggers: the first open, or they were dropped
+SUMMARY 39 checks, 0 failed (cos)

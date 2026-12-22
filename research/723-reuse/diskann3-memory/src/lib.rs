@@ -1,0 +1,677 @@
+//! Prototype for humemai/tiervec#723: DiskANN3's graph with 8-bit codes in RAM as a cache over a SQLite table.
+//!
+//! * The user's table `base(id INTEGER PRIMARY KEY, v BLOB)` holds the exact vectors, once.
+//! * Triggers on `base` add one row to `dk_log(seq, id, tag)` for every changed id, in the user's own transaction. Writes are plain SQL:
+//!   this adapter has no write call, so commit, rollback and savepoints are SQLite's.
+//! * `dk_log` has no `op` column: the current state of an id is read from `base` (present: put, absent: delete). It has a random `tag`
+//!   because SQLite hands out the `seq` of a rolled-back row again, and a restored backup can reach the same `seq` with other rows.
+//! * A search reads the log rows after `applied` through the user's connection (committed rows and its own uncommitted ones), hides those
+//!   ids in the graph, compares their vectors exactly, and reranks the graph's candidates with the vectors of `base`.
+//! * A background thread, with its own connection, only reads `base` and `dk_log` while it applies committed changes to the graph. It
+//!   writes to the database only to trim the log after a snapshot.
+//!
+//! Not production code: one process and one `Index` per database, the quantizer is trained once, no filters.
+pub mod graph;
+pub mod snapshot;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{
+    AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering::Relaxed, Ordering::SeqCst,
+};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use diskann::utils::VectorRepr;
+use diskann_quantization::num::Positive;
+use diskann_quantization::scalar::train::ScalarQuantizationParameters;
+use diskann_utils::views::rowmajor;
+use diskann_vector::DistanceFunction;
+use diskann_vector::distance::Metric;
+use rusqlite::{Connection, OptionalExtension, params};
+
+pub use graph::Build;
+use graph::{Graph, Slots};
+use snapshot::Anchor;
+
+pub type Res<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+#[derive(Clone)]
+pub struct Options {
+    pub dim: usize,
+    /// squared L2; otherwise cosine (vectors are made unit length, distances are 1 - cos)
+    pub l2: bool,
+    pub build: Build,
+    /// size of the search list
+    pub l_search: usize,
+    /// graph candidates whose exact vectors are read from `base`
+    pub rerank: usize,
+    /// a snapshot is written when the rows changed since the last one exceed this share of the live rows
+    pub snapshot_share: f64,
+    /// a pass that removes edges to deleted slots starts when they exceed this share of the live rows
+    pub consolidate_share: f64,
+    /// threads of a build and of the replay at open
+    pub threads: usize,
+    /// below this many rows there is no graph, and a search compares every row of `base`
+    pub min_rows: usize,
+    /// apply changes on a thread of its own; `false` leaves it to `step` (tests)
+    pub background: bool,
+    /// called at named points, so that a test can kill the process there
+    pub hook: fn(&str),
+}
+impl Options {
+    pub fn new(dim: usize, l2: bool) -> Options {
+        Options {
+            dim,
+            l2,
+            build: Build {
+                degree: 32,
+                l_build: 200,
+                alpha: 1.2,
+                saturate: true,
+            },
+            l_search: 80,
+            rerank: 40,
+            snapshot_share: 0.1,
+            consolidate_share: 0.05,
+            threads: std::thread::available_parallelism().map_or(1, |n| n.get()),
+            min_rows: 1000,
+            background: true,
+            hook: |_| {},
+        }
+    }
+}
+
+#[derive(Default, Clone, Debug)]
+pub struct Stats {
+    /// "snapshot", or why the index was built from `base`
+    pub opened_from: String,
+    pub open_ms: f64,
+    /// log rows applied at open
+    pub replayed: u64,
+    pub snapshots: u64,
+    pub snapshot_ms_total: f64,
+    pub snapshot_ms_max: f64,
+    pub snapshot_bytes_last: u64,
+    pub snapshot_bytes_total: u64,
+    pub trim_busy: u64,
+    pub passes: u64,
+    pub errors: u64,
+    pub last_error: String,
+}
+
+/// What only the applying side touches.
+struct Worker {
+    c: Connection,
+    anchor: Anchor,
+    changed: usize,
+    slots: Slots,
+    /// slots retired before the running pass, and the next slot it looks at
+    pass: Option<(Vec<u32>, u32)>,
+}
+
+#[derive(Default)]
+struct Cache {
+    /// tag of a log row -> (its seq, the vector it left in `base`)
+    rows: HashMap<i64, (i64, Arc<[f32]>)>,
+    purged: i64,
+}
+
+struct Shared {
+    o: Options,
+    path: PathBuf,
+    graph: RwLock<Option<Graph>>,
+    /// every committed log row up to this seq is in the graph
+    applied: AtomicI64,
+    worker: Mutex<Worker>,
+    cache: Mutex<Cache>,
+    stats: Mutex<Stats>,
+    snapshotting: AtomicBool,
+    pending_max: AtomicU64,
+    l_search: AtomicUsize,
+    rerank: AtomicUsize,
+    stop: AtomicBool,
+}
+
+pub struct Index {
+    s: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The vector of a blob, unit length for cosine.
+pub fn vector(o: &Options, b: &[u8]) -> Res<Vec<f32>> {
+    if b.len() != o.dim * 4 {
+        return Err(format!("a vector of {} bytes, not {}", b.len(), o.dim * 4).into());
+    }
+    let mut v: Vec<f32> = b
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| f32::from_le_bytes(*c))
+        .collect();
+    normalize(o, &mut v);
+    Ok(v)
+}
+fn normalize(o: &Options, v: &mut [f32]) {
+    if !o.l2 {
+        let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+        if n > 0.0 {
+            v.iter_mut().for_each(|x| *x /= n);
+        }
+    }
+}
+fn row_vector(o: &Options, c: &Connection, id: i64) -> Res<Option<Vec<f32>>> {
+    let b: Option<Vec<u8>> = c
+        .prepare_cached("SELECT v FROM base WHERE id = ?1")?
+        .query_row([id], |r| r.get(0))
+        .optional()?;
+    b.map(|b| vector(o, &b)).transpose()
+}
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS dk_log(seq INTEGER PRIMARY KEY, id INTEGER, tag INTEGER NOT NULL);
+CREATE TRIGGER IF NOT EXISTS dk_log_insert AFTER INSERT ON base BEGIN
+  INSERT INTO dk_log(id, tag) VALUES (new.id, random()); END;
+CREATE TRIGGER IF NOT EXISTS dk_log_update AFTER UPDATE ON base BEGIN
+  INSERT INTO dk_log(id, tag) VALUES (new.id, random());
+  INSERT INTO dk_log(id, tag) SELECT old.id, random() WHERE old.id IS NOT new.id; END;
+CREATE TRIGGER IF NOT EXISTS dk_log_delete AFTER DELETE ON base BEGIN
+  INSERT INTO dk_log(id, tag) VALUES (old.id, random()); END;";
+
+impl Index {
+    /// Loads the snapshot and applies the log rows after it, or builds from `base`. Creates `dk_log` and its triggers.
+    pub fn open(db: &Path, o: Options) -> Res<Index> {
+        let t = Instant::now();
+        let c = Connection::open(db)?;
+        c.busy_timeout(Duration::from_secs(60))?;
+        c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
+        c.execute_batch("BEGIN IMMEDIATE")?;
+        // a missing trigger means that writes may have gone unlogged: the snapshot cannot be trusted
+        let triggers: i64 = c.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'base' AND name LIKE 'dk\\_log\\_%' ESCAPE '\\'",
+            [],
+            |r| r.get(0),
+        )?;
+        c.execute_batch(SCHEMA)?;
+        // one log row always stays: it anchors a snapshot, and new rows get larger numbers
+        c.execute_batch(
+            "INSERT INTO dk_log(id, tag) SELECT NULL, random() WHERE NOT EXISTS (SELECT 1 FROM dk_log); COMMIT",
+        )?;
+        let path = PathBuf::from(format!("{}.dkindex", db.display()));
+        let mut snap = match triggers {
+            3 => snapshot::load(&path, o.dim, o.l2, o.build),
+            0 => Err("no triggers: the first open, or they were dropped".into()),
+            _ => Err("a trigger was missing".into()),
+        };
+        if let Ok((_, _, at)) = &snap {
+            let tag: Option<i64> = c
+                .query_row("SELECT tag FROM dk_log WHERE seq = ?1", [at.seq], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            if tag != Some(at.tag) {
+                snap = Err("the snapshot is not of this database's history".into());
+            }
+        }
+        let (graph, slots, anchor, from) = match snap {
+            Ok((g, slots, at)) => (Some(g), slots, at, "snapshot".to_string()),
+            Err(why) => (None, Slots::default(), Anchor { seq: 0, tag: 0 }, why),
+        };
+        c.busy_timeout(Duration::from_millis(100))?;
+        let (l_search, rerank) = (o.l_search.into(), o.rerank.into());
+        let s = Arc::new(Shared {
+            o,
+            path,
+            graph: RwLock::new(graph),
+            applied: AtomicI64::new(anchor.seq),
+            worker: Mutex::new(Worker {
+                c,
+                anchor,
+                changed: 0,
+                slots,
+                pass: None,
+            }),
+            cache: Mutex::default(),
+            stats: Mutex::new(Stats {
+                opened_from: from,
+                ..Stats::default()
+            }),
+            snapshotting: AtomicBool::new(false),
+            pending_max: AtomicU64::new(0),
+            l_search,
+            rerank,
+            stop: AtomicBool::new(false),
+        });
+        if s.graph
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+        {
+            let mut w = lock(&s.worker);
+            loop {
+                let n = s.apply_batch(&mut w, s.o.threads)?;
+                if n == 0 {
+                    break;
+                }
+                lock(&s.stats).replayed += n as u64;
+                (s.o.hook)("replay-mid");
+            }
+        } else {
+            s.build(&mut lock(&s.worker))?;
+        }
+        lock(&s.stats).open_ms = t.elapsed().as_secs_f64() * 1e3;
+        let thread = s.o.background.then(|| {
+            let s = s.clone();
+            std::thread::spawn(move || {
+                while !s.stop.load(SeqCst) {
+                    match s.step() {
+                        Ok(true) => {}
+                        Ok(false) => std::thread::sleep(Duration::from_millis(5)),
+                        Err(e) => {
+                            let mut st = lock(&s.stats);
+                            st.errors += 1;
+                            st.last_error = e.to_string();
+                            drop(st);
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+                    }
+                }
+            })
+        });
+        Ok(Index { s, thread })
+    }
+
+    /// The nearest `k` rows as this connection sees them, its own uncommitted writes included: (id, distance), nearest first.
+    pub fn search(&self, c: &Connection, q: &[f32], k: usize) -> Res<Vec<(i64, f32)>> {
+        self.s.search(c, q, k)
+    }
+    pub fn set_effort(&self, l_search: usize, rerank: usize) {
+        self.s.l_search.store(l_search, Relaxed);
+        self.s.rerank.store(rerank, Relaxed);
+    }
+    /// One round of the background work (apply, clean, snapshot). `false` when there was nothing to do.
+    pub fn step(&self) -> Res<bool> {
+        self.s.step()
+    }
+    /// Writes a snapshot of what is applied now.
+    pub fn snapshot(&self) -> Res<()> {
+        self.s.snapshot(&mut lock(&self.s.worker))
+    }
+    pub fn stats(&self) -> Stats {
+        lock(&self.s.stats).clone()
+    }
+    pub fn snapshotting(&self) -> bool {
+        self.s.snapshotting.load(Relaxed)
+    }
+    /// The most log rows that one search found waiting.
+    pub fn pending_max(&self) -> u64 {
+        self.s.pending_max.load(Relaxed)
+    }
+    /// (live rows in the graph, slots handed out, slots free, slots retired, mean degree)
+    pub fn shape(&self) -> (usize, usize, usize, usize, f64) {
+        let w = lock(&self.s.worker);
+        let g = self.s.graph.read().unwrap_or_else(PoisonError::into_inner);
+        g.as_ref().map_or((0, 0, 0, 0, 0.0), |g| {
+            (
+                g.len(),
+                g.mem().used.load(Relaxed) as usize,
+                w.slots.free.len(),
+                w.slots.retired.len(),
+                g.mean_degree(),
+            )
+        })
+    }
+    /// For tests: the ids the index can return as this connection sees them, and whether every graph code of an unchanged row is the
+    /// code of the vector that `base` holds now.
+    pub fn audit(&self, c: &Connection) -> Res<(Vec<i64>, bool)> {
+        let g = self.s.graph.read().unwrap_or_else(PoisonError::into_inner);
+        let tail = self.s.tail(c, self.s.applied.load(SeqCst))?;
+        let mut ids = Vec::new();
+        let mut codes_ok = true;
+        if let Some(g) = g.as_ref() {
+            for (&id, &slot) in lock(&g.map).iter() {
+                if tail.contains_key(&id) {
+                    continue;
+                }
+                ids.push(id);
+                let code = g
+                    .mem()
+                    .slot(slot)
+                    .code
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner);
+                codes_ok &= match row_vector(&self.s.o, c, id)? {
+                    Some(v) => g.encode(&v)? == *code,
+                    None => false,
+                };
+            }
+            for &id in tail.keys() {
+                if row_vector(&self.s.o, c, id)?.is_some() {
+                    ids.push(id);
+                }
+            }
+        } else {
+            let mut st = c.prepare("SELECT id FROM base")?;
+            ids = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        }
+        ids.sort_unstable();
+        Ok((ids, codes_ok))
+    }
+}
+impl Drop for Index {
+    fn drop(&mut self) {
+        self.s.stop.store(true, SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl Shared {
+    /// The last log row of every id changed after `after`: id -> (seq, tag).
+    fn tail(&self, c: &Connection, after: i64) -> Res<HashMap<i64, (i64, i64)>> {
+        let mut st =
+            c.prepare_cached("SELECT seq, id, tag FROM dk_log WHERE seq > ?1 ORDER BY seq")?;
+        let mut rows = st.query([after])?;
+        let mut out = HashMap::new();
+        while let Some(r) = rows.next()? {
+            if let Some(id) = r.get::<_, Option<i64>>(1)? {
+                out.insert(id, (r.get(0)?, r.get(2)?));
+            }
+        }
+        Ok(out)
+    }
+
+    fn search(&self, c: &Connection, q: &[f32], k: usize) -> Res<Vec<(i64, f32)>> {
+        if q.len() != self.o.dim {
+            return Err("the query has another dimension".into());
+        }
+        let mut q = q.to_vec();
+        normalize(&self.o, &mut q);
+        let dist = <f32 as VectorRepr>::distance(Metric::L2, Some(self.o.dim));
+        let half = if self.o.l2 { 1.0 } else { 0.5 };
+        let d = |v: &[f32]| dist.evaluate_similarity(q.as_slice(), v) * half;
+        let mut hits: Vec<(i64, f32)> = Vec::new();
+        let g = self.graph.read().unwrap_or_else(PoisonError::into_inner);
+        match g.as_ref() {
+            None => {
+                let mut st = c.prepare_cached("SELECT id, v FROM base")?;
+                let mut rows = st.query([])?;
+                while let Some(r) = rows.next()? {
+                    let v = vector(&self.o, r.get_ref(1)?.as_blob()?)?;
+                    hits.push((r.get(0)?, d(&v)));
+                }
+            }
+            Some(g) => {
+                // `applied` is read first: what it covers is in the graph, what it does not cover is in the tail
+                let after = self.applied.load(SeqCst);
+                let tail = self.tail(c, after)?;
+                self.pending_max.fetch_max(tail.len() as u64, Relaxed);
+                let found = g.search(&q, self.l_search.load(Relaxed).max(k))?;
+                let mut seen = std::collections::HashSet::new();
+                for id in found
+                    .into_iter()
+                    .filter(|id| !tail.contains_key(id) && seen.insert(*id))
+                    .take(self.rerank.load(Relaxed).max(k))
+                {
+                    if let Some(v) = row_vector(&self.o, c, id)? {
+                        hits.push((id, d(&v)));
+                    }
+                }
+                let mut cache = lock(&self.cache);
+                if cache.purged != after {
+                    cache.rows.retain(|_, (seq, _)| *seq > after);
+                    cache.purged = after;
+                }
+                for (&id, &(seq, tag)) in &tail {
+                    let v = match cache.rows.get(&tag) {
+                        Some((_, v)) => v.clone(),
+                        // absent from `base`: deleted
+                        None => match row_vector(&self.o, c, id)? {
+                            Some(v) => {
+                                let v: Arc<[f32]> = v.into();
+                                cache.rows.insert(tag, (seq, v.clone()));
+                                v
+                            }
+                            None => continue,
+                        },
+                    };
+                    hits.push((id, d(&v)));
+                }
+            }
+        }
+        hits.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        hits.truncate(k);
+        Ok(hits)
+    }
+
+    /// Applies the next committed log rows (at most 256). Returns how many it took.
+    fn apply_batch(&self, w: &mut Worker, threads: usize) -> Res<usize> {
+        let g = self.graph.read().unwrap_or_else(PoisonError::into_inner);
+        let Some(g) = g.as_ref() else { return Ok(0) };
+        // one read transaction for the rows and their vectors, closed before the graph work
+        let tx = w.c.unchecked_transaction()?;
+        let rows: Vec<(i64, Option<i64>, i64)> = tx
+            .prepare_cached(
+                "SELECT seq, id, tag FROM dk_log WHERE seq > ?1 ORDER BY seq LIMIT 256",
+            )?
+            .query_map([self.applied.load(SeqCst)], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        let Some(&(seq, _, tag)) = rows.last() else {
+            return Ok(0);
+        };
+        let mut ids: Vec<i64> = rows.iter().filter_map(|r| r.1).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut batch = Vec::with_capacity(ids.len());
+        for id in ids {
+            batch.push((id, self.code_of(g, &tx, id)?));
+        }
+        tx.commit()?;
+        w.changed += batch.len();
+        g.apply(&mut w.slots, batch, threads)?;
+        w.anchor = Anchor { seq, tag };
+        self.applied.store(seq, SeqCst);
+        Ok(rows.len())
+    }
+
+    fn code_of(&self, g: &Graph, c: &Connection, id: i64) -> Res<Option<Box<[u8]>>> {
+        match row_vector(&self.o, c, id) {
+            Ok(v) => Ok(v.map(|v| g.encode(&v)).transpose()?),
+            // a blob of the wrong size is left out of the index and counted
+            Err(e) => {
+                let mut st = lock(&self.stats);
+                st.errors += 1;
+                st.last_error = e.to_string();
+                Ok(None)
+            }
+        }
+    }
+
+    /// Builds the graph from `base` and writes the first snapshot. Nothing happens below `min_rows`.
+    fn build(&self, w: &mut Worker) -> Res<bool> {
+        let tx = w.c.unchecked_transaction()?;
+        let n: usize =
+            tx.query_row("SELECT count(*) FROM base", [], |r| r.get::<_, i64>(0))? as usize;
+        if n < self.o.min_rows.max(1) {
+            return Ok(false);
+        }
+        let anchor = tx.query_row(
+            "SELECT seq, tag FROM dk_log ORDER BY seq DESC LIMIT 1",
+            [],
+            |r| {
+                Ok(Anchor {
+                    seq: r.get(0)?,
+                    tag: r.get(1)?,
+                })
+            },
+        )?;
+        // the quantizer and the start point come from a sample of at most 50,000 rows
+        let step = n.div_ceil(50_000);
+        let mut sample: Vec<f32> = Vec::new();
+        {
+            let mut st = tx.prepare("SELECT v FROM base")?;
+            let mut rows = st.query([])?;
+            let mut i = 0usize;
+            while let Some(r) = rows.next()? {
+                if i.is_multiple_of(step) {
+                    sample.extend(vector(&self.o, r.get_ref(0)?.as_blob()?)?);
+                }
+                i += 1;
+            }
+        }
+        let m = sample.len() / self.o.dim;
+        let mut mean = vec![0f32; self.o.dim];
+        for v in sample.chunks_exact(self.o.dim) {
+            mean.iter_mut().zip(v).for_each(|(a, x)| *a += x / m as f32);
+        }
+        let quant = ScalarQuantizationParameters::new(Positive::new(2.0)?).train(
+            rowmajor::Ref::try_from_data(sample.as_slice(), m, self.o.dim)
+                .map_err(|e| format!("sample: {e}"))?,
+        );
+        drop(sample);
+        let g = Graph::new(self.o.dim, self.o.build, quant)?;
+        g.set_start(&mean)?;
+        let mut slots = Slots::default();
+        {
+            let mut st = tx.prepare("SELECT id, v FROM base")?;
+            let mut rows = st.query([])?;
+            let mut batch = Vec::new();
+            while let Some(r) = rows.next()? {
+                let v = vector(&self.o, r.get_ref(1)?.as_blob()?)?;
+                batch.push((r.get(0)?, Some(g.encode(&v)?)));
+                if batch.len() == 8192 {
+                    g.apply(&mut slots, std::mem::take(&mut batch), self.o.threads)?;
+                }
+            }
+            g.apply(&mut slots, batch, self.o.threads)?;
+        }
+        tx.commit()?;
+        w.slots = slots;
+        w.anchor = anchor;
+        w.changed = 0;
+        w.pass = None;
+        self.applied.store(anchor.seq, SeqCst);
+        *self.graph.write().unwrap_or_else(PoisonError::into_inner) = Some(g);
+        self.snapshot(w)?;
+        Ok(true)
+    }
+
+    /// One slice of the pass that removes the edges to deleted slots, after which those slots are free again.
+    fn clean(&self, w: &mut Worker) -> Res<bool> {
+        let g = self.graph.read().unwrap_or_else(PoisonError::into_inner);
+        let Some(g) = g.as_ref() else {
+            return Ok(false);
+        };
+        if w.pass.is_none() {
+            let limit = (self.o.consolidate_share * g.len() as f64).max(64.0);
+            if (w.slots.retired.len() as f64) <= limit {
+                return Ok(false);
+            }
+            w.pass = Some((std::mem::take(&mut w.slots.retired), 0));
+        }
+        let used = g.mem().used.load(Relaxed);
+        if let Some((_, next)) = w.pass.as_mut() {
+            let end = used.min(*next + 512);
+            for slot in *next..end {
+                g.consolidate(slot)?;
+            }
+            *next = end;
+            if end < used {
+                return Ok(true);
+            }
+        }
+        if let Some((done, _)) = w.pass.take() {
+            for &s in &done {
+                g.mem()
+                    .slot(s)
+                    .nb
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clear();
+            }
+            w.slots.free.extend(done);
+            lock(&self.stats).passes += 1;
+        }
+        Ok(true)
+    }
+
+    fn step(&self) -> Res<bool> {
+        let mut w = lock(&self.worker);
+        if self
+            .graph
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_none()
+        {
+            return self.build(&mut w);
+        }
+        let n = self.apply_batch(&mut w, 1)?;
+        let cleaned = self.clean(&mut w)?;
+        let live = self
+            .graph
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map_or(0, Graph::len);
+        if w.changed > 0 && w.changed as f64 > self.o.snapshot_share * live as f64 {
+            self.snapshot(&mut w)?;
+        }
+        Ok(n > 0 || cleaned)
+    }
+
+    fn snapshot(&self, w: &mut Worker) -> Res<()> {
+        let g = self.graph.read().unwrap_or_else(PoisonError::into_inner);
+        let Some(g) = g.as_ref() else { return Ok(()) };
+        let t = Instant::now();
+        self.snapshotting.store(true, Relaxed);
+        let in_pass = w.pass.as_ref().map_or(&[][..], |p| &p.0);
+        let saved = snapshot::save(
+            &self.path,
+            g,
+            (&w.slots, in_pass),
+            self.o.l2,
+            self.o.build,
+            w.anchor,
+            self.o.hook,
+        );
+        self.snapshotting.store(false, Relaxed);
+        let bytes = saved?;
+        let ms = t.elapsed().as_secs_f64() * 1e3;
+        {
+            let mut st = lock(&self.stats);
+            st.snapshots += 1;
+            st.snapshot_ms_total += ms;
+            st.snapshot_ms_max = st.snapshot_ms_max.max(ms);
+            st.snapshot_bytes_last = bytes;
+            st.snapshot_bytes_total += bytes;
+        }
+        w.changed = 0;
+        (self.o.hook)("snapshot-before-trim");
+        // the row of the snapshot stays; short transactions, and a busy database waits for the next snapshot
+        loop {
+            match w.c.execute(
+                "DELETE FROM dk_log WHERE seq IN (SELECT seq FROM dk_log WHERE seq < ?1 ORDER BY seq LIMIT 2000)",
+                params![w.anchor.seq],
+            ) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(rusqlite::Error::SqliteFailure(e, _))
+                    if e.code == rusqlite::ErrorCode::DatabaseBusy =>
+                {
+                    lock(&self.stats).trim_busy += 1;
+                    break;
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(())
+    }
+}

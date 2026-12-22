@@ -237,7 +237,7 @@ impl TieredIndex {
                 .map(|(i, (id, v))| (*id, base + 1 + i as u64, v.as_slice()))
                 .collect();
             let rate = self.seal_rate_per_sec();
-            built = self.build_segments(&refs, &cfg, how, rate, false, None, packed.take())?;
+            built = self.build_segments(&refs, &cfg, how, rate, false, None, packed.take(), &[])?;
             reserved = base + n as u64;
             drop(permit);
         }

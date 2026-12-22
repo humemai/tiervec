@@ -1112,7 +1112,7 @@ impl GraphBuilder {
                 return Err(Error::Argument(format!("dim {} != {}", v.len(), self.dim)));
             }
         }
-        if self.packed && self.p.sq8_centered && self.ids.is_empty() {
+        if self.packed && self.p.sq8_centered && self.ids.is_empty() && self.mean.is_empty() {
             // the codes wait for the last row: the rows go into fp16 first
             let mut rows = Packed::new(true);
             rows.half.reserve_exact(n * self.dim);
@@ -1136,8 +1136,8 @@ impl GraphBuilder {
             self.qdelta.reserve_exact(n);
             self.qnorm.reserve_exact(n);
         }
-        // the mean of a new segment is taken from all its rows before the first one is coded; a builder that has rows keeps the mean that it has
-        if self.p.sq8_centered && self.ids.is_empty() {
+        // the mean of a new segment is taken from all its rows before the first one is coded; a builder that has rows or a mean keeps it
+        if self.p.sq8_centered && self.ids.is_empty() && self.mean.is_empty() {
             let mut sum = MeanSum::new(self.dim);
             for i in 0..n {
                 let (_, v) = row(i);

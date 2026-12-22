@@ -33,14 +33,19 @@ def offline():
             [[x["coding"], x["error"], x["recall_query_float"], x["recall_query_coded"]] for x in r],
         )
     print("### Offline: the same rows coded again and again, each time about another mean\n")
-    a, b = (rows(f"offline-{s}-recode.tsv") for s in SETS)
-    table(
-        ["codings"] + [f"{s}: {k}" for s in SETS for k in ("error", "recall@10")],
-        [
-            [x["codings"], x["error"], x["recall_query_float"], y["error"], y["recall_query_float"]]
-            for x, y in zip(a, b)
-        ],
-    )
+    for head, suffix in (
+        ("Coded again about the mean of a random half of the rows, a new one each round:", "recode"),
+        ("Coded again about the kept mean, that of all rows:", "recode-kept"),
+    ):
+        print(f"{head}\n")
+        a, b = (rows(f"offline-{s}-{suffix}.tsv") for s in SETS)
+        table(
+            ["codings"] + [f"{s}: {k}" for s in SETS for k in ("error", "recall@10")],
+            [
+                [x["codings"], x["error"], x["recall_query_float"], y["error"], y["recall_query_float"]]
+                for x, y in zip(a, b)
+            ],
+        )
 
 
 def graph():
@@ -97,7 +102,7 @@ INTRO = """# 8-bit codes about the mean of a segment (#779)
 
 Limits: two sets, both cosine, {rows} rows, one segment, untimed, on a shared laptop. Dot and L2 are covered by tests of the distances, not by a recall measurement. The offline scan ranks a row by the squared distance to its decoded form (`2 q.r - |r|^2`), and the library's cosine code score is `q.r`, so the offline recall columns are not the library's recall; the graph tables use the library's scorer. The graph builds here have no fp16 copy, so they do not take the path of #642, where the codes are made from fp16 rows. The graph builds ran with 4 threads, so two runs of a seed give two graphs. The three other model families of screen S33 (`gte-small` among them) run as screen S48 on GitHub runners (`quant-recall.yml`, `study=sq8-centered`, `report_screen.py`); their result is not in these files.
 
-Caveat for `graph.sq8Only`: a merge that rebuilds codes the decoded rows again about the mean of the new segment, so the error grows with each such merge (last table of the offline part, where each round takes the mean of a random half of the rows, more drift than like data gives). Without the flag it does not grow. An insert merge does not recode the rows of the segment that it copies.
+Merges under `graph.sq8Only`: the rows exist as codes alone, so a merge that rebuilds codes them about the mean of its largest input, the mean that most of them were coded about. In the last offline table that keeps the error where one coding left it; with a new mean each round (drawn there from a random half of the rows, more drift than like data gives) it grows. The rows of the smaller inputs are coded a second time, once. The cost is that the kept mean is not updated while merges build from codes, so rows that differ from the older data are coded about its mean; how much that loses on drifting data was not measured. Where the vectors exist (fp32, fp16, a host column, the SQLite adapter) a merge that rebuilds takes a new mean from them.
 
 Files: `offline.py` (step 1), `measure.sh` and the ignored test `measure779` in `rust/src/sq8mean_tests.rs` (the graph runs), `raw/`, `tables.py` (writes this file).
 """

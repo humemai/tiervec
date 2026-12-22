@@ -74,5 +74,14 @@ def main():
             f.write(f"{name}\t{k}\t{((r - x) ** 2).sum(1).mean():.3e}\t{recall(r, q):.4f}\n")
             f.flush()
 
+    # the same rounds about one kept mean, that of all rows, as a merge that rebuilds a codes-only index takes it from its largest input
+    with open(out.replace(".tsv", "-recode-kept.tsv"), "w") as f:
+        f.write("set\tcodings\terror\trecall_query_float\n")
+        r = x
+        for k in range(1, 9):
+            r = per_vector(r - mean) + mean
+            f.write(f"{name}\t{k}\t{((r - x) ** 2).sum(1).mean():.3e}\t{recall(r, q):.4f}\n")
+            f.flush()
+
 
 main()

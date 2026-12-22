@@ -429,7 +429,10 @@ impl TieredIndex {
                     beside,
                 )?]
             }
-            None => self.build_segments(&rows, &cfg, how, rate, true, beside, None)?,
+            None => {
+                let mean = kept_mean(&cfg.graph, &picked, &seen);
+                self.build_segments(&rows, &cfg, how, rate, true, beside, None, &mean)?
+            }
         };
         // under the write lock: the swap
         let mut w = lock(&self.write);
@@ -707,4 +710,24 @@ mod tests {
             assert_eq!(before, after, "{mode:?}: a merge changed a stored vector");
         }
     }
+}
+
+/// The mean that a merge which builds from all rows codes them about, empty when it takes a new one. Under `graph.sq8Only` (issue #779) the
+/// rows of the inputs are decoded codes: coded again about the mean that they were coded about, they keep their values. The mean is that of
+/// the input with the most visible rows that has one (the oldest on a tie), so that only the rows of the other inputs are coded anew.
+fn kept_mean(graph: &GraphParams, picked: &[Arc<SealedPart>], seen: &[Vec<u64>]) -> Vec<f32> {
+    if !(graph.sq8_only && graph.sq8_centered) {
+        return Vec::new();
+    }
+    picked
+        .iter()
+        .zip(seen)
+        .filter_map(|(part, hidden)| {
+            let mean = &part.segment.sq8.as_ref()?.mean;
+            let gone: usize = hidden.iter().map(|w| w.count_ones() as usize).sum();
+            (!mean.is_empty()).then(|| (part.rows() - gone, mean))
+        })
+        .rev()
+        .max_by_key(|&(visible, _)| visible)
+        .map_or_else(Vec::new, |(_, mean)| mean.clone())
 }

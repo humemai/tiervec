@@ -7,7 +7,7 @@
 
 Limits: two sets, both cosine, 100,000 rows, one segment, untimed, on a shared laptop. Dot and L2 are covered by tests of the distances, not by a recall measurement. The offline scan ranks a row by the squared distance to its decoded form (`2 q.r - |r|^2`), and the library's cosine code score is `q.r`, so the offline recall columns are not the library's recall; the graph tables use the library's scorer. The graph builds here have no fp16 copy, so they do not take the path of #642, where the codes are made from fp16 rows. The graph builds ran with 4 threads, so two runs of a seed give two graphs. The three other model families of screen S33 (`gte-small` among them) run as screen S48 on GitHub runners (`quant-recall.yml`, `study=sq8-centered`, `report_screen.py`); their result is not in these files.
 
-Caveat for `graph.sq8Only`: a merge that rebuilds codes the decoded rows again about the mean of the new segment, so the error grows with each such merge (last table of the offline part, where each round takes the mean of a random half of the rows, more drift than like data gives). Without the flag it does not grow. An insert merge does not recode the rows of the segment that it copies.
+Merges under `graph.sq8Only`: the rows exist as codes alone, so a merge that rebuilds codes them about the mean of its largest input, the mean that most of them were coded about. In the last offline table that keeps the error where one coding left it; with a new mean each round (drawn there from a random half of the rows, more drift than like data gives) it grows. The rows of the smaller inputs are coded a second time, once. The cost is that the kept mean is not updated while merges build from codes, so rows that differ from the older data are coded about its mean; how much that loses on drifting data was not measured. Where the vectors exist (fp32, fp16, a host column, the SQLite adapter) a merge that rebuilds takes a new mean from them.
 
 Files: `offline.py` (step 1), `measure.sh` and the ignored test `measure779` in `rust/src/sq8mean_tests.rs` (the graph runs), `raw/`, `tables.py` (writes this file).
 
@@ -85,6 +85,8 @@ Graph built on the codes (the SQLite adapter):
 
 ### Offline: the same rows coded again and again, each time about another mean
 
+Coded again about the mean of a random half of the rows, a new one each round:
+
 | codings | wiki-cohere-768: error | wiki-cohere-768: recall@10 | caselaw-1536: error | caselaw-1536: recall@10 |
 |---|---:|---:|---:|---:|
 | 1 | 1.779e-05 | 0.9938 | 2.928e-05 | 0.9972 |
@@ -95,3 +97,16 @@ Graph built on the codes (the SQLite adapter):
 | 6 | 8.022e-05 | 0.9792 | 1.193e-04 | 0.9838 |
 | 7 | 9.364e-05 | 0.9758 | 1.468e-04 | 0.9808 |
 | 8 | 1.072e-04 | 0.9760 | 1.696e-04 | 0.9796 |
+
+Coded again about the kept mean, that of all rows:
+
+| codings | wiki-cohere-768: error | wiki-cohere-768: recall@10 | caselaw-1536: error | caselaw-1536: recall@10 |
+|---|---:|---:|---:|---:|
+| 1 | 1.778e-05 | 0.9944 | 2.928e-05 | 0.9968 |
+| 2 | 1.778e-05 | 0.9944 | 2.928e-05 | 0.9968 |
+| 3 | 1.778e-05 | 0.9944 | 2.928e-05 | 0.9968 |
+| 4 | 1.778e-05 | 0.9944 | 2.928e-05 | 0.9968 |
+| 5 | 1.778e-05 | 0.9944 | 2.928e-05 | 0.9968 |
+| 6 | 1.778e-05 | 0.9944 | 2.928e-05 | 0.9968 |
+| 7 | 1.778e-05 | 0.9944 | 2.928e-05 | 0.9968 |
+| 8 | 1.778e-05 | 0.9944 | 2.928e-05 | 0.9968 |

@@ -9,7 +9,8 @@ import sys
 HEAD = [
     "run", "lowest recall@10", "search p99 ms", "slowest op ms", "meets limits", "effort", "load s", "peak MiB load", "peak MiB", "end MiB",
     "kB written per changed row", "snapshots", "longest snapshot ms", "slowest search in a snapshot ms", "open s", "log rows replayed",
-    "database MB", "snapshot MB",
+    "database MB", "snapshot MB", "add p50/p99/max ms", "update p50/p99/max ms", "delete p50/p99/max ms",
+    "list length by tenth of the searches, mean/max",
 ]
 print("| " + " | ".join(HEAD) + " |")
 print("|" + "---|" * len(HEAD))
@@ -34,4 +35,9 @@ for d in map(pathlib.Path, sys.argv[1:]):
         f"{bg['search_max_us_during_snapshot'] / 1000:.1f}", f"{o['open_ms'] / 1000:.1f}", str(o["replayed_rows"]),
         f"{o['db_bytes'] / 1e6:.0f}", f"{o['snapshot_bytes'] / 1e6:.0f}",
     ]
+    row += [
+        f"{r[k]['sched_p50_us'] / 1000:.1f}/{r[k]['sched_p99_us'] / 1000:.1f}/{r[k]['sched_max_us'] / 1000:.0f}"
+        for k in ("add", "update", "delete")
+    ]
+    row.append(" ".join(f"{a:.1f}/{b}" for a, b in bg["list_by_tenth"]))
     print("| " + " | ".join(row) + " |")

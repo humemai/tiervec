@@ -7,7 +7,8 @@
 //!   because SQLite hands out the `seq` of a rolled-back row again, and a restored backup can reach the same `seq` with other rows.
 //! * A search reads the log rows after `applied` through the user's connection (committed rows and its own uncommitted ones), hides those
 //!   ids in the graph, compares their vectors exactly, and reranks the graph's candidates with the vectors of `base`.
-//! * A background thread, with its own connection, only reads `base` and `dk_log` while it applies committed changes to the graph. It
+//! * The committed rows go into the graph on the caller's thread after the commit, or on a background thread (`Apply`). Either way,
+//!   with a connection of its own that only reads `base` and `dk_log` while it applies committed changes to the graph. It
 //!   writes to the database only to trim the log after a snapshot.
 //!
 //! Not production code: one process and one `Index` per database, the quantizer is trained once, no filters.
@@ -55,8 +56,7 @@ pub struct Options {
     pub threads: usize,
     /// below this many rows there is no graph, and a search compares every row of `base`
     pub min_rows: usize,
-    /// apply changes on a thread of its own; `false` leaves it to `step` (tests)
-    pub background: bool,
+    pub apply: Apply,
     /// called at named points, so that a test can kill the process there
     pub hook: fn(&str),
 }
@@ -77,7 +77,7 @@ impl Options {
             consolidate_share: 0.05,
             threads: std::thread::available_parallelism().map_or(1, |n| n.get()),
             min_rows: 1000,
-            background: true,
+            apply: Apply::Background,
             hook: |_| {},
         }
     }
@@ -99,6 +99,19 @@ pub struct Stats {
     pub passes: u64,
     pub errors: u64,
     pub last_error: String,
+}
+
+/// When a committed row goes from the exact list into the graph. A crash in between is repaired by the replay of `dk_log`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Apply {
+    /// in `committed`, on the caller's thread; there is no other thread, and the list holds only the rows of open transactions
+    Commit,
+    /// on a thread of its own
+    Background,
+    /// in `committed` while at most this many log rows wait, otherwise on a thread of its own
+    Upto(usize),
+    /// only in `step` (tests)
+    Manual,
 }
 
 /// What only the applying side touches.
@@ -129,6 +142,7 @@ struct Shared {
     stats: Mutex<Stats>,
     snapshotting: AtomicBool,
     pending_max: AtomicU64,
+    pending_last: AtomicU64,
     l_search: AtomicUsize,
     rerank: AtomicUsize,
     stop: AtomicBool,
@@ -243,6 +257,7 @@ impl Index {
             }),
             snapshotting: AtomicBool::new(false),
             pending_max: AtomicU64::new(0),
+            pending_last: AtomicU64::new(0),
             l_search,
             rerank,
             stop: AtomicBool::new(false),
@@ -265,7 +280,7 @@ impl Index {
             s.build(&mut lock(&s.worker))?;
         }
         lock(&s.stats).open_ms = t.elapsed().as_secs_f64() * 1e3;
-        let thread = s.o.background.then(|| {
+        let thread = matches!(s.o.apply, Apply::Background | Apply::Upto(_)).then(|| {
             let s = s.clone();
             std::thread::spawn(move || {
                 while !s.stop.load(SeqCst) {
@@ -273,10 +288,7 @@ impl Index {
                         Ok(true) => {}
                         Ok(false) => std::thread::sleep(Duration::from_millis(5)),
                         Err(e) => {
-                            let mut st = lock(&s.stats);
-                            st.errors += 1;
-                            st.last_error = e.to_string();
-                            drop(st);
+                            s.count(&*e);
                             std::thread::sleep(Duration::from_millis(100));
                         }
                     }
@@ -293,6 +305,24 @@ impl Index {
     pub fn set_effort(&self, l_search: usize, rerank: usize) {
         self.s.l_search.store(l_search, Relaxed);
         self.s.rerank.store(rerank, Relaxed);
+    }
+    /// Call after a commit of writes to `base`. With `Apply::Commit` the committed rows are in the graph when it returns. It never fails
+    /// the caller: the commit stands, a row that is not applied stays in the list, and the error is counted in `stats`.
+    pub fn committed(&self) {
+        if matches!(self.s.o.apply, Apply::Commit | Apply::Upto(_)) {
+            (self.s.o.hook)("committed");
+            if let Err(e) = self.s.apply_now() {
+                self.s.count(&*e);
+            }
+        }
+    }
+    /// The number of ids that a search on this connection takes from the log, not from the graph.
+    pub fn waiting(&self, c: &Connection) -> Res<usize> {
+        Ok(self.s.tail(c, self.s.applied.load(SeqCst))?.len())
+    }
+    /// The number of ids in the list of the last search.
+    pub fn pending_last(&self) -> u64 {
+        self.s.pending_last.load(Relaxed)
     }
     /// One round of the background work (apply, clean, snapshot). `false` when there was nothing to do.
     pub fn step(&self) -> Res<bool> {
@@ -412,6 +442,7 @@ impl Shared {
                 let after = self.applied.load(SeqCst);
                 let tail = self.tail(c, after)?;
                 self.pending_max.fetch_max(tail.len() as u64, Relaxed);
+                self.pending_last.store(tail.len() as u64, Relaxed);
                 let found = g.search(&q, self.l_search.load(Relaxed).max(k))?;
                 let mut seen = std::collections::HashSet::new();
                 for id in found
@@ -603,6 +634,46 @@ impl Shared {
         Ok(true)
     }
 
+    fn count(&self, e: &dyn std::error::Error) {
+        let mut st = lock(&self.stats);
+        st.errors += 1;
+        st.last_error = e.to_string();
+    }
+
+    /// The work of `committed`, on the caller's thread: every committed row, one slice of cleaning, and a snapshot when one is due.
+    fn apply_now(&self) -> Res<()> {
+        let mut w = match self.o.apply {
+            Apply::Upto(max) => {
+                // never waits for the other thread: what is left is its work
+                let Ok(w) = self.worker.try_lock() else {
+                    return Ok(());
+                };
+                let waiting: i64 = w.c.query_row(
+                    "SELECT count(*) FROM (SELECT 1 FROM dk_log WHERE seq > ?1 LIMIT ?2)",
+                    params![self.applied.load(SeqCst), max as i64 + 1],
+                    |r| r.get(0),
+                )?;
+                if waiting as usize > max {
+                    return Ok(());
+                }
+                w
+            }
+            _ => lock(&self.worker),
+        };
+        if self
+            .graph
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_none()
+        {
+            self.build(&mut w)?;
+            return Ok(());
+        }
+        while self.apply_batch(&mut w, 1)? > 0 {}
+        self.tidy(&mut w)?;
+        Ok(())
+    }
+
     fn step(&self) -> Res<bool> {
         let mut w = lock(&self.worker);
         if self
@@ -614,7 +685,13 @@ impl Shared {
             return self.build(&mut w);
         }
         let n = self.apply_batch(&mut w, 1)?;
-        let cleaned = self.clean(&mut w)?;
+        let cleaned = self.tidy(&mut w)?;
+        Ok(n > 0 || cleaned)
+    }
+
+    /// One slice of cleaning, and a snapshot when one is due.
+    fn tidy(&self, w: &mut Worker) -> Res<bool> {
+        let cleaned = self.clean(w)?;
         let live = self
             .graph
             .read()
@@ -622,9 +699,9 @@ impl Shared {
             .as_ref()
             .map_or(0, Graph::len);
         if w.changed > 0 && w.changed as f64 > self.o.snapshot_share * live as f64 {
-            self.snapshot(&mut w)?;
+            self.snapshot(w)?;
         }
-        Ok(n > 0 || cleaned)
+        Ok(cleaned)
     }
 
     fn snapshot(&self, w: &mut Worker) -> Res<()> {

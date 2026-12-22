@@ -4,8 +4,9 @@
 #   build                  clone at the pin and build the program (untimed)
 #   smoke                  the correctness tests (cosine, L2) and both mixes at 20,000 rows: rows scored, no deleted row returned (untimed)
 #   truth-<size>-<mix>     the exact answers of one stream (untimed)
-#   <size>-<mix>           one run: load, choice of the effort, the stream at 200 operations per second, then the open time of the
-#                          database it leaves; on exactly 4 cores that nothing else uses (timed). size 100k 1m, mix write read
+#   <size>-<mix>-<apply>   one run: load, choice of the effort, the stream at 200 operations per second, then the open time of the
+#                          database it leaves; on exactly 4 cores that nothing else uses (timed). size 100k 1m, mix write read,
+#                          apply commit (the writer updates the graph in the write call) or background (a thread)
 #   summary                the table of every run
 # Results: results/$OUT/{result.jsonl, open.json, console.txt, env.txt}.
 # Exit: 0 ran (the table says whether the limits are met), 2 usage or SHA256SUMS, 3 the program failed, 4 precondition, 5 cpus.
@@ -22,7 +23,9 @@ allowed="$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status)"
 SRC="$WORK/tiervec"; C="$SRC/research/723-reuse/diskann3-memory"; BIN="$C/target/release/diskann3-memory-proto"
 fail() { echo "FINAL FAIL $1" | tee -a "$R/console.txt" >&2; exit "${2:-3}"; }
 case "$OUT" in
-    build | smoke | summary | truth-100k-write | truth-100k-read | truth-1m-write | truth-1m-read | 100k-write | 100k-read | 1m-write | 1m-read) ;;
+    build | smoke | summary | truth-100k-write | truth-100k-read | truth-1m-write | truth-1m-read) ;;
+    100k-write-commit | 100k-read-commit | 1m-write-commit | 1m-read-commit) ;;
+    100k-write-background | 100k-read-background | 1m-write-background | 1m-read-background) ;;
     *) echo "unknown OUT $OUT" >&2; exit 2 ;;
 esac
 if [ "$OUT" = build ]; then
@@ -55,21 +58,27 @@ case "$OUT" in
     smoke)
         w="$WORK/run/smoke"; rm -rf "$w"; mkdir -p "$w"; : > "$R/result.jsonl"; : > "$R/open.json"
         for m in cos l2; do
-            "$BIN" test --metric "$m" --pool "$POOL" --work "$w/test-$m" --n "$SMOKE_TEST_N" --kills 12 > "$R/test-$m.txt" 2>> "$R/console.txt" || fail "tests $m"
+            for a in commit background; do
+                "$BIN" test --metric "$m" --apply "$a" --pool "$POOL" --work "$w/test-$m-$a" --n "$SMOKE_TEST_N" --kills 12 > "$R/test-$m-$a.txt" 2>> "$R/console.txt" || fail "tests $m $a"
+            done
         done
         for mix in write read; do
             gen "$SMOKE_N" "$SMOKE_OPS" "$mix" "$w/truth-$mix.bin" || fail "smoke truth $mix"
-            run "$SMOKE_N" "$SMOKE_OPS" "$mix" "$w/truth-$mix.bin" 200 "$R" || fail "smoke $mix"
+            for a in commit background; do
+                export DKM_APPLY="$a"
+                run "$SMOKE_N" "$SMOKE_OPS" "$mix" "$w/truth-$mix.bin" 200 "$R" || fail "smoke $mix $a"
+            done
         done
-        [ "$(wc -l < "$R/result.jsonl")" = 2 ] || fail "smoke has not 2 rows"
+        [ "$(wc -l < "$R/result.jsonl")" = 4 ] || fail "smoke has not 4 rows"
         ! grep -q '"violations_deleted_returned":[1-9]' "$R/result.jsonl" || fail "a deleted row came back"
         ! grep -q '"errors":[1-9]' "$R/result.jsonl" || fail "the background thread had an error"
         rm -rf "$w" ;;
     summary)
-        uv run --no-project python -I "$C/kit/summarize.py" "$HERE"/results/*-write "$HERE"/results/*-read > "$R/table.md" || fail summary
+        uv run --no-project python -I "$C/kit/summarize.py" "$HERE"/results/*-commit "$HERE"/results/*-background > "$R/table.md" || fail summary
         cat "$R/table.md" ;;
     *)
-        size="${OUT%-*}"; mix="${OUT#*-}"; t="$(truth_of "$size" "$mix")"; [ -s "$t" ] || fail "no truth: run OUT=truth-$OUT" 4
+        IFS=- read -r size mix apply <<< "$OUT"; export DKM_APPLY="$apply"
+        t="$(truth_of "$size" "$mix")"; [ -s "$t" ] || fail "no truth: run OUT=truth-$size-$mix" 4
         [ "$allowed" = "${HUMEM_HOST_CPUS:-}" ] || fail "cpus $allowed, given ${HUMEM_HOST_CPUS:-none}" 5
         count=0; for part in ${allowed//,/ }; do count=$((count + ${part#*-} - ${part%-*} + 1)); done
         [ "$count" = 4 ] || fail "$count cpus given, the run takes 4" 5

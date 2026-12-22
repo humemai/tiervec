@@ -27,7 +27,7 @@ on:
   workflow_dispatch:
     inputs:
       study:
-        description: "build-rust: construction from fp32, fp16, SQ8 and SQ8 symmetric codes (#642, screen S46). codes-rust: the walk on RaBitQ codes of 1, 2 and 4 bits next to fp32, sq8 and sq8sym, on x86-64 and Arm runners (#74, screen S47). outlier: the outlier ratio of each embedding set (#562)."
+        description: "build-rust: construction from fp32, fp16, SQ8 and SQ8 symmetric codes (#642, screen S46). codes-rust: the walk on RaBitQ codes of 1, 2 and 4 bits next to fp32, sq8 and sq8sym, on x86-64 and Arm runners (#74, screen S47). outlier: the outlier ratio of each embedding set (#562). sq8-centered: SQ8 codes with and without the mean of the segment subtracted, rescored and codes only (#779, screen S48)."
         required: true
         default: build-rust
         type: choice
@@ -35,13 +35,14 @@ on:
           - build-rust
           - codes-rust
           - outlier
+          - sq8-centered
       sets:
-        description: "study outlier: data sets, separated by commas: dbpedia768, dbpedia1536, gte-small, minilm, instructor-xl, mxbai-large"
+        description: "studies outlier and sq8-centered: data sets, separated by commas: dbpedia768, dbpedia1536, gte-small, minilm, instructor-xl, mxbai-large"
         required: false
         default: "dbpedia768,dbpedia1536,gte-small,minilm,instructor-xl,mxbai-large"
         type: string
       seeds:
-        description: "studies build-rust and codes-rust: seeds of the graph build, separated by commas, each 1 to 9"
+        description: "studies build-rust, codes-rust and sq8-centered: seeds of the graph build, separated by commas, each 1 to 9"
         required: false
         default: "1,2,3"
         type: string
@@ -69,6 +70,8 @@ jobs:
           [[ "$SEEDS" =~ ^[1-9](,[1-9])*$ ]] || { echo "seeds is digits from 1 to 9 separated by commas" >&2; exit 1; }
           if [ "$STUDY" = outlier ]; then
             matrix="$(jq -cn --arg sets "$SETS" '{include: [($sets | split(",")[]) as $d | {data: $d, rows: "100000", seed: "1"}]}')"
+          elif [ "$STUDY" = sq8-centered ]; then
+            matrix="$(jq -cn --arg sets "$SETS" --arg seeds "$SEEDS" '{include: [($sets | split(",")[]) as $d | ($seeds | split(",")[]) as $s | {data: $d, rows: "100000", seed: $s}]}')"
           else
             # the same data and seeds on both architectures: a result of one CPU says nothing about another
             matrix="$(jq -cn --arg seeds "$SEEDS" '{include: [("dbpedia768", "dbpedia1536") as $d | ($seeds | split(",")[]) as $s | ("ubuntu-latest", "ubuntu-24.04-arm") as $r | {data: $d, rows: "100000", seed: $s, runner: $r}]}')"
@@ -95,7 +98,7 @@ jobs:
         with:
           version: "0.13.4"
       - name: Build the Rust screen
-        if: ${{ inputs.study == 'build-rust' || inputs.study == 'codes-rust' }}
+        if: ${{ inputs.study != 'outlier' }}
         run: |
           set -euo pipefail
           cd rust
@@ -154,6 +157,17 @@ jobs:
             cp target/quant/out/data.sha256 "target/quant/judge/$DATA-seed-$SEED/"
             uv run --no-project --python 3.12 python -I results/642/report.py target/quant/judge | tee target/quant/out/screen/summary.md
           fi
+          if [ "$STUDY" = sq8-centered ]; then
+            # screen S48 (#779): the bars of S33 for the codes with and without the mean, one process per arm
+            for arm in fp32 fp32-centered fp32-only fp32-only-centered sq8sym sq8sym-centered; do
+              rust/target/release/examples/build642 \
+                --arm "$arm" --s33 1 --data target/quant/data --dim "$dim" --name "$DATA" --rows "$ROWS" --seed "$SEED" --out "target/quant/out/screen/$arm"
+              mkdir -p "target/quant/judge/$DATA-seed-$SEED"
+              cp -r "target/quant/out/screen/$arm" "target/quant/judge/$DATA-seed-$SEED/"
+            done
+            cp target/quant/out/data.sha256 "target/quant/judge/$DATA-seed-$SEED/"
+            uv run --no-project --python 3.12 python -I research/779-sq8-mean/report_screen.py target/quant/judge | tee target/quant/out/screen/summary.md
+          fi
           if [ "$STUDY" = codes-rust ]; then
             # screen S47 (#74): one process per arm, then the table of results/74 reads the six folders; the data and the arms are those of S46
             for arm in fp32 sq8 sq8sym rabitq1 rabitq2 rabitq4; do
@@ -166,7 +180,7 @@ jobs:
             uv run --no-project --python 3.12 python -I results/74/report.py target/quant/judge | tee target/quant/out/screen/summary.md
           fi
       - name: Summary of the screen
-        if: ${{ always() && (inputs.study == 'build-rust' || inputs.study == 'codes-rust') }}
+        if: ${{ always() && inputs.study != 'outlier' }}
         run: cat target/quant/out/screen/summary.md >> "$GITHUB_STEP_SUMMARY" || true
       - name: Summary of the outlier ratio
         if: ${{ always() && inputs.study == 'outlier' }}

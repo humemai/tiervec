@@ -11,6 +11,11 @@
 //! build642 --arm fp32 --data DIR --dim 768 --name dbpedia768 --rows 100000 --queries 1000 --seed 1 --out OUT/fp32
 //! ```
 //!
+//! Screen S48 (issue #779, `graph.sq8Centered`) adds arms that keep the graph of `fp32` or `sq8sym` and change the codes: `fp32-centered`,
+//! `fp32-only` (`graph.sq8Only`), `fp32-only-centered`, and `sq8sym-centered`. With `--s33 1` the grid of `ef` goes to 3200 and each arm also
+//! writes `s33.tsv` (recall, code distances per query, and the largest difference of a returned score from the exact one), which
+//! `research/779-sq8-mean/report_screen.py` judges as screen S33 did (issue #562).
+//!
 //! The environment variable `TIERVEC_QUANT_KERNEL=portable` makes the `fp16` and `sq8sym` arms run their portable forms (`arm.tsv` says so).
 
 // Unix only (`/proc`), and not under loom or shuttle, which replace the primitives of the library.
@@ -37,6 +42,8 @@ mod driver {
 
     const K: usize = 10;
     const GRID: [usize; 13] = [10, 20, 30, 40, 60, 80, 100, 140, 200, 280, 400, 560, 800];
+    /// the further `ef` of screen S33 (`--s33 1`)
+    const GRID_S33: [usize; 4] = [1100, 1600, 2200, 3200];
 
     pub fn main() -> ExitCode {
         match run() {
@@ -183,6 +190,7 @@ mod driver {
             ("dim", "0"),
             ("name", ""),
             ("out", "target/build-precision/out"),
+            ("s33", "0"),
         ]
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -197,21 +205,33 @@ mod driver {
             i += 2;
         }
         let name = o["arm"].as_str();
+        let s33 = o["s33"] == "1";
+        // the arms of screen S48: the graph of the arm before the suffix, with other codes
+        let (graph_arm, centered) = match name.strip_suffix("-centered") {
+            Some(a) => (a, true),
+            None => (name, false),
+        };
+        let (graph_arm, only) = match graph_arm.strip_suffix("-only") {
+            Some(a) => (a, true),
+            None => (graph_arm, false),
+        };
         // the arms rabitq1, rabitq2 and rabitq4 (screen S47, issue #74) build from fp32 and walk on RaBitQ codes of that many bits instead of SQ8
-        let rabitq_bits: u8 = match name {
+        let rabitq_bits: u8 = match graph_arm {
             "rabitq1" => 1,
             "rabitq2" => 2,
             "rabitq4" => 4,
             _ => 0,
         };
-        let precision = match name {
+        let precision = match graph_arm {
             "rabitq1" | "rabitq2" | "rabitq4" => BuildPrecision::Fp32,
             "fp32" => BuildPrecision::Fp32,
             "fp16" => BuildPrecision::Fp16,
             "sq8" => BuildPrecision::Sq8,
             "sq8sym" => BuildPrecision::Sq8Sym,
             _ => {
-                eprintln!("--arm is fp32, fp16, sq8, sq8sym, rabitq1, rabitq2, or rabitq4");
+                eprintln!(
+                    "--arm is fp32, fp16, sq8, sq8sym, rabitq1, rabitq2, or rabitq4, with -only and -centered as in screen S48"
+                );
                 return Ok(ExitCode::from(2));
             }
         };
@@ -293,6 +313,8 @@ mod driver {
         cfg.graph.sq8 = rabitq_bits == 0;
         cfg.graph.rabitq_bits = rabitq_bits;
         cfg.graph.build_precision = Some(precision);
+        cfg.graph.sq8_only = only;
+        cfg.graph.sq8_centered = centered;
 
         let _ = fs::write("/proc/self/clear_refs", "5"); // the peak of the resident set starts here
         let before = status("VmRSS:");
@@ -350,16 +372,39 @@ mod driver {
         );
         let mut curve = vec!["arm\tef\trecall".to_string()];
         let mut scratch = Scratch::new();
-        for ef in GRID {
-            let p = SearchParams::new(K, ef);
+        let mut screen =
+            vec!["arm\tef\trecall\tcodeDistances\tfp32Distances\tlargestScoreError".to_string()];
+        let grid = GRID.into_iter().chain(GRID_S33.into_iter().filter(|_| s33));
+        for ef in grid {
+            let p = SearchParams::new(K, ef).compact_ef(ef);
             let mut sum = 0.0f64;
+            let (work, mut fp32, mut worst) = (scratch.distance_work(), 0u64, 0.0f64);
             for (q, t) in asked.iter().zip(&truth) {
                 let hits = tier.search(q, &p, &mut scratch).map_err(e)?;
+                fp32 += scratch.fp32_reads();
+                for h in &hits {
+                    let exact: f64 = q
+                        .iter()
+                        .zip(&base[h.id as usize])
+                        .map(|(&a, &b)| f64::from(a) * f64::from(b))
+                        .sum();
+                    worst = worst.max((f64::from(h.score) - exact).abs());
+                }
                 let want: HashSet<i64> = t.iter().copied().collect();
                 let hit = hits.iter().filter(|h| want.contains(&h.id)).count();
                 sum += hit as f64 / K as f64;
             }
             curve.push(format!("{name}\t{ef}\t{}", f(sum / nq as f64, 5)));
+            screen.push(format!(
+                "{name}\t{ef}\t{}\t{}\t{}\t{}",
+                f(sum / nq as f64, 5),
+                f(
+                    (scratch.distance_work() - work - fp32) as f64 / nq as f64,
+                    2
+                ),
+                f(fp32 as f64 / nq as f64, 2),
+                f(worst, 6)
+            ));
             println!(
                 "RECALL arm={name} ef={ef} recall@10={}",
                 f(sum / nq as f64, 5)
@@ -374,6 +419,9 @@ mod driver {
         fs::create_dir_all(out).map_err(e)?;
         fs::write(out.join("arm.tsv"), arm.join("\n") + "\n").map_err(e)?;
         fs::write(out.join("curve.tsv"), curve.join("\n") + "\n").map_err(e)?;
+        if s33 {
+            fs::write(out.join("s33.tsv"), screen.join("\n") + "\n").map_err(e)?;
+        }
         Ok(ExitCode::SUCCESS)
     }
 }

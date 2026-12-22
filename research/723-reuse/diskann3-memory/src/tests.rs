@@ -1,0 +1,505 @@
+//! Correctness tests on real vectors: `test --pool P --work DIR --n N --kills K`, cosine or L2. `killer` is the child that gets SIGKILL.
+use crate::arms::{is_l2, options};
+use crate::data::Bin;
+use crate::{Args, Res};
+use diskann3_memory_proto::{Index, Options, vector};
+use rusqlite::{Connection, params};
+use std::collections::HashSet;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+struct Rng(u64);
+impl Rng {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+}
+
+struct T {
+    bin: Bin,
+    db: PathBuf,
+    n: usize,
+    checks: usize,
+    failed: usize,
+}
+impl T {
+    fn check(&mut self, ok: bool, what: String) {
+        println!("{} {what}", if ok { "PASS" } else { "FAIL" });
+        self.checks += 1;
+        self.failed += usize::from(!ok);
+    }
+    fn opts(&self) -> Options {
+        let mut o = options(self.bin.d);
+        o.min_rows = 100;
+        o.snapshot_share = 0.1;
+        o.consolidate_share = 0.02;
+        o
+    }
+    fn open(&self, o: Options) -> Res<Index> {
+        Index::open(&self.db, o).map_err(|e| e.to_string().into())
+    }
+    fn manual(&self) -> Res<Index> {
+        let mut o = self.opts();
+        o.background = false;
+        self.open(o)
+    }
+    fn conn(&self) -> Res<Connection> {
+        let c = Connection::open(&self.db)?;
+        c.busy_timeout(Duration::from_secs(30))?;
+        c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL")?;
+        Ok(c)
+    }
+    /// A new database with rows 1..=n, from the first n vectors of the pool.
+    fn fresh(&self, n: usize) -> Res<Connection> {
+        for e in ["", "-wal", "-shm", ".dkindex", ".dkindex.tmp"] {
+            let _ = std::fs::remove_file(format!("{}{e}", self.db.display()));
+        }
+        let c = self.conn()?;
+        c.execute_batch("CREATE TABLE base(id INTEGER PRIMARY KEY, v BLOB NOT NULL); BEGIN")?;
+        for i in 0..n {
+            c.execute(
+                "INSERT INTO base VALUES (?1, ?2)",
+                params![i as i64 + 1, self.bin.bytes(i)],
+            )?;
+        }
+        c.execute_batch("COMMIT")?;
+        Ok(c)
+    }
+    fn put(&self, c: &Connection, id: i64, pi: usize) -> Res<()> {
+        c.execute(
+            "INSERT INTO base VALUES (?1, ?2) ON CONFLICT(id) DO UPDATE SET v = excluded.v",
+            params![id, self.bin.bytes(pi)],
+        )?;
+        Ok(())
+    }
+    fn del(&self, c: &Connection, id: i64) -> Res<()> {
+        c.execute("DELETE FROM base WHERE id = ?1", [id])?;
+        Ok(())
+    }
+    /// Random committed and rolled-back transactions: adds, updates, deletes.
+    fn churn(&self, c: &Connection, r: &mut Rng, txns: usize) -> Res<()> {
+        let pool = 8 * self.n as u64;
+        for _ in 0..txns {
+            c.execute_batch("BEGIN IMMEDIATE")?;
+            for _ in 0..1 + r.below(8) {
+                let id = 1 + r.below(self.n as u64 * 3 / 2) as i64;
+                match r.below(3) {
+                    0 => self.del(c, id)?,
+                    _ => self.put(c, id, r.below(pool) as usize)?,
+                }
+            }
+            c.execute_batch(if r.below(6) == 0 {
+                "ROLLBACK"
+            } else {
+                "COMMIT"
+            })?;
+        }
+        Ok(())
+    }
+    fn ask(&self, ix: &Index, c: &Connection, pi: usize, k: usize) -> Res<Vec<(i64, f32)>> {
+        ix.search(c, &self.bin.row(pi), k)
+            .map_err(|e| e.to_string().into())
+    }
+    fn is_at(&self, ix: &Index, c: &Connection, pi: usize, id: i64) -> Res<bool> {
+        Ok(self
+            .ask(ix, c, pi, 1)?
+            .first()
+            .is_some_and(|h| h.0 == id && h.1.abs() < 1e-4))
+    }
+    fn base_ids(c: &Connection) -> Res<Vec<i64>> {
+        let mut st = c.prepare("SELECT id FROM base ORDER BY id")?;
+        let v = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        Ok(v)
+    }
+    /// recall@10 of 100 queries against an exact comparison of every row of `base`
+    fn recall(&self, ix: &Index, c: &Connection) -> Res<f64> {
+        let o = self.opts();
+        let mut st = c.prepare("SELECT id, v FROM base")?;
+        let mut rows = st.query([])?;
+        let mut all = Vec::new();
+        while let Some(r) = rows.next()? {
+            let v = vector(&o, r.get_ref(1)?.as_blob()?).map_err(|e| e.to_string())?;
+            all.push((r.get::<_, i64>(0)?, v));
+        }
+        let mut hit = 0;
+        for i in 0..100 {
+            let pi = 9 * self.n + i;
+            let q = vector(&o, &self.bin.bytes(pi)).map_err(|e| e.to_string())?;
+            let mut d: Vec<(f32, i64)> = all
+                .iter()
+                .map(|(id, v)| (v.iter().zip(&q).map(|(a, b)| (a - b) * (a - b)).sum(), *id))
+                .collect();
+            d.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let got: HashSet<i64> = self.ask(ix, c, pi, 10)?.iter().map(|h| h.0).collect();
+            hit += d.iter().take(10).filter(|x| got.contains(&x.1)).count();
+        }
+        Ok(hit as f64 / 1000.0)
+    }
+    /// The index returns exactly the rows of `base`, with their current codes, and finds them (of 100 rows queried by their own
+    /// vector, one may be missed: the search is approximate).
+    fn state(&mut self, ix: &Index, c: &Connection, what: &str) -> Res<()> {
+        let base = Self::base_ids(c)?;
+        let (ids, codes) = ix.audit(c).map_err(|e| e.to_string())?;
+        let mut miss = 0;
+        for &id in base.iter().step_by((base.len() / 100).max(1)) {
+            let b: Vec<u8> = c.query_row("SELECT v FROM base WHERE id = ?1", [id], |r| r.get(0))?;
+            let q: Vec<f32> = b
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|x| f32::from_le_bytes(*x))
+                .collect();
+            let got = ix.search(c, &q, 10).map_err(|e| e.to_string())?;
+            // the same vector may be under two ids, so look for distance 0 as well
+            miss += usize::from(!got.iter().any(|h| h.0 == id || h.1.abs() < 1e-5));
+        }
+        let recall = self.recall(ix, c)?;
+        let integrity: String = c.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+        let s = ix.stats();
+        self.check(
+            ids == base && codes && miss <= 1 && recall >= 0.95 && integrity == "ok" && s.errors == 0,
+            format!(
+                "{what}: {} rows, ids equal {}, codes current {codes}, self-search misses {miss}, recall@10 {recall:.3}, integrity {integrity}, errors {} {}, opened from {}",
+                base.len(),
+                ids == base,
+                s.errors,
+                s.last_error,
+                s.opened_from
+            ),
+        );
+        Ok(())
+    }
+    fn settle(ix: &Index) -> Res<()> {
+        while ix.step().map_err(|e| e.to_string())? {}
+        Ok(())
+    }
+
+    fn transactions(&mut self, background: bool) -> Res<()> {
+        let n = self.n;
+        let c = self.fresh(n)?;
+        let mut o = self.opts();
+        o.background = background;
+        let ix = self.open(o)?;
+        let tag = if background {
+            "background on"
+        } else {
+            "nothing applied"
+        };
+        let (new, id, victim, upd) = (n + 1, n as i64 + 1, 7i64, 11i64);
+
+        c.execute_batch("BEGIN IMMEDIATE")?;
+        self.put(&c, id, new)?;
+        let added = self.is_at(&ix, &c, new, id)?;
+        self.del(&c, id)?;
+        let gone = !self.ask(&ix, &c, new, 10)?.iter().any(|h| h.0 == id);
+        self.del(&c, victim)?;
+        let victim_gone = !self
+            .ask(&ix, &c, victim as usize - 1, 10)?
+            .iter()
+            .any(|h| h.0 == victim);
+        self.put(&c, upd, n + 2)?;
+        let by_new = self.is_at(&ix, &c, n + 2, upd)?;
+        let not_by_old = !self.is_at(&ix, &c, upd as usize - 1, upd)?;
+        self.check(
+            added && gone && victim_gone && by_new && not_by_old,
+            format!("own transaction ({tag}): add seen {added}, delete of it seen {gone}, old row deleted {victim_gone}, update found by new vector {by_new} and not by old {not_by_old}"),
+        );
+        c.execute_batch("ROLLBACK")?;
+        let back = self.is_at(&ix, &c, victim as usize - 1, victim)?
+            && self.is_at(&ix, &c, upd as usize - 1, upd)?
+            && !self.is_at(&ix, &c, n + 2, upd)?;
+        self.check(
+            back,
+            format!("rollback ({tag}): deleted row and old vector are back {back}"),
+        );
+        // the log numbers of the rolled-back rows are handed out again, with other vectors
+        c.execute_batch("BEGIN IMMEDIATE")?;
+        self.put(&c, id, n + 3)?;
+        let reused = self.is_at(&ix, &c, n + 3, id)? && !self.is_at(&ix, &c, new, id)?;
+        c.execute_batch("COMMIT")?;
+        self.check(
+            reused,
+            format!(
+                "same id and log numbers after a rollback ({tag}): the new vector is used {reused}"
+            ),
+        );
+
+        c.execute_batch("BEGIN IMMEDIATE")?;
+        self.put(&c, id + 1, n + 4)?;
+        c.execute_batch("SAVEPOINT s")?;
+        self.put(&c, id + 2, n + 5)?;
+        self.del(&c, 20)?;
+        let inside = self.is_at(&ix, &c, n + 5, id + 2)? && !self.is_at(&ix, &c, 19, 20)?;
+        c.execute_batch("ROLLBACK TO s; RELEASE s")?;
+        let after = self.is_at(&ix, &c, n + 4, id + 1)?
+            && self.is_at(&ix, &c, 19, 20)?
+            && !self.is_at(&ix, &c, n + 5, id + 2)?;
+        c.execute_batch("COMMIT")?;
+        self.check(inside && after, format!("savepoint rollback ({tag}): seen inside {inside}, dropped and the earlier add kept {after}"));
+        if !background {
+            Self::settle(&ix)?;
+        }
+        self.state(&ix, &c, &format!("after the transactions ({tag})"))
+    }
+
+    fn churn_and_snapshots(&mut self) -> Res<()> {
+        let c = self.fresh(self.n)?;
+        let ix = self.manual()?;
+        let (_, _, _, _, degree) = ix.shape();
+        println!(
+            "NOTE mean degree after the build (alpha {}): {degree:.1}",
+            self.opts().build.alpha
+        );
+        self.state(&ix, &c, "after the build")?;
+        let mut r = Rng(11);
+        for _ in 0..30 {
+            self.churn(&c, &mut r, self.n / 45)?;
+            ix.step().map_err(|e| e.to_string())?;
+        }
+        Self::settle(&ix)?;
+        let s = ix.stats();
+        let (live, slots, free, retired, degree) = ix.shape();
+        self.check(
+            s.snapshots >= 2 && s.passes >= 1,
+            format!("churn: {} snapshots, {} cleaning passes, {live} live, {slots} slots, {free} free, {retired} retired, mean degree {degree:.1}", s.snapshots, s.passes),
+        );
+        self.state(&ix, &c, "after the churn")?;
+
+        // a snapshot, then rows that only the log has
+        ix.snapshot().map_err(|e| e.to_string())?;
+        drop(ix);
+        self.churn(&c, &mut r, self.n / 20)?;
+        let ix = self.manual()?;
+        let s = ix.stats();
+        self.check(
+            s.opened_from == "snapshot" && s.replayed > 0,
+            format!(
+                "open from snapshot and log: opened from {}, {} log rows applied",
+                s.opened_from, s.replayed
+            ),
+        );
+        self.state(&ix, &c, "after the replay")?;
+        drop(ix);
+
+        let file = PathBuf::from(format!("{}.dkindex", self.db.display()));
+        let good = std::fs::read(&file)?;
+        let mut bad = good.clone();
+        bad[good.len() / 2] ^= 1;
+        for (what, bytes) in [
+            ("one flipped bit", Some(&bad[..])),
+            ("cut short", Some(&good[..good.len() / 3])),
+            ("missing", None),
+        ] {
+            match bytes {
+                Some(b) => std::fs::write(&file, b)?,
+                None => std::fs::remove_file(&file)?,
+            }
+            let ix = self.manual()?;
+            let from = ix.stats().opened_from;
+            self.check(
+                from != "snapshot",
+                format!("snapshot {what}: rebuilt, reason: {from}"),
+            );
+            self.state(&ix, &c, &format!("after the rebuild ({what})"))?;
+        }
+
+        c.execute_batch("DROP TRIGGER dk_log_delete")?;
+        self.del(&c, Self::base_ids(&c)?[0])?;
+        let ix = self.manual()?;
+        let from = ix.stats().opened_from;
+        self.check(
+            from != "snapshot",
+            format!("a trigger was dropped: rebuilt, reason: {from}"),
+        );
+        self.state(&ix, &c, "after the rebuild (trigger)")
+    }
+
+    /// The database is restored from a backup while the newer snapshot stays beside it.
+    fn restored_backup(&mut self) -> Res<()> {
+        let c = self.fresh(self.n)?;
+        let ix = self.manual()?;
+        let mut r = Rng(23);
+        self.churn(&c, &mut r, 20)?;
+        Self::settle(&ix)?;
+        c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+        let backup = std::fs::read(&self.db)?;
+        self.churn(&c, &mut r, 60)?;
+        Self::settle(&ix)?;
+        ix.snapshot().map_err(|e| e.to_string())?;
+        drop(ix);
+        drop(c);
+        for diverged in [false, true] {
+            let keep = std::fs::read(format!("{}.dkindex", self.db.display()))?;
+            for e in ["-wal", "-shm"] {
+                let _ = std::fs::remove_file(format!("{}{e}", self.db.display()));
+            }
+            std::fs::write(&self.db, &backup)?;
+            std::fs::write(format!("{}.dkindex", self.db.display()), &keep)?;
+            let c = self.conn()?;
+            if diverged {
+                // other writes reach the same log numbers as the snapshot and pass them
+                self.churn(&c, &mut Rng(99), 200)?;
+            }
+            let ix = self.manual()?;
+            let from = ix.stats().opened_from;
+            self.check(
+                from.contains("history"),
+                format!(
+                    "restored backup{}: the newer snapshot is not used, reason: {from}",
+                    if diverged { ", then other writes" } else { "" }
+                ),
+            );
+            self.state(&ix, &c, "after the restore")?;
+            // make the file of the newer history again for the second round
+            std::fs::write(format!("{}.dkindex", self.db.display()), &keep)?;
+        }
+        Ok(())
+    }
+
+    fn growing_from_empty(&mut self) -> Res<()> {
+        let c = self.fresh(0)?;
+        let ix = self.manual()?;
+        self.put(&c, 1, 0)?;
+        let before = self.is_at(&ix, &c, 0, 1)?;
+        for i in 1..300 {
+            self.put(&c, i as i64 + 1, i)?;
+        }
+        Self::settle(&ix)?;
+        let (live, ..) = ix.shape();
+        self.check(before && live == 300, format!("an empty table: the first row is found without a graph {before}, graph of {live} rows built at 100 and up"));
+        self.state(&ix, &c, "after growing from empty")
+    }
+
+    fn kills(&mut self, work: &Path, kills: usize) -> Res<()> {
+        let c = self.fresh(self.n)?;
+        drop(self.manual()?);
+        let mut r = Rng(5);
+        let points = [
+            "snapshot-mid",
+            "snapshot-before-rename",
+            "snapshot-before-trim",
+            "replay-mid",
+            "replay-mid",
+        ];
+        for round in 0..kills + points.len() {
+            let point = points
+                .get(round.wrapping_sub(kills))
+                .copied()
+                .unwrap_or("random");
+            if point == "replay-mid" {
+                // writes while no index is open: only the triggers see them
+                self.churn(&c, &mut r, 200)?;
+            }
+            let mut child = Command::new(std::env::current_exe()?)
+                .args(["killer", "--metric", if is_l2() { "l2" } else { "cos" }])
+                .args(["--pool", &work.join("pool").display().to_string()])
+                .args(["--db", &self.db.display().to_string()])
+                .args([
+                    "--n",
+                    &self.n.to_string(),
+                    "--seed",
+                    &(round + 1).to_string(),
+                ])
+                .env("DKM_HOOK", point)
+                .stdout(Stdio::piped())
+                .spawn()?;
+            let mut lines = BufReader::new(child.stdout.take().ok_or("no pipe")?).lines();
+            // wait for the point, or for the writes to start and then a random moment
+            let want = if point == "random" {
+                "WRITING".to_string()
+            } else {
+                format!("AT {point}")
+            };
+            let mut reached = false;
+            for line in lines.by_ref() {
+                if line? == want {
+                    reached = true;
+                    break;
+                }
+            }
+            if point == "random" {
+                std::thread::sleep(Duration::from_millis(20 + r.below(1500)));
+            }
+            let running = child.try_wait()?.is_none();
+            child.kill()?;
+            child.wait()?;
+            let ix = self.manual()?;
+            self.check(
+                reached && running,
+                format!("SIGKILL round {round} ({point}): the child was at the point and alive"),
+            );
+            self.state(&ix, &c, &format!("after SIGKILL round {round} ({point})"))?;
+        }
+        Ok(())
+    }
+}
+
+pub fn killer_cmd(a: &Args) -> Res<()> {
+    let bin = Bin::open(&a.req("pool"))?;
+    let t = T {
+        bin,
+        db: PathBuf::from(a.req("db")),
+        n: a.num("n", None),
+        checks: 0,
+        failed: 0,
+    };
+    let mut o = t.opts();
+    o.snapshot_share = 0.02;
+    o.hook = |p| {
+        if std::env::var("DKM_HOOK").is_ok_and(|w| w == p) {
+            println!("AT {p}");
+            let _ = std::io::stdout().flush();
+            std::thread::sleep(Duration::from_secs(600));
+        }
+    };
+    let c = t.conn()?;
+    let _ix = t.open(o)?;
+    println!("WRITING");
+    std::io::stdout().flush()?;
+    let mut r = Rng(1000 + a.num::<u64>("seed", None));
+    // ends by the parent's SIGKILL; the bound keeps a lost child from running on
+    let end = std::time::Instant::now() + Duration::from_secs(300);
+    while std::time::Instant::now() < end {
+        t.churn(&c, &mut r, 1)?;
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    Ok(())
+}
+
+pub fn test_cmd(a: &Args) -> Res<()> {
+    let work = PathBuf::from(a.req("work"));
+    std::fs::create_dir_all(&work)?;
+    let pool = a.req("pool");
+    // the child opens the pool under one name
+    let link = work.join("pool");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(std::fs::canonicalize(&pool)?, &link)?;
+    let mut t = T {
+        bin: Bin::open(&pool)?,
+        db: work.join("t.db"),
+        n: a.num("n", Some(1500)),
+        checks: 0,
+        failed: 0,
+    };
+    t.transactions(false)?;
+    t.transactions(true)?;
+    t.churn_and_snapshots()?;
+    t.restored_backup()?;
+    t.growing_from_empty()?;
+    t.kills(&work, a.num("kills", Some(12)))?;
+    println!(
+        "SUMMARY {} checks, {} failed ({})",
+        t.checks,
+        t.failed,
+        if is_l2() { "l2" } else { "cos" }
+    );
+    if t.failed > 0 {
+        return Err("a check failed".into());
+    }
+    Ok(())
+}

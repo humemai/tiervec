@@ -1,0 +1,46 @@
+# DiskANN3 with 8-bit codes in RAM, a change log in SQLite, and a snapshot file (tiervec#723)
+
+A research prototype for one question: can DiskANN3's in-memory graph be the engine under my own transaction and durability layer in SQLite, for an agent memory where rows are added, changed, and deleted all the time? The earlier prototype in [`../diskann3`](../diskann3) kept the graph in SQLite and was too slow. Here the graph is a cache in memory.
+
+Status: the correctness tests pass with cosine and with L2 ([`results/test-cos.txt`](results/test-cos.txt), [`results/test-l2.txt`](results/test-l2.txt)). **Speed, memory, and disk use are not measured**: the kit in [`kit/`](kit) has not run on a benchmark host.
+
+## How it works
+
+| part | what it does |
+|---|---|
+| `base(id INTEGER PRIMARY KEY, v BLOB)` | the user's table, the only place with the exact vectors |
+| `dk_log(seq, id, tag)` | one row per changed id, added by triggers on `base`, so in the user's own transaction |
+| graph in RAM | DiskANN3 v0.64.0 (MIT): 32 links after a prune (up to 41 with slack), build beam 200, alpha 1.2, one byte per dimension |
+| search | the log rows that the graph does not have yet are compared exactly and hidden in the graph; the 40 nearest graph candidates are reranked with the vectors of `base` |
+| background thread | reads committed log rows, then inserts or deletes in the graph with no database lock held; removes edges to deleted rows with DiskANN3's consolidation |
+| `<database>.dkindex` | snapshot of codes, links, and quantizer, written when more than 10% of the rows changed, then the log before it is trimmed |
+| open | loads the snapshot and applies the log after it; otherwise builds from `base` |
+
+There is no write call in the adapter. Writes are plain SQL, so commit, rollback, and savepoints are SQLite's own.
+
+## Choices that differ from the first design, and why
+
+- **No ready-made DiskANN3 in-memory index; a provider of my own over the `diskann` core crate.** The graph algorithms are DiskANN3's, the storage is [`src/graph.rs`](src/graph.rs). The two ready-made ones do not fit. In `diskann-providers` 0.64.0, in-place delete exists only for providers that also hold the full vectors (`model/graph/provider/async_/inmem/full_precision.rs` line 613 and `product.rs` line 510), and a loaded delete table starts empty (`provider.rs` line 506). `diskann-inmem` at the commit of the bake-off has no save and load ([`adapter`](../../752-core-bakeoff/adapters/diskann3/src/lib.rs), `bk_save`) and no public access to its codes and links.
+- **`dk_log` has a random `tag` and no `op`.** The state of an id is read from `base`, so the operation is not needed. SQLite hands out the `seq` of a rolled-back row again, and a restored backup can reach the same `seq` with other rows. The tag tells them apart, and a snapshot is used only if the log still has its `seq` with its tag.
+- **The set of hidden ids is not kept in memory.** Each search reads the pending log rows through the caller's connection. That gives a transaction its own writes, and rollback needs no code.
+- **A snapshot is a file, not blobs.** Blobs would pass through the WAL under the write lock.
+- **Alpha 1.2 with `saturate_after_prune`.** With alpha 1.2 alone the graph is too sparse, the same finding as in the earlier prototype. [`alpha_check.sh`](alpha_check.sh) compares four settings ([`results/alpha-check.txt`](results/alpha-check.txt)).
+
+## Limits of the prototype
+
+- One process and one `Index` per database. The base table has the fixed names above.
+- The quantizer is trained once, at the build. Vectors that drift away from that sample are not handled.
+- A transaction that keeps an old read snapshot while others commit may miss rows that changed after it, because the graph is newer than its view.
+- A blob of the wrong size makes a build fail. Applied later, it is left out and counted.
+- No filters, no many small collections.
+
+## Run
+
+```bash
+cargo build --release --locked
+B=target/release/diskann3-memory-proto
+$B test --metric cos --pool <wikipedia_base_prefix1M.bin> --work <empty folder> --n 1500 --kills 12
+bash kit/make_kit.sh <pushed commit> <new folder> <kit name>   # then OUT=build, smoke, truth-*, <size>-<mix>, summary
+```
+
+The stream, the pacing, and the scorer are the `run.rs` and `data.rs` of [`../diskann3`](../diskann3), included by path. Only the arm (`src/arms.rs`) is new.

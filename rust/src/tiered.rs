@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 use crate::build::{GraphBuilder, Pace, Packed, packed_params};
 use crate::config::{Config, GraphParams, VectorStorage};
-use crate::effort::measured_image;
+use crate::effort::measured_segment;
 use crate::error::Error;
 use crate::fs::{Fs, StdFs};
 use crate::graph::{Hit, Scratch, SearchParams};
@@ -811,13 +811,18 @@ impl TieredIndex {
         let vectors = if how.mapped { 0 } else { full };
         let codes = if how.sq8 { dim + 12 } else { 0 };
         let arrays = n * (8 + 8 + 4 + 1 + vectors + codes + 4 * 2 * m + 4 + 8 + 8) + 8 * (n + 1);
-        // the file image: the vectors and arrays, and the header, padding and footer of each file that the build writes
+        // the file image, which only a mapped build makes (a heap build's arrays become the segment): the vectors and arrays, and the header,
+        // padding and footer of each file that the build writes
         let parts = if rows == 0 {
             0
         } else {
             rows.div_ceil(self.row_cap(cfg, how)) as u64
         };
-        let file = Self::file_image_bytes(n * full, arrays, parts);
+        let file = if how.mapped {
+            Self::file_image_bytes(n * full, arrays, parts)
+        } else {
+            0
+        };
         n * (4 * dim + 16) + n * full + arrays + file
     }
 
@@ -826,8 +831,8 @@ impl TieredIndex {
         vectors + arrays + parts * crate::writer::MAX_FILE_OVERHEAD
     }
 
-    /// the file image that a build of `rows` rows holds while it writes its file (`built_image` keeps the `Built` beside the bytes). Java streams
-    /// the file, so this is counted in the Rust admission only (#466).
+    /// the file image that a mapped build of `rows` rows holds while it writes its file (the segment stays beside the bytes). Java streams the
+    /// file, so this is counted in the Rust admission only (#466).
     fn image_bytes(&self, rows: usize, cfg: &Config, how: Layout) -> u64 {
         let (n, dim, m) = (rows as u64, self.dim as u64, u64::from(cfg.graph.m));
         let codes = if how.sq8 { dim + 12 } else { 0 };
@@ -1423,7 +1428,7 @@ impl TieredIndex {
                 built.sq8 = None; // the temporary codes of a build for a RaBitQ index
             }
             // a segment that walks on codes and has enough rows measures its own effort here, and the footer keeps it (`effort.rs`)
-            let bytes = measured_image(
+            let segment = measured_segment(
                 built,
                 self.dim,
                 self.metric,
@@ -1432,12 +1437,13 @@ impl TieredIndex {
                 false,
                 self.order,
                 threads,
-            );
+            )?;
             let Some(spill) = &spill else {
-                let segment = Segment::from_image(bytes, Path::new("<built segment>"), self.order)?;
                 out.push((segment, None));
                 continue;
             };
+            let bytes = segment.to_image();
+            drop(segment);
             out.push(self.spill_image(spill, &bytes, mapping_of(cfg))?);
         }
         Ok(out)
@@ -1504,7 +1510,7 @@ impl TieredIndex {
         } else {
             None
         };
-        let bytes = measured_image(
+        let segment = measured_segment(
             built,
             self.dim,
             self.metric,
@@ -1513,11 +1519,12 @@ impl TieredIndex {
             false,
             self.order,
             threads,
-        );
+        )?;
         let Some(spill) = &spill else {
-            let segment = Segment::from_image(bytes, Path::new("<built segment>"), self.order)?;
             return Ok((segment, None));
         };
+        let bytes = segment.to_image();
+        drop(segment);
         let mapping = mapping_of(&lock(&self.write).cfg);
         self.spill_image(spill, &bytes, mapping)
     }

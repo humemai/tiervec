@@ -1,0 +1,169 @@
+set	rows	dim	queries	seed	build	mode	centered	ef	recall	code_distances	fp32_distances
+wiki-cohere-768	100000	768	1000	1	fp32	sq8 with rescore	false	10	0.6766	415.2	10.0
+wiki-cohere-768	100000	768	1000	1	fp32	sq8 with rescore	false	20	0.8175	609.8	20.0
+wiki-cohere-768	100000	768	1000	1	fp32	sq8 with rescore	false	40	0.9110	959.8	40.0
+wiki-cohere-768	100000	768	1000	1	fp32	sq8 with rescore	false	80	0.9640	1627.4	80.0
+wiki-cohere-768	100000	768	1000	1	fp32	sq8 with rescore	false	160	0.9882	2869.1	160.0
+wiki-cohere-768	100000	768	1000	1	fp32	sq8 with rescore	false	320	0.9974	5077.3	320.0
+wiki-cohere-768	100000	768	1000	1	fp32	sq8 with rescore	false	640	0.9991	8892.6	640.0
+wiki-cohere-768	100000	768	1000	1	fp32	sq8 with rescore	true	10	0.6802	414.7	10.0
+wiki-cohere-768	100000	768	1000	1	fp32	sq8 with rescore	true	20	0.8138	605.6	20.0
+wiki-cohere-768	100000	768	1000	1	fp32	sq8 with rescore	true	40	0.9106	959.1	40.0
+wiki-cohere-768	100000	768	1000	1	fp32	sq8 with rescore	true	80	0.9633	1626.3	80.0
+wiki-cohere-768	100000	768	1000	1	fp32	sq8 with rescore	true	160	0.9878	2867.1	160.0
+wiki-cohere-768	100000	768	1000	1	fp32	sq8 with rescore	true	320	0.9975	5077.0	320.0
+wiki-cohere-768	100000	768	1000	1	fp32	sq8 with rescore	true	640	0.9991	8892.0	640.0
+wiki-cohere-768	100000	768	1000	1	fp32	sq8Only	false	10	0.6766	415.2	10.0
+wiki-cohere-768	100000	768	1000	1	fp32	sq8Only	false	20	0.8054	609.8	20.0
+wiki-cohere-768	100000	768	1000	1	fp32	sq8Only	false	40	0.8888	959.8	40.0
+wiki-cohere-768	100000	768	1000	1	fp32	sq8Only	false	80	0.9315	1627.4	80.0
+wiki-cohere-768	100000	768	1000	1	fp32	sq8Only	false	160	0.9499	2869.1	160.0
+wiki-cohere-768	100000	768	1000	1	fp32	sq8Only	false	320	0.9557	5077.3	320.0
+wiki-cohere-768	100000	768	1000	1	fp32	sq8Only	false	640	0.9568	8892.6	640.0
+wiki-cohere-768	100000	768	1000	1	fp32	sq8Only	true	10	0.6802	414.7	10.0
+wiki-cohere-768	100000	768	1000	1	fp32	sq8Only	true	20	0.8123	605.6	20.0
+wiki-cohere-768	100000	768	1000	1	fp32	sq8Only	true	40	0.9075	959.1	40.0
+wiki-cohere-768	100000	768	1000	1	fp32	sq8Only	true	80	0.9574	1626.3	80.0
+wiki-cohere-768	100000	768	1000	1	fp32	sq8Only	true	160	0.9804	2867.1	160.0
+wiki-cohere-768	100000	768	1000	1	fp32	sq8Only	true	320	0.9891	5077.0	320.0
+wiki-cohere-768	100000	768	1000	1	fp32	sq8Only	true	640	0.9907	8892.0	640.0
+wiki-cohere-768	100000	768	1000	1	codes	sq8 with rescore	false	10	0.6729	415.6	10.0
+wiki-cohere-768	100000	768	1000	1	codes	sq8 with rescore	false	20	0.8160	610.5	20.0
+wiki-cohere-768	100000	768	1000	1	codes	sq8 with rescore	false	40	0.9159	959.2	40.0
+wiki-cohere-768	100000	768	1000	1	codes	sq8 with rescore	false	80	0.9654	1627.7	80.0
+wiki-cohere-768	100000	768	1000	1	codes	sq8 with rescore	false	160	0.9867	2869.4	160.0
+wiki-cohere-768	100000	768	1000	1	codes	sq8 with rescore	false	320	0.9971	5081.1	320.0
+wiki-cohere-768	100000	768	1000	1	codes	sq8 with rescore	false	640	0.9989	8903.3	640.0
+wiki-cohere-768	100000	768	1000	1	codes	sq8Only	false	10	0.6729	415.6	10.0
+wiki-cohere-768	100000	768	1000	1	codes	sq8Only	false	20	0.8035	610.5	20.0
+wiki-cohere-768	100000	768	1000	1	codes	sq8Only	false	40	0.8925	959.2	40.0
+wiki-cohere-768	100000	768	1000	1	codes	sq8Only	false	80	0.9327	1627.7	80.0
+wiki-cohere-768	100000	768	1000	1	codes	sq8Only	false	160	0.9487	2869.4	160.0
+wiki-cohere-768	100000	768	1000	1	codes	sq8Only	false	320	0.9552	5081.1	320.0
+wiki-cohere-768	100000	768	1000	1	codes	sq8Only	false	640	0.9567	8903.3	640.0
+wiki-cohere-768	100000	768	1000	1	codes	sq8 with rescore	true	10	0.6786	411.2	10.0
+wiki-cohere-768	100000	768	1000	1	codes	sq8 with rescore	true	20	0.8143	605.5	20.0
+wiki-cohere-768	100000	768	1000	1	codes	sq8 with rescore	true	40	0.9113	956.4	40.0
+wiki-cohere-768	100000	768	1000	1	codes	sq8 with rescore	true	80	0.9632	1626.6	80.0
+wiki-cohere-768	100000	768	1000	1	codes	sq8 with rescore	true	160	0.9880	2867.0	160.0
+wiki-cohere-768	100000	768	1000	1	codes	sq8 with rescore	true	320	0.9977	5077.6	320.0
+wiki-cohere-768	100000	768	1000	1	codes	sq8 with rescore	true	640	0.9991	8897.6	640.0
+wiki-cohere-768	100000	768	1000	1	codes	sq8Only	true	10	0.6786	411.2	10.0
+wiki-cohere-768	100000	768	1000	1	codes	sq8Only	true	20	0.8126	605.5	20.0
+wiki-cohere-768	100000	768	1000	1	codes	sq8Only	true	40	0.9080	956.4	40.0
+wiki-cohere-768	100000	768	1000	1	codes	sq8Only	true	80	0.9574	1626.6	80.0
+wiki-cohere-768	100000	768	1000	1	codes	sq8Only	true	160	0.9806	2867.0	160.0
+wiki-cohere-768	100000	768	1000	1	codes	sq8Only	true	320	0.9893	5077.6	320.0
+wiki-cohere-768	100000	768	1000	1	codes	sq8Only	true	640	0.9907	8897.6	640.0
+wiki-cohere-768	100000	768	1000	2	fp32	sq8 with rescore	false	10	0.6723	404.8	10.0
+wiki-cohere-768	100000	768	1000	2	fp32	sq8 with rescore	false	20	0.8171	602.1	20.0
+wiki-cohere-768	100000	768	1000	2	fp32	sq8 with rescore	false	40	0.9097	954.6	40.0
+wiki-cohere-768	100000	768	1000	2	fp32	sq8 with rescore	false	80	0.9659	1626.6	80.0
+wiki-cohere-768	100000	768	1000	2	fp32	sq8 with rescore	false	160	0.9878	2868.2	160.0
+wiki-cohere-768	100000	768	1000	2	fp32	sq8 with rescore	false	320	0.9974	5080.7	320.0
+wiki-cohere-768	100000	768	1000	2	fp32	sq8 with rescore	false	640	0.9992	8897.8	640.0
+wiki-cohere-768	100000	768	1000	2	fp32	sq8 with rescore	true	10	0.6854	407.3	10.0
+wiki-cohere-768	100000	768	1000	2	fp32	sq8 with rescore	true	20	0.8165	599.2	20.0
+wiki-cohere-768	100000	768	1000	2	fp32	sq8 with rescore	true	40	0.9102	952.4	40.0
+wiki-cohere-768	100000	768	1000	2	fp32	sq8 with rescore	true	80	0.9656	1624.3	80.0
+wiki-cohere-768	100000	768	1000	2	fp32	sq8 with rescore	true	160	0.9878	2867.3	160.0
+wiki-cohere-768	100000	768	1000	2	fp32	sq8 with rescore	true	320	0.9975	5079.8	320.0
+wiki-cohere-768	100000	768	1000	2	fp32	sq8 with rescore	true	640	0.9992	8898.0	640.0
+wiki-cohere-768	100000	768	1000	2	fp32	sq8Only	false	10	0.6723	404.8	10.0
+wiki-cohere-768	100000	768	1000	2	fp32	sq8Only	false	20	0.8053	602.1	20.0
+wiki-cohere-768	100000	768	1000	2	fp32	sq8Only	false	40	0.8870	954.6	40.0
+wiki-cohere-768	100000	768	1000	2	fp32	sq8Only	false	80	0.9327	1626.6	80.0
+wiki-cohere-768	100000	768	1000	2	fp32	sq8Only	false	160	0.9494	2868.2	160.0
+wiki-cohere-768	100000	768	1000	2	fp32	sq8Only	false	320	0.9558	5080.7	320.0
+wiki-cohere-768	100000	768	1000	2	fp32	sq8Only	false	640	0.9569	8897.8	640.0
+wiki-cohere-768	100000	768	1000	2	fp32	sq8Only	true	10	0.6854	407.3	10.0
+wiki-cohere-768	100000	768	1000	2	fp32	sq8Only	true	20	0.8149	599.2	20.0
+wiki-cohere-768	100000	768	1000	2	fp32	sq8Only	true	40	0.9069	952.4	40.0
+wiki-cohere-768	100000	768	1000	2	fp32	sq8Only	true	80	0.9596	1624.3	80.0
+wiki-cohere-768	100000	768	1000	2	fp32	sq8Only	true	160	0.9806	2867.3	160.0
+wiki-cohere-768	100000	768	1000	2	fp32	sq8Only	true	320	0.9891	5079.8	320.0
+wiki-cohere-768	100000	768	1000	2	fp32	sq8Only	true	640	0.9908	8898.0	640.0
+wiki-cohere-768	100000	768	1000	2	codes	sq8 with rescore	false	10	0.6728	408.0	10.0
+wiki-cohere-768	100000	768	1000	2	codes	sq8 with rescore	false	20	0.8163	601.7	20.0
+wiki-cohere-768	100000	768	1000	2	codes	sq8 with rescore	false	40	0.9140	956.6	40.0
+wiki-cohere-768	100000	768	1000	2	codes	sq8 with rescore	false	80	0.9659	1627.2	80.0
+wiki-cohere-768	100000	768	1000	2	codes	sq8 with rescore	false	160	0.9863	2869.8	160.0
+wiki-cohere-768	100000	768	1000	2	codes	sq8 with rescore	false	320	0.9963	5083.5	320.0
+wiki-cohere-768	100000	768	1000	2	codes	sq8 with rescore	false	640	0.9988	8904.8	640.0
+wiki-cohere-768	100000	768	1000	2	codes	sq8Only	false	10	0.6728	408.0	10.0
+wiki-cohere-768	100000	768	1000	2	codes	sq8Only	false	20	0.8040	601.7	20.0
+wiki-cohere-768	100000	768	1000	2	codes	sq8Only	false	40	0.8911	956.6	40.0
+wiki-cohere-768	100000	768	1000	2	codes	sq8Only	false	80	0.9334	1627.2	80.0
+wiki-cohere-768	100000	768	1000	2	codes	sq8Only	false	160	0.9485	2869.8	160.0
+wiki-cohere-768	100000	768	1000	2	codes	sq8Only	false	320	0.9549	5083.5	320.0
+wiki-cohere-768	100000	768	1000	2	codes	sq8Only	false	640	0.9565	8904.8	640.0
+wiki-cohere-768	100000	768	1000	2	codes	sq8 with rescore	true	10	0.6903	406.6	10.0
+wiki-cohere-768	100000	768	1000	2	codes	sq8 with rescore	true	20	0.8183	597.2	20.0
+wiki-cohere-768	100000	768	1000	2	codes	sq8 with rescore	true	40	0.9108	951.4	40.0
+wiki-cohere-768	100000	768	1000	2	codes	sq8 with rescore	true	80	0.9640	1622.8	80.0
+wiki-cohere-768	100000	768	1000	2	codes	sq8 with rescore	true	160	0.9885	2866.6	160.0
+wiki-cohere-768	100000	768	1000	2	codes	sq8 with rescore	true	320	0.9973	5079.0	320.0
+wiki-cohere-768	100000	768	1000	2	codes	sq8 with rescore	true	640	0.9991	8897.4	640.0
+wiki-cohere-768	100000	768	1000	2	codes	sq8Only	true	10	0.6903	406.6	10.0
+wiki-cohere-768	100000	768	1000	2	codes	sq8Only	true	20	0.8167	597.2	20.0
+wiki-cohere-768	100000	768	1000	2	codes	sq8Only	true	40	0.9076	951.4	40.0
+wiki-cohere-768	100000	768	1000	2	codes	sq8Only	true	80	0.9581	1622.8	80.0
+wiki-cohere-768	100000	768	1000	2	codes	sq8Only	true	160	0.9812	2866.6	160.0
+wiki-cohere-768	100000	768	1000	2	codes	sq8Only	true	320	0.9889	5079.0	320.0
+wiki-cohere-768	100000	768	1000	2	codes	sq8Only	true	640	0.9907	8897.4	640.0
+wiki-cohere-768	100000	768	1000	3	fp32	sq8 with rescore	false	10	0.6819	412.3	10.0
+wiki-cohere-768	100000	768	1000	3	fp32	sq8 with rescore	false	20	0.8161	606.2	20.0
+wiki-cohere-768	100000	768	1000	3	fp32	sq8 with rescore	false	40	0.9106	957.2	40.0
+wiki-cohere-768	100000	768	1000	3	fp32	sq8 with rescore	false	80	0.9644	1627.3	80.0
+wiki-cohere-768	100000	768	1000	3	fp32	sq8 with rescore	false	160	0.9875	2870.8	160.0
+wiki-cohere-768	100000	768	1000	3	fp32	sq8 with rescore	false	320	0.9974	5081.4	320.0
+wiki-cohere-768	100000	768	1000	3	fp32	sq8 with rescore	false	640	0.9990	8899.1	640.0
+wiki-cohere-768	100000	768	1000	3	fp32	sq8 with rescore	true	10	0.6842	410.7	10.0
+wiki-cohere-768	100000	768	1000	3	fp32	sq8 with rescore	true	20	0.8169	605.9	20.0
+wiki-cohere-768	100000	768	1000	3	fp32	sq8 with rescore	true	40	0.9109	957.0	40.0
+wiki-cohere-768	100000	768	1000	3	fp32	sq8 with rescore	true	80	0.9629	1626.2	80.0
+wiki-cohere-768	100000	768	1000	3	fp32	sq8 with rescore	true	160	0.9873	2870.1	160.0
+wiki-cohere-768	100000	768	1000	3	fp32	sq8 with rescore	true	320	0.9972	5081.2	320.0
+wiki-cohere-768	100000	768	1000	3	fp32	sq8 with rescore	true	640	0.9990	8898.5	640.0
+wiki-cohere-768	100000	768	1000	3	fp32	sq8Only	false	10	0.6819	412.3	10.0
+wiki-cohere-768	100000	768	1000	3	fp32	sq8Only	false	20	0.8048	606.2	20.0
+wiki-cohere-768	100000	768	1000	3	fp32	sq8Only	false	40	0.8877	957.2	40.0
+wiki-cohere-768	100000	768	1000	3	fp32	sq8Only	false	80	0.9316	1627.3	80.0
+wiki-cohere-768	100000	768	1000	3	fp32	sq8Only	false	160	0.9492	2870.8	160.0
+wiki-cohere-768	100000	768	1000	3	fp32	sq8Only	false	320	0.9557	5081.4	320.0
+wiki-cohere-768	100000	768	1000	3	fp32	sq8Only	false	640	0.9568	8899.1	640.0
+wiki-cohere-768	100000	768	1000	3	fp32	sq8Only	true	10	0.6842	410.7	10.0
+wiki-cohere-768	100000	768	1000	3	fp32	sq8Only	true	20	0.8154	605.9	20.0
+wiki-cohere-768	100000	768	1000	3	fp32	sq8Only	true	40	0.9078	957.0	40.0
+wiki-cohere-768	100000	768	1000	3	fp32	sq8Only	true	80	0.9569	1626.2	80.0
+wiki-cohere-768	100000	768	1000	3	fp32	sq8Only	true	160	0.9800	2870.1	160.0
+wiki-cohere-768	100000	768	1000	3	fp32	sq8Only	true	320	0.9888	5081.2	320.0
+wiki-cohere-768	100000	768	1000	3	fp32	sq8Only	true	640	0.9906	8898.5	640.0
+wiki-cohere-768	100000	768	1000	3	codes	sq8 with rescore	false	10	0.6816	412.9	10.0
+wiki-cohere-768	100000	768	1000	3	codes	sq8 with rescore	false	20	0.8186	605.3	20.0
+wiki-cohere-768	100000	768	1000	3	codes	sq8 with rescore	false	40	0.9128	955.7	40.0
+wiki-cohere-768	100000	768	1000	3	codes	sq8 with rescore	false	80	0.9651	1629.8	80.0
+wiki-cohere-768	100000	768	1000	3	codes	sq8 with rescore	false	160	0.9872	2872.9	160.0
+wiki-cohere-768	100000	768	1000	3	codes	sq8 with rescore	false	320	0.9969	5088.7	320.0
+wiki-cohere-768	100000	768	1000	3	codes	sq8 with rescore	false	640	0.9989	8911.5	640.0
+wiki-cohere-768	100000	768	1000	3	codes	sq8Only	false	10	0.6816	412.9	10.0
+wiki-cohere-768	100000	768	1000	3	codes	sq8Only	false	20	0.8062	605.3	20.0
+wiki-cohere-768	100000	768	1000	3	codes	sq8Only	false	40	0.8899	955.7	40.0
+wiki-cohere-768	100000	768	1000	3	codes	sq8Only	false	80	0.9321	1629.8	80.0
+wiki-cohere-768	100000	768	1000	3	codes	sq8Only	false	160	0.9489	2872.9	160.0
+wiki-cohere-768	100000	768	1000	3	codes	sq8Only	false	320	0.9552	5088.7	320.0
+wiki-cohere-768	100000	768	1000	3	codes	sq8Only	false	640	0.9567	8911.5	640.0
+wiki-cohere-768	100000	768	1000	3	codes	sq8 with rescore	true	10	0.6810	410.4	10.0
+wiki-cohere-768	100000	768	1000	3	codes	sq8 with rescore	true	20	0.8089	602.5	20.0
+wiki-cohere-768	100000	768	1000	3	codes	sq8 with rescore	true	40	0.9098	957.2	40.0
+wiki-cohere-768	100000	768	1000	3	codes	sq8 with rescore	true	80	0.9629	1627.9	80.0
+wiki-cohere-768	100000	768	1000	3	codes	sq8 with rescore	true	160	0.9878	2872.0	160.0
+wiki-cohere-768	100000	768	1000	3	codes	sq8 with rescore	true	320	0.9972	5082.5	320.0
+wiki-cohere-768	100000	768	1000	3	codes	sq8 with rescore	true	640	0.9989	8904.0	640.0
+wiki-cohere-768	100000	768	1000	3	codes	sq8Only	true	10	0.6810	410.4	10.0
+wiki-cohere-768	100000	768	1000	3	codes	sq8Only	true	20	0.8072	602.5	20.0
+wiki-cohere-768	100000	768	1000	3	codes	sq8Only	true	40	0.9067	957.2	40.0
+wiki-cohere-768	100000	768	1000	3	codes	sq8Only	true	80	0.9570	1627.9	80.0
+wiki-cohere-768	100000	768	1000	3	codes	sq8Only	true	160	0.9804	2872.0	160.0
+wiki-cohere-768	100000	768	1000	3	codes	sq8Only	true	320	0.9888	5082.5	320.0
+wiki-cohere-768	100000	768	1000	3	codes	sq8Only	true	640	0.9905	8904.0	640.0

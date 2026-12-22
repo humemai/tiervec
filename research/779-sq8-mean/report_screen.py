@@ -28,7 +28,9 @@ def first(curve, target):
 
 def main():
     root = Path(sys.argv[1])
-    print("| set, seed | arm | largest recall@10 | ef for 0.95 | code distances | times `fp32` | ef for 0.99 | code distances | times `fp32` | largest score error |")
+    print(
+        "| set, seed | arm | largest recall@10 | ef for 0.95 | code distances | times `fp32` | ef for 0.99 | code distances | times `fp32` | largest score error |"
+    )
     print("|---|---|---|---|---|---|---|---|---|---|")
     for run in sorted(p for p in root.iterdir() if p.is_dir()):
         curves = {a: rows(run / a / "s33.tsv") for a in ARMS if (run / a / "s33.tsv").exists()}

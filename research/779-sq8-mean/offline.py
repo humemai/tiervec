@@ -56,7 +56,9 @@ def main():
         for coding, (a, b, code) in arms.items():
             r = code(a)
             err = ((r - a) ** 2).sum(1).mean()
-            f.write(f"{name}\t{len(x)}\t{dim}\t{len(q)}\t{coding}\t{err:.3e}\t{recall(r, b):.4f}\t{recall(r, code(b)):.4f}\n")
+            f.write(
+                f"{name}\t{len(x)}\t{dim}\t{len(q)}\t{coding}\t{err:.3e}\t{recall(r, b):.4f}\t{recall(r, code(b)):.4f}\n"
+            )
             f.flush()
 
     # a merge that rebuilds a codes-only index decodes the rows and codes them again, with the mean of its own rows. Here each round draws

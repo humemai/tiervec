@@ -9,6 +9,7 @@ use crate::error::Error;
 use crate::graph::{self, Found, Hidden, Hit, Scratch, SearchParams};
 use crate::kernel::SumOrder;
 use crate::manifest::{self, Manifest, segment_name};
+use crate::mapped::Mapping;
 use crate::segment::{Metric, Segment};
 use crate::source::VectorSource;
 
@@ -32,17 +33,16 @@ pub(crate) struct Generation {
 pub(crate) fn read_generation(
     dir: &Path,
     order: SumOrder,
-    mapped: &dyn Fn(&manifest::Manifest) -> bool,
+    mapping: &dyn Fn(&manifest::Manifest) -> Mapping,
 ) -> Result<Generation, Error> {
     let (m, bitmaps) = manifest::read_latest(dir)?;
-    let mapped = mapped(&m);
+    let mapping = mapping(&m);
     let mut parts = Vec::with_capacity(m.entries.len());
     for (e, hidden) in m.entries.iter().zip(bitmaps) {
         let path = dir.join(segment_name(e.segment_id));
-        let segment = if mapped {
-            Segment::load_mapped(path, order)?
-        } else {
-            Segment::load_with(path, order)?
+        let segment = match mapping {
+            Mapping::Heap => Segment::load_with(path, order)?,
+            _ => Segment::load_mapped(path, order, mapping)?,
         };
         let info = segment.info();
         if segment.versions.is_none() {
@@ -106,7 +106,8 @@ impl SealedIndex {
     /// Nothing in the directory is changed or deleted, and no lock is taken. A directory whose generation has a tail is refused
     /// ([`Error::Unsupported`]): the rows of a tail are the newest copies of their ids, and this reader does not read them.
     pub fn open_with(dir: impl AsRef<Path>, order: SumOrder) -> Result<SealedIndex, Error> {
-        let Generation { manifest: m, parts } = read_generation(dir.as_ref(), order, &|_| false)?;
+        let Generation { manifest: m, parts } =
+            read_generation(dir.as_ref(), order, &|_| Mapping::Heap)?;
         if m.tail_rows > 0 {
             return Err(Error::Unsupported(format!(
                 "generation {} has a tail of {} rows, and this reader reads sealed segments only: open it with `TieredIndex::open`",

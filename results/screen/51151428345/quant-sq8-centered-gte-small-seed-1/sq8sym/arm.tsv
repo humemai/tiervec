@@ -1,0 +1,2 @@
+arm	rows	dim	seed	buildSeconds	constructionReadBytesPerVector	heapAfterBuild	heapPeakDuringBuild	name	arch	kernel	cpu
+sq8sym	100000	384	1	38.67	400.0	226295808	763719680	gte-small	x86_64	avx2	AMD EPYC 7763 64-Core Processor

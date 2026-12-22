@@ -124,6 +124,7 @@ BELONGS = {
     "50058834316": "S45, the construction precision screen (#642, results/642)",
     "50069486296": "S45 rerun: dbpedia768 cut to 768, fp16 widening vectorized (#642, results/642)",
     "50084356699": "S46, the Rust form of the construction precision screen, on x86-64 and Arm runners (#642, results/642)",
+    "51151428345": "S48, SQ8 codes with and without the mean of the segment subtracted (#779, research/779-sq8-mean)",
     "49288555382": "S34, the fp16 copy for the rerank of the SQ8 codes (#563); run on d617b06, before the review fixes of #567; of those only the joint-miss outcome of bar 2 concerns this arm, and no target of the run was a joint miss",
     "49291650460": "S35, the 4-bit codes with and without the rerank, and after churn (#564)",
     "42391333521": "A CI run of the import branch that the first experiment cites (research/earlier-studies/own-vector-20261107/CHANGELOG.md); not a screen",

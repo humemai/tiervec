@@ -115,7 +115,7 @@ use std::sync::{Arc, Mutex};
 use rusqlite::limits::Limit;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::build::{GraphBuilder, Pace, graph_form_in_place, quantize};
+use crate::build::{GraphBuilder, Pace, graph_form_in_place};
 use crate::config::BuildPrecision;
 use crate::config::Config;
 use crate::config::MergeMode;
@@ -129,6 +129,7 @@ use crate::kernel::{Kernel, SumOrder};
 use crate::quantkernel::QuantKernel;
 use crate::segment::{Metric, Segment, f32_to_f16};
 use crate::source::VectorSource;
+use crate::sq8mean::{MeanSum, quantize_about};
 use crate::tiered::merge::{Shape, pick};
 use crate::view::normalize;
 
@@ -1165,11 +1166,16 @@ impl SqliteIndex {
     }
 
     /// the row, in the stored form that `normalize` made, put in graph form and its codes appended to `h` (the rows of `add_many_owned`)
-    fn push_code_row(&self, h: &mut HalfRows, row: &mut [f32]) {
+    fn push_code_row(&self, h: &mut HalfRows, row: &mut [f32], mean: &[f32]) {
         graph_form_in_place(self.metric, row);
+        self.push_codes_of(h, row, mean);
+    }
+
+    /// the codes of a row in graph form, about `mean`, appended to `h`
+    fn push_codes_of(&self, h: &mut HalfRows, row: &[f32], mean: &[f32]) {
         let at = h.codes.len();
         h.codes.resize(at + self.dim, 0);
-        let (b, d, nn) = quantize(row, &mut h.codes[at..]);
+        let (b, d, nn) = quantize_about(mean, self.metric, row, &mut h.codes[at..]);
         h.base.push(b);
         h.delta.push(d);
         h.norm.push(nn);
@@ -1222,6 +1228,7 @@ impl SqliteIndex {
             base: Vec::with_capacity(n),
             delta: Vec::with_capacity(n),
             norm: Vec::with_capacity(n),
+            means: Vec::new(),
         };
         h.codes.try_reserve_exact(n * self.dim).map_err(|_| {
             Error::Argument(format!(
@@ -2008,16 +2015,19 @@ impl SqliteIndex {
         let threads = self.cfg.build_threads as usize;
         let on_codes = codes.is_some();
         match codes {
-            Some(h) => builder.add_many_codes(
-                &ids,
-                h.codes,
-                h.base,
-                h.delta,
-                h.norm,
-                threads,
-                &mut Pace::new(),
-                &tick,
-            )?,
+            Some(h) => {
+                builder.set_mean(h.means);
+                builder.add_many_codes(
+                    &ids,
+                    h.codes,
+                    h.base,
+                    h.delta,
+                    h.norm,
+                    threads,
+                    &mut Pace::new(),
+                    &tick,
+                )?
+            }
             None => builder.add_many_owned(&ids, stored, threads, &mut Pace::new(), &tick)?,
         }
         let vers: Vec<i64> = rows.iter().map(|r| r.1).collect();
@@ -2134,6 +2144,31 @@ impl SqliteIndex {
                 ))
             })?;
         }
+        // centered codes need the mean before the first row is coded: the rows are read once for it, in the same snapshot
+        if let (Some(h), true) = (codes.as_mut(), self.cfg.graph.sq8_centered) {
+            let mut sum = MeanSum::new(self.dim);
+            let mut st = conn.prepare(&sql)?;
+            let mut it = st.query([watermark])?; // codes are read on read over a host column only
+            let mut cache_base = cache_used(conn);
+            let mut stepped = 0usize;
+            while let Some(r) = it.next()? {
+                if stepped.is_multiple_of(SCAN_CHECK_ROWS) {
+                    scan_step(conn, &mut cache_base);
+                }
+                stepped += 1;
+                one.clear();
+                push_vector(
+                    &mut one,
+                    blob_of(r.get_ref(2)?)?,
+                    self.dim,
+                    self.host_precision(),
+                )?;
+                normalize(&self.kernel, self.metric, &mut one);
+                graph_form_in_place(self.metric, &mut one);
+                sum.add(&one);
+            }
+            h.means = sum.mean();
+        }
         {
             let mut st = conn.prepare(&sql)?;
             let mut it = if self.host.is_some() {
@@ -2157,7 +2192,9 @@ impl SqliteIndex {
                     one.clear();
                     push_vector(&mut one, bytes, self.dim, self.host_precision())?;
                     normalize(&self.kernel, self.metric, &mut one);
-                    self.push_code_row(h, &mut one);
+                    let mean = std::mem::take(&mut h.means);
+                    self.push_code_row(h, &mut one, &mean);
+                    h.means = mean;
                     continue;
                 }
                 let at = stored.len();
@@ -3584,6 +3621,18 @@ struct HalfRows {
     base: Vec<f32>,
     delta: Vec<f32>,
     norm: Vec<f32>,
+    /// the means that the codes are taken about, `dim` floats for each piece of the build in the order of the pieces; empty without
+    /// `graph.sq8Centered`
+    means: Vec<f32>,
+}
+
+impl HalfRows {
+    /// the mean of piece `piece`, empty without centering
+    fn mean(&self, piece: usize, dim: usize) -> Vec<f32> {
+        self.means
+            .get(piece * dim..(piece + 1) * dim)
+            .map_or_else(Vec::new, <[f32]>::to_vec)
+    }
 }
 
 /// the rows of piece `piece` of a merge of `n` rows in `pieces` balanced pieces, as a range (the pieces are of nearly equal size, in the order
@@ -3605,6 +3654,7 @@ impl HalfRows {
             base: self.base.split_off(from),
             delta: self.delta.split_off(from),
             norm: self.norm.split_off(from),
+            means: Vec::new(),
         };
         self.half.shrink_to_fit();
         self.codes.shrink_to_fit();
@@ -3745,12 +3795,14 @@ impl SqliteIndex {
                         .add_many_owned(&ids, vectors, threads, &mut Pace::new(), &|_, _| Ok(()))?;
                 }
                 MergeRows::Codes(rows_codes) => {
+                    let mean = rows_codes.mean(piece, self.dim);
                     let h = if from == 0 {
                         std::mem::replace(rows_codes, self.code_rows(0)?)
                     } else {
                         rows_codes.split_off(from, self.dim)
                     };
                     builder = GraphBuilder::new(self.dim, self.metric, self.kernel, &built_with)?;
+                    builder.set_mean(mean);
                     builder.add_many_codes(
                         &ids,
                         h.codes,
@@ -3763,6 +3815,7 @@ impl SqliteIndex {
                     )?;
                 }
                 MergeRows::Half(rows_half) => {
+                    let mean = rows_half.mean(piece, self.dim);
                     let h = if from == 0 {
                         std::mem::replace(
                             rows_half,
@@ -3772,6 +3825,7 @@ impl SqliteIndex {
                                 base: Vec::new(),
                                 delta: Vec::new(),
                                 norm: Vec::new(),
+                                means: Vec::new(),
                             },
                         )
                     } else {
@@ -3781,6 +3835,7 @@ impl SqliteIndex {
                     let mut build = graph;
                     build.build_precision = Some(BuildPrecision::Fp16);
                     builder = GraphBuilder::new(self.dim, self.metric, self.kernel, &build)?;
+                    builder.set_mean(mean);
                     builder.add_many_half(
                         &ids,
                         h.half,
@@ -4062,11 +4117,25 @@ impl SqliteIndex {
         let half_ok = self.external()
             && self.cfg.graph.sq8
             && self.cfg.graph.build_precision == Some(BuildPrecision::Fp16);
+        // the pieces that the build will cut the rows into, each coded about its own mean; an insert merge codes its added rows about the
+        // mean of the graph that it copies
+        let pieces = read_rows.len().div_ceil(self.row_cap()).max(1);
+        let kept_mean = insert.as_ref().map(|base| {
+            base.segment
+                .sq8
+                .as_ref()
+                .map_or_else(Vec::new, |q| q.mean.clone())
+        });
         let stored = if self.codes_on_read() {
-            self.scan_codes(conn, &mut read, read_rows, prec)?
+            let means = match kept_mean {
+                Some(mean) => mean,
+                None => self.piece_means(conn, &mut read, read_rows, prec, pieces)?,
+            };
+            self.scan_codes(conn, &mut read, read_rows, prec, means)?
         } else {
             match if half_ok {
-                self.scan_half(conn, &mut read, read_rows, prec)?
+                let means = self.piece_means(conn, &mut read, read_rows, prec, pieces)?;
+                self.scan_half(conn, &mut read, read_rows, prec, means)?
             } else {
                 None
             } {
@@ -4222,6 +4291,42 @@ impl SqliteIndex {
         Ok(stored)
     }
 
+    /// The mean of each of `pieces` balanced pieces of `rows`, for centered codes: every row is read once, normalized and dropped. Empty
+    /// without `graph.sq8Centered`.
+    fn piece_means(
+        &self,
+        conn: &Connection,
+        read: &mut rusqlite::Statement<'_>,
+        rows: &[(i64, i64)],
+        prec: HostPrecision,
+        pieces: usize,
+    ) -> Result<Vec<f32>> {
+        let mut means = Vec::new();
+        if !self.cfg.graph.sq8_centered {
+            return Ok(means);
+        }
+        let mut row: Vec<f32> = Vec::with_capacity(self.dim);
+        let mut cache_base = cache_used(conn);
+        for piece in 0..pieces {
+            let (from, to) = piece_range(rows.len(), pieces, piece);
+            let mut sum = MeanSum::new(self.dim);
+            for (k, &(id, _)) in rows[from..to].iter().enumerate() {
+                if (from + k).is_multiple_of(SCAN_CHECK_ROWS) {
+                    scan_step(conn, &mut cache_base);
+                }
+                row.clear();
+                if read_vector_into(read, id, &mut row, self.dim, prec)? != Some(true) {
+                    return Err(self.unreadable(id));
+                }
+                normalize(&self.kernel, self.metric, &mut row);
+                graph_form_in_place(self.metric, &mut row);
+                sum.add(&row);
+            }
+            means.extend(sum.mean());
+        }
+        Ok(means)
+    }
+
     /// the rows of a merge as 8-bit codes, one row read, normalized, quantized and dropped at a time (issue #747): the codes are those that
     /// `add_many_owned` makes from the same rows, and no array of fp32 rows exists.
     fn scan_codes(
@@ -4230,8 +4335,13 @@ impl SqliteIndex {
         read: &mut rusqlite::Statement<'_>,
         rows: &[(i64, i64)],
         prec: HostPrecision,
+        means: Vec<f32>,
     ) -> Result<MergeRows> {
         let mut h = self.code_rows(rows.len())?;
+        h.means = means;
+        // `means` has one mean a piece (one for all rows of an insert merge)
+        let pieces = (h.means.len() / self.dim).max(1);
+        let (mut piece, mut mean) = (0, h.mean(0, self.dim));
         let mut row: Vec<f32> = Vec::with_capacity(self.dim);
         let mut cache_base = cache_used(conn);
         for (k, &(id, _)) in rows.iter().enumerate() {
@@ -4243,7 +4353,11 @@ impl SqliteIndex {
                 return Err(self.unreadable(id));
             }
             normalize(&self.kernel, self.metric, &mut row);
-            self.push_code_row(&mut h, &mut row);
+            while k >= piece_range(rows.len(), pieces, piece).1 {
+                piece += 1;
+                mean = h.mean(piece, self.dim);
+            }
+            self.push_code_row(&mut h, &mut row, &mean);
         }
         Ok(MergeRows::Codes(h))
     }
@@ -4256,6 +4370,7 @@ impl SqliteIndex {
         read: &mut rusqlite::Statement<'_>,
         rows: &[(i64, i64)],
         prec: HostPrecision,
+        means: Vec<f32>,
     ) -> Result<Option<HalfRows>> {
         let n = rows.len();
         let dim = self.dim;
@@ -4265,7 +4380,10 @@ impl SqliteIndex {
             base: Vec::new(),
             delta: Vec::new(),
             norm: Vec::new(),
+            means,
         };
+        let pieces = (h.means.len() / dim).max(1);
+        let (mut piece, mut mean) = (0, h.mean(0, dim));
         let too_big = || {
             Error::Argument(format!(
                 "a merge of {n} rows of {dim} floats does not fit in memory"
@@ -4293,7 +4411,11 @@ impl SqliteIndex {
             graph_form_in_place(self.metric, &mut row);
             let at = h.codes.len();
             h.codes.resize(at + dim, 0);
-            let (b, d, nn) = quantize(&row, &mut h.codes[at..]);
+            while k >= piece_range(n, pieces, piece).1 {
+                piece += 1;
+                mean = h.mean(piece, dim);
+            }
+            let (b, d, nn) = quantize_about(&mean, self.metric, &row, &mut h.codes[at..]);
             h.base.push(b);
             h.delta.push(d);
             h.norm.push(nn);

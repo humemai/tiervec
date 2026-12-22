@@ -9,6 +9,7 @@ use super::*;
 use crate::build::{Built, Packed, graph_form, packed_params};
 use crate::config::{BuildPrecision, MergeMode};
 use crate::segment::{RabitqSeg, f16_to_f32, f32_to_f16};
+use crate::sq8mean::{mean_of, quantize_about};
 use crate::writer::StoredVectors;
 
 const DIM: usize = 24;
@@ -361,7 +362,7 @@ fn a_merge_gives_the_segment_of_an_fp32_held_build_in_both_modes() {
                     } else {
                         let mut with_codes = Segment::from_image(
                             big.segment
-                                .to_image_with(Some(&big.segment.quantized()), true),
+                                .to_image_with(Some(&big.segment.quantized(false)), true),
                             Path::new("<test>"),
                             SumOrder::Scalar,
                         )
@@ -531,4 +532,80 @@ fn a_packed_index_reopens_and_answers_as_before() {
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
+}
+
+/// the mean is of the fp16 rows of the segment, and every row is coded from its fp16 row about it
+fn assert_centered(seg: &Segment, mean: Option<&[f32]>, metric: Metric, what: &str) {
+    let q = seg.sq8.as_ref().unwrap();
+    let StoredVectors::Half(half) = seg.stored_vectors() else {
+        panic!("{what}: no fp16 copy");
+    };
+    let wide: Vec<f32> = half.iter().map(|&w| f16_to_f32(w)).collect();
+    let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    let want = mean.map_or_else(|| mean_of(&wide, DIM), <[f32]>::to_vec);
+    assert_eq!(bits(&q.mean), bits(&want), "{what}: mean");
+    let mut codes = vec![0i8; DIM];
+    for (r, row) in wide.as_chunks::<DIM>().0.iter().enumerate() {
+        let (base, delta, norm) = quantize_about(&q.mean, metric, row, &mut codes);
+        assert!(
+            codes == q.codes[r * DIM..(r + 1) * DIM],
+            "{what}: codes {r}"
+        );
+        assert_eq!(
+            bits(&[base, delta, norm]),
+            bits(&[q.base[r], q.delta[r], q.norm[r]]),
+            "{what}: numbers {r}"
+        );
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn centered_packed_builds_code_the_fp16_rows_about_the_mean_of_their_segment() {
+    for metric in [Metric::L2, Metric::Cosine, Metric::Dot] {
+        for mode in [MergeMode::Rebuild, MergeMode::Insert] {
+            let mut cfg = config(Codes::Sq8);
+            cfg.graph.sq8_centered = true;
+            cfg.merge_mode = mode;
+            assert!(packed_params(&cfg.graph).unwrap().sq8_centered);
+            let what = format!("{metric:?} {mode:?}");
+            // a rebuild in pieces, with later duplicates of some ids
+            let mut pieces = cfg.clone();
+            pieces.max_segment_rows = 150;
+            let t = tier(metric, pieces);
+            t.rebuild_from(records(400)).unwrap();
+            let view = t.view().unwrap();
+            assert_eq!(view.segments().len(), 3, "{what}");
+            for seg in view.segments() {
+                assert_centered(seg, None, metric, &format!("{what} rebuild"));
+            }
+            // two seals and a merge
+            let t = tier(metric, cfg);
+            for i in 0..500 {
+                t.add(i, &vec_of(i as u64)).unwrap();
+            }
+            t.seal_now().unwrap();
+            for i in 500..650 {
+                t.add(i, &vec_of(i as u64)).unwrap();
+            }
+            for i in (0..500).step_by(17) {
+                t.add(i, &vec_of(5_000 + i as u64)).unwrap();
+            }
+            t.seal_now().unwrap();
+            let parts = lock(&t.write).segs.clone();
+            for p in parts.iter() {
+                assert_centered(&p.segment, None, metric, &format!("{what} seal"));
+            }
+            let large = parts[0].segment.sq8.as_ref().unwrap().mean.clone();
+            assert!(t.merge_now().unwrap(), "{what}");
+            let view = t.view().unwrap();
+            assert_eq!(view.segments().len(), 1, "{what}");
+            let kept = (mode == MergeMode::Insert).then_some(large.as_slice());
+            assert_centered(view.segments()[0], kept, metric, &format!("{what} merge"));
+        }
+    }
+    // the temporary codes of a RaBitQ-only index stay about zero
+    let mut p = config(Codes::Rabitq(4)).graph;
+    p.sq8_centered = true;
+    assert!(!packed_params(&p).unwrap().sq8_centered);
 }

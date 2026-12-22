@@ -74,6 +74,9 @@ pub struct GraphParams {
     /// RaBitQ estimates instead of the SQ8 codes, with the rerank from the full vectors as for SQ8 (`graph.codes` = `rabitq1`, `rabitq2`,
     /// `rabitq4`; docs/SEGMENT-FORMAT.md, "RaBitQ codes"). The vectors stay in the segment: it excludes `sq8Only`
     pub rabitq_bits: u8,
+    /// the SQ8 codes of a sealed segment are taken after one mean vector of the segment is subtracted from each row (`graph.sq8Centered`,
+    /// issue #779, docs/SEGMENT-FORMAT.md, "Centered SQ8 codes"); false by default. It needs `sq8`
+    pub sq8_centered: bool,
     /// the vectors that construction reads (not stored, not in the fingerprint). `None` lets the library choose: the in-memory tiers read fp32,
     /// except an index with an fp16 copy and codes, which reads the SQ8 codes of both sides (`Sq8Sym`) and holds no fp32 rows while it builds
     /// (issue #642); the SQLite adapter reads them when the index has codes (issue #747). `Some(Fp32)` is fp32 everywhere
@@ -96,6 +99,7 @@ impl GraphParams {
             fp16: false,
             sq8_only: false,
             rabitq_bits: 0,
+            sq8_centered: false,
             build_precision: None,
         }
     }
@@ -107,6 +111,14 @@ impl GraphParams {
         }
         if self.sq8_only && self.fp16 {
             return Err("graph.sq8Only keeps no vector copy, so it excludes graph.fp16".into());
+        }
+        Ok(())
+    }
+
+    /// centering is a way to make the SQ8 codes, so it needs them
+    pub fn check_sq8_centered(&self) -> Result<(), String> {
+        if self.sq8_centered && !self.sq8 {
+            return Err("graph.sq8Centered changes the SQ8 codes: set graph.sq8 as well".into());
         }
         Ok(())
     }
@@ -222,6 +234,7 @@ impl Config {
             )));
         }
         self.graph.check_sq8_only().map_err(Error::Argument)?;
+        self.graph.check_sq8_centered().map_err(Error::Argument)?;
         self.graph.check_rabitq().map_err(Error::Argument)?;
         self.graph
             .check_build_precision()
@@ -290,6 +303,7 @@ impl Config {
         put("graph.outsideDraws", g.outside_draws.to_string());
         put("graph.fp16", g.fp16.to_string());
         put("graph.sq8Only", g.sq8_only.to_string());
+        put("graph.sq8Centered", g.sq8_centered.to_string());
         put(
             "graph.codes",
             match g.rabitq_bits {
@@ -331,7 +345,7 @@ impl Config {
         }
         let g = &self.graph;
         let text = format!(
-            "tiervec-fingerprint=1;dim={dim};metric={};idBytes={ID_WIDTH};graph.M={};graph.efConstruction={};graph.alpha={};graph.sq8={}{}{}{}{};layer0=csr",
+            "tiervec-fingerprint=1;dim={dim};metric={};idBytes={ID_WIDTH};graph.M={};graph.efConstruction={};graph.alpha={};graph.sq8={}{}{}{}{}{};layer0=csr",
             metric_name(metric),
             g.m,
             g.ef_construction,
@@ -352,6 +366,11 @@ impl Config {
                 String::new()
             } else {
                 format!(";graph.codes=rabitq{}", g.rabitq_bits)
+            },
+            if g.sq8_centered {
+                ";graph.sq8Centered=true"
+            } else {
+                ""
             },
         );
         let sha256 = {
@@ -478,6 +497,7 @@ fn read<K: AsRef<str>, V: AsRef<str>>(
                 ));
             }
         },
+        sq8_centered: flag(&m, "graph.sq8Centered")?,
         build_precision: None,
     };
     let tail_quant = match m["tailQuant"].as_str() {
@@ -746,7 +766,7 @@ mod tests {
             "the order of Java, not a sorted one"
         );
         let m: BTreeMap<&str, String> = ordered.into_iter().collect();
-        assert_eq!(m.len(), 26, "the 17 components, the graph as 10 keys");
+        assert_eq!(m.len(), 27, "the 17 components, the graph as 11 keys");
         assert_eq!(m["graph.M"], "16");
         assert_eq!(m["deadFraction"], "0.3");
         assert_eq!(m["graph.alpha"], "1.0");

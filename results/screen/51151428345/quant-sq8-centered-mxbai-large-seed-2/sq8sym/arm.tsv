@@ -1,0 +1,2 @@
+arm	rows	dim	seed	buildSeconds	constructionReadBytesPerVector	heapAfterBuild	heapPeakDuringBuild	name	arch	kernel	cpu
+sq8sym	100000	1024	2	50.75	1040.0	553922560	1927974912	mxbai-large	x86_64	avx512vnni	Intel(R) Xeon(R) 6975P-C

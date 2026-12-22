@@ -124,6 +124,8 @@ fn mapping_of(cfg: &Config) -> Mapping {
     }
 }
 
+#[cfg(all(test, not(any(loom, shuttle))))]
+mod kept_mean_tests;
 mod maintain;
 pub(crate) mod merge;
 #[cfg(all(test, not(any(loom, shuttle))))]
@@ -547,7 +549,7 @@ impl TieredIndex {
                 let codes = (compact && !p.segment.info().fp16) || cfg.graph.sq8;
                 if codes && p.segment.sq8.is_none() {
                     // the file lacks the codes: they are made in memory from its vectors, as `g.as(g.vectors, true)` of Java does
-                    p.segment.sq8 = Some(p.segment.quantized());
+                    p.segment.sq8 = Some(p.segment.quantized(cfg.graph.sq8_centered));
                     p.segment.info.sq8 = true; // the graph walks them, as `walks_on_codes` asks
                 } else if !codes && p.segment.sq8.is_some() {
                     // the file of a segment that came back from the compact layout still holds its codes; the tier does not ask for them, so they
@@ -563,14 +565,18 @@ impl TieredIndex {
                         .sections
                         .iter()
                         .filter(|s| {
-                            s.id == crate::segment::SQ8_CODES || s.id == crate::segment::SQ8_PARAMS
+                            s.id == crate::segment::SQ8_CODES
+                                || s.id == crate::segment::SQ8_PARAMS
+                                || s.id == crate::segment::SQ8_MEAN
                         })
                         .map(|s| s.length)
                         .sum();
                     p.segment.sq8 = None;
                     p.segment.info.sq8 = false;
                     p.segment.info.sections.retain(|s| {
-                        s.id != crate::segment::SQ8_CODES && s.id != crate::segment::SQ8_PARAMS
+                        s.id != crate::segment::SQ8_CODES
+                            && s.id != crate::segment::SQ8_PARAMS
+                            && s.id != crate::segment::SQ8_MEAN
                     });
                 }
             }
@@ -1230,6 +1236,7 @@ impl TieredIndex {
             false,
             None,
             None,
+            &[],
         )?; // off the lock
         // each hook is read when its step comes, as Java does (`TieredIndex.java:2339`, `:2357`): a hook that is taken away by the one before
         // it does not run for this seal
@@ -1350,7 +1357,8 @@ impl TieredIndex {
     /// the segments of rows (id, version, vector in stored form): one per `max_segment_rows` rows, in their order
     /// `rate` is the most rows per second that the graph build inserts, 0 for no cap (`mergeRatePerSec`: a merge is throttled, a seal is not)
     /// `ready` holds the rows of a packed build that were turned into codes and fp16 as they came in (a rebuild); `rows` then give only ids and
-    /// versions
+    /// versions. `kept_mean` is the mean that every segment of this build codes its rows about (`graph.sq8Centered`); empty, each takes the mean
+    /// of its own rows
     #[allow(clippy::too_many_arguments)]
     fn build_segments<V: RowVector + Sync>(
         &self,
@@ -1361,6 +1369,7 @@ impl TieredIndex {
         stored: bool,
         beside: Option<&merge::Beside>,
         mut ready: Option<Packed>,
+        kept_mean: &[f32],
     ) -> Result<Vec<Built>, Error> {
         let graph = Self::graph_of(cfg, how);
         // an fp16 copy and codes: the build holds those, not the fp32 rows (issue #642)
@@ -1384,6 +1393,7 @@ impl TieredIndex {
                 Some(p) => GraphBuilder::new_packed(self.dim, self.metric, self.kernel, p)?,
                 None => GraphBuilder::new(self.dim, self.metric, self.kernel, &graph)?,
             };
+            builder.set_mean(kept_mean.to_vec());
             let tick = |p: &Pace, th: usize| {
                 self.tick_of_build(beside, p.started, p.inserted, Self::share_of(rate, th))
             };
@@ -2127,6 +2137,7 @@ mod tests {
                 false,
                 None,
                 None,
+                &[],
             )
             .unwrap(); // the build sees the rows as frozen, with 3 and 4 in it
         assert_eq!(parts[0].0.info().n, 10);

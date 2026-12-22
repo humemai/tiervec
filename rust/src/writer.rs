@@ -20,6 +20,7 @@ use crate::segment::{
     RABITQ_CODES, RABITQ_FACTORS, RabitqSeg, SQ8_CODES, SQ8_PARAMS, Segment, SegmentInfo, Sq8,
     UP_EDGES, UP_IDX, UP_OFF, VEC, VEC16, VERS,
 };
+use crate::sq8mean::{MeanSum, quantize_about};
 
 const ALIGN: u64 = 4096;
 
@@ -136,7 +137,9 @@ pub(crate) fn image(p: &Parts<'_>) -> Vec<u8> {
         .to_le_bytes(),
     );
     // minor 0, 1 for the fp16 copy (`VEC16`), 2 for external vectors; codes only (no vector at all) is major 2, minor 0
-    let minor = if p.rabitq.is_some() {
+    let minor = if p.sq8.is_some_and(|q| !q.mean.is_empty()) {
+        4
+    } else if p.rabitq.is_some() {
         3
     } else if p.external {
         2
@@ -205,6 +208,11 @@ pub(crate) fn image(p: &Parts<'_>) -> Vec<u8> {
             le(o, &q.delta, f32::to_le_bytes);
             le(o, &q.norm, f32::to_le_bytes);
         });
+        if !q.mean.is_empty() {
+            img.section(crate::segment::SQ8_MEAN, REQUIRED, 4, dim64, |o| {
+                le(o, &q.mean, f32::to_le_bytes)
+            });
+        }
     }
 
     if let Some(r) = p.rabitq {
@@ -372,16 +380,25 @@ impl Segment {
     }
 
     /// The SQ8 codes that a build with `graph.sq8` makes for the rows of this segment (`GraphIndex.quantize` over the stored vectors).
-    pub(crate) fn quantized(&self) -> crate::segment::Sq8 {
+    /// `centered` takes them about the mean of the rows, as `graph.sq8Centered` does.
+    pub(crate) fn quantized(&self, centered: bool) -> crate::segment::Sq8 {
         let (n, dim) = (self.info.n, self.info.dim);
         let mut q = crate::segment::Sq8 {
             codes: vec![0; n * dim],
             base: Vec::with_capacity(n),
             delta: Vec::with_capacity(n),
             norm: Vec::with_capacity(n),
+            mean: Vec::new(),
         };
+        if centered {
+            let mut sum = MeanSum::new(dim);
+            (0..n).for_each(|row| sum.add(&self.row_vector(row)));
+            q.mean = sum.mean();
+        }
         for row in 0..n {
-            let (b, d, nn) = crate::build::quantize(
+            let (b, d, nn) = quantize_about(
+                &q.mean,
+                self.info.metric,
                 &self.row_vector(row),
                 &mut q.codes[row * dim..(row + 1) * dim],
             );
@@ -423,6 +440,7 @@ impl Segment {
                 fp16: i.fp16,
                 sq8_only: i.sq8_only,
                 rabitq_bits: i.rabitq_bits,
+                sq8_centered: sq8.is_some_and(|q| !q.mean.is_empty()),
                 build_precision: None,
             },
             ids: &self.ids,
@@ -570,6 +588,7 @@ mod tests {
                 fp16: i.fp16,
                 sq8_only: i.sq8_only,
                 rabitq_bits: i.rabitq_bits,
+                sq8_centered: false,
                 build_precision: None,
             };
             let mut b =

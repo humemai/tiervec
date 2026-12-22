@@ -1,0 +1,2 @@
+arm	rows	dim	seed	buildSeconds	constructionReadBytesPerVector	heapAfterBuild	heapPeakDuringBuild	name	arch	kernel	cpu
+sq8sym	100000	384	3	20.29	400.0	226316288	763523072	gte-small	x86_64	avx512vnni	Intel(R) Xeon(R) 6973P-C

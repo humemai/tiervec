@@ -1,0 +1,2 @@
+arm	rows	dim	seed	buildSeconds	constructionReadBytesPerVector	heapAfterBuild	heapPeakDuringBuild	name	arch	kernel	cpu
+sq8sym	100000	1024	3	81.26	1040.0	553615360	1927733248	mxbai-large	x86_64	avx2	AMD EPYC 7763 64-Core Processor

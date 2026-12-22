@@ -404,6 +404,12 @@ struct Search<'a> {
     filter: Option<&'a dyn IdFilter>,
     query_sum: f32,
     query_norm: f32,
+    /// centered SQ8 codes under L2 (issue #779): the query less the mean of the segment, which the codes are scored against, and
+    /// `query_sum` and `query_norm` are of it
+    centered: Option<Vec<f32>>,
+    /// centered SQ8 codes under cosine and dot: the dot of the query and the mean, added to every code dot. -0.0 otherwise, which adds to
+    /// any `f32` without changing a bit
+    shift: f32,
     q8: bool,
     /// what the walk asks for ahead of scoring, chosen once for the search
     ahead: Ahead,
@@ -509,8 +515,10 @@ impl Search<'_> {
         self.walked.set(self.walked.get() + 1);
         let dim = self.seg.info.dim;
         let codes = &sq8.codes[row * dim..(row + 1) * dim];
+        let coded = self.centered.as_deref().unwrap_or(query);
         let dv = sq8.base[row] * self.query_sum
-            + sq8.delta[row] * (self.seg.kernel.dot_q8)(query, codes);
+            + sq8.delta[row] * (self.seg.kernel.dot_q8)(coded, codes)
+            + self.shift;
         match self.seg.info.metric {
             Metric::L2 => self.query_norm - 2.0 * dv + sq8.norm[row],
             Metric::Cosine => 1.0 - dv,
@@ -545,10 +553,11 @@ impl Search<'_> {
         self.walked.set(self.walked.get() + 4);
         let dim = self.seg.info.dim;
         let codes = rows.map(|row| &sq8.codes[row * dim..(row + 1) * dim]);
-        let dots = (self.seg.kernel.dot_q8_4)(query, codes);
+        let coded = self.centered.as_deref().unwrap_or(query);
+        let dots = (self.seg.kernel.dot_q8_4)(coded, codes);
         let mut out = [0.0f32; 4];
         for (r, &row) in rows.iter().enumerate() {
-            let dv = sq8.base[row] * self.query_sum + sq8.delta[row] * dots[r];
+            let dv = sq8.base[row] * self.query_sum + sq8.delta[row] * dots[r] + self.shift;
             out[r] = match self.seg.info.metric {
                 Metric::L2 => self.query_norm - 2.0 * dv + sq8.norm[row],
                 Metric::Cosine => 1.0 - dv,
@@ -917,12 +926,24 @@ fn prepare<'a>(
             }
         }
     }
+    let mean = seg.sq8.as_ref().map_or(&[][..], |q| &q.mean);
+    let centered: Option<Vec<f32>> = (!mean.is_empty() && seg.info.metric == Metric::L2)
+        .then(|| s.query.iter().zip(mean).map(|(&x, &m)| x - m).collect());
+    let shift = if mean.is_empty() || seg.info.metric == Metric::L2 {
+        -0.0
+    } else {
+        (seg.kernel.dot)(&s.query, mean)
+    };
+    let coded = centered.as_deref().unwrap_or(&s.query);
+    let (query_sum, query_norm) = (kernel::sum(coded), (seg.kernel.dot)(coded, coded));
     Search {
         seg,
         hidden,
         filter,
-        query_sum: kernel::sum(&s.query),
-        query_norm: (seg.kernel.dot)(&s.query, &s.query),
+        query_sum,
+        query_norm,
+        centered,
+        shift,
         q8: walks_on_codes(seg),
         ahead: ahead(seg, s.prefetch),
         rabitq: seg

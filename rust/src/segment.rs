@@ -222,11 +222,6 @@ pub struct SegmentInfo {
 }
 
 impl SegmentInfo {
-    /// a merge reads this segment's rows widened or decoded into fp32 rows: the fp16 copy, or the codes of a codes-only segment
-    pub(crate) fn widens(&self) -> bool {
-        self.fp16 || self.sq8_only
-    }
-
     pub fn section(&self, id: u16) -> Option<&Section> {
         self.sections.iter().find(|s| s.id == id)
     }

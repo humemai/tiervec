@@ -15,6 +15,8 @@ The bake-off compares vector index **libraries** (cores), not databases, at 1,00
 | Adapter, Rust: DiskANN3's in-memory index | [`adapters/diskann3`](adapters/diskann3) |
 | FAISS, C++ (seven index kinds by `params`) | [`adapters/faiss`](adapters/faiss) |
 | Adapter, C++: Intel SVS (`DynamicVamana`) | [`adapters/svs`](adapters/svs) |
+| Adapter, C++: vsag (`HGraph`) | [`adapters/vsag`](adapters/vsag) |
+| Adapter, C++: NGT (`ANNG`) | [`adapters/ngt`](adapters/ngt) |
 | End-to-end check at 100,000 vectors (and the smaller `aging` check) | [`run_check.sh`](run_check.sh) |
 
 ## What the driver does
@@ -52,6 +54,10 @@ bash adapters/faiss/fetch.sh && bash adapters/faiss/build-deps.sh && make -C ada
 
 # tiervec's core: a cdylib over ../../rust
 cargo build --release --manifest-path adapters/tiervec/Cargo.toml # adapters/tiervec/target/release/libbk_tiervec.so
+
+# vsag and NGT: fetch at the pinned commit, build the library (uvx cmake if cmake is missing), build the adapter
+bash adapters/vsag/fetch.sh && bash adapters/vsag/build-deps.sh && make -C adapters/vsag   # adapters/vsag/build/libbk_vsag.so
+bash adapters/ngt/fetch.sh && bash adapters/ngt/build-deps.sh && make -C adapters/ngt      # adapters/ngt/build/libbk_ngt.so
 
 # DiskANN3: cargo fetches the pinned commit (adapters/diskann3/PIN); no other tool is needed
 cargo build --release --manifest-path adapters/diskann3/Cargo.toml # adapters/diskann3/target/release/libbk_diskann3.so
@@ -375,6 +381,56 @@ One run of each, 20,000 operations (`aging`: 10,000 rows, 40,000 operations at 3
 
 Not fitting: no update call; no incremental or budgeted cleanup; the vectors are copied into the heap (`borrows_vectors: false`); the on-disk format with NVQ and fused codes is read-only, so it is not the form measured here.
 
+## The vsag adapter (`adapters/vsag`)
+
+[vsag](https://github.com/antgroup/vsag) v1.1.0 (Apache-2.0, C++) at the commit in `adapters/vsag/PIN`, the newest 1.x version (v1.0.4 is a later patch of the older 1.0 line; both have the fix for a stale entry point after a force remove). `fetch.sh` clones it, `build-deps.sh` builds `libvsag.so` with vsag's own CMake, which downloads its dependencies and builds OpenBLAS without Fortran. No root is needed; Intel MKL and libaio are off. The adapter uses the C++ API, because the C API's remove only marks.
+
+| Part | Choice |
+| --- | --- |
+| Index | `hgraph`, built by `Build` (graph type `nsw`, `alpha` default), `max_degree` 32 (the out-degree of the base layer; the layers above get half), `ef_construction` 200 |
+| Codes (`base`) | `sq8` (default) or `sq4`, trained per dimension on the rows of the build |
+| Exact copy (`rerank`) | `fp16` (default), `fp32`, or `none`. With a copy the graph is built on it, without one on the codes |
+| Delete | `FORCE_REMOVE`, one id per call, with `support_force_remove` and `use_reverse_edges`: the neighbours are pruned again, the last row moves into the hole, and the storage shrinks. Nothing is marked, so a load cannot bring an id back |
+| Update | none in the adapter (the driver removes and adds); vsag's `UpdateVector` does not do the delete repair |
+| Threads | vsag lets searches run beside adds, and a force remove takes an exclusive lock; the driver calls from one thread, so nothing overlaps and `maintain` is false |
+| Effort | `ef_search` |
+
+Seen in the source and in the checks:
+
+- Use `sq8` and `sq4`, not `sq8_uniform` and `sq4_uniform`: without an exact copy and with cosine, the uniform forms reached a recall of 0.388 and 0.013 at 20,000 vectors (below).
+- `bakeoff conformance` passes 14 of 14 for `sq8` with `fp16`, `sq8` without a copy, and `sq4` with `fp16`. `sq4` without a copy passes 10: its recall on the 32-dimensional test rows is 0.73 to 0.79, below the 0.95 that the test asks.
+
+## The NGT adapter (`adapters/ngt`)
+
+[NGT](https://github.com/NGT-labs/NGT) v2.9.3 (Apache-2.0, C++) at the commit in `adapters/ngt/PIN`; `build-deps.sh` builds its static library with `NGT_QBG_DISABLED` (no BLAS, no LAPACK), `-march=native`. The index is an ANNG graph with NGT's tree for the start nodes. QG is a conversion of a finished graph and takes no add or delete. QBG has a remove (`lib/NGT/NGTQ/QuantizedBlobGraph.h`, `removeBody`: it searches for the blob of the row and writes that blob again), needs BLAS and LAPACK, and was not tried.
+
+| Part | Choice |
+| --- | --- |
+| Degree | `edges` 16 (`edgeSizeForCreation`): a new row links to 16 rows and they link back, so the mean degree is about 32. ANNG has no maximum degree and no build beam; the build effort is `epsilon_build` 0.1 |
+| Stored form (`object`) | `f16` (default), `qsuint8` (scalar 8 bit, one scale fixed from the rows of the build), or `f32`. No exact copy beside any of them |
+| Add | the row goes into the object repository and is inserted into graph and tree on its own (`createIndex` would scan every row for one add) |
+| Delete | `NGT::Index::remove`: unlinks the node, reconnects its neighbours, frees the object; NGT reuses the number, and the adapter keeps the id maps |
+| Effort | the search exploration coefficient (1 + epsilon), up to 20 |
+
+`bakeoff conformance` passes 14 of 14 with `f16`, `f32`, and `qsuint8`. With `qsuint8` this needs the upper values of the effort grid: the recall is limited by the codes (0.933 at the top of the grid at 20,000 vectors of the real data, below).
+
+## vsag and NGT at 20,000 vectors (a check that the program works, not a claim)
+
+One run of each, write mix, 20,000 operations, cosine, `--cpus 0-3`, 3 threads, on a laptop that ran other jobs.
+
+| Setting | Effort chosen | Recall min | Search p99 with wait (ms) | Deleted ids returned | Probes not found | Meets limits |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `vsag-sq8-fp16` | 80 | 0.962 | 2.3 | 0 | 0 of 711 | yes |
+| `vsag-sq8` | 1000 | 0.953 | 2.9 | 0 | 0 of 711 | yes |
+| `vsag-sq4-fp16` | 160 | 0.958 | 1.4 | 0 | 0 of 711 | yes |
+| `vsag-sq4` | 640 | 0.672 | 4.2 | 0 | 0 of 711 | no |
+| `ngt-qsuint8` | 20 | 0.933 | 6.1 | 0 | 0 of 711 | no |
+| `ngt-f16` | 1.08 | 0.968 | 1.3 | 0 | 1 of 711 | yes |
+
+The uniform forms were run with 4,000 operations: lowest recall 0.388 (`sq8_uniform`) and 0.013 (`sq4_uniform`), both without an exact copy.
+
+What a force remove costs did not grow with the size in this check: the work time of one delete of `vsag-sq8-fp16` was 0.44 ms at p50 and 2.6 ms at p99 at 20,000 vectors, and 0.54 ms and 2.6 ms at 200,000 (6,000 operations). At 200,000 vectors 4 of 210 probes did not find a new row at the chosen effort (1 of them was found at the highest effort). NGT with `f16` at 200,000 vectors: lowest recall 0.973 at effort 1.1, 0 of 210 probes not found.
+
 ## The candidates of #752
 
 Tier 1 is run; tier 2 is read in code and papers only (no full runs). "Fit" is a first reading of each library's public interface, to be confirmed by the feasibility step (a candidate that cannot run under the stream moves to tier 2). A candidate marked done below, and each of the two reference adapters, has its adapter in `adapters/` (usearch with `dtype` i8 passes the cosine conformance tests only, since i8 refuses L2).
@@ -390,11 +446,12 @@ Tier 1 is run; tier 2 is read in code and papers only (no full runs). "Fit" is a
 | JVector | Java, JVM in the process, Maven jars; `adapters/jvector` (done, 14 of 14) | Apache-2.0 | DiskANN-style graph with a hierarchy, walking float32, PQ or ASH codes; `GraphIndexBuilder` for the mutable graph, `markNodeDeleted` plus `cleanup`; no update call (a new ordinal plus a delete) |
 | ScaNN | C++ with Bazel; the Python wheel is the usual way in, there is no C API: the adapter links the C++ `ScannInterface` | Apache-2.0 | anisotropic quantization; to be checked: whether a build can take adds and deletes at all (otherwise tombstones plus rebuild in `bk_maintain`, or tier 2) |
 | Intel SVS | C++20 header-only; `adapters/svs` (done, 14 of 14), v0.5.1 pinned, built by `make` without cmake, AVX2 or AVX-512 kernels chosen at run time | Apache-2.0 | `ConcurrentDynamicVamana` (consolidate beside searches) or the plain `DynamicVamana`; delete marks the slot, `consolidate` frees it; no update; open forms float32, float16, scalar 8 bit (plain index only); LVQ and LeanVec exist in current releases only in Intel's binary-only library, so they are not a candidate and were not compared |
-| NGT | C++ with CMake; it has a C API (`Capi.h`) | Apache-2.0 | ONNG supports insert and remove; the quantized graph (QG) is built once and does not take updates: it may fit only as a static point |
+| NGT | C++ with CMake; `adapters/ngt` (done, ANNG), v2.9.3 | Apache-2.0 | ANNG takes add and remove; the quantized graph (QG) is built once and does not take updates |
+| vsag | C++ with CMake; `adapters/vsag` (done, HGraph), v1.1.0; added to tier 1 for its delete that repairs the graph | Apache-2.0 | `FORCE_REMOVE` from the C++ API; scalar codes with or without an fp16 copy |
 | Qdrant's index | Rust, the `segment` crate inside the qdrant workspace (large dependency tree, no stable API); a Rust cdylib adapter | Apache-2.0 | HNSW with scalar, PQ and binary codes, filtered search, deleted flags; the server itself is a database and is not a core candidate |
 | Lance | Rust (`lance`), async over a dataset; a Rust cdylib adapter with its own runtime | Apache-2.0 | IVF-PQ and IVF-HNSW-SQ on disk; writes are appended fragments plus deletion files, a new index version is needed for new rows to be indexed: expect `bk_maintain` to do index optimization, and visibility rules to be the hardest part |
 
-Tier 2 (read only): pgvectorscale (StreamingDiskANN), Weaviate (rotational quantization), vsag, SPFresh and FreshDiskANN, extended RaBitQ.
+Tier 2 (read only): pgvectorscale (StreamingDiskANN), Weaviate (rotational quantization), SPFresh and FreshDiskANN, extended RaBitQ.
 
 ## Where a real library will not fit
 

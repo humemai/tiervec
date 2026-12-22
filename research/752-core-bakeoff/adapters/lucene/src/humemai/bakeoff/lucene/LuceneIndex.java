@@ -247,6 +247,7 @@ final class LuceneIndex {
             vv[i] = v;
         }
         for (int i = 0; i < count; i++) if (idv[i] < 0 || live.contains(idv[i])) throw new Bk(idv[i] < 0 ? -1 : -3, "bad or duplicate id " + idv[i]);
+        for (int i = 0; i < count; i++) if (!live.add(idv[i])) throw new Bk(-3, "duplicate id " + idv[i] + " in the build"); // also catches repeats inside the chunk
         pendingIds.add(idv);
         pendingVecs.add(vv);
         if (pendingIds.size() >= 64) flushBuild();
@@ -263,7 +264,6 @@ final class LuceneIndex {
         final List<long[]> ids = new java.util.ArrayList<>(pendingIds);
         final List<float[][]> vecs = new java.util.ArrayList<>(pendingVecs);
         pendingIds.clear(); pendingVecs.clear();
-        for (long[] a : ids) for (long id : a) live.add(id);
         futures.add(pool.submit(() -> {
             for (int c = 0; c < ids.size(); c++) {
                 long[] a = ids.get(c);
@@ -385,7 +385,7 @@ final class LuceneIndex {
          .append(",\"merge_max_ms\":").append(cms.maxMergeNs.get() / 1_000_000).append(",\"merged_docs\":").append(cms.mergedDocs.get());
         b.append(",\"refreshes\":").append(refreshes).append(",\"refresh_ms\":").append(refreshNs / 1_000_000).append(",\"refresh_max_ms\":").append(maxRefreshNs / 1_000_000)
          .append(",\"warmup_ms\":").append(BkLucene.warmupMs).append(",\"slow_refreshes\":\"").append(String.join(" ", slowRefreshes)).append("\",\"build_s\":").append(buildNs / 1e9).append(",\"adds\":").append(adds).append(",\"updates\":").append(updates).append(",\"removes\":").append(removes)
-         .append(",\"searches\":").append(searches).append(",\"build_threads\":").append(buildThreads).append(",\"search_threads\":1,\"dir\":\"").append(dir).append("\"}");
+         .append(",\"searches\":").append(searches).append(",\"build_threads\":").append(buildThreads).append(",\"search_threads\":1,\"dir\":\"").append(dir.toString().replace("\\", "\\\\").replace("\"", "'")).append("\"}");
         return b.toString();
     }
 

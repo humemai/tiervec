@@ -337,6 +337,7 @@ static jobject wrap(JNIEnv* e, const void* p, size_t bytes) { return (*e)->NewDi
 int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors) {
     ENTER(h)
     if (n > 0 && (!ids || !vectors)) { set_err(h->err, "ids or vectors is NULL"); return BK_E_ARG; }
+    for (uint64_t i = 0; i < n; i++) if (ids[i] >> 63) { set_err(h->err, "an id is 2^63 or more"); return BK_E_ARG; }
     jint rc = (*e)->CallStaticIntMethod(e, g_cls, m_build_begin, h->jh, (jlong)n);
     if (rc != BK_OK || take_exception(e, h->err)) return finish(e, h, rc ? rc : BK_E_INTERNAL);
     for (uint64_t at = 0; at < n && rc == BK_OK; at += BUILD_CHUNK_ROWS) {

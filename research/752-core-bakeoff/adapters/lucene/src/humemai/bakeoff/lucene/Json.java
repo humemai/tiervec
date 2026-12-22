@@ -80,6 +80,9 @@ final class Json {
                 i++;
                 switch (n) {
                     case 'n' -> b.append('\n');
+                    case 'r' -> b.append('\r');
+                    case 'b' -> b.append('\b');
+                    case 'f' -> b.append('\f');
                     case 't' -> b.append('\t');
                     case 'u' -> { b.append((char) Integer.parseInt(s.substring(i, i + 4), 16)); i += 4; }
                     default -> b.append(n);

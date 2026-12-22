@@ -121,7 +121,8 @@ pub fn recall(got: &[Vec<u32>], truth: &[Vec<u32>]) -> f64 {
     for (g, t) in got.iter().zip(truth) {
         hit += g.iter().take(K).filter(|x| t.contains(x)).count();
     }
-    hit as f64 / (got.len() * K) as f64
+    // a query that has no result list, or a result list without a truth, counts as a miss
+    hit as f64 / (got.len().max(truth.len()) * K) as f64
 }
 
 /// The limits of the update test (#723, #752): recall@10 at least 0.95 at every checkpoint, search p99 at most 100 ms and the slowest
@@ -161,6 +162,8 @@ mod tests {
         assert!((recall(&got, &truth) - 19.0 / 20.0).abs() < 1e-12);
         let none = vec![vec![], vec![]];
         assert_eq!(recall(&none, &truth), 0.0);
+        // a partial batch is not inflated: one perfect result list against two truth queries is 0.5
+        assert_eq!(recall(&[truth[0].clone()], &truth), 0.5);
     }
 
     #[test]

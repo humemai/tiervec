@@ -250,6 +250,14 @@ pub fn write_truth(spec: &TruthSpec, out_path: &str) -> Res<()> {
         l2,
     } = *spec;
     let bin = Bin::open(pool)?;
+    let qb = Bin::open(queries)?;
+    if qb.d != bin.d {
+        return Err(format!(
+            "{queries}: dimension {} differs from the pool's {}",
+            qb.d, bin.d
+        )
+        .into());
+    }
     let qs = read_queries(queries, 5000)?;
     let mut w = Workload::new(seed, n, 5000, mix);
     let mut out = File::create(out_path)?;

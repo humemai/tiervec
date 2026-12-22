@@ -41,10 +41,10 @@ bash adapters/hnswlib/fetch.sh && make -C adapters/hnswlib        # adapters/hns
 # tiervec's core: a cdylib over ../../rust
 cargo build --release --manifest-path adapters/tiervec/Cargo.toml # adapters/tiervec/target/release/libbk_tiervec.so
 
-bakeoff caps         --adapter <lib.so>
-bakeoff conformance  --adapter <lib.so> --work <scratch dir>
-bakeoff gen          --pool <pool.bin> --queries <q.bin> --n 1000000 --ops 600000 --mix write --metric cos --out truth.bin
-bakeoff run          --adapter <lib.so> --pool <pool.bin> --queries <q.bin> --truth truth.bin --n 1000000 --ops 600000 \
+./target/release/bakeoff caps         --adapter <lib.so>
+./target/release/bakeoff conformance  --adapter <lib.so> --work <scratch dir>
+./target/release/bakeoff gen          --pool <pool.bin> --queries <q.bin> --n 1000000 --ops 600000 --mix write --metric cos --out truth.bin
+./target/release/bakeoff run          --adapter <lib.so> --pool <pool.bin> --queries <q.bin> --truth truth.bin --n 1000000 --ops 600000 \
                      --mix write --metric cos --threads 3 --cpus 0-3 --work <scratch dir> --out results.jsonl
 ```
 

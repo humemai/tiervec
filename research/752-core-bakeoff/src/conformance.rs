@@ -66,7 +66,12 @@ fn flat(rows: &[(u64, Vec<f32>)]) -> (Vec<u64>, Vec<f32>) {
     )
 }
 fn overlap(a: &[u64], b: &[u64]) -> f64 {
-    a.iter().filter(|x| b.contains(x)).count() as f64 / b.len().max(1) as f64
+    // each correct id counts once, however often the adapter returned it
+    let mut seen = HashSet::new();
+    a.iter()
+        .filter(|x| b.contains(x) && seen.insert(**x))
+        .count() as f64
+        / b.len().max(1) as f64
 }
 
 struct Run<'a> {
@@ -205,6 +210,11 @@ fn t_removed(r: &Run) -> T {
                 .chain(all.iter().step_by(4).take(60).map(|x| x.1.clone()));
             for q in probes {
                 let (ids, _) = idx.search(&q, 10, e).map_err(|x| format!("search: {x}"))?;
+                if ids.iter().collect::<HashSet<_>>().len() != ids.len() {
+                    return Err(format!(
+                        "an id was returned twice after removals (effort {e})"
+                    ));
+                }
                 if let Some(bad) = ids.iter().find(|i| gone.contains(i)) {
                     return Err(format!(
                         "removed id {bad} was returned (effort {e}, maintenance round {round})"

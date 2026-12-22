@@ -74,8 +74,26 @@ struct Json {
         return false;
       }
     }
+    for (const char* lit : {"true", "false", "null"}) {
+      size_t n = std::strlen(lit);
+      if ((size_t)(end - p) >= n && std::strncmp(p, lit, n) == 0) { p += n; return true; }
+    }
+    // a JSON number: -? int frac? exp?
     const char* s = p;
-    while (p < end && (std::isalnum((unsigned char)*p) || *p == '-' || *p == '+' || *p == '.')) ++p;
+    if (p < end && *p == '-') ++p;
+    if (p >= end || !std::isdigit((unsigned char)*p)) return false;
+    if (*p == '0') ++p; else while (p < end && std::isdigit((unsigned char)*p)) ++p;
+    if (p < end && *p == '.') {
+      ++p;
+      if (p >= end || !std::isdigit((unsigned char)*p)) return false;
+      while (p < end && std::isdigit((unsigned char)*p)) ++p;
+    }
+    if (p < end && (*p == 'e' || *p == 'E')) {
+      ++p;
+      if (p < end && (*p == '+' || *p == '-')) ++p;
+      if (p >= end || !std::isdigit((unsigned char)*p)) return false;
+      while (p < end && std::isdigit((unsigned char)*p)) ++p;
+    }
     return p > s;
   }
   // reads {"key": number, ...}: fills `num` for the keys it knows and ignores the rest
@@ -100,13 +118,14 @@ struct Json {
       char* e = nullptr;
       v = std::strtod(raw.c_str(), &e);
       bool is_num = e && *e == 0 && !raw.empty();
-      if (is_num && v >= 0 && std::isfinite(v)) {
+      bool known = key == "M" || key == "ef_construction" || key == "capacity_hint" || key == "random_seed";
+      if (known) {
+        // a known key needs a finite number in [0, 2^53]; casting anything larger to size_t would be undefined
+        if (!is_num || !(v >= 0 && v <= 9007199254740992.0)) return false;
         if (key == "M") out->M = (size_t)v;
         else if (key == "ef_construction") out->ef_construction = (size_t)v;
         else if (key == "capacity_hint") out->capacity = (size_t)v;
-        else if (key == "random_seed") out->seed = (size_t)v;
-      } else if (is_num) {
-        return false;
+        else out->seed = (size_t)v;
       }
       ws();
       if (p < end && *p == ',') { ++p; continue; }
@@ -161,8 +180,8 @@ bool prepare(bk_index* h, const float* v, float* out) {
   double s = 0;
   for (uint32_t i = 0; i < h->dim; ++i) s += (double)v[i] * v[i];
   if (!(s > 0) || !std::isfinite(s)) return false;
-  float inv = (float)(1.0 / std::sqrt(s));
-  for (uint32_t i = 0; i < h->dim; ++i) out[i] = v[i] * inv;
+  double inv = 1.0 / std::sqrt(s);  // double: 1/1e-40 does not fit a float
+  for (uint32_t i = 0; i < h->dim; ++i) out[i] = (float)(v[i] * inv);
   return true;
 }
 
@@ -267,18 +286,22 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors)
   std::atomic<uint64_t> next{0};
   std::atomic<int> bad{0};
   auto work = [&]() {
-    std::vector<float> buf(h->dim);
-    for (;;) {
-      uint64_t i = next.fetch_add(1);
-      if (i >= n || bad.load()) return;
-      if (!prepare(h, vectors + i * h->dim, buf.data())) { bad = 1; return; }
-      try { h->hnsw->addPoint(buf.data(), ids[i]); } catch (...) { bad = 2; return; }
-    }
+    try {
+      std::vector<float> buf(h->dim);
+      for (;;) {
+        uint64_t i = next.fetch_add(1);
+        if (i >= n || bad.load()) return;
+        if (!prepare(h, vectors + i * h->dim, buf.data())) { bad = 1; return; }
+        h->hnsw->addPoint(buf.data(), ids[i]);
+      }
+    } catch (...) { bad = 2; }  // an exception must not leave the thread
   };
   // hnswlib's own advice: the first rows alone, then the rest in parallel
   std::vector<std::thread> pool;
   uint32_t t = std::max<uint32_t>(1, h->threads);
-  for (uint32_t i = 0; i < t; ++i) pool.emplace_back(work);
+  try {
+    for (uint32_t i = 0; i < t; ++i) pool.emplace_back(work);
+  } catch (...) { bad = 2; }  // no thread could start: join the ones that did
   for (auto& th : pool) th.join();
   h->touched = true;
   if (bad == 1) return fail(h, BK_E_ARG, "a zero vector under cosine");
@@ -337,7 +360,7 @@ int bk_search(bk_index* h, const float* query, uint32_t k, double effort, uint64
   if (!finite_vec(query, h->dim)) return fail(h, BK_E_ARG, "the query has a non-finite component");
   *out_n = 0;
   if (!prepare(h, query, h->scratch.data())) return fail(h, BK_E_ARG, "a zero query under cosine");
-  h->hnsw->setEf(std::max<size_t>((size_t)effort, k));
+  h->hnsw->setEf(std::max<size_t>(effort >= 4294967295.0 ? (size_t)4294967295u : (size_t)effort, k));
   auto res = h->hnsw->searchKnn(h->scratch.data(), k);  // largest distance first
   uint32_t n = 0;
   std::vector<std::pair<float, hnswlib::labeltype>> v;

@@ -454,6 +454,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             .max()
             .unwrap_or(0),
     );
+    let verdict = maint_failed.is_none() && meets_limits(recall_min, p99, slowest, aborted > 0);
     let line = json!({
         "arm": label, "kind": "core", "adapter": caps.raw, "vectors_borrowed": caps.borrows_vectors, "params": pj, "metric": metric_name,
         "aborted_at_op": aborted, "ops_done": done, "cpu_s_per_1000_ops": cpu_per_1k,
@@ -477,7 +478,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         "sweep": sweep, "checkpoints": ck, "adapter_stats_load": stats_load, "adapter_stats_end": stats_end,
         "maintain": {"mode": if caps.maintain_concurrent {"thread"} else if caps.maintain {"inline"} else {"none"}, "calls_with_work": maint_calls.load(Relaxed), "busy_ms": maint_busy_us.load(Relaxed) / 1000, "error": maint_failed},
         "search_by_tenth": by_tenth, "search": sj, "add": aj, "update": uj, "delete": dj,
-        "recall_min": recall_min, "meets_limits": maint_failed.is_none() && meets_limits(recall_min, p99, slowest, aborted > 0),
+        "recall_min": recall_min, "meets_limits": verdict,
         "pin": PIN,
     });
     let mut f = fs::OpenOptions::new()
@@ -492,7 +493,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         r_total / 1024,
         r_anon / 1024,
         r_file / 1024,
-        meets_limits(recall_min, p99, slowest, aborted > 0)
+        verdict
     );
     drop(sampler);
     if let Some(e) = maint_failed {

@@ -29,7 +29,8 @@
  *     bk_open or bk_load on the calling thread (those have no handle yet).
  *
  * Ids, vectors, metrics
- *   - An id is a caller's uint64. Ids are unique among the live rows. A vector is `dim` float32, little endian, 4-byte aligned (the driver
+ *   - An id is a caller's uint64 below 2^63 (the driver's ids are u32; a library with signed 64-bit ids needs no mapping; an id of 2^63 or more is BK_E_ARG).
+ *     Ids are unique among the live rows. A vector is `dim` float32, little endian, 4-byte aligned (the driver
  *     does not promise more). Every component must be finite (no NaN, no infinity), or the call is BK_E_ARG.
  *   - Metrics: BK_METRIC_L2 (squared Euclidean distance), BK_METRIC_COSINE (1 - cosine similarity; a zero vector is BK_E_ARG).
  *     Distances are "smaller is closer", for every metric; search returns them in ascending order. The vectors of the stream are NOT unit

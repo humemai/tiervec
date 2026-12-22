@@ -97,13 +97,20 @@ impl Sampler {
     }
     /// (peak anon, peak file, peak total) of a phase, kB, with a reading taken now.
     pub fn peak(&self, phase: usize) -> (u64, u64, u64) {
-        let n = now();
         let p = &self.peaks[phase];
-        (
-            p.anon.load(Relaxed).max(n.anon_kib),
-            p.file.load(Relaxed).max(n.file_kib),
-            p.total.load(Relaxed).max(n.total_kib),
-        )
+        let (mut a, mut f, mut t) = (
+            p.anon.load(Relaxed),
+            p.file.load(Relaxed),
+            p.total.load(Relaxed),
+        );
+        // the reading taken now belongs to the phase that is running, never to a finished one
+        if self.phase.load(Relaxed) == phase {
+            let n = now();
+            a = a.max(n.anon_kib);
+            f = f.max(n.file_kib);
+            t = t.max(n.total_kib);
+        }
+        (a, f, t)
     }
 }
 impl Drop for Sampler {

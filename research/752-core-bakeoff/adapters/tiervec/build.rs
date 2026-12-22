@@ -14,6 +14,8 @@ fn main() {
     // the library and its manifest are inputs of this build too
     println!("cargo:rerun-if-changed=../../../../rust/src");
     println!("cargo:rerun-if-changed=../../../../rust/Cargo.toml");
+    println!("cargo:rerun-if-changed=src");
+    println!("cargo:rerun-if-changed=Cargo.toml");
     for p in ["HEAD", "index"] {
         if let Some(path) = git(&["rev-parse", "--git-path", p]) {
             println!("cargo:rerun-if-changed={path}");

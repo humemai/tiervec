@@ -31,7 +31,7 @@ for m in $MIXES; do
   if [ "$m" = aging ]; then
     p="$(pool_of aging)"
     if [ ! -s "$p" ]; then
-      $WRAP "$DRIVER" aging-pool --pool "$POOL" --out "$p" --n "$n" --ops "$ops" --seed 1
+      $WRAP "$DRIVER" aging-pool --pool "$POOL" --out "$p" --n "$n" --ops "$ops" --seed 1 --settle-ops "$AGING_SETTLE_OPS"
     fi
     extra=(--settle-ops "$AGING_SETTLE_OPS")
   fi

@@ -168,7 +168,13 @@ impl TieredIndex {
         let mut rows: Vec<(i64, Vec<f32>)> = Vec::new();
         // With an fp16 copy and codes, a rebuild that is large enough for a graph turns each row into those as it comes in (issue #642): the rows
         // of `rows` then keep their ids and no vector. Whether it is such an index does not change while the tier is open
-        let packing = packed_params(&lock(&self.write).cfg.graph).is_some();
+        let (packing, centered) = {
+            let graph = lock(&self.write).cfg.graph;
+            (
+                packed_params(&graph).is_some(),
+                graph.sq8 && graph.sq8_centered,
+            )
+        };
         let small = (self.fixed.small_limit as usize).max(1);
         let mut packed: Option<Packed> = None;
         for iv in snapshot.records {
@@ -188,7 +194,7 @@ impl TieredIndex {
                 None => rows[i].1 = stored,
             }
             if packing && packed.is_none() && rows.len() >= small {
-                let mut p = Packed::default();
+                let mut p = Packed::new(centered);
                 for (i, (_, v)) in rows.iter_mut().enumerate() {
                     p.put(i, &graph_form(self.metric, &std::mem::take(v)));
                 }

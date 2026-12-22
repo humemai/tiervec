@@ -12,7 +12,7 @@ use crate::error::Error;
 use crate::graph::Heap;
 use crate::kernel::Kernel;
 use crate::quantkernel::QuantKernel;
-use crate::segment::{Metric, Segment, Sq8, f32_to_f16};
+use crate::segment::{Metric, Segment, Sq8, f16_to_f32, f32_to_f16};
 use crate::sq8mean::{MeanSum, mean_of, quantize_about};
 use crate::writer::StoredVectors;
 use std::cell::RefCell;
@@ -61,6 +61,8 @@ impl Pace {
 }
 
 /// The rows of a build that holds no fp32 row (issue #642): the fp16 copy of each row's graph form and its SQ8 codes, made as the rows come in.
+/// With `centered` (`graph.sq8Centered`, issue #779) the codes are about the mean of all the rows, which is known only when the last one is in:
+/// until then there is the fp16 copy alone, and `code_about_mean` makes the codes from it in one pass.
 #[derive(Default)]
 pub(crate) struct Packed {
     half: Vec<u16>,
@@ -68,38 +70,85 @@ pub(crate) struct Packed {
     base: Vec<f32>,
     delta: Vec<f32>,
     norm: Vec<f32>,
+    centered: bool,
 }
 
 impl Packed {
+    pub(crate) fn new(centered: bool) -> Packed {
+        Packed {
+            centered,
+            ..Packed::default()
+        }
+    }
+
     /// Sets row `at` from its fp32 graph form: a new row when `at` is the number of rows, else the newer vector of a row that is there.
     pub(crate) fn put(&mut self, at: usize, row: &[f32]) {
         let dim = row.len();
-        if at == self.base.len() {
+        if at * dim == self.half.len() {
             self.half.resize((at + 1) * dim, 0);
-            self.codes.resize((at + 1) * dim, 0);
-            self.base.push(0.0);
-            self.delta.push(0.0);
-            self.norm.push(0.0);
+            if !self.centered {
+                self.codes.resize((at + 1) * dim, 0);
+                self.base.push(0.0);
+                self.delta.push(0.0);
+                self.norm.push(0.0);
+            }
         }
         for (h, &x) in self.half[at * dim..(at + 1) * dim].iter_mut().zip(row) {
             *h = f32_to_f16(x);
         }
-        (self.base[at], self.delta[at], self.norm[at]) =
-            quantize(row, &mut self.codes[at * dim..(at + 1) * dim]);
+        if !self.centered {
+            (self.base[at], self.delta[at], self.norm[at]) =
+                quantize(row, &mut self.codes[at * dim..(at + 1) * dim]);
+        }
+    }
+
+    /// Makes the codes of a `centered` set of rows, about the mean of its fp16 rows, and returns that mean. The sum is taken here and not as the
+    /// rows come in: a row that was replaced is in it once, with its last vector, and a set that `take_front` cut off has the mean of its own rows.
+    fn code_about_mean(&mut self, dim: usize, metric: Metric) -> Vec<f32> {
+        let mut row = vec![0.0f32; dim];
+        let widen = |row: &mut [f32], half: &[u16]| {
+            row.iter_mut()
+                .zip(half)
+                .for_each(|(x, &h)| *x = f16_to_f32(h));
+        };
+        let mut sum = MeanSum::new(dim);
+        for half in self.half.chunks_exact(dim) {
+            widen(&mut row, half);
+            sum.add(&row);
+        }
+        let mean = sum.mean();
+        let n = self.half.len() / dim;
+        self.codes = vec![0; n * dim];
+        self.base = Vec::with_capacity(n);
+        self.delta = Vec::with_capacity(n);
+        self.norm = Vec::with_capacity(n);
+        for (half, codes) in self
+            .half
+            .chunks_exact(dim)
+            .zip(self.codes.chunks_exact_mut(dim))
+        {
+            widen(&mut row, half);
+            let (base, delta, norm) = quantize_about(&mean, metric, &row, codes);
+            self.base.push(base);
+            self.delta.push(delta);
+            self.norm.push(norm);
+        }
+        mean
     }
 
     /// takes the first `rows` rows out
     pub(crate) fn take_front(&mut self, rows: usize, dim: usize) -> Packed {
-        if rows >= self.base.len() {
-            return std::mem::take(self);
+        if rows * dim >= self.half.len() {
+            return std::mem::replace(self, Packed::new(self.centered));
         }
-        let rest = Packed {
-            half: self.half.split_off(rows * dim),
-            codes: self.codes.split_off(rows * dim),
-            base: self.base.split_off(rows),
-            delta: self.delta.split_off(rows),
-            norm: self.norm.split_off(rows),
-        };
+        let mut rest = Packed::new(self.centered);
+        rest.half = self.half.split_off(rows * dim);
+        if !self.centered {
+            rest.codes = self.codes.split_off(rows * dim);
+            rest.base = self.base.split_off(rows);
+            rest.delta = self.delta.split_off(rows);
+            rest.norm = self.norm.split_off(rows);
+        }
         let mut front = std::mem::replace(self, rest);
         front.half.shrink_to_fit();
         front.codes.shrink_to_fit();
@@ -115,6 +164,8 @@ pub(crate) fn packed_params(p: &GraphParams) -> Option<GraphParams> {
     let chosen = matches!(p.build_precision, None | Some(BuildPrecision::Sq8Sym));
     (p.fp16 && !p.sq8_only && codes && chosen).then_some(GraphParams {
         sq8: true,
+        // the temporary codes of a build for a RaBitQ-only index are of the rows themselves
+        sq8_centered: p.sq8 && p.sq8_centered,
         build_precision: Some(BuildPrecision::Sq8Sym),
         ..*p
     })
@@ -1061,6 +1112,22 @@ impl GraphBuilder {
                 return Err(Error::Argument(format!("dim {} != {}", v.len(), self.dim)));
             }
         }
+        if self.packed && self.p.sq8_centered && self.ids.is_empty() {
+            // the codes wait for the last row: the rows go into fp16 first
+            let mut rows = Packed::new(true);
+            rows.half.reserve_exact(n * self.dim);
+            let mut ids = Vec::with_capacity(n);
+            for i in 0..n {
+                let (id, v) = row(i);
+                if stored {
+                    rows.put(i, v.as_ref());
+                } else {
+                    rows.put(i, &graph_form(self.metric, v.as_ref()));
+                }
+                ids.push(id);
+            }
+            return self.add_many_packed(&ids, rows, threads, pace, tick);
+        }
         if self.packed {
             self.ids.reserve_exact(n);
             self.half.reserve_exact(n * self.dim);
@@ -1261,10 +1328,19 @@ impl GraphBuilder {
         pace: &mut Pace,
         tick: &(dyn Fn(&Pace, usize) -> Result<(), Error> + Sync),
     ) -> Result<(), Error> {
-        if !self.packed || !self.ids.is_empty() || rows.half.len() != ids.len() * self.dim {
+        if !self.packed
+            || !self.ids.is_empty()
+            || rows.half.len() != ids.len() * self.dim
+            || rows.centered != self.p.sq8_centered
+        {
             return Err(Error::Argument(
                 "add_many_packed takes an empty packed builder and the rows of ids".into(),
             ));
+        }
+        let mut rows = rows;
+        if rows.centered {
+            let mean = rows.code_about_mean(self.dim, self.metric);
+            self.set_mean(mean);
         }
         self.half = rows.half;
         self.add_many_codes(

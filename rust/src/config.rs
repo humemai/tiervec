@@ -75,7 +75,8 @@ pub struct GraphParams {
     /// `rabitq4`; docs/SEGMENT-FORMAT.md, "RaBitQ codes"). The vectors stay in the segment: it excludes `sq8Only`
     pub rabitq_bits: u8,
     /// the vectors that construction reads (not stored, not in the fingerprint). `None` lets the library choose: the in-memory tiers read fp32,
-    /// the SQLite adapter reads the SQ8 codes of both sides (`Sq8Sym`) when the index has codes (issue #747). `Some(Fp32)` is fp32 everywhere
+    /// except an index with an fp16 copy and codes, which reads the SQ8 codes of both sides (`Sq8Sym`) and holds no fp32 rows while it builds
+    /// (issue #642); the SQLite adapter reads them when the index has codes (issue #747). `Some(Fp32)` is fp32 everywhere
     pub build_precision: Option<BuildPrecision>,
 }
 

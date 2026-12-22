@@ -265,6 +265,25 @@ fn an_insert_merge_over_the_limit_builds_from_all_rows() {
 }
 
 #[test]
+fn the_churn_of_an_insert_merge_is_kept_when_a_handle_of_the_other_mode_publishes_it() {
+    for kind in KINDS {
+        let w = World::two_segments(kind);
+        assert!(w.ix.seal(&w.conn).unwrap());
+        let cfg = config(
+            MergeMode::Rebuild,
+            if kind == Kind::OwnRabitq { 4 } else { 0 },
+        );
+        let other = SqliteIndex::open(&w.conn, "x", cfg).unwrap();
+        let plan = w.ix.prepare_merge(&w.conn, true).unwrap().unwrap();
+        let stats = plan.inserted().expect("an insert merge");
+        assert!(stats.churn > 0);
+        assert!(other.publish_merge(&w.conn, &plan).unwrap());
+        assert_eq!(w.ix.segment_stats(&w.conn).unwrap()[0].churn, stats.churn);
+        w.check();
+    }
+}
+
+#[test]
 fn the_default_mode_builds_from_all_rows() {
     let conn = Connection::open_in_memory().unwrap();
     let cfg = config(MergeMode::Rebuild, 0);

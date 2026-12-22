@@ -71,12 +71,15 @@ fn unit(v: &mut [f32]) {
 
 fn dot(a: &[f32], b: &[f32]) -> f32 {
     let mut acc = [0f32; 16];
-    for (x, y) in a.chunks_exact(16).zip(b.chunks_exact(16)) {
+    let (xs, ys) = (a.chunks_exact(16), b.chunks_exact(16));
+    let rest = xs.remainder().iter().zip(ys.remainder());
+    let rest: f32 = rest.map(|(x, y)| x * y).sum();
+    for (x, y) in xs.zip(ys) {
         for i in 0..16 {
             acc[i] += x[i] * y[i];
         }
     }
-    acc.iter().sum::<f32>()
+    acc.iter().sum::<f32>() + rest
 }
 
 struct Rng(u64);

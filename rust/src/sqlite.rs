@@ -4437,23 +4437,22 @@ impl SqliteIndex {
                 [],
             )?;
             kill_point!("merge.inputs_removed");
-            if self.cfg.merge_mode == MergeMode::Insert {
+            // the plan says what the merge did, not the mode of this handle: another handle may have made the plan or the inputs
+            conn.execute(
+                &format!(
+                    "DELETE FROM {} WHERE seg = {CHURN} AND id IN ({list})",
+                    self.t_del
+                ),
+                [],
+            )?;
+            if let Some(insert) = plan.insert {
                 conn.execute(
                     &format!(
-                        "DELETE FROM {} WHERE seg = {CHURN} AND id IN ({list})",
+                        "INSERT INTO {} (seg, id, ver) VALUES ({CHURN}, ?1, ?2)",
                         self.t_del
                     ),
-                    [],
+                    [first_seg, insert.churn as i64],
                 )?;
-                if let Some(insert) = plan.insert {
-                    conn.execute(
-                        &format!(
-                            "INSERT INTO {} (seg, id, ver) VALUES ({CHURN}, ?1, ?2)",
-                            self.t_del
-                        ),
-                        [first_seg, insert.churn as i64],
-                    )?;
-                }
             }
             for (k, out) in plan.outputs.iter().enumerate() {
                 let new_seg = first_seg + k as i64;

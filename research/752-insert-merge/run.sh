@@ -23,4 +23,6 @@ for seed in 1 2 3; do
     one "$codes" insert "$seed" inf insert
   done
 done
+# the rebuild limit at work: insert merges until the churn would pass half of the rows
+for codes in sq8 rabitq4; do one "$codes" insert 1 0.5 limit0.5; done
 echo ALL DONE

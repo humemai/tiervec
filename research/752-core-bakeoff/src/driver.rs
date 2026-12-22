@@ -173,6 +173,58 @@ impl Stream {
     }
 }
 
+/// The aging verdict: the aged index against a fresh one over the same live rows. Both are searched at the same effort with the same scored
+/// queries, alternately (aged, fresh, aged, fresh) so that nothing else separates them; mean search time is from the idle passes.
+fn fresh_control(
+    adapter: &Arc<Adapter>,
+    params: &str,
+    (dim, metric, threads): (u32, i32, u32),
+    pool: &Pool,
+    live: &HashMap<u32, usize>,
+    (qs, truth, effort): (&[Vec<f32>], &[Vec<u32>], f64),
+    aged: &Index,
+) -> Res<Value> {
+    let mut rows: Vec<(u32, usize)> = live.iter().map(|(a, b)| (*a, *b)).collect();
+    rows.sort();
+    let ids: Vec<u64> = rows.iter().map(|r| r.0 as u64).collect();
+    // an adapter that borrows vectors may keep pointers: these must outlive the fresh index, and they do (dropped after it)
+    let flat: Vec<f32> = rows
+        .iter()
+        .flat_map(|r| pool.row(r.1).iter().copied())
+        .collect();
+    let fresh = adapter.open(dim, metric, params, threads)?;
+    let t0 = Instant::now();
+    fresh.build(&ids, &flat)?;
+    let build_s = t0.elapsed().as_secs_f64();
+    if adapter.caps.maintain {
+        while fresh.maintain(20_000)? {}
+    }
+    let (mut ra, mut rf, mut ta, mut tf) = (vec![], vec![], vec![], vec![]);
+    for _ in 0..2 {
+        let (r, l) = recall_on(aged, qs, truth, effort, 3)?;
+        ra.push(r);
+        ta.extend(l);
+        let (r, l) = recall_on(&fresh, qs, truth, effort, 3)?;
+        rf.push(r);
+        tf.extend(l);
+    }
+    let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
+    let mu = |v: &[u64]| v.iter().sum::<u64>() as f64 / v.len().max(1) as f64;
+    let (aged_recall, fresh_recall) = (mean(&ra), mean(&rf));
+    let (aged_us, fresh_us) = (mu(&ta), mu(&tf));
+    let anon = memstat::now().anon_kib;
+    let out = json!({
+        "aged_recall": aged_recall, "fresh_recall": fresh_recall, "aged_minus_fresh": aged_recall - fresh_recall,
+        "aged_mean_search_us": aged_us, "fresh_mean_search_us": fresh_us, "aged_over_fresh_search_time": aged_us / fresh_us.max(1e-9),
+        "fresh_build_s": build_s, "rows": ids.len(), "effort": effort,
+        "note": "one fresh index over the live rows at the end of the stream; outside every limit; its memory is not in peak_stream; aged and fresh are searched alternately, two rounds",
+        "process_anon_kib_with_both_open": anon,
+    });
+    drop(fresh);
+    drop(flat);
+    Ok(out)
+}
+
 fn as_json(s: &str) -> Value {
     serde_json::from_str(s).unwrap_or_else(|_| Value::String(s.to_string()))
 }
@@ -400,7 +452,8 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     });
 
     let mut cls: [Lat; 4] = Default::default(); // search, add, update, delete
-    let (mut viol, mut notfound, mut checked, mut written) = (0u64, 0u64, 0u64, 0usize);
+    let (mut viol, mut notfound, mut notfound_at_top_found, mut checked, mut written) =
+        (0u64, 0u64, 0u64, 0u64, 0usize);
     let mut ck: Vec<Value> = vec![ckpt0];
     let (mut next_ck, mut dels, mut burst_us, mut burst_s) =
         (0usize, 0usize, Vec::<u64>::new(), 0f64);
@@ -500,6 +553,11 @@ pub fn run_cmd(a: &Args) -> Res<()> {
                 .contains(&(id as u64))
             {
                 notfound += 1;
+                // a lost row, or a row that the graph cannot reach at this effort? Search once more at the highest effort of the grid (untimed).
+                let top = caps.effort_grid.last().copied().unwrap_or(effort);
+                if idx.search(pool.row(pi), K, top)?.0.contains(&(id as u64)) {
+                    notfound_at_top_found += 1;
+                }
             }
         }
         if i % 500 == 0 {
@@ -582,7 +640,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         "target_met": target_met, "target": target, "tune_queries": tune_n,
         "load_s": load_s, "size_after_load": size_after_load, "size_end": size_end, "live_end": w.len(),
         "stream_s": stream_s, "achieved_ops_s": (done - skipped) as f64 / (stream_s - pace.shift().as_secs_f64()).max(1e-9),
-        "violations_deleted_returned": viol, "probe_checked": checked, "probe_not_found": notfound,
+        "violations_deleted_returned": viol, "probe_checked": checked, "probe_not_found": notfound, "probe_not_found_but_found_at_top_effort": notfound_at_top_found,
         "vmhwm_load_kib": hwm_load, "vmhwm_end_kib": status("VmHWM:"), "rss_max_stream_kib": rss_max,
         "rss_anon_end_kib": end.anon_kib, "rss_file_end_kib": end.file_kib,
         "mem": {
@@ -626,6 +684,10 @@ pub fn run_cmd(a: &Args) -> Res<()> {
                 json!(a as f64 / b as f64)
             }
         };
+        let last_ck_anon = ck
+            .last()
+            .and_then(|c| c["mem"]["rss_anon_kib"].as_u64())
+            .unwrap_or(0);
         let mut bu = burst_us.clone();
         line["aging"] = json!({
             "renewals": dels as f64 / n as f64,
@@ -638,12 +700,30 @@ pub fn run_cmd(a: &Args) -> Res<()> {
                 "note": "unpaced, left out of the slowest-operation limit and of the delete latency record; the schedule goes on from the time it took",
             },
             "growth": {
-                "rss_anon_kib_start": start_anon, "rss_anon_kib_end": end.anon_kib, "rss_anon_end_over_start": ratio(end.anon_kib, start_anon),
+                "rss_anon_kib_start": start_anon,
+                "rss_anon_kib_last_checkpoint": last_ck_anon, "rss_anon_last_checkpoint_over_start": ratio(last_ck_anon, start_anon),
+                "rss_anon_kib_after_maintenance_stopped": end.anon_kib, "rss_anon_after_maintenance_stopped_over_start": ratio(end.anon_kib, start_anon),
                 "size_after_load": size_after_load, "size_end": size_end, "size_end_over_after_load": ratio(size_end, size_after_load),
                 "peak_load_total_kib": b_total, "peak_stream_total_kib": r_total,
                 "note": "the collection has the same number of rows at the start and at the end: memory or size that grows is age",
             },
         });
+    }
+    if aging && aborted == 0 && done == ops {
+        // the control for the difficulty of the data: one fresh index over exactly the live rows, searched at the same effort with the same
+        // queries, outside every limit (its memory is not in peak_stream, which was read above)
+        let ctl = fresh_control(
+            &adapter,
+            &pj.to_string(),
+            (dim as u32, metric, threads),
+            &pool,
+            w.map(),
+            (&qs[..nsc], truth.last().unwrap(), effort),
+            &idx,
+        )?;
+        line["aging"]["fresh_recall"] = ctl["fresh_recall"].clone();
+        line["aging"]["aged_minus_fresh"] = ctl["aged_minus_fresh"].clone();
+        line["aging"]["fresh_control"] = ctl;
     }
     let mut f = fs::OpenOptions::new()
         .create(true)

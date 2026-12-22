@@ -50,10 +50,15 @@ def aging_row(r):
     g = a["growth"]
     b = a["burst"]
     low = a["recall_lowest_at"]
+    fc = a.get("fresh_control")
     return [
         r["arm"],
         str(r["n"]),
         f"{a['renewals']:.2f}",
+        f3(fc["aged_recall"]) if fc else "-",
+        f3(fc["fresh_recall"]) if fc else "-",
+        f"{fc['aged_minus_fresh']:+.4f}" if fc else "-",
+        f"{fc['aged_mean_search_us'] / 1000:.2f} / {fc['fresh_mean_search_us'] / 1000:.2f}" if fc else "-",
         f3(a["recall_start"]),
         f3(a["recall_end"]),
         f"{f3(a['recall_lowest'])} ({low['label']} {low['ckpt']})" if low else "-",
@@ -61,7 +66,7 @@ def aging_row(r):
         f3(a["recall_settled"]),
         f"{a['recall_slope_per_renewal']:+.4f}",
         f"{b['total_s']:.1f} / {ms(b['p99_us'])} / {ms(b['max_us'])}",
-        f"{g['rss_anon_kib_start'] / 1024:.0f} to {g['rss_anon_kib_end'] / 1024:.0f}",
+        f"{g['rss_anon_kib_start'] / 1024:.0f}, {g['rss_anon_kib_last_checkpoint'] / 1024:.0f}, {g['rss_anon_kib_after_maintenance_stopped'] / 1024:.0f}",
         f"{g['size_after_load'] / 1e6:.0f} to {g['size_end'] / 1e6:.0f}",
         f"{g['peak_stream_total_kib'] / 1024:.0f}",
         "yes" if r["meets_limits"] else "no",
@@ -69,8 +74,8 @@ def aging_row(r):
 
 
 AGING_HEAD = [
-    "adapter", "n", "renewals", "recall start", "recall end", "lowest recall (where)", "after the burst", "a minute later",
-    "slope per renewal", "burst: total s / p99 ms / max ms", "anon MB start to end", "size MB start to end", "peak MB stream", "meets limits",
+    "adapter", "n", "renewals", "aged recall at the end", "fresh recall", "aged minus fresh (the verdict)", "mean search ms aged / fresh", "recall start", "recall end", "lowest recall (where)", "after the burst", "a minute later",
+    "slope per renewal (secondary: mixes age with the difficulty of the data)", "burst: total s / p99 ms / max ms", "anon MB: start, last checkpoint, after maintenance stopped", "size MB start to end", "peak MB stream", "meets limits",
 ]
 
 

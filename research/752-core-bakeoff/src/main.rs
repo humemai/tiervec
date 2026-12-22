@@ -1,5 +1,6 @@
 //! The common test driver of the core bake-off (humemai/tiervec#752). Subcommands:
-//!   gen          the exact answers of the stream (the `gen` of #723, same code)
+//!   gen          the exact answers of the stream (the `gen` of #723, same code; `--mix aging` for the aging workload)
+//!   aging-pool   the pool file of the aging workload (arrival order and updated vectors)
 //!   run          one adapter, one stream, one result line
 //!   conformance  what an adapter must pass before it may be measured
 //!   caps         print the capabilities of an adapter
@@ -11,6 +12,7 @@ mod ffi;
 mod memstat;
 
 use bakeoff_stream::Res;
+use bakeoff_stream::aging::{AgingSpec, ROWS_PER_CLUSTER, build_pool, write_truth_aging};
 use bakeoff_stream::data::{TruthSpec, write_truth};
 
 pub struct Args(Vec<(String, String)>);
@@ -36,9 +38,41 @@ pub fn die(m: &str) -> ! {
     std::process::exit(2)
 }
 
+/// The aging workload's stream: `--n`, `--ops`, `--seed` and, for the wait after the burst, `--settle-ops` (60 s at the default 300 operations per second).
+fn aging_spec(a: &Args) -> AgingSpec {
+    AgingSpec {
+        n: a.num("n", None),
+        ops: a.num("ops", None),
+        settle_ops: a.num("settle-ops", Some(18_000)),
+        seed: a.num("seed", Some(1)),
+    }
+}
+
+/// `aging-pool`: the derived pool file of the aging stream (drifting cluster order, then the updated vectors).
+fn aging_pool_cmd(a: &Args) -> Res<()> {
+    let rep = build_pool(
+        &a.req("pool"),
+        &a.req("out"),
+        aging_spec(a),
+        a.num("rows-per-cluster", Some(ROWS_PER_CLUSTER)),
+    )?;
+    eprintln!("{rep:#?}");
+    println!(
+        "{}",
+        serde_json::json!({
+            "rows": rep.layout.total(), "ordered": rep.layout.ordered, "updated_vectors": rep.layout.updates, "clusters": rep.clusters,
+            "update_cos_mean": rep.update_cos_mean, "update_cos_min": rep.update_cos_min, "start_end_centroid_cos": rep.start_end_centroid_cos,
+        })
+    );
+    Ok(())
+}
+
 fn gen_cmd(a: &Args) -> Res<()> {
     let (pool, queries, mix) = (a.req("pool"), a.req("queries"), a.req("mix"));
     let (_, name) = driver::metric_code(&a.get("metric").unwrap_or_else(|| "cos".into()))?;
+    if mix == "aging" {
+        return write_truth_aging(&pool, &queries, aging_spec(a), name == "l2", &a.req("out"));
+    }
     write_truth(
         &TruthSpec {
             pool: &pool,
@@ -68,6 +102,7 @@ fn main() {
     let a = Args(kv);
     let r = match v[1].as_str() {
         "gen" => gen_cmd(&a),
+        "aging-pool" => aging_pool_cmd(&a),
         "run" => driver::run_cmd(&a),
         "conformance" => conformance::conformance_cmd(&a),
         "caps" => ffi::Adapter::load(&a.req("adapter"))

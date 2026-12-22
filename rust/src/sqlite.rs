@@ -1972,6 +1972,8 @@ impl SqliteIndex {
                 self.order,
                 threads,
                 Some(&mut reread),
+                // a seal has no inputs to take an effort from
+                0,
             )
         } else {
             measured_image(
@@ -3439,6 +3441,9 @@ struct MergeRead {
     rows: Vec<(i64, i64)>,
     /// their vectors, in the order of `rows`, one array
     stored: MergeRows,
+    /// the largest effort that an input measured when it was built, 0 when none did (what a new segment takes when its own measurement
+    /// cannot be made: too many of its rows changed under the build, issue #746)
+    inherited: u32,
 }
 
 /// how many merges of this process have read their rows as fp16 (a test reads it)
@@ -3568,6 +3573,7 @@ impl SqliteIndex {
             seen,
             rows,
             mut stored,
+            inherited,
         } = read;
         let cap = self.row_cap();
         let graph = self.cfg.graph;
@@ -3670,6 +3676,7 @@ impl SqliteIndex {
                     self.order,
                     threads,
                     Some(&mut reread),
+                    inherited,
                 )
             } else {
                 measured_image(
@@ -3823,11 +3830,17 @@ impl SqliteIndex {
                 None => MergeRows::F32(self.scan_f32(conn, &mut read, &rows, prec)?),
             }
         };
+        let inherited = idx
+            .iter()
+            .map(|&i| segments[i].1.info().measured_effort)
+            .max()
+            .unwrap_or(0);
         Ok(Some(MergeRead {
             inputs,
             seen,
             rows,
             stored,
+            inherited,
         }))
     }
 

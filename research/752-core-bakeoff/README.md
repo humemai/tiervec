@@ -11,6 +11,7 @@ The bake-off compares vector index **libraries** (cores), not databases, at 1,00
 | Reference adapter, Rust: tiervec's own core, no SQLite | [`adapters/tiervec`](adapters/tiervec) |
 | Adapter, Java via JNI: Lucene (and the shared JVM bridge for later Java adapters) | [`adapters/lucene`](adapters/lucene), [`adapters/jvm-bridge`](adapters/jvm-bridge) |
 | Adapter, Rust: DiskANN3's in-memory index | [`adapters/diskann3`](adapters/diskann3) |
+| FAISS, C++ (seven index kinds by `params`) | [`adapters/faiss`](adapters/faiss) |
 | End-to-end check at 100,000 vectors (and the smaller `aging` check) | [`run_check.sh`](run_check.sh) |
 
 ## What the driver does
@@ -42,6 +43,9 @@ bash adapters/hnswlib/fetch.sh && make -C adapters/hnswlib        # adapters/hns
 
 # usearch 2.26.6: fetch at the pinned commit with its NumKong submodule (cmake from `uvx cmake` if missing), build
 bash adapters/usearch/fetch.sh && make -C adapters/usearch         # adapters/usearch/build/libbk_usearch.so
+
+# FAISS and OpenBLAS: fetch at the pinned commits, build both under ~/build-scratch/bakeoff-third/faiss-adapter (no root; needs g++, make, cmake or uvx), then the adapter
+bash adapters/faiss/fetch.sh && bash adapters/faiss/build-deps.sh && make -C adapters/faiss   # adapters/faiss/build/libbk_faiss.so
 
 # tiervec's core: a cdylib over ../../rust
 cargo build --release --manifest-path adapters/tiervec/Cargo.toml # adapters/tiervec/target/release/libbk_tiervec.so
@@ -216,6 +220,56 @@ What the 100,000-row measurement of the refresh showed: the refresh per write co
 
 Not fitting: Lucene accepts only `float[]` (one copy of every vector at the boundary, so `borrows_vectors` is false and the mapped pool is read once); the scores of the quantized formats are approximate until rescored (the distances are only for ordering); `bk_maintain` does not do the merge work itself, the scheduler's threads do (counted in `bk_stats` as `merges`, `merge_ms`).
 
+## The FAISS adapter (`adapters/faiss`)
+
+FAISS 1.16.1 (MIT) with OpenBLAS, both built from pinned commits by `build-deps.sh` (no root). One adapter holds seven index kinds, chosen by `params.index`. The five IVF kinds delete in the library (`remove_ids`). The two graph kinds have no delete in FAISS: the adapter marks the row dead, excludes it in every search, and builds the graph again from the live rows when `rebuild_dead_frac` of them (default 10 percent) are dead. The rebuild runs on the maintenance thread beside searches and writes, and the swap exchanges pointers, so no search waits for it. A rebuild needs about twice the memory. The code kinds keep a float32 copy of each row in the adapter for the exact rescore (`rerank_k` candidates), because FAISS's own refine index cannot remove rows.
+
+```
+bash adapters/faiss/fetch.sh && bash adapters/faiss/build-deps.sh && make -C adapters/faiss
+make -C adapters/faiss stress     # the graph rebuild under writes and searches, with ThreadSanitizer and AddressSanitizer
+```
+
+The code kinds rank poorly on the tiny vectors of the conformance test (2,000 rows of 32 dimensions): give them `--params '{"index":"ivfpqfs","rerank_k":2000}'` there. All seven kinds pass 14 of 14.
+
+### Settings to run at 1,000,000 vectors
+
+| Setting | `params` | What it is |
+| --- | --- | --- |
+| float32 lists | `{"index":"ivfflat"}` | exact distances in the probed lists, no codes |
+| 4-bit PQ FastScan, rescored | `{"index":"ivfpqfs","rerank_k":400}` | 96 bytes of codes per row, plus the float32 copy |
+| RaBitQ 1 bit FastScan, rescored | `{"index":"ivfrabitqfs","rerank_k":400}` | 1 bit per component and a few factors, plus the float32 copy |
+| float32 graph | `{"index":"hnswflat","M":32,"ef_construction":200}` | HNSW, rebuilt at 10 percent dead rows |
+| 8-bit graph | `{"index":"hnswsq","rerank_k":0}` | HNSW on 8-bit codes, no float32 copy |
+
+The number of lists is chosen from the number of rows (the power of two nearest to 4 times its square root), 4,096 at 1,000,000 rows. RaBitQ uses the query bits that FAISS sets by default (4 for `ivfrabitq`, 8 for `ivfrabitqfs`) unless `rabitq_qb` is given.
+
+### Check at 100,000 vectors (not a claim about FAISS)
+
+One run of each, 20,000 operations, cosine, `--cpus 0-3`, 3 threads, on the laptop while it ran other jobs (load average 3 to 8), so single stalls of the machine appear in the tails. The graph kinds rebuild at 3 percent dead rows here, so that a rebuild happens in so short a run.
+
+| Setting | Mix | Effort chosen | Recall min | Search p99 with wait (ms) | Slowest op with its wait (ms) | Deleted ids returned | Probes not found | Meets limits | Load (s) | Peak memory in the stream (GiB) | Rebuilds |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: |
+| float32 lists | write | 192 | 0.983 | 19.4 | 43 | 0 | 0 | yes | 10 | 0.77 | 0 |
+| float32 lists | read | 192 | 0.983 | 124.6 | 193 | 0 | 0 | no | 10 | 0.70 | 0 |
+| 8-bit PQ, rescored (`rerank_k` 100) | write | 192 | 0.964 | 9.3 | 21 | 0 | 0 | yes | 17 | 0.80 | 0 |
+| 8-bit PQ, rescored (`rerank_k` 100) | read | 192 | 0.968 | 9.7 | 48 | 0 | 0 | yes | 25 | 0.76 | 0 |
+| 4-bit PQ FastScan, rescored (400) | write | 192 | 0.945 | 1.8 | 16 | 0 | 83 | no | 18 | 0.72 | 0 |
+| 4-bit PQ FastScan, rescored (400) | read | 192 | 0.979 | 1.7 | 10 | 0 | 16 | yes | 7 | 0.67 | 0 |
+| RaBitQ 1 bit, rescored (100) | write | 192 | 0.982 | 4.6 | 17 | 0 | 0 | yes | 9 | 0.71 | 0 |
+| RaBitQ 1 bit, rescored (100) | read | 192 | 0.981 | 4.3 | 24 | 0 | 0 | yes | 10 | 0.66 | 0 |
+| RaBitQ 1 bit FastScan, rescored (400) | write | 192 | 0.975 | 7.1 | 17 | 0 | 11 | yes | 9 | 0.72 | 0 |
+| RaBitQ 1 bit FastScan, rescored (400) | read | 192 | 0.983 | 5.8 | 27 | 0 | 1 | yes | 19 | 0.67 | 0 |
+| float32 graph, rebuilt at 3% dead | write | 64 | 0.972 | 2.9 | 188 | 0 | 0 | yes | 59 | 1.08 | 0 |
+| float32 graph, rebuilt at 3% dead | read | 64 | 0.978 | 2.0 | 196 | 0 | 0 | yes | 49 | 0.66 | 0 |
+| 8-bit graph, no rescore, rebuilt at 3% dead | write | 96 | 0.970 | 1.3 | 59 | 0 | 0 | yes | 27 | 0.62 | 1 |
+| 8-bit graph, no rescore, rebuilt at 3% dead | read | 96 | 0.979 | 1.1 | 69 | 0 | 0 | yes | 21 | 0.44 | 0 |
+
+Two lines miss the limits. `ivfflat` with the read mix fell behind in the middle of the run (tenths 4 to 6), where the median search took up to 4.5 ms instead of 3.2 ms; before and after, the p99 with wait was 4 to 15 ms. The load of the laptop is the likely reason, not proven; its recall never moved. The 4-bit PQ setting lost recall steadily while rows were written (0.982 at the start, 0.945 at the end), which is its own behaviour: the codebooks are trained once, at the load. Its new rows are also found less often (83 probes).
+
+A graph rebuild runs on one thread. For the float32 graph it had worked for 66 seconds when the write run ended and was not finished, so at 1,000,000 rows a rebuild may last as long as the whole stream. That is a cost of using this index under deletes, and the stream measures it.
+
+Not fitting: the capabilities are one string for the whole library, so `native_delete` says true for all kinds, although it is false for the two graph kinds (`delete_note` says so). A graph row is not removed at a delete, only at the next rebuild.
+
 ## The candidates of #752
 
 Tier 1 is run; tier 2 is read in code and papers only (no full runs). "Fit" is a first reading of each library's public interface, to be confirmed by the feasibility step (a candidate that cannot run under the stream moves to tier 2). The two reference adapters and the usearch adapter are built and pass the conformance test (usearch with `dtype` i8: the cosine tests only, since i8 refuses L2).
@@ -224,7 +278,7 @@ Tier 1 is run; tier 2 is read in code and papers only (no full runs). "Fit" is a
 | --- | --- | --- | --- |
 | hnswlib | C++, header only; `adapters/hnswlib` (done) | Apache-2.0 | `markDelete` plus `addPoint(replace_deleted)`; `addPoint` on a live label is its update; no codes, float32 |
 | tiervec core | Rust cdylib over `../../rust`, no SQLite (done) | Apache-2.0 | segments plus tail; delete is a tombstone, maintenance is `maintain_step`; codes by `params` (SQ8, RaBitQ 1, 2, 4 bits, fp16) |
-| FAISS | C++ with CMake, BLAS and OpenMP; the adapter links the C++ API (the C API is too small for these indexes) | MIT | IVF-PQ has `remove_ids` and `add`; HNSW has no delete (adapter filter plus rebuild in `bk_maintain`); RaBitQ index for binary codes with rerank; training needs `add_before_build: false` |
+| FAISS | C++ with CMake and OpenMP, static; BLAS is OpenBLAS built locally (no MKL); the adapter links the C++ API; `adapters/faiss` (done) | MIT | `params.index`: `ivfflat`, `ivfpq`, `ivfpqfs` (4-bit FastScan), `ivfrabitq`, `ivfrabitqfs` (native `remove_ids`; the FastScan lists scan every list per delete), `hnswflat`, `hnswsq` (no delete in FAISS: dead mark, `IDSelector`, rebuild in `bk_maintain`); a float32 copy in the adapter for the exact rerank of the code kinds (`IndexRefine` cannot remove rows); training inside `bk_build`, `add_before_build: false` |
 | usearch | C++ header API (`index_dense_t`) with NumKong SIMD kernels (run-time dispatch); `adapters/usearch` (done); 2.26.6 pinned, not `main` (the 3.0 rewrite cannot delete) | Apache-2.0 | one HNSW graph; `dtype` f32, f16, i8 (i8 is cosine only and drops the length); native delete (slot on a free list, next add re-links it), no update of a live key (driver removes and adds); `compact` only reorders slots, `isolate` is `isolate_after_removes`; the bulk build is serial because concurrent adds strand nodes (usearch#735, open); two more recall losses on slot reuse are known upstream (see the adapter header) |
 | DiskANN3 | Rust, the crate `diskann-inmem` of Microsoft's DiskANN at the commit in `adapters/diskann3/PIN` (`main` changed its interface after 0.64.0 under the same version number); `adapters/diskann3` (done), cdylib, cargo fetches the sources | MIT | the library's own in-memory provider `Index<_, u64>`, so no id map and no provider of ours; in-place delete (two-hop repair, 3 replacements) is native, the slot is reusable after `try_reclaim` (that is `bk_maintain`, concurrent); the library has no public sweep for the dangling edges, no update (the driver removes and adds) and no save; `params`: `repr` full, scalar (1, 2, 4, 8 bits), spherical (1, 2, 4), product, `rerank` f16 or none, `R`, `L_build`, `alpha`; effort is the search list size L |
 | Lucene | Java, JVM in the process, Maven jar; `adapters/lucene` (done, 14 of 14) | Apache-2.0 | HNSW float32 or scalar quantized (8, 4, 2, 1 bit) with float32 rescore (`Lucene104HnswScalarQuantizedVectorsFormat`); deletes by id term (live-docs bits, space back at merges); near-real-time refresh per write; merges by `ConcurrentMergeScheduler` |

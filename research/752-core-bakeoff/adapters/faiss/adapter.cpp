@@ -808,7 +808,7 @@ int bk_stats(bk_index* h, char* buf, size_t cap, size_t* needed) {
   int n = std::snprintf(tmp, sizeof tmp,
       "{\"index\":\"%s\",\"faiss\":\"%s\",\"live\":%zu,\"ntotal\":%zu,\"nlist\":%zu,\"nprobe_max\":%zu,\"code_bytes_per_row\":%zu,\"rerank_k\":%zu,"
       "\"dead_rows\":%zu,\"rebuilds\":%llu,\"rebuild_active\":%d,\"rebuild_rows_copied\":%llu,\"bytes_held\":%.0f,\"bytes_rerank_store\":%.0f,\"build_threads\":%u,"
-      "\"op_threads\":1,\"blas\":\"OpenBLAS (see build.sh)\"}",
+      "\"op_threads\":1,\"blas\":\"OpenBLAS (see build-deps.sh)\"}",
       h->prm.kind_name.c_str(), FAISS_TAG, h->live.size(), ntotal, h->nlist_used, h->nlist_used, code_size, h->prm.rerank_k, h->n_dead,
       (unsigned long long)h->rebuilds, h->rb_active ? 1 : 0, (unsigned long long)h->rb_rows_copied, bytes, (double)h->store.bytes(), h->threads);
   *needed = (size_t)n + 1;

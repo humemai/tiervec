@@ -14,8 +14,6 @@ KERNELS := build/avx2.o build/avx512.o
 
 all: build/libbk_svs.so build/libbk_svs_plain.so
 
-# the third build is separate (closed binary, see README): `make build/libbk_svs_lvq.so` after fetch-lvq.sh
-
 # check-pin is phony, so `make` always checks the commits
 .PHONY: all check-pin clean
 check-pin:
@@ -32,16 +30,6 @@ build/libbk_svs.so: adapter.cpp ../../include/bakeoff.h PIN $(KERNELS) check-pin
 	$(CXX) $(CXXFLAGS) $(ARCH) -DSVS_ADAPTER_PLAIN=0 $(INC) $(DEF) -shared -o $@ adapter.cpp $(KERNELS) -pthread
 build/libbk_svs_plain.so: adapter.cpp ../../include/bakeoff.h PIN $(KERNELS) check-pin
 	$(CXX) $(CXXFLAGS) $(ARCH) -DSVS_ADAPTER_PLAIN=1 $(INC) $(DEF) -shared -o $@ adapter.cpp $(KERNELS) -pthread
-
-# the closed LVQ build: headers and static library of Intel's release v0.5.1 (fetch-lvq.sh); its own headers come first, so that they match the binary
-LVQ_ROOT ?= $(HOME)/build-scratch/bakeoff-third/svs-lvq-full
-LVQ_INC := -I$(LVQ_ROOT)/include -I$(LVQ_ROOT)/include/eve-2023.2.15
-LVQ_DEF := -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSVS_ENABLE_NUMA=0 -DSVS_ENABLE_IVF=0 -DSVS_INITIALIZE_LOGGER=0 -DSVS_CHECK_BOUNDS=0 -DSVS_HAVE_MKL=1 -fsized-deallocation \
-           -DSVS_VERSION_MAJOR=0 -DSVS_VERSION_MINOR=5 -DSVS_VERSION_PATCH=1 -DSVS_COMMIT='"919925a56218da10ee4ae0cb8a2124ee96fdf3fd"'
-build/libbk_svs_lvq.so: adapter.cpp ../../include/bakeoff.h
-	mkdir -p build
-	$(CXX) $(CXXFLAGS) $(ARCH) -DSVS_ADAPTER_PLAIN=0 -DSVS_ADAPTER_CLOSED=1 $(LVQ_INC) $(LVQ_DEF) -shared -o $@ adapter.cpp \
-	  $(LVQ_ROOT)/lib/libsvs_static_library.a $(LVQ_ROOT)/lib/libsvs_x86_objects.a $(LVQ_ROOT)/lib/libmkl_static_library.a $(LVQ_ROOT)/lib/libspdlog.a $(LVQ_ROOT)/lib/libfmt.a -pthread -ldl
 
 clean:
 	rm -rf build

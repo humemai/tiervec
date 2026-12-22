@@ -17,7 +17,7 @@
 // Cosine: SVS has inner product and L2; the adapter stores unit vectors, uses inner product and returns 1 - dot (the library picks alpha 0.95 for it).
 // SIMD: SVS dispatches its distance kernels at run time between AVX2 and AVX-512 objects (multi-arch/x86/avx2.cpp, avx512.cpp, compiled by the
 // Makefile); the rest is built with -march=native (as the library's own CMake does), so build on the host that runs it.
-// LVQ and LeanVec (closed binary for Intel CPUs) are not in this file: nothing of the AGPL source of older releases is used.
+// LVQ and LeanVec exist in current releases only in Intel's binary-only library: not used, not compared.
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -39,9 +39,6 @@
 
 #include "../../include/bakeoff.h"
 
-#ifndef SVS_ADAPTER_CLOSED
-#define SVS_ADAPTER_CLOSED 0
-#endif
 #ifndef SVS_ADAPTER_PLAIN
 #define SVS_ADAPTER_PLAIN 0
 #endif
@@ -50,10 +47,6 @@
 #endif
 
 #include "svs/concurrent/blocked_data.h"
-#if SVS_ADAPTER_CLOSED
-#include "svs/concurrent/extensions/lvq.h"
-#include "svs/extensions/vamana/lvq.h"
-#endif
 #include "svs/core/data.h"
 #include "svs/extensions/vamana/scalar.h"
 #include "svs/lib/float16.h"
@@ -68,30 +61,21 @@ namespace {
 
 thread_local std::string tls_error;
 
-enum class Repr { Full, F16, SQ8, Lvq8, Lvq4x4, Lvq4x8 };
+enum class Repr { Full, F16, SQ8 };
 const char* repr_name(Repr r) {
   switch (r) {
     case Repr::Full: return "full";
     case Repr::F16: return "f16";
-    case Repr::SQ8: return "sq8";
-    case Repr::Lvq8: return "lvq8";
-    case Repr::Lvq4x4: return "lvq4x4";
-    default: return "lvq4x8";
+    default: return "sq8";
   }
 }
-int repr_bits(Repr r) { return r == Repr::Full ? 32 : r == Repr::F16 ? 16 : (r == Repr::SQ8 || r == Repr::Lvq8) ? 8 : 4; }
+int repr_bits(Repr r) { return r == Repr::Full ? 32 : r == Repr::F16 ? 16 : 8; }
 Repr repr_from(const std::string& n, bool* ok) {
   *ok = true;
   if (n == "full") return Repr::Full;
   if (n == "f16") return Repr::F16;
-#if !SVS_ADAPTER_CLOSED
   // the concurrent index has no scalar quantizer: its graph build does not compile with it (see the README)
   if (n == "sq8" && SVS_ADAPTER_PLAIN) return Repr::SQ8;
-#else
-  if (n == "lvq8") return Repr::Lvq8;
-  if (n == "lvq4x4") return Repr::Lvq4x4;
-  if (n == "lvq4x8") return Repr::Lvq4x8;
-#endif
   *ok = false;
   return Repr::Full;
 }
@@ -297,16 +281,6 @@ template <typename F> void parallel(size_t n, uint32_t t, F f) {
   if (err) std::rethrow_exception(err);
 }
 
-#if SVS_ADAPTER_CLOSED
-// the LVQ datasets of the closed library: primary bits, residual bits; the packing the library's own runtime picks (Turbo 16x8 for a 4-bit primary).
-// The binary holds its instantiations for the type-erased allocator handle, not for lib::Allocator (found with nm on its static library): the segmented
-// storage of the concurrent index is among them.
-template <size_t P, size_t R>
-using LvqD = svs::quantization::lvq::LVQDataset<P, R, svs::Dynamic,
-    std::conditional_t<(P == 4), svs::quantization::lvq::Turbo<16, 8>, svs::quantization::lvq::Sequential>,
-    cc::SegmentedBlocked<svs::AllocatorHandle<std::byte>>>;
-#endif
-
 // builds the index from n prepared rows (rows[i] is dim floats), ids[i]
 std::unique_ptr<svs::DynamicVamana> make_index(bk_index* h, size_t n, const std::vector<size_t>& ids, const std::function<const float*(size_t)>& row) {
   const size_t d = h->dim;
@@ -352,22 +326,6 @@ std::unique_ptr<svs::DynamicVamana> make_index(bk_index* h, size_t n, const std:
     fill(data);
     out = std::make_unique<svs::DynamicVamana>(svs::ConcurrentDynamicVamana::build<float>(bp, std::move(data), idspan, dist, h->threads));
   }
-#if SVS_ADAPTER_CLOSED
-  else {
-    // the source type that the binary has instantiations for with every LVQ form
-    svs::data::SimpleData<float, svs::Dynamic, svs::HugepageAllocator<float>> src(n, d);
-    fill(src);
-    auto alloc = cc::SegmentedBlocked<svs::AllocatorHandle<std::byte>>(
-        svs::data::BlockingParameters{.blocksize_bytes = svs::lib::PowerOfTwo(kBlockExp)}, svs::AllocatorHandle<std::byte>(svs::lib::Allocator<std::byte>{}));
-    auto pool = svs::threads::NativeThreadPool(h->threads);
-    auto go = [&](auto lvq) {
-      out = std::make_unique<svs::DynamicVamana>(svs::ConcurrentDynamicVamana::build<float>(bp, std::move(lvq), idspan, dist, h->threads));
-    };
-    if (h->prm.repr == Repr::Lvq8) go(LvqD<8, 0>::compress(src, pool, 0, alloc));
-    else if (h->prm.repr == Repr::Lvq4x4) go(LvqD<4, 4>::compress(src, pool, 0, alloc));
-    else go(LvqD<4, 8>::compress(src, pool, 0, alloc));
-  }
-#endif
   // one query or one add is one task: run it on the calling thread, no pool mutex, so that a consolidate on the maintenance thread
   // does not hold searches and adds back (README.md of the concurrent index, 1b)
   out->set_threadpool(svs::threads::ThreadPoolHandle(svs::threads::SequentialThreadPool()));
@@ -429,18 +387,6 @@ int make(uint32_t dim, int metric, const char* params, uint32_t threads, bk_inde
       });
 #else
       using G = cc::graphs::SimpleBlockedGraph<uint32_t>;
-#if SVS_ADAPTER_CLOSED
-      // an LVQ dataset is loaded with an allocator in hand: the default handle is empty and crashes the load
-      using LA = cc::SegmentedBlocked<svs::AllocatorHandle<std::byte>>;
-      LA lalloc(svs::data::BlockingParameters{.blocksize_bytes = svs::lib::PowerOfTwo(kBlockExp)}, svs::AllocatorHandle<std::byte>(svs::lib::Allocator<std::byte>{}));
-      auto ld = [&]<typename D>(std::type_identity<D>) {
-        p = std::make_unique<svs::DynamicVamana>(svs::ConcurrentDynamicVamana::assemble<float>(in, svs::StreamLoader<G>{}, svs::StreamLoader<D, LA>{lalloc}, dist, threads));
-      };
-      if (h->prm.repr == Repr::Lvq8) ld(std::type_identity<LvqD<8, 0>>{});
-      else if (h->prm.repr == Repr::Lvq4x4) ld(std::type_identity<LvqD<4, 4>>{});
-      else if (h->prm.repr == Repr::Lvq4x8) ld(std::type_identity<LvqD<4, 8>>{});
-      else
-#endif
       if (h->prm.repr == Repr::F16) {
         using D = cc::SegmentedBlockedData<svs::Float16>;
         p = std::make_unique<svs::DynamicVamana>(svs::ConcurrentDynamicVamana::assemble<float>(in, svs::StreamLoader<G>{}, svs::StreamLoader<D>{}, dist, threads));
@@ -468,19 +414,10 @@ extern "C" {
 uint32_t bk_abi_version(void) { return BK_ABI_VERSION; }
 
 const char* bk_capabilities(void) {
-#if SVS_ADAPTER_CLOSED
-  return "{\"name\":\"svs-lvq\",\"version\":\"0.5.1 (closed binary)\",\"commit\":\"" SVS_COMMIT "\",\"license\":\"Intel Simplified Software License (October 2022) for the LVQ binary and headers, Apache-2.0 for the rest\",\"language\":\"c++\","
-         "\"metrics\":[\"l2\",\"cosine\"],\"code_widths\":[32,16,8,4],"
-         "\"code_note\":\"repr lvq8: LVQ 8 bit; lvq4x4 and lvq4x8: LVQ 4 bit primary plus a 4 or 8 bit residual (locally adaptive scale and bias per vector). The LVQ code is a closed binary for Intel CPUs; full and f16 are the open forms\","
-         "\"rerank\":\"lvq4x4 and lvq4x8: the residual level refines the 4-bit distance; lvq8 and the open forms: none\",\"vectors\":\"ram\",\"borrows_vectors\":false,"
-         "\"native_update\":false,\"native_delete\":true,"
-         "\"delete_note\":\"soft delete: the slot is marked Deleted and stays in the graph as a stepping stone, never returned by a search; consolidate() unlinks it (safe beside searches and writes) and the slot becomes Empty, add_points(reuse_empty) fills it; compact() shrinks the storage and stops all other work\","
-         "\"filters\":true,\"maintain\":true,\"maintain_concurrent\":true,\"persist\":true,"
-         "\"effort_name\":\"search_window_size\",\"effort_grid\":[10,12,15,20,25,30,40,50,60,80,100,120,150,200,250,300,400,500,800],\"effort_auto\":false,\"abi\":1}";
-#elif SVS_ADAPTER_PLAIN
+#if SVS_ADAPTER_PLAIN
   return "{\"name\":\"svs-plain\",\"version\":\"0.5.1\",\"commit\":\"" SVS_COMMIT "\",\"license\":\"Apache-2.0\",\"language\":\"c++\","
          "\"metrics\":[\"l2\",\"cosine\"],\"code_widths\":[32,16,8],"
-         "\"code_note\":\"repr full: float32; f16: float16; sq8: int8 scalar quantization with one scale and bias for all rows (fixed from the first rows). LVQ and LeanVec are a closed binary and are not in this build\","
+         "\"code_note\":\"repr full: float32; f16: float16; sq8: int8 scalar quantization with one scale and bias for all rows (fixed from the first rows).\","
          "\"rerank\":\"none: the graph walk and the result use the stored vectors (float32, float16 or int8 codes)\",\"vectors\":\"ram\",\"borrows_vectors\":false,"
          "\"native_update\":false,\"native_delete\":true,"
          "\"delete_note\":\"soft delete: the slot is marked Deleted and stays in the graph as a stepping stone, never returned by a search; consolidate() unlinks it and the slot becomes Empty, add_points(reuse_empty) fills it; compact() shrinks the storage\","
@@ -489,7 +426,7 @@ const char* bk_capabilities(void) {
 #else
   return "{\"name\":\"svs\",\"version\":\"0.5.1\",\"commit\":\"" SVS_COMMIT "\",\"license\":\"Apache-2.0\",\"language\":\"c++\","
          "\"metrics\":[\"l2\",\"cosine\"],\"code_widths\":[32,16],"
-         "\"code_note\":\"repr full: float32; f16: float16. The concurrent index has no scalar quantizer, and LVQ and LeanVec are a closed binary that is not in this build\","
+         "\"code_note\":\"repr full: float32; f16: float16. The concurrent index has no scalar quantizer\","
          "\"rerank\":\"none: the graph walk and the result use the stored vectors\",\"vectors\":\"ram\",\"borrows_vectors\":false,"
          "\"native_update\":false,\"native_delete\":true,"
          "\"delete_note\":\"soft delete: the slot is marked Deleted and stays in the graph as a stepping stone, never returned by a search; consolidate() unlinks it (safe beside searches and writes) and the slot becomes Empty, add_points(reuse_empty) fills it; compact() shrinks the storage and stops all other work\","

@@ -13,7 +13,7 @@ The bake-off compares vector index **libraries** (cores), not databases, at 1,00
 | Adapter, Java via JNI: JVector | [`adapters/jvector`](adapters/jvector) |
 | Adapter, Rust: DiskANN3's in-memory index | [`adapters/diskann3`](adapters/diskann3) |
 | FAISS, C++ (seven index kinds by `params`) | [`adapters/faiss`](adapters/faiss) |
-| Adapter, C++: Intel SVS (`DynamicVamana`; the closed LVQ binary as a separate library) | [`adapters/svs`](adapters/svs) |
+| Adapter, C++: Intel SVS (`DynamicVamana`) | [`adapters/svs`](adapters/svs) |
 | End-to-end check at 100,000 vectors (and the smaller `aging` check) | [`run_check.sh`](run_check.sh) |
 
 ## What the driver does
@@ -177,13 +177,12 @@ Intel's Scalable Vector Search (SVS, C++20, header-only, Apache-2.0), release v0
 
 The adapter drives `DynamicVamana`: adds and deletes are native, a delete marks the slot `Deleted` (never returned), `consolidate` unlinks deleted nodes and frees their slots, and an add reuses a free slot. `bk_maintain` runs `consolidate` once the pending deletes reach `consolidate_at` of the live rows (default 0.02) and returns `did_work = 0` when nothing is left, so the fresh-index control of the `aging` workload ends. There is no in-place update (`native_update` false: the driver removes and adds). The library pads a short result with the last id repeated; the adapter drops the repeats.
 
-Three builds of one source file, because the library has two index types:
+Two builds of one source file, because the library has two index types:
 
 | Library file | Index | `maintain_concurrent` | Forms in `params` `repr` |
 | --- | --- | --- | --- |
 | `libbk_svs.so` | `ConcurrentDynamicVamana` | true | `full` (float32), `f16` |
 | `libbk_svs_plain.so` | `DynamicVamana` (one writer) | false | `full`, `f16`, `sq8` (open scalar quantization, 8 bit, one global scale) |
-| `libbk_svs_lvq.so` (separate, closed binary) | concurrent | true | `lvq8`, `lvq4x4`, `lvq4x8` (and `full`) |
 
 In the concurrent index search, add, delete and `consolidate` may run together (the library says so in its concurrent README); `compact` takes everything exclusive and is off by default (`compact_at` 0), because `reuse_empty` refills freed slots. The plain index is not safe for that, so its `consolidate` runs inline on the driver's thread and stalls the stream for seconds (the table). Scalar quantization is offered only with the plain index: the concurrent graph build with a scalar dataset did not compile on the library's main branch (commit 9448849a, `concurrent/vamana_build.h`: no `compare` for the compressed distance adaptor), and I did not pursue it on v0.5.1. v0.5.1 is the pin because it is the release and main did not build for this.
 
@@ -192,13 +191,12 @@ In the concurrent index search, add, delete and `consolidate` may run together (
 | float32, concurrent (run this first) | `{"repr":"full","R":64,"L_build":200}` | the library's default form and window; `R` 64 is the degree its own dynamic test uses; `alpha` is left to the library (1.2 for L2, 0.95 for inner product, which cosine becomes) | `bindings/python/tests/test_dynamic_vamana.py`, `include/svs/lib/preprocessor.h` |
 | float16, concurrent | `{"repr":"f16","R":64,"L_build":200}` | half the memory, same graph code | same |
 | scalar 8 bit, plain | `{"repr":"sq8","R":64,"L_build":200}` | the only open compressed form; fails the stall limit because of the inline consolidate | `include/svs/extensions/vamana/scalar.h` |
-| LVQ 4x8, concurrent, closed binary | `{"repr":"lvq4x8","R":64,"L_build":200}` | what the Intel binary adds: locally scaled 4 bit codes with an 8 bit residual that ranks the candidates | the release asset below |
 
 `consolidate_at` (default 0.02) and `compact_at` (default 0) are the other two parameters. Cosine is done by the adapter: unit vectors, inner product, distance `1 - ip`.
 
-**What the closed binary adds.** LVQ (and LeanVec) codes exist in the current releases only inside Intel's prebuilt `svs-shared-library-gcc14.tar.gz` (sha256 in `fetch-lvq.sh`), and the last release with their source is AGPL; nothing is copied from it. The binary's license is the Intel Simplified Software License (October 2022): use and redistribution of the unmodified binary are allowed, no reverse engineering or modification, Intel's name is not to endorse anything. It does not forbid benchmarks, it is a plain tarball and needs no root. It is therefore built only as the separate `libbk_svs_lvq.so` (`bash fetch-lvq.sh && make -C adapters/svs build/libbk_svs_lvq.so`), named in the capabilities and never used by the open settings. The open settings above are what SVS gives without it: float32, float16 and scalar 8 bit (plain index only).
+LVQ and LeanVec exist in current releases only in Intel's binary-only library, so they are not a candidate and were not compared.
 
-Memory at 1,000,000 vectors, 768 dimensions, R 64 (estimates from the 100,000-row stats, not measurements): graph about 260 bytes per row (0.26 GB), data float32 3.07 GB, float16 1.54 GB, scalar 8 bit 0.77 GB, LVQ 4x8 about 1.2 GB, LVQ 8 about 0.8 GB; pending deletes add 2 to 4 percent, and the data and graph live in 1 GiB blocks, so add up to 1 GiB per part. The LVQ load also holds the float source copy once (peak 3.1 GB at 100,000 rows).
+Memory at 1,000,000 vectors, 768 dimensions, R 64 (estimates from the 100,000-row stats, not measurements): graph about 260 bytes per row (0.26 GB), data float32 3.07 GB, float16 1.54 GB, scalar 8 bit 0.77 GB; pending deletes add 2 to 4 percent, and the data and graph live in 1 GiB blocks, so add up to 1 GiB per part.
 
 Build on EX63 (Ubuntu, no root; needs g++ with C++20, git and curl; build on the host that runs it, the kernels use `-march=native`): `bash adapters/svs/fetch.sh && make -C adapters/svs -j2`.
 
@@ -209,20 +207,18 @@ The check at 100,000 vectors only shows that the adapter works under the stream;
 | float32, concurrent index | write | 40 | 0.971 | 41.9 | 91 | 0 | 0 | yes | 161 | 4 (67) | 1542 |
 | float32, concurrent index | read | 40 | 0.975 | 10.6 | 51 | 0 | 0 | yes | 186 | 0 (0) | 1541 |
 | float32, plain index | write | 40 | 0.973 | 5337.2 | 5840 | 0 | 0 | no | 138 | 4 (21) | 1162 |
-| LVQ 4x8 (closed binary), concurrent index | write | 40 | 0.969 | 4.5 | 59 | 0 | 0 | yes | 155 | 4 (91) | 3096 |
 | scalar 8 bit, plain index | write | 500 | 0.944 | 3989.0 | 4163 | 0 | 0 | no | 63 | 4 (15) | 1235 |
 | float16, concurrent index | write | 40 | 0.970 | 2.7 | 21 | 0 | 0 | yes | 95 | 4 (44) | 1394 |
 
 What the lines show, and what is still open:
 
-- The concurrent index (float32, float16, LVQ 4x8) met the limits in the write mix, and float32 also in the read mix, with consolidation on the maintenance thread (4 consolidations, 44 to 91 s of one thread in total at 100,000 rows). Consolidate cost follows the number of deleted nodes, so at 1,000,000 rows the same rule consolidates 20,000 nodes at a time; whether the p99 and the slowest operation hold there is what the 1,000,000 run is for.
+- The concurrent index (float32 and float16) met the limits in the write mix, and float32 also in the read mix, with consolidation on the maintenance thread (4 consolidations, 44 to 67 s of one thread in total at 100,000 rows). Consolidate cost follows the number of deleted nodes, so at 1,000,000 rows the same rule consolidates 20,000 nodes at a time; whether the p99 and the slowest operation hold there is what the 1,000,000 run is for.
 - The plain index consolidates inline: the slowest delete or update is a whole consolidate (about 5.6 s float32, 3.9 s scalar 8 bit, work time, not wait), the stream falls behind by that much and the slowest-operation limit (1 s) fails. It stays in the table as the only host of the open scalar quantization. At 1,000,000 rows the stall will be longer.
 - Scalar 8 bit (plain index) did not reach the 0.95 tuning target even at the largest window used (500; tune recall 0.949); one global scale and bias are fixed from the first rows.
-- LVQ 4x8 (closed binary) was run for the list of what the binary adds; it met the limits like float32 at this size, and its peak anonymous memory is higher because the loader keeps the float32 source beside the codes.
 - An earlier run of the float32 concurrent setting on a busier laptop (load average 20 to 30) had a stall of 1.2 s across all operations at once while the per-operation work times stayed under 80 ms; the cause was not isolated (the machine, or a lock held by a consolidate). The run above did not show it.
 - The load of 100,000 rows takes 63 to 186 s with 3 threads (float32 concurrent: 161 and 186 s), so 1,000,000 rows will take about 30 minutes at the same speed; the load limit is the number to check.
 
-`bakeoff conformance` passes 14 of 14 for the nine settings above (both index types, every form).
+`bakeoff conformance` passes 14 of 14 for the five settings above (both index types, every form).
 
 ## The Lucene adapter (`adapters/lucene`)
 
@@ -390,7 +386,7 @@ Tier 1 is run; tier 2 is read in code and papers only (no full runs). "Fit" is a
 | Lucene | Java, JVM in the process, Maven jar; `adapters/lucene` (done, 14 of 14) | Apache-2.0 | HNSW float32 or scalar quantized (8, 4, 2, 1 bit) with float32 rescore (`Lucene104HnswScalarQuantizedVectorsFormat`); deletes by id term (live-docs bits, space back at merges); near-real-time refresh per write; merges by `ConcurrentMergeScheduler` |
 | JVector | Java, JVM in the process, Maven jars; `adapters/jvector` (done, 14 of 14) | Apache-2.0 | DiskANN-style graph with a hierarchy, walking float32, PQ or ASH codes; `GraphIndexBuilder` for the mutable graph, `markNodeDeleted` plus `cleanup`; no update call (a new ordinal plus a delete) |
 | ScaNN | C++ with Bazel; the Python wheel is the usual way in, there is no C API: the adapter links the C++ `ScannInterface` | Apache-2.0 | anisotropic quantization; to be checked: whether a build can take adds and deletes at all (otherwise tombstones plus rebuild in `bk_maintain`, or tier 2) |
-| Intel SVS | C++20 header-only; `adapters/svs` (done, 14 of 14), v0.5.1 pinned, built by `make` without cmake, AVX2 or AVX-512 kernels chosen at run time | Apache-2.0 (the LVQ binary: Intel Simplified Software License, a separate library) | `ConcurrentDynamicVamana` (consolidate beside searches) or the plain `DynamicVamana`; delete marks the slot, `consolidate` frees it; no update; open forms float32, float16, scalar 8 bit (plain index only); LVQ and LeanVec codes exist only in Intel's closed binary (the source of the last open version is AGPL and is not used) |
+| Intel SVS | C++20 header-only; `adapters/svs` (done, 14 of 14), v0.5.1 pinned, built by `make` without cmake, AVX2 or AVX-512 kernels chosen at run time | Apache-2.0 | `ConcurrentDynamicVamana` (consolidate beside searches) or the plain `DynamicVamana`; delete marks the slot, `consolidate` frees it; no update; open forms float32, float16, scalar 8 bit (plain index only); LVQ and LeanVec exist in current releases only in Intel's binary-only library, so they are not a candidate and were not compared |
 | NGT | C++ with CMake; it has a C API (`Capi.h`) | Apache-2.0 | ONNG supports insert and remove; the quantized graph (QG) is built once and does not take updates: it may fit only as a static point |
 | Qdrant's index | Rust, the `segment` crate inside the qdrant workspace (large dependency tree, no stable API); a Rust cdylib adapter | Apache-2.0 | HNSW with scalar, PQ and binary codes, filtered search, deleted flags; the server itself is a database and is not a core candidate |
 | Lance | Rust (`lance`), async over a dataset; a Rust cdylib adapter with its own runtime | Apache-2.0 | IVF-PQ and IVF-HNSW-SQ on disk; writes are appended fragments plus deletion files, a new index version is needed for new rows to be indexed: expect `bk_maintain` to do index optimization, and visibility rules to be the hardest part |

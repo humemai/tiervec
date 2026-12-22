@@ -137,6 +137,8 @@ impl TieredIndex {
         let result = self.rebuild_recording(source, epoch, positioned, recording.token);
         drop(recording); // a failed or unwinding rebuild stops recording too, before the work lock goes
         drop(turn); // the maintenance after a write takes the work lock
+        // the snapshot's rows, one block each, and the lists of the graph are free now, and glibc would keep them (issue #752)
+        crate::trim::give_back_freed();
         self.after_write(false); // the writes that skipped it while recording, also after a failure
         result
     }

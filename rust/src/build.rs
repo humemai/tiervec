@@ -761,10 +761,10 @@ impl GraphBuilder {
     /// two runs give two graphs (`docs/CONFORMANCE.md`, "Graphs that no build reproduces"). `tick` is called after every 32 inserts of a range
     /// and after its last partial batch, with the pace of the range and the number of threads; an error from it stops every range and is
     /// returned (the first one). `pace` is the pace of the one range of a single-threaded build, so that its count runs across calls.
-    pub(crate) fn add_many<'r>(
+    pub(crate) fn add_many<R: AsRef<[f32]>>(
         &mut self,
         n: usize,
-        row: &(dyn Fn(usize) -> (i64, &'r [f32]) + Sync),
+        row: &(dyn Fn(usize) -> (i64, R) + Sync),
         stored: bool,
         threads: usize,
         pace: &mut Pace,
@@ -774,12 +774,14 @@ impl GraphBuilder {
         let mut replaced = Vec::new();
         for i in 0..n {
             let (_, v) = row(i);
+            let v = v.as_ref();
             if v.len() != self.dim {
                 return Err(Error::Argument(format!("dim {} != {}", v.len(), self.dim)));
             }
         }
         for i in 0..n {
             let (id, v) = row(i);
+            let v = v.as_ref();
             let (o, level, old) = self.prepare_row(
                 id,
                 if stored {

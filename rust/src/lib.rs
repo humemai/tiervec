@@ -77,7 +77,6 @@ mod sqlite;
 mod sync;
 mod tail;
 mod tiered;
-#[cfg(feature = "sqlite")]
 mod trim;
 mod view;
 mod writer;

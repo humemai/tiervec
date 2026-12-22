@@ -322,19 +322,6 @@ impl TieredIndex {
             });
             // the cap is read once, before the estimate; the build gets this configuration, not a new read of the budget
             let pinned = self.pinned(&w.cfg, how);
-            // the fp32 rows that the build widens: the visible rows of the selected fp16 segments, but not the base of an INSERT merge, whose
-            // graph is copied
-            let widened = |base: Option<usize>| -> usize {
-                picked
-                    .iter()
-                    .zip(&seen)
-                    .enumerate()
-                    .filter(|&(i, (p, _))| Some(i) != base && p.segment.info().widens())
-                    .map(|(_, (p, bits))| {
-                        p.rows() - bits.iter().map(|b| b.count_ones() as usize).sum::<usize>()
-                    })
-                    .sum()
-            };
             let mut checked = self.check_budget(
                 &w,
                 visible + hidden_base,
@@ -344,7 +331,6 @@ impl TieredIndex {
                 Build::Merge {
                     force,
                     whole: insert.is_some(),
-                    widened: widened(insert),
                 },
             );
             if insert.is_some() && matches!(checked, Err(Error::BuildRefused { .. })) {
@@ -357,7 +343,6 @@ impl TieredIndex {
                     Build::Merge {
                         force,
                         whole: false,
-                        widened: widened(None),
                     },
                 );
                 if checked.is_ok() {
@@ -396,22 +381,11 @@ impl TieredIndex {
             part.segment.verify_vectors()?;
         }
         // off the lock: the rows that were visible at that moment, in the order of their versions
-        // the vectors are read where they lie, one at a time by the build, as Java does (#458)
-        // a row of the fp16 copy is widened here, where the build reads it, and held for the build only
+        // the vectors are read where they lie, one at a time by the build, as Java does (#458); a row of an fp16 copy is widened when the build
+        // takes it (`SegmentRow`)
         let live =
             |at: usize, row: usize| insert != Some(at) && seen[at][row >> 6] >> (row & 63) & 1 == 0;
-        let mut widened: Vec<Vec<f32>> = Vec::new();
-        for (at, part) in picked.iter().enumerate() {
-            if part.segment.info().widens() {
-                widened.extend(
-                    (0..part.rows())
-                        .filter(|&row| live(at, row))
-                        .map(|row| part.segment.row_vector(row).into_owned()),
-                );
-            }
-        }
-        let mut widened = widened.iter();
-        let mut rows: Vec<RowRef<'_>> = Vec::with_capacity(visible);
+        let mut rows = Vec::with_capacity(visible);
         for (at, part) in picked.iter().enumerate() {
             if insert == Some(at) {
                 continue; // its graph is copied, not read row by row
@@ -422,14 +396,7 @@ impl TieredIndex {
                     continue; // hidden copy: dropped here
                 }
                 let ver = seg.versions.as_ref().map_or(0, |v| v[row]) as u64;
-                let v: &[f32] = if seg.info().widens() {
-                    widened.next().expect("one widened row per live row")
-                } else {
-                    seg.vectors.as_f32().map_or(&[][..], |s| {
-                        &s[row * seg.info().dim..(row + 1) * seg.info().dim]
-                    })
-                };
-                rows.push((seg.ids[row], ver, v));
+                rows.push((seg.ids[row], ver, SegmentRow(seg, row)));
             }
         }
         rows.sort_by_key(|r| r.1); // stable: a tie stays in the order of the inputs
@@ -497,6 +464,11 @@ impl TieredIndex {
         drop(turn); // the counters go to a sink of the host, which may call the tier: not under the work lock
         // the rows that the merge built in: with MergeMode.INSERT the copied graph of the base is not one of them (`built` of Java)
         self.count_merge(built_rows, big_merge, started.elapsed());
+        // the graph's lists are many small blocks that glibc would keep (issue #752). Only after a merge that took the largest segment: the call
+        // costs time, and what a small merge leaves is used again by the next. No lock is held here
+        if big_merge {
+            crate::trim::give_back_freed();
+        }
         Ok(MergeOutcome::Ran)
     }
 }

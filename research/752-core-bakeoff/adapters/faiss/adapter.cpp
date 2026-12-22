@@ -1,5 +1,5 @@
 // FAISS (C++ API) behind the C interface of bakeoff.h (humemai/tiervec#752). MIT licensed library, linked statically, built from the pinned tag
-// by build.sh (not vendored). One adapter, several FAISS indexes, chosen by params {"index": ...}:
+// by build-deps.sh (not vendored). One adapter, several FAISS indexes, chosen by params {"index": ...}:
 //
 //   ivfflat     IndexIVFFlat                     float32 lists, no codes. Native remove_ids (hash direct map), native add.
 //   ivfpq       IndexIVFPQ (8-bit PQ)            codes in lists, hash direct map, exact rerank of rerank_k candidates from a float32 store.
@@ -761,6 +761,8 @@ int bk_maintain(bk_index* h, uint64_t budget_us, uint32_t* did_work) {
     n_old_now = h->hnsw->ntotal;
   }
   if (n_old_now - h->rb_next <= 64) {
+    std::unique_ptr<faiss::Index> old_index;  // declared before the lock, so the old graph and rows (gigabytes) are freed after it is released
+    RowStore old_store;
     std::unique_lock<std::shared_mutex> lk(h->mu);
     rebuild_gather(h, h->rb_next, h->hnsw->ntotal, g);
     rebuild_apply(h, g);
@@ -774,12 +776,16 @@ int bk_maintain(bk_index* h, uint64_t budget_us, uint32_t* did_work) {
       if (it == h->live.end() || it->second.a != h->rb_src[j]) { ndead[j] = 1; ++nd; }
       else it->second.a = (uint32_t)j;
     }
+    old_index = std::move(h->index);
     h->index.reset(h->rb_index.release());
     h->hnsw = static_cast<faiss::IndexHNSW*>(h->index.get());
     h->int2ext = std::move(h->rb_ext);
     h->dead = std::move(ndead);
     h->n_dead = nd;
-    if (uses_store(h)) h->store = std::move(h->rb_store);
+    if (uses_store(h)) {
+      old_store = std::move(h->store);
+      h->store = std::move(h->rb_store);
+    }
     h->rb_store.dim = h->dim;
     rebuild_reset(h);
     ++h->rebuilds;

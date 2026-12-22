@@ -1,0 +1,15 @@
+# hnswlib adapter for the core bake-off (tiervec#752). `make` builds build/libbk_hnswlib.so; the library source is fetched at its pinned commit
+# by fetch.sh (not vendored). -mavx2 -mfma: hnswlib picks its SIMD distance at compile time; every host of the bake-off has both.
+HNSWLIB_DIR ?= $(HOME)/build-scratch/bakeoff-third/hnswlib
+HNSWLIB_COMMIT := $(shell cat PIN)
+CXX ?= g++
+CXXFLAGS ?= -O3 -mavx2 -mfma -std=c++17 -fPIC -Wall -Wextra -Wno-unused-parameter -DHNSWLIB_COMMIT='"$(HNSWLIB_COMMIT)"'
+
+build/libbk_hnswlib.so: adapter.cpp ../../include/bakeoff.h
+	@test -f $(HNSWLIB_DIR)/hnswlib/hnswlib.h || { echo "run fetch.sh first (HNSWLIB_DIR=$(HNSWLIB_DIR))" >&2; exit 1; }
+	@test "$$(git -C $(HNSWLIB_DIR) rev-parse HEAD)" = "$(HNSWLIB_COMMIT)" || { echo "HNSWLIB_DIR is not at the pinned commit $(HNSWLIB_COMMIT)" >&2; exit 1; }
+	mkdir -p build
+	$(CXX) $(CXXFLAGS) -isystem $(HNSWLIB_DIR) -shared -o $@ adapter.cpp -pthread
+
+clean:
+	rm -rf build

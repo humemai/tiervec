@@ -1,0 +1,444 @@
+//! `run`: one run of one adapter on the update stream of #723. Load, pick the search effort (the same rule for every adapter), replay the
+//! seeded stream (200 operations per second, latency from the scheduled start), score ten checkpoints against the exact answers, and write
+//! one JSON line in the shape of the #723 result line, with the memory split and the adapter's own stats added.
+use crate::Args;
+use crate::ffi::{Adapter, Index};
+use crate::memstat::{self, Sampler};
+use bakeoff_stream::Res;
+use bakeoff_stream::data::{Bin, K, NCK, Op, Workload, exact, read_queries, read_truth};
+use bakeoff_stream::pace::Pacer;
+use bakeoff_stream::proc::{cpu_s, status};
+use bakeoff_stream::score::{Lat, choose_effort, meets_limits, pct, recall};
+use memmap2::Mmap;
+use serde_json::{Value, json};
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::time::{Duration, Instant};
+
+pub const PIN: &str = env!("CARGO_PKG_VERSION");
+
+/// The pool file (a big-ann style file: u32 n, u32 d, then n*d f32) mapped once. The driver reads the stream's vectors from it, and an adapter
+/// that says "borrows_vectors" may keep the pointers it is given.
+pub struct Pool {
+    pub map: Mmap,
+    pub d: usize,
+    pub rows: usize,
+}
+impl Pool {
+    pub fn open(p: &str) -> Res<Pool> {
+        let f = fs::File::open(p)?;
+        // SAFETY: the file is not modified while the program runs (a read-only data file)
+        let map = unsafe { Mmap::map(&f)? };
+        if map.len() < 8 {
+            return Err(format!("{p}: shorter than its header").into());
+        }
+        let d = u32::from_le_bytes(map[4..8].try_into()?) as usize;
+        if d == 0 || d > 65_536 {
+            return Err(format!("{p}: implausible dimension {d}").into());
+        }
+        let rows = (map.len() - 8) / (d * 4);
+        Ok(Pool { map, d, rows })
+    }
+    pub fn row(&self, i: usize) -> &[f32] {
+        assert!(i < self.rows, "pool row {i} of {}", self.rows);
+        let off = 8 + i * self.d * 4;
+        let b = &self.map[off..off + self.d * 4];
+        assert_eq!(b.as_ptr() as usize % 4, 0);
+        // SAFETY: in bounds, 4-byte aligned (page base + 8 + multiple of 4), f32 has no invalid bit patterns
+        unsafe { std::slice::from_raw_parts(b.as_ptr() as *const f32, self.d) }
+    }
+    pub fn rows_from(&self, i: usize, n: usize) -> &[f32] {
+        assert!(i + n <= self.rows);
+        let off = 8 + i * self.d * 4;
+        let b = &self.map[off..off + n * self.d * 4];
+        // SAFETY: as in `row`
+        unsafe { std::slice::from_raw_parts(b.as_ptr() as *const f32, n * self.d) }
+    }
+    pub fn span(&self) -> (usize, usize) {
+        let s = self.map.as_ptr() as usize;
+        (s, s + self.map.len())
+    }
+}
+
+pub fn metric_code(m: &str) -> Result<(i32, &'static str), String> {
+    match m {
+        "cos" => Ok((1, "cosine")),
+        "l2" => Ok((0, "l2")),
+        _ => Err("--metric is cos or l2".into()),
+    }
+}
+
+fn recall_on(
+    idx: &Index,
+    qs: &[Vec<f32>],
+    truth: &[Vec<u32>],
+    effort: f64,
+    passes: usize,
+) -> Res<(f64, Vec<u64>)> {
+    let mut lat = Vec::new();
+    let mut got = Vec::new();
+    for pass in 0..passes {
+        got.clear();
+        for q in qs {
+            let t = Instant::now();
+            let (ids, _) = idx.search(q, K, effort)?;
+            if pass > 0 || passes == 1 {
+                lat.push(t.elapsed().as_micros() as u64);
+            }
+            got.push(ids.into_iter().map(|x| x as u32).collect::<Vec<u32>>());
+        }
+    }
+    Ok((recall(&got, truth), lat))
+}
+
+fn as_json(s: &str) -> Value {
+    serde_json::from_str(s).unwrap_or_else(|_| Value::String(s.to_string()))
+}
+
+pub fn run_cmd(a: &Args) -> Res<()> {
+    let adapter = Adapter::load(&a.req("adapter"))?;
+    let caps = &adapter.caps;
+    let (n, ops): (usize, usize) = (a.num("n", None), a.num("ops", None));
+    let (seed, rep): (u64, usize) = (a.num("seed", Some(1)), a.num("rep", Some(1)));
+    let target: f64 = a.num("target", Some(0.95));
+    let (mix, rate): (String, f64) = (a.req("mix"), a.num("rate", Some(200.0)));
+    let max_lag_s: f64 = a.num("max-lag-s", Some(30.0));
+    let threads: u32 = a.num("threads", Some(3));
+    let tune_n: usize = a.num("tune-queries", Some(100));
+    let (metric, metric_name) = metric_code(&a.get("metric").unwrap_or_else(|| "cos".into()))?;
+    if !caps.metrics.iter().any(|m| m == metric_name) {
+        return Err(format!(
+            "{} does not support the metric {metric_name} (capabilities: {:?})",
+            caps.name, caps.metrics
+        )
+        .into());
+    }
+    let params = a.get("params").unwrap_or_else(|| "{}".into());
+    let mut pj: Value =
+        serde_json::from_str(&params).map_err(|e| format!("--params is not JSON: {e}"))?;
+    if !pj.is_object() {
+        return Err("--params is a JSON object".into());
+    }
+    pj["capacity_hint"] = json!(n + ops);
+    let label = a.get("label").unwrap_or_else(|| caps.name.clone());
+    let (fixed_effort, auto_effort): (Option<f64>, bool) = match a.get("effort").as_deref() {
+        None | Some("tune") => (None, false),
+        Some("auto") => (Some(0.0), true), // the adapter's own default
+        Some(v) => (
+            Some(
+                v.parse()
+                    .map_err(|_| "--effort is tune, auto, or a number")?,
+            ),
+            false,
+        ),
+    };
+    if auto_effort && !caps.effort_auto {
+        return Err(format!("{} has no default effort (effort_auto is false)", caps.name).into());
+    }
+    let cpus_req = a.get("cpus");
+    if let Some(c) = &cpus_req {
+        memstat::pin_cpus(c)?;
+    }
+
+    let pool = Pool::open(&a.req("pool"))?;
+    let bin = Bin::open(&a.req("pool"))?;
+    let dim = pool.d;
+    if n + ops > pool.rows && n + (ops as f64 * 0.72) as usize > pool.rows {
+        return Err(format!("the pool file holds {} rows: {n} to load and up to {ops} fresh vectors to write do not fit", pool.rows).into());
+    }
+    let qs = read_queries(&a.req("queries"), 5000)?;
+    let truth = read_truth(&a.req("truth"))?;
+    if truth.len() != 11 {
+        return Err(format!(
+            "the truth file has {} checkpoints, 11 expected",
+            truth.len()
+        )
+        .into());
+    }
+    let mut w = Workload::new(seed, n, 5000, &mix);
+    let init = w.initial();
+    if !init
+        .iter()
+        .enumerate()
+        .all(|(i, (id, pi))| *id as usize == i + 1 && *pi == i)
+    {
+        return Err("the initial rows are not ids 1..n over the pool rows 0..n".into());
+    }
+    let ids0: Vec<u64> = init.iter().map(|(id, _)| *id as u64).collect();
+
+    // the tuning queries: the last ones of the query file, separate from the scored ones (0..NCK) at every checkpoint; the effort is
+    // chosen on them, the same way for every adapter, and they are never scored
+    let tune: Vec<Vec<f32>> = qs[qs.len() - tune_n..].to_vec();
+    let tune_truth = exact(&bin, &tune, &w.map, metric == 0);
+
+    let work = Path::new(&a.req("work")).to_path_buf();
+    fs::create_dir_all(&work)?;
+    let sampler = Sampler::start();
+    memstat::reset_hwm();
+    let base = memstat::now();
+    let cpus_allowed = fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines().find_map(|l| {
+                l.strip_prefix("Cpus_allowed_list:")
+                    .map(|v| v.trim().to_string())
+            })
+        })
+        .unwrap_or_default();
+    let load1 = fs::read_to_string("/proc/loadavg").unwrap_or_default();
+
+    // ---- open and build
+    let idx = Arc::new(adapter.open(dim as u32, metric, &pj.to_string(), threads)?);
+    let t0 = Instant::now();
+    idx.build(&ids0, pool.rows_from(0, n))?;
+    let load_s = t0.elapsed().as_secs_f64();
+    let (b_anon, b_file, b_total) = sampler.peak(0);
+    let hwm_load = status("VmHWM:");
+    let stats_load = as_json(&idx.stats()?);
+    sampler.set_phase(1);
+    let mut size_after_load = 0u64;
+    if a.get("no-save").is_none() && caps.persist {
+        let p = work.join(format!("{label}-{mix}-{n}-r{rep}.load.idx"));
+        let _ = fs::remove_dir_all(&p);
+        let _ = fs::remove_file(&p);
+        let t = Instant::now();
+        idx.save(p.to_str().unwrap())?;
+        size_after_load = memstat::size_under(&p);
+        eprintln!(
+            "saved after the load: {size_after_load} bytes in {:.1}s",
+            t.elapsed().as_secs_f64()
+        );
+        let _ = fs::remove_dir_all(&p);
+        let _ = fs::remove_file(&p);
+    }
+
+    // ---- the effort: the least of the grid whose recall@10 on the tuning queries reaches the target (never scored)
+    let mut sweep = Vec::new();
+    let mut recalls = Vec::new();
+    for &e in &caps.effort_grid {
+        let (r, mut lat) = recall_on(&idx, &tune, &tune_truth, e, 2)?;
+        sweep.push(json!({"setting": e, "tune_recall": r, "p50_us": pct(&mut lat, 0.5), "p99_us": pct(&mut lat, 0.99)}));
+        recalls.push((e, r));
+        if fixed_effort.is_none() && r >= target {
+            break; // grid values are ascending: the first that reaches the target is the least
+        }
+    }
+    let (effort, target_met) = match fixed_effort {
+        Some(e) => {
+            let (r, _) = recall_on(&idx, &tune, &tune_truth, e, 1)?;
+            (e, r >= target)
+        }
+        None => choose_effort(&recalls, target).ok_or("empty effort grid")?,
+    };
+    // the first checkpoint, scored (not used for the choice)
+    let (r0, mut lat0) = recall_on(&idx, &qs[..NCK], &truth[0], effort, 3)?;
+    let ckpt0 = json!({"ckpt": 0, "op": 0, "live": w.len(), "recall": r0, "idle_p50_us": pct(&mut lat0, 0.5), "idle_p99_us": pct(&mut lat0, 0.99)});
+
+    // ---- the stream
+    let stop = Arc::new(AtomicBool::new(false));
+    let maint_calls = Arc::new(AtomicU64::new(0));
+    let maint_busy_us = Arc::new(AtomicU64::new(0));
+    let maint_err = Arc::new(std::sync::Mutex::new(None::<String>));
+    let inline_maint = caps.maintain && !caps.maintain_concurrent;
+    let maint_thread = (caps.maintain && caps.maintain_concurrent).then(|| {
+        let (idx, stop, calls, busy, err) = (
+            idx.clone(),
+            stop.clone(),
+            maint_calls.clone(),
+            maint_busy_us.clone(),
+            maint_err.clone(),
+        );
+        std::thread::spawn(move || {
+            while !stop.load(Relaxed) {
+                let t = Instant::now();
+                match idx.maintain(20_000) {
+                    Ok(true) => {
+                        calls.fetch_add(1, Relaxed);
+                        busy.fetch_add(t.elapsed().as_micros() as u64, Relaxed);
+                    }
+                    Ok(false) => std::thread::sleep(Duration::from_millis(1)),
+                    Err(e) => {
+                        *err.lock().unwrap() = Some(e.to_string());
+                        return;
+                    }
+                }
+            }
+        })
+    });
+
+    let mut cls: [Lat; 4] = Default::default(); // search, add, update, delete
+    let (mut viol, mut notfound, mut checked, mut written) = (0u64, 0u64, 0u64, 0usize);
+    let mut ck: Vec<Value> = vec![ckpt0];
+    let step = (ops / 10).max(1);
+    let cpu0 = cpu_s();
+    let mut pace = Pacer::start(rate);
+    let (mut aborted, mut done) = (0usize, 0usize);
+    let mut rss_max = status("VmRSS:");
+    for i in 1..=ops {
+        let op = w.next_op();
+        pace.wait_for(i);
+        let t = Instant::now();
+        let (c, probe): (usize, Option<(u32, usize)>) = match op {
+            Op::Search(qi) => {
+                let (ids, _) = idx.search(&qs[qi], K, effort)?;
+                viol += ids
+                    .iter()
+                    .filter(|id| !w.map.contains_key(&(**id as u32)))
+                    .count() as u64;
+                (0, None)
+            }
+            Op::Add(id, pi) => {
+                idx.add(id as u64, pool.row(pi))?;
+                (1, Some((id, pi)))
+            }
+            Op::Update(id, pi) => {
+                if caps.native_update {
+                    idx.update(id as u64, pool.row(pi))?;
+                } else {
+                    idx.remove(id as u64)?;
+                    idx.add(id as u64, pool.row(pi))?;
+                }
+                (2, Some((id, pi)))
+            }
+            Op::Delete(id) => {
+                idx.remove(id as u64)?;
+                (3, None)
+            }
+        };
+        if inline_maint && c != 0 {
+            let t = Instant::now();
+            while idx.maintain(20_000)? {
+                maint_calls.fetch_add(1, Relaxed);
+            }
+            maint_busy_us.fetch_add(t.elapsed().as_micros() as u64, Relaxed);
+        }
+        let us = t.elapsed().as_micros() as u64;
+        let sch = pace.latency_us(us);
+        cls[c].push(us, sch, i, 0, 0);
+        done = i;
+        if rate > 0.0 && sch as f64 > max_lag_s * 1e6 {
+            aborted = i;
+            break;
+        }
+        if c == 1 || c == 2 {
+            written += 1;
+        }
+        let u0 = Instant::now();
+        if let Some((id, pi)) = probe.filter(|_| i % 20 == 0) {
+            // untimed: a row must be found right after its write (the vector queried is its own)
+            checked += 1;
+            if !idx
+                .search(pool.row(pi), K, effort)?
+                .0
+                .contains(&(id as u64))
+            {
+                notfound += 1;
+            }
+        }
+        if i % 500 == 0 {
+            rss_max = rss_max.max(status("VmRSS:"));
+        }
+        if i % step == 0 {
+            let c = i / step;
+            let (r, mut lat) = recall_on(&idx, &qs[..NCK], &truth[c], effort, 3)?;
+            let m = memstat::now();
+            ck.push(json!({
+                "ckpt": c, "op": i, "live": w.len(), "written_over_n": written as f64 / n as f64, "recall": r,
+                "idle_p50_us": pct(&mut lat, 0.5), "idle_p99_us": pct(&mut lat, 0.99),
+                "mem": {"rss_anon_kib": m.anon_kib, "rss_file_kib": m.file_kib},
+                "adapter_stats": as_json(&idx.stats()?),
+            }));
+            rss_max = rss_max.max(status("VmRSS:"));
+        }
+        pace.untimed(u0.elapsed());
+    }
+    let stream_s = pace.elapsed().as_secs_f64();
+    let cpu_per_1k = (cpu_s() - cpu0) / done.max(1) as f64 * 1000.0;
+    stop.store(true, Relaxed);
+    if let Some(h) = maint_thread {
+        let _ = h.join();
+    }
+    let maint_failed = maint_err.lock().unwrap().clone();
+    let (r_anon, r_file, r_total) = sampler.peak(1);
+    let end = memstat::now();
+    let pool_rss = {
+        let (s, e) = pool.span();
+        memstat::mapping_rss_kib(s, e)
+    };
+    let stats_end = as_json(&idx.stats()?);
+    let mut size_end = 0u64;
+    if a.get("no-save").is_none() && caps.persist {
+        let p = work.join(format!("{label}-{mix}-{n}-r{rep}.end.idx"));
+        let _ = fs::remove_dir_all(&p);
+        let _ = fs::remove_file(&p);
+        idx.save(p.to_str().unwrap())?;
+        size_end = memstat::size_under(&p);
+        let _ = fs::remove_dir_all(&p);
+        let _ = fs::remove_file(&p);
+    }
+    let load2 = fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    let recall_min = ck
+        .iter()
+        .filter_map(|c| c["recall"].as_f64())
+        .fold(f64::MAX, f64::min);
+    let [s, ad, up, de] = &mut cls;
+    let by_tenth = as_json(&s.by_tenth(done));
+    let (sj, aj, uj, dj) = (
+        as_json(&s.json()),
+        as_json(&ad.json()),
+        as_json(&up.json()),
+        as_json(&de.json()),
+    );
+    let (p99, slowest) = (
+        sj["sched_p99_us"].as_u64().unwrap_or(0),
+        [&sj, &aj, &uj, &dj]
+            .iter()
+            .filter_map(|j| j["sched_max_us"].as_u64())
+            .max()
+            .unwrap_or(0),
+    );
+    let line = json!({
+        "arm": label, "kind": "core", "adapter": caps.raw, "vectors_borrowed": caps.borrows_vectors, "params": pj, "metric": metric_name,
+        "aborted_at_op": aborted, "ops_done": done, "cpu_s_per_1000_ops": cpu_per_1k,
+        "mix": mix, "rate": rate, "n": n, "ops": ops, "seed": seed, "rep": rep, "threads": threads,
+        "setting": effort, "effort_rule": if fixed_effort.is_some() { "fixed" } else { "least effort with tune recall@10 >= target" },
+        "target_met": target_met, "target": target, "tune_queries": tune_n,
+        "load_s": load_s, "size_after_load": size_after_load, "size_end": size_end, "live_end": w.len(),
+        "stream_s": stream_s, "achieved_ops_s": done as f64 / (stream_s - pace.shift().as_secs_f64()).max(1e-9),
+        "violations_deleted_returned": viol, "probe_checked": checked, "probe_not_found": notfound,
+        "vmhwm_load_kib": hwm_load, "vmhwm_end_kib": status("VmHWM:"), "rss_max_stream_kib": rss_max,
+        "rss_anon_end_kib": end.anon_kib, "rss_file_end_kib": end.file_kib,
+        "mem": {
+            "driver_before_open": {"rss_anon_kib": base.anon_kib, "rss_file_kib": base.file_kib},
+            "pool_mapping_rss_kib": pool_rss, "pool_file_bytes": pool.map.len(),
+            "peak_load": {"anon_kib": b_anon, "file_kib": b_file, "total_kib": b_total},
+            "peak_stream": {"anon_kib": r_anon, "file_kib": r_file, "total_kib": r_total},
+            "note": "nothing is subtracted; driver_before_open is the driver's own share (queries, truth, stream state) before the adapter exists; the pool mapping is shared with the adapter"
+        },
+        "loadavg_start": load1.trim(), "loadavg_end": load2.trim(), "cpus_allowed": cpus_allowed, "cpus_requested": cpus_req,
+        "sweep": sweep, "checkpoints": ck, "adapter_stats_load": stats_load, "adapter_stats_end": stats_end,
+        "maintain": {"mode": if caps.maintain_concurrent {"thread"} else if caps.maintain {"inline"} else {"none"}, "calls_with_work": maint_calls.load(Relaxed), "busy_ms": maint_busy_us.load(Relaxed) / 1000, "error": maint_failed},
+        "search_by_tenth": by_tenth, "search": sj, "add": aj, "update": uj, "delete": dj,
+        "recall_min": recall_min, "meets_limits": meets_limits(recall_min, p99, slowest, aborted > 0),
+        "pin": PIN,
+    });
+    let mut f = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(a.req("out"))?;
+    writeln!(f, "{line}")?;
+    println!(
+        "{label} n={n} rep={rep}: load {load_s:.1}s, stream {stream_s:.1}s, effort {effort}, recall min {recall_min:.3}, search p99 {:.1} ms, slowest {:.0} ms, peak {} MB (anon {} + file {}), meets limits: {}",
+        p99 as f64 / 1000.0,
+        slowest as f64 / 1000.0,
+        r_total / 1024,
+        r_anon / 1024,
+        r_file / 1024,
+        meets_limits(recall_min, p99, slowest, aborted > 0)
+    );
+    drop(sampler);
+    Ok(())
+}

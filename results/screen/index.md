@@ -2,7 +2,7 @@
 
 Written by `index.py` from `runs.tsv` and the result files. Do not edit it by hand.
 
-## Runs with their result files here (95)
+## Runs with their result files here (96)
 
 `Held by` says what keeps the commit on GitHub: `main`, a pull request, or a patch in this folder. A run with several artifacts lists the seed and the vector lanes of each.
 
@@ -103,6 +103,7 @@ Written by `index.py` from `runs.tsv` and the result files. Do not edit it by ha
 | [50058834316](https://github.com/humemai/tiervec/actions/runs/50058834316) | S45, the construction precision screen (#642, results/642) | [folder](50058834316/) | `6401a66464` | #643 | 2026-12-17 | - | - | - |
 | [50069486296](https://github.com/humemai/tiervec/actions/runs/50069486296) | S45 rerun: dbpedia768 cut to 768, fp16 widening vectorized (#642, results/642) | [folder](50069486296/) | `ea9619ada2` | #647 | 2026-12-17 | - | - | - |
 | [50084356699](https://github.com/humemai/tiervec/actions/runs/50084356699) | S46, the Rust form of the construction precision screen, on x86-64 and Arm runners (#642, results/642) | [folder](50084356699/) | `0313a6bde8` | #650 | 2026-12-17 | - | - | - |
+| [51151428345](https://github.com/humemai/tiervec/actions/runs/51151428345) | S48, SQ8 codes with and without the mean of the segment subtracted (#779, research/779-sq8-mean) | [folder](51151428345/) | `f9c1f0664a` | #783 | 2026-12-22 | - | - | - |
 
 ## Runs without result files (13)
 

@@ -1,5 +1,5 @@
 # Screen S48 (issue #779): the bars of screen S33 (issue #562) for SQ8 codes with and without the mean of the segment subtracted.
-# Usage: report_screen.py DIR. DIR holds one folder per data set and seed (NAME-seed-N), each with the folders of the arms (s33.tsv in each).
+# Usage: report_screen.py DIR. DIR holds one folder per data set and seed (quant-sq8-centered-NAME-seed-N), each with the folders of the arms (s33.tsv in each).
 # Bar 1: the arm reaches recall@10 of 0.95 and of 0.99 on all queries at some ef of the grid. Bar 2: at the first ef that reaches the target,
 # at most 1.5 times the code distances of the rescored walk without the mean (arm fp32) at its own first ef. Prints markdown.
 import csv
@@ -35,7 +35,7 @@ def main():
     for run in sorted(p for p in root.iterdir() if p.is_dir()):
         curves = {a: rows(run / a / "s33.tsv") for a in ARMS if (run / a / "s33.tsv").exists()}
         for arm, curve in curves.items():
-            cells = [run.name, NAMES[arm], f"{max(float(r['recall']) for r in curve):.4f}"]
+            cells = [run.name.removeprefix("quant-sq8-centered-"), NAMES[arm], f"{max(float(r['recall']) for r in curve):.4f}"]
             for target in (0.95, 0.99):
                 mine, base = first(curve, target), first(curves.get("fp32", []), target)
                 if mine is None:

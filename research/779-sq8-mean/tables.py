@@ -141,11 +141,11 @@ def facts():
 
 
 def screen():
-    root = RAW / "screen"
+    root = RAW.parents[2] / "results/screen/51151428345"
     arms = {"off": "fp32-only", "on": "fp32-only-centered"}
     out = []
     for name in ("gte-small", "mxbai-large", "minilm"):
-        runs = sorted(root.glob(f"{name}-seed-*"))
+        runs = sorted(root.glob(f"quant-sq8-centered-{name}-seed-*"))
 
         def curve(run, arm):
             with open(run / arm / "s33.tsv") as f:
@@ -184,7 +184,7 @@ def screen():
         capture_output=True,
         text=True,
     ).stdout
-    print(f"<details><summary>Every arm and seed (`report_screen.py raw/screen`)</summary>\n\n{full}\n</details>\n")
+    print(f"<details><summary>Every arm and seed (`report_screen.py results/screen/51151428345`)</summary>\n\n{full}\n</details>\n")
 
 
 def main():

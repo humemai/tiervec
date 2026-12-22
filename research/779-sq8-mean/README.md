@@ -124,7 +124,7 @@ GitHub runners, run `51151428345` at commit `f9c1f066`, 3 seeds; the later chang
 | minilm | off | 0.9947 to 0.9949 | 3 of 3 | 1 of 3 |
 | minilm | on | 0.9946 to 0.9948 | 3 of 3 | 1 of 3 |
 
-<details><summary>Every arm and seed (`report_screen.py raw/screen`)</summary>
+<details><summary>Every arm and seed (`report_screen.py results/screen/51151428345`)</summary>
 
 | set, seed | arm | largest recall@10 | ef for 0.95 | code distances | times `fp32` | ef for 0.99 | code distances | times `fp32` | largest score error |
 |---|---|---|---|---|---|---|---|---|---|

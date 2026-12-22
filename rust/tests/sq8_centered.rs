@@ -14,8 +14,6 @@ use tiervec::{
 };
 
 const DIM: usize = 32;
-const SQ8_CODES: u16 = 11;
-const SQ8_PARAMS: u16 = 12;
 const SQ8_MEAN: u16 = 17;
 const METRICS: [Metric; 3] = [Metric::Cosine, Metric::Dot, Metric::L2];
 
@@ -371,6 +369,9 @@ mod sqlite {
             ix.add(conn, id, v).unwrap();
         }
     }
+
+    const SQ8_CODES: u16 = 11;
+    const SQ8_PARAMS: u16 = 12;
 
     /// the images of the segments of the index, each as the sections of its codes and their mean
     fn codes(conn: &Connection, name: &str) -> Vec<[Vec<u8>; 3]> {

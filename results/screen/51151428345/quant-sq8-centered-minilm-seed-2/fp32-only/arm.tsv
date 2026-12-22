@@ -1,0 +1,2 @@
+arm	rows	dim	seed	buildSeconds	constructionReadBytesPerVector	heapAfterBuild	heapPeakDuringBuild	name	arch	kernel	cpu
+fp32-only	100000	384	2	55.70	1536.0	80691200	622092288	minilm	x86_64	avx2-fma	AMD EPYC 7763 64-Core Processor

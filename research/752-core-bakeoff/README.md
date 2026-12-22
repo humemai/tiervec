@@ -271,6 +271,57 @@ A graph rebuild runs on one thread. For the float32 graph it had worked for 66 s
 
 Not fitting: the capabilities are one string for the whole library, so `native_delete` says true for all kinds, although it is false for the two graph kinds (`delete_note` says so). A graph row is not removed at a delete, only at the next rebuild.
 
+## The JVector adapter (`adapters/jvector`)
+
+JVector 4.1.0-rc.2 (Apache-2.0; the newest release, marked "Latest" on GitHub although its name says rc; 4.0.2 is the one before; jars from Maven Central, hashes in `adapters/jvector/PIN`) in one JVM inside the process, through [`adapters/jvm-bridge`](adapters/jvm-bridge), with the same Temurin 25.0.5.1 as the Lucene adapter and the JVM options its documentation gives for Java 22 and later (`--add-modules jdk.incubator.vector --enable-native-access=ALL-UNNAMED`). On x86-64 Linux that selects JVector's native provider (Highway kernels, AVX2 on the check laptop); `bk_stats` records the provider and the instruction set tier. Heap fixed (`params.heap_mb`, default 4096), G1, `-XX:ActiveProcessorCount` = `--threads`.
+
+```
+bash adapters/jvector/fetch.sh && make -C adapters/jvector     # JDK and jars, pinned; build/libbk_jvector.so and build/jars/
+```
+
+Choices (each is a `params` key):
+
+- **Index**: the in-memory graph (`GraphIndexBuilder`), a hierarchy over a Vamana-style base layer, with the "typical start" of `docs/tuning.md`: `M` 32, `ef_construction` 100, `overflow` 1.2, `alpha` 1.2, refinement and orphan reconnection on (the library's defaults).
+- **`repr`**: `full` walks and ranks on the float32 vectors. `pq` walks product quantization codes (`pq_m` subspaces of 256 clusters, default dimension / 8) and `ash` walks Asymmetric Scalar Hashing codes (`ash_dims` projected dimensions, default half the dimension rounded down to a multiple of 64, at `ash_bits`, default 2); both rerank with the float32 vectors. `docs/choosing-an-index.md` names "In-memory graph, ASH or PQ traversal, FP32 rerank" for vectors that fit in memory; PQ is its stable choice, ASH is marked experimental. NVQ and the fused forms belong to the on-disk index, which cannot be changed after it is written, so they are not used. Codes are trained in `bk_build`; rows added to an index that never had one stay in a float32 graph.
+- **Delete**: `markNodeDeleted`, at once invisible to searches. JVector has no update (an ordinal is added once), so the driver removes and adds (`native_update: false`). The adapter keeps the id of each ordinal and never filters a result.
+- **Maintenance (`bk_maintain`)**: `GraphIndexBuilder.cleanup()` on the second thread, once `cleanup_deleted_pct` percent of the graph's nodes are marked (default 20, the share the Lucene adapter's merge policy allows; 0 is never; JVector's documentation gives no share). It removes the marked nodes, repairs their neighbors, trims degrees and reconnects unreachable nodes. It must not overlap changes to the graph, so adds and deletes wait for it; searches run beside it, as in JVector's `TestConcurrentReadWriteDeletes`. It cannot be cut into slices of `budget_us`. With one driver thread, a waiting write holds back the searches behind it too.
+- **Threads**: the bulk build is `GraphIndexBuilder.build` (parallel adds, then cleanup) and, like cleanup and quantizer training, runs on a pool of `--threads`. Adds and searches run on the calling thread.
+- **Vectors** are held by the adapter in the Java heap, one `VectorFloat` per ordinal (JVector's graph holds none). Those of removed nodes are dropped at the first write after the cleanup.
+- **JIT warm-up**: as for Lucene, a throwaway index is built, written, cleaned up and searched inside the first `bk_open` (`warmup`, `warmup_ops`; `warmup_ms` in the stats).
+- **Save and load**: `cleanup()` if anything changed, then JVector's in-memory graph format (`OnHeapGraphIndex.save`, deprecated and experimental, read back by `GraphIndexBuilder.load` into a graph that takes writes), the vectors and ids, and the quantizer; codes are encoded again at load.
+
+### Settings to run at 1,000,000 vectors
+
+| Setting | `params` | Why | Source |
+| --- | --- | --- | --- |
+| float32 graph | `{"repr":"full","heap_mb":10240}` | the plain in-memory index | `docs/tuning.md` (construction settings) |
+| PQ 96 x 8 bit, float32 rerank | `{"repr":"pq","pq_m":96,"heap_mb":10240}` | the stable quantizer for traversal; dimension / 8 is the documented common start | `docs/pq.md`, `docs/choosing-an-index.md` |
+| ASH 384 x 2 bit, float32 rerank | `{"repr":"ash","ash_dims":384,"ash_bits":2,"heap_mb":10240}` | the quantizer JVector calls most accurate per byte (experimental); 2 bits is its default, 384 a multiple of 64 as its documentation advises | `docs/ash-configuration.md` |
+
+**Cleanup decides the result at this size.** The check below measured cleanup calls of up to 0.8 s at 10,000 rows and 5.9 s at 100,000 rows, during which no write proceeds. At 1,000,000 rows one is expected to take about a minute (extrapolated, not measured), which breaks the limits and stops the run. By the stream's definition the `write` mix marks about 18.7 percent of the nodes in 600,000 operations and the `read` mix far fewer, so with the default of 20 no cleanup runs inside those streams: the marked nodes and their vectors stay in memory, and the margin is small. The `aging` workload passes 20 percent several times.
+
+Expected memory at 1,000,000 rows (from the 100,000-row stats, not measured): vectors about 4.4 GB (1.43 million ordinals without cleanup), graph about 0.6 GB, codes about 0.16 GB (PQ) or 0.25 GB (ASH), all in the Java heap; expect an anonymous peak near the heap size, plus the driver's mapped pool. Build steps on a host (Ubuntu, x86-64, no root): the two commands above; `TMPDIR` on a disk. ASH training uses the system BLAS and LAPACK when installed and a slower Java fallback otherwise.
+
+### Check at 100,000 vectors (not a claim about JVector)
+
+One run of each, 20,000 operations (`aging`: 10,000 rows, 40,000 operations at 300 per second), `--cpus 0-3`, 3 threads, heap 4 GB, on the laptop while it ran other jobs (load average about 3 to 7).
+
+| Setting | Mix | Effort chosen | Recall min | Search p99 with wait (ms) | Slowest op with its wait (ms) | Cleanups (longest, s) | Deleted ids returned | Probes not found | Meets limits | Load (s) |
+| --- | --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | --- | ---: |
+| float32 (default) | write | 96 | 0.968 | 5.1 | 20 | 0 | 0 | 0 | yes | 38 |
+| float32 (default) | read | 96 | 0.968 | 2.0 | 6 | 0 | 0 | 0 | yes | 50 |
+| PQ | write | 128 | 0.974 | 2.5 | 15 | 0 | 0 | 0 | yes | 37 |
+| PQ | read | 192 | 0.979 | 3.7 | 11 | 0 | 0 | 0 | yes | 42 |
+| ASH | write | 128 | 0.975 | 3.3 | 13 | 0 | 0 | 0 | yes | 31 |
+| ASH | read | 128 | 0.972 | 3.2 | 26 | 0 | 0 | 0 | yes | 59 |
+| float32, cleanup at 2 percent | write | 96 | 0.970 | 5328.3 | 5928 | 4 (5.9) | 0 | 0 | no | 46 |
+| PQ, cleanup at 2 percent | write | 192 | 0.976 | 5485.4 | 5854 | 4 (5.9) | 0 | 0 | no | 49 |
+| float32 (default) | aging | 64 | 0.962 | 512.5 | 810 | 6 (0.8) | 0 | 0 | no | 2 |
+
+`bakeoff conformance` passes 14 of 14 with each of the three `repr` values. No run returned a deleted id or missed a probe. The default settings meet the limits on `read` and `write`; every run in which cleanup ran inside the stream missed them, from the writes waiting for it. In the aging run, recall went from 0.976 to 0.980 (fresh index over the same rows: 0.976).
+
+Not fitting: no update call; no incremental or budgeted cleanup; the vectors are copied into the heap (`borrows_vectors: false`); the on-disk format with NVQ and fused codes is read-only, so it is not the form measured here.
+
 ## The candidates of #752
 
 Tier 1 is run; tier 2 is read in code and papers only (no full runs). "Fit" is a first reading of each library's public interface, to be confirmed by the feasibility step (a candidate that cannot run under the stream moves to tier 2). The two reference adapters and the usearch adapter are built and pass the conformance test (usearch with `dtype` i8: the cosine tests only, since i8 refuses L2).

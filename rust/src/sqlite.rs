@@ -83,9 +83,9 @@
 //! staging deletes by its id rule. A plan holds its new segments, not their images: the parts of an image are made from the segment one at a
 //! time as they are written (issue #773). The merge hands the segment to the handle: the publish of a staged plan (a seal's too) keeps it with
 //! its `uid` where `segments` finds it, so the first search after the publish reads no image from the database. It is held apart from the cache,
-//! which a search on an older snapshot trims, it is taken only for
-//! the same `(id, uid)` (a rolled back publish leaves an entry that nothing matches), and the next publish of the same kind replaces what no
-//! search has taken. Other handles and processes read the image from the database as before.
+//! which a search on an older snapshot trims, it is taken only for the same `(id, uid)` (a rolled back publish leaves an entry that nothing
+//! matches), and the next publish of the same kind replaces what no search has taken. Other handles and processes read the image from the
+//! database as before.
 //!
 //! # The marks stay few (issue #742)
 //!

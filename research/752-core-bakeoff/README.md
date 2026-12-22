@@ -9,6 +9,7 @@ The bake-off compares vector index **libraries** (cores), not databases, at 1,00
 | The stream, the exact answers, the pacing, the scorer | [`../stream-common`](../stream-common), shared with the #723 harness (`../723-reuse/diskann3`), not copied |
 | Reference adapter, C++ | [`adapters/hnswlib`](adapters/hnswlib) |
 | Reference adapter, Rust: tiervec's own core, no SQLite | [`adapters/tiervec`](adapters/tiervec) |
+| Adapter, Rust: DiskANN3's in-memory index | [`adapters/diskann3`](adapters/diskann3) |
 | End-to-end check at 100,000 vectors | [`run_check.sh`](run_check.sh) |
 
 ## What the driver does
@@ -40,6 +41,9 @@ bash adapters/hnswlib/fetch.sh && make -C adapters/hnswlib        # adapters/hns
 
 # tiervec's core: a cdylib over ../../rust
 cargo build --release --manifest-path adapters/tiervec/Cargo.toml # adapters/tiervec/target/release/libbk_tiervec.so
+
+# DiskANN3: cargo fetches the pinned commit (adapters/diskann3/PIN); no other tool is needed
+cargo build --release --manifest-path adapters/diskann3/Cargo.toml # adapters/diskann3/target/release/libbk_diskann3.so
 
 ./target/release/bakeoff caps         --adapter <lib.so>
 ./target/release/bakeoff conformance  --adapter <lib.so> --work <scratch dir>
@@ -100,7 +104,7 @@ Tier 1 is run; tier 2 is read in code and papers only (no full runs). "Fit" is a
 | tiervec core | Rust cdylib over `../../rust`, no SQLite (done) | Apache-2.0 | segments plus tail; delete is a tombstone, maintenance is `maintain_step`; codes by `params` (SQ8, RaBitQ 1, 2, 4 bits, fp16) |
 | FAISS | C++ with CMake, BLAS and OpenMP; the adapter links the C++ API (the C API is too small for these indexes) | MIT | IVF-PQ has `remove_ids` and `add`; HNSW has no delete (adapter filter plus rebuild in `bk_maintain`); RaBitQ index for binary codes with rerank; training needs `add_before_build: false` |
 | usearch | C++ core with a C99 header (`usearch.h`), SimSIMD for distances | Apache-2.0 | `usearch_add`, `usearch_remove`, scalar kinds f32, f16, i8 and b1; `usearch_save`; also the index inside DuckDB |
-| DiskANN3 | Rust crates (`diskann` 0.64), Rust cdylib adapter like tiervec's | MIT | needs an in-memory data provider (the #723 adapter was over SQLite); in-place delete leaves dangling edges that a sweep removes (`bk_maintain`); internal ids are `u32`, the adapter keeps the id map; futures are polled on the calling thread |
+| DiskANN3 | Rust, the crate `diskann-inmem` of Microsoft's DiskANN at the commit in `adapters/diskann3/PIN` (`main` changed its interface after 0.64.0 under the same version number); `adapters/diskann3` (done), cdylib, cargo fetches the sources | MIT | the library's own in-memory provider `Index<_, u64>`, so no id map and no provider of ours; in-place delete (two-hop repair, 3 replacements) is native, the slot is reusable after `try_reclaim` (that is `bk_maintain`, concurrent); the library has no public sweep for the dangling edges, no update (the driver removes and adds) and no save; `params`: `repr` full, scalar (1, 2, 4, 8 bits), spherical (1, 2, 4), product, `rerank` f16 or none, `R`, `L_build`, `alpha`; effort is the search list size L |
 | Lucene | Java, JVM in the process (see above), Maven jar | Apache-2.0 | HNSW with int4, int7 and binary quantization (`Lucene99HnswScalarQuantizedVectorsFormat` and the binary format); deletes are live-docs bits, space returns at merges; near-real-time refresh per write |
 | JVector | Java, JVM in the process (see above), Maven jar | Apache-2.0 | DiskANN-style graph with PQ and NVQ codes; `GraphIndexBuilder` for the mutable graph, `markNodeDeleted` plus `cleanup`; on-disk graph for the save |
 | ScaNN | C++ with Bazel; the Python wheel is the usual way in, there is no C API: the adapter links the C++ `ScannInterface` | Apache-2.0 | anisotropic quantization; to be checked: whether a build can take adds and deletes at all (otherwise tombstones plus rebuild in `bk_maintain`, or tier 2) |

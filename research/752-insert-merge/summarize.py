@@ -29,6 +29,11 @@ def main() -> None:
     groups = defaultdict(list)
     for (codes, arm, seed), rows in runs.items():
         groups[(codes, arm)].append((seed, rows))
+    counts = {sum(r["event"] == "checkpoint" for r in rows) for rows in runs.values()}
+    if len(counts) != 1:
+        sys.exit(f"the runs have different numbers of checkpoints: {sorted(counts)}")
+    points = counts.pop()
+    last_merge = points - 1
 
     print("## Per merge that takes the largest segment (mean over merges and seeds; peak = max)\n")
     print("| codes | arm | seeds | merges | inserted | distances M | CPU s | written MB | image MB | peak anon MB | peak above before MB |")
@@ -57,15 +62,15 @@ def main() -> None:
 
     for key, title in [("recall_auto", "default effort"), ("recall_ef100", "ef 100"), ("recall_ef400", "ef 400")]:
         print(f"\n## recall@10 at {title}, after N large merges (mean over seeds)\n")
-        print("| codes | arm | " + " | ".join(str(i) for i in range(13)) + " | min of 1-12, any seed |")
-        print("|---" * 16 + "|")
+        print("| codes | arm | " + " | ".join(str(i) for i in range(points)) + f" | min of 1-{last_merge}, any seed |")
+        print("|---" * (points + 3) + "|")
         for (codes, arm), seeds in sorted(groups.items()):
             cps = [[r for r in rows if r["event"] == "checkpoint"] for _, rows in seeds]
-            cells = [f"{mean(c[i][key] for c in cps):.4f}" for i in range(13)]
+            cells = [f"{mean(c[i][key] for c in cps):.4f}" for i in range(points)]
             low = min(r[key] for c in cps for r in c[1:])
             print(f"| {codes} | {arm} | " + " | ".join(cells) + f" | {low:.4f} |")
 
-    print("\n## Insert minus rebuild, recall@10 after large merges 1-12, per seed (mean of the 12 checkpoints; last)\n")
+    print(f"\n## Insert minus rebuild, recall@10 after large merges 1-{last_merge}, per seed (mean of the {last_merge} checkpoints; last)\n")
     print("| codes | seed | default: mean | default: last | ef 100: mean | ef 100: last | ef 400: mean | ef 400: last |")
     print("|---|---|---|---|---|---|---|---|")
     for codes, seed in sorted({(c, s) for c, a, s in runs if a == "insert"}):

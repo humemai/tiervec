@@ -4446,13 +4446,17 @@ impl SqliteIndex {
                 [],
             )?;
             if let Some(insert) = plan.insert {
-                conn.execute(
+                let written = conn.execute(
                     &format!(
                         "INSERT INTO {} (seg, id, ver) VALUES ({CHURN}, ?1, ?2)",
                         self.t_del
                     ),
                     [first_seg, insert.churn as i64],
                 )?;
+                // a host trigger that ignores the write would leave a segment that looks newly built, and the limit on churn would not hold
+                if written != 1 {
+                    return Ok(false);
+                }
             }
             for (k, out) in plan.outputs.iter().enumerate() {
                 let new_seg = first_seg + k as i64;

@@ -17,7 +17,7 @@ Means over the 36 large merges of three seeds; the recall is the lowest of any s
 
 - 100,000 rows of the Wikipedia embeddings of Cohere (768 dimensions, cosine), then adds, updates, and deletes, until 12 merges had taken the largest segment (180,000 changes); 200 queries against an exact scan after each.
 - Two forms: 8-bit codes over a host table, and 4-bit codes in an index that holds its own vectors, which is why its images and what it writes are larger. The two forms are not to be compared with each other.
-- Seeds 1, 2, and 3. `limit0.5` is one seed with a limit on the changes that a kept graph may collect (0.5 times its rows); above it, the merge builds anew.
+- Seeds 1, 2, and 3. The limit on the changes that a kept graph may collect was off in these runs (`run.sh` passes `inf`; the default of the adapter is 1.0 times the rows of the graph). `limit0.5` is one seed with that limit at 0.5; above it, the merge builds anew.
 - The program is `rust/examples/insert_merge.rs`, started by `run.sh` on a laptop in normal use, up to three at a time. Counts, bytes, and recall do not depend on that; the CPU seconds in the raw files do, so they are not a result.
 
 The raw files are in `raw/`, and `summarize.py raw` prints every table (`tables.md`).

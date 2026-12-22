@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use rusqlite::Connection;
-use tiervec::{Config, MergeMode, Metric, Scratch, SearchParams, SqliteIndex};
+use tiervec::{BuildPrecision, Config, MergeMode, Metric, Scratch, SearchParams, SqliteIndex};
 
 const DIM: usize = 16;
 
@@ -280,6 +280,65 @@ fn the_churn_of_an_insert_merge_is_kept_when_a_handle_of_the_other_mode_publishe
         assert!(other.publish_merge(&w.conn, &plan).unwrap());
         assert_eq!(w.ix.segment_stats(&w.conn).unwrap()[0].churn, stats.churn);
         w.check();
+    }
+}
+
+#[test]
+fn a_publish_whose_churn_is_not_stored_is_refused() {
+    for kind in KINDS {
+        let w = World::two_segments(kind);
+        assert!(w.ix.seal(&w.conn).unwrap());
+        let before = format!("{:?}", w.ix.segment_stats(&w.conn).unwrap());
+        let plan = w.ix.prepare_merge(&w.conn, true).unwrap().unwrap();
+        let stats = plan.inserted().expect("an insert merge");
+        // the record of the churn is the only row with seg = -3
+        w.conn
+            .execute_batch(
+                "CREATE TRIGGER skip BEFORE INSERT ON x_tv_del WHEN NEW.seg = -3 BEGIN SELECT RAISE(IGNORE); END",
+            )
+            .unwrap();
+        assert!(!w.ix.publish_merge(&w.conn, &plan).unwrap(), "{kind:?}");
+        assert_eq!(
+            format!("{:?}", w.ix.segment_stats(&w.conn).unwrap()),
+            before,
+            "{kind:?}"
+        );
+        w.check();
+        w.conn.execute_batch("DROP TRIGGER skip").unwrap();
+        assert!(w.ix.publish_merge(&w.conn, &plan).unwrap(), "{kind:?}");
+        assert_eq!(w.ix.segment_stats(&w.conn).unwrap()[0].churn, stats.churn);
+        w.check();
+    }
+}
+
+#[test]
+fn an_insert_merge_copies_a_graph_whose_vectors_are_fp16() {
+    let conn = Connection::open_in_memory().unwrap();
+    let mut cfg = config(MergeMode::Insert, 0);
+    cfg.graph.fp16 = true;
+    cfg.graph.build_precision = Some(BuildPrecision::Fp16);
+    let ix = SqliteIndex::create(&conn, "x", DIM, Metric::Cosine, cfg).unwrap();
+    for ids in [0..600i64, 600..700] {
+        for id in ids {
+            ix.add(&conn, id, &vector(id as u64)).unwrap();
+        }
+        assert!(ix.seal(&conn).unwrap());
+    }
+    let plan = ix.prepare_merge(&conn, true).unwrap().unwrap();
+    let stats = plan.inserted().expect("an insert merge");
+    assert_eq!((stats.kept, stats.added), (600, 100));
+    assert!(ix.publish_merge(&conn, &plan).unwrap());
+    let mut scratch = Scratch::new();
+    for id in 0..700 {
+        let hits = ix
+            .search(
+                &conn,
+                &vector(id as u64),
+                &SearchParams::new(1, 1000),
+                &mut scratch,
+            )
+            .unwrap();
+        assert_eq!(hits[0].id, id);
     }
 }
 

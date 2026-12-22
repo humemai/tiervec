@@ -658,13 +658,18 @@ impl FlatIndex {
                 return Ok(None);
             }
             let mut h = TopK::new(want);
+            // the live candidates are rescored four at a time and offered in their order (issue #722)
+            let mut waiting: Vec<usize> = Vec::with_capacity(4);
             for &slot in &cs.slot {
                 if !g.live[slot] {
                     continue;
                 }
-                let row = &g.f[slot * self.dim..(slot + 1) * self.dim];
-                h.offer(self.exact(&qq, row), g.ids[slot], slot);
+                waiting.push(slot);
+                if waiting.len() == 4 {
+                    self.offer_exact(&g, &qq, &mut waiting, &mut h);
+                }
             }
+            self.offer_exact(&g, &qq, &mut waiting, &mut h);
             Ok(Some(h.drain_sorted()))
         } else {
             let mut h = TopK::new(want);
@@ -690,6 +695,32 @@ impl FlatIndex {
         } else {
             (self.kernel.flat_dot)(q, row)
         }
+    }
+
+    /// `exact` for four rows, each with the bits of the one-row form
+    fn exact4(&self, q: &[f32], rows: [&[f32]; 4]) -> [f32; 4] {
+        if self.metric == Metric::L2 {
+            (self.kernel.flat_l2_4)(q, rows).map(|d| -d)
+        } else {
+            (self.kernel.flat_dot4)(q, rows)
+        }
+    }
+
+    /// scores the fp32 rows of the slots that wait (four go through the four-row kernel, fewer one by one) and offers them in order
+    fn offer_exact(&self, g: &Inner, qq: &[f32], waiting: &mut Vec<usize>, h: &mut TopK) {
+        let dim = self.dim;
+        let row = |slot: usize| &g.f[slot * dim..(slot + 1) * dim];
+        if let [a, b, c, d] = waiting[..] {
+            let scores = self.exact4(qq, [row(a), row(b), row(c), row(d)]);
+            for (&slot, score) in waiting.iter().zip(scores) {
+                h.offer(score, g.ids[slot], slot);
+            }
+        } else {
+            for &slot in waiting.iter() {
+                h.offer(self.exact(qq, row(slot)), g.ids[slot], slot);
+            }
+        }
+        waiting.clear();
     }
 
     /// mode 0: exact fp32, 1: SQ8 on int8 queries, 3 and 4: SQ8 on float queries, 5: SQ8 blocks, 2: binary codes. Higher is better.
@@ -720,6 +751,8 @@ impl FlatIndex {
         }
         let mut block = usize::MAX;
         let mut tmp = [0.0f32; 16];
+        // the exact scan (mode 0) scores four live rows at a time and offers them in slot order
+        let mut waiting: Vec<usize> = Vec::with_capacity(4);
         for slot in 0..g.ids.len() {
             if !g.live[slot] {
                 continue;
@@ -742,7 +775,13 @@ impl FlatIndex {
                 continue;
             }
             let s = match mode {
-                0 => self.exact(qq, &g.f[slot * dim..(slot + 1) * dim]),
+                0 => {
+                    waiting.push(slot);
+                    if waiting.len() == 4 {
+                        self.offer_exact(g, qq, &mut waiting, h);
+                    }
+                    continue;
+                }
                 1 => {
                     let a =
                         dot_i8(&g.q[slot * dim..(slot + 1) * dim], &qc) as f32 * g.sc[slot] * qs;
@@ -780,6 +819,7 @@ impl FlatIndex {
             };
             h.offer(s, id, slot);
         }
+        self.offer_exact(g, qq, &mut waiting, h);
         false
     }
 

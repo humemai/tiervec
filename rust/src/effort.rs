@@ -142,6 +142,15 @@ fn distance(k: &Kernel, metric: Metric, q: &[f32], v: &[f32]) -> f32 {
     }
 }
 
+/// `distance` of one query to four rows, each with the bits of the one-row form
+fn distance4(k: &Kernel, metric: Metric, q: &[f32], v: [&[f32]; 4]) -> [f32; 4] {
+    match metric {
+        Metric::L2 => (k.l2_4)(q, v),
+        Metric::Cosine => (k.dot4)(q, v).map(|d| 1.0 - d),
+        Metric::Dot => (k.dot4)(q, v).map(|d| -d),
+    }
+}
+
 /// puts row `row` at distance `d` into the `K` nearest so far (`list`, ordered by distance and then row)
 fn offer(list: &mut Vec<(f32, u32)>, d: f32, row: u32) {
     if list.len() == K && d >= list[K - 1].0 {
@@ -169,9 +178,29 @@ fn truth(
                 scope.spawn(move || {
                     let mut best: Vec<Vec<(f32, u32)>> =
                         vec![Vec::with_capacity(K + 1); queries.len()];
-                    let mut buf = Vec::new();
-                    for row in t * per..((t + 1) * per).min(n) {
-                        let v = rows.row(row, &mut buf);
+                    let mut bufs: [Vec<f32>; 4] = Default::default();
+                    let (mut row, end) = (t * per, ((t + 1) * per).min(n));
+                    // four rows at a time against each query (issue #722); the offers of a query keep the order of the rows
+                    while row + 4 <= end {
+                        let [b0, b1, b2, b3] = &mut bufs;
+                        let v = [
+                            rows.row(row, b0),
+                            rows.row(row + 1, b1),
+                            rows.row(row + 2, b2),
+                            rows.row(row + 3, b3),
+                        ];
+                        for (qi, q) in queries.iter().enumerate() {
+                            let d = distance4(&seg.kernel, seg.info.metric, q, v);
+                            for (r, &dr) in d.iter().enumerate() {
+                                if sample[qi] != row + r {
+                                    offer(&mut best[qi], dr, (row + r) as u32);
+                                }
+                            }
+                        }
+                        row += 4;
+                    }
+                    for row in row..end {
+                        let v = rows.row(row, &mut bufs[0]);
                         for (qi, q) in queries.iter().enumerate() {
                             if sample[qi] == row {
                                 continue;

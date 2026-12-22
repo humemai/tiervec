@@ -8,13 +8,19 @@ set -euo pipefail
 N=${N:-100000}; OPS=${OPS:-20000}; MIXES=${MIXES:-"write read"}; METRIC=${METRIC:-cos}; THREADS=${THREADS:-3}; WRAP=${WRAP:-}
 CPUS_ARGS=(); [ -z "${CPUS:-}" ] || CPUS_ARGS=(--cpus "$CPUS")
 mkdir -p "$WORK"
+# the truth file is named by what it was made from (pool, queries, size and date of both), and is moved into place when `gen` has finished
+key="$(stat -c '%n %s %Y' "$POOL" "$QUERIES" | cksum | cut -d' ' -f1)"
+truth() { echo "$WORK/truth-$METRIC-$1-$N-$OPS-$key.bin"; }
 for m in $MIXES; do
-  t="$WORK/truth-$METRIC-$m-$N-$OPS.bin"
-  [ -s "$t" ] || $WRAP "$DRIVER" gen --pool "$POOL" --queries "$QUERIES" --n "$N" --ops "$OPS" --mix "$m" --metric "$METRIC" --seed 1 --out "$t"
+  t="$(truth "$m")"
+  if [ ! -s "$t" ]; then
+    $WRAP "$DRIVER" gen --pool "$POOL" --queries "$QUERIES" --n "$N" --ops "$OPS" --mix "$m" --metric "$METRIC" --seed 1 --out "$t.tmp.$$"
+    mv "$t.tmp.$$" "$t"
+  fi
 done
 for a in $ADAPTERS; do
   for m in $MIXES; do
-    $WRAP "$DRIVER" run --adapter "$a" --pool "$POOL" --queries "$QUERIES" --truth "$WORK/truth-$METRIC-$m-$N-$OPS.bin" --n "$N" --ops "$OPS" \
+    $WRAP "$DRIVER" run --adapter "$a" --pool "$POOL" --queries "$QUERIES" --truth "$(truth "$m")" --n "$N" --ops "$OPS" \
       --mix "$m" --metric "$METRIC" --threads "$THREADS" "${CPUS_ARGS[@]}" --work "$WORK/scratch" --out "$OUT"
   done
 done

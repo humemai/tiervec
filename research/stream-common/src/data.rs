@@ -153,12 +153,15 @@ impl Workload {
 
 pub fn dot(a: &[f32], b: &[f32]) -> f32 {
     let mut s = [0f32; 8];
-    for (x, y) in a.as_chunks::<8>().0.iter().zip(b.as_chunks::<8>().0) {
+    let ((ca, ra), (cb, rb)) = (a.as_chunks::<8>(), b.as_chunks::<8>());
+    for (x, y) in ca.iter().zip(cb) {
         for i in 0..8 {
             s[i] += x[i] * y[i];
         }
     }
-    s.iter().sum()
+    // the coordinates after the last whole group of eight (a dimension that is not a multiple of eight)
+    let tail: f32 = ra.iter().zip(rb).map(|(x, y)| x * y).sum();
+    s.iter().sum::<f32>() + tail
 }
 
 /// Exact top-K ids by cosine similarity of the first NCK queries over the live set.
@@ -210,6 +213,17 @@ pub fn read_queries(path: &str, count: usize) -> Res<Vec<Vec<f32>>> {
     Ok((0..count).map(|i| b.row(i)).collect())
 }
 
+/// The stream is scored at ten checkpoints, at each tenth of its operations: the count is a positive multiple of ten.
+pub fn check_ops(ops: usize) -> Res<()> {
+    if ops == 0 || !ops.is_multiple_of(10) {
+        return Err(format!(
+            "--ops {ops}: the stream has ten checkpoints, ops must be a positive multiple of 10"
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// What `write_truth` needs to know about the stream.
 #[derive(Clone, Copy)]
 pub struct TruthSpec<'a> {
@@ -225,6 +239,7 @@ pub struct TruthSpec<'a> {
 /// `gen`: the exact answers at checkpoint 0 (after the load) and after each tenth of the stream, for the first NCK queries, over the first
 /// `n` pool rows plus the stream of `seed` and `mix`. Binary: for each of 11 checkpoints, NCK*K u32 ids. `l2` picks the metric.
 pub fn write_truth(spec: &TruthSpec, out_path: &str) -> Res<()> {
+    check_ops(spec.ops)?;
     let TruthSpec {
         pool,
         queries,
@@ -281,4 +296,37 @@ pub fn read_truth(path: &str) -> Res<Vec<Vec<Vec<u32>>>> {
     Ok(u.chunks(NCK * K)
         .map(|c| c.chunks(K).map(|q| q.to_vec()).collect())
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dot_counts_the_coordinates_after_the_last_group_of_eight() {
+        let a: Vec<f32> = (1..=9).map(|x| x as f32).collect();
+        let b = vec![1f32; 9];
+        assert_eq!(dot(&a, &b), 45.0); // 1 + ... + 9, the ninth coordinate included
+        assert_eq!(dot(&[1.0, 2.0, 3.0], &[4.0, 5.0, 6.0]), 32.0);
+    }
+
+    #[test]
+    fn ops_must_fit_ten_checkpoints() {
+        assert!(check_ops(20_000).is_ok());
+        for bad in [0, 9, 11, 19] {
+            assert!(check_ops(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_stream_is_the_same_for_the_same_seed() {
+        let ops = |seed| {
+            let mut w = Workload::new(seed, 50, 5000, "write");
+            (0..300)
+                .map(|_| format!("{:?}", w.next_op()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ops(1), ops(1));
+        assert_ne!(ops(1), ops(2));
+    }
 }

@@ -5,7 +5,7 @@ use crate::Args;
 use crate::ffi::{Adapter, Index};
 use crate::memstat::{self, Sampler};
 use bakeoff_stream::Res;
-use bakeoff_stream::data::{Bin, K, NCK, Op, Workload, exact, read_queries, read_truth};
+use bakeoff_stream::data::{Bin, K, NCK, Op, Workload, check_ops, exact, read_queries, read_truth};
 use bakeoff_stream::pace::Pacer;
 use bakeoff_stream::proc::{cpu_s, status};
 use bakeoff_stream::score::{Lat, choose_effort, meets_limits, pct, recall};
@@ -88,10 +88,55 @@ fn recall_on(
             if pass > 0 || passes == 1 {
                 lat.push(t.elapsed().as_micros() as u64);
             }
-            got.push(ids.into_iter().map(|x| x as u32).collect::<Vec<u32>>());
+            got.push(scored_ids(&ids));
         }
     }
     Ok((recall(&got, truth), lat))
+}
+
+/// The ids of a result as the scorer reads them: an id that does not fit the stream's `u32` ids, and every repeat of an id, earns no recall.
+fn scored_ids(ids: &[u64]) -> Vec<u32> {
+    let mut seen = std::collections::HashSet::new();
+    ids.iter()
+        .filter_map(|id| u32::try_from(*id).ok())
+        .filter(|id| seen.insert(*id))
+        .collect()
+}
+
+/// Rows of a result that break the rules of the header: an id that is not live (or does not fit), and a repeated id.
+fn violations(ids: &[u64], live: &std::collections::HashMap<u32, usize>) -> u64 {
+    let ok = scored_ids(ids);
+    let bad_live = ok.iter().filter(|id| !live.contains_key(id)).count();
+    (ids.len() - ok.len() + bad_live) as u64
+}
+
+/// The thread that runs `bk_maintain` beside the stream. It is stopped and joined on every way out of `run_cmd` (also on an error or an abort),
+/// so that it never outlives the pool mapping that a borrowing adapter reads vectors from.
+struct MaintThread {
+    stop: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+impl MaintThread {
+    fn start(stop: Arc<AtomicBool>, f: impl FnOnce() + Send + 'static) -> MaintThread {
+        MaintThread {
+            stop,
+            handle: Some(std::thread::spawn(f)),
+        }
+    }
+    fn stop_and_join(mut self) {
+        self.shut();
+    }
+    fn shut(&mut self) {
+        self.stop.store(true, Relaxed);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+impl Drop for MaintThread {
+    fn drop(&mut self) {
+        self.shut();
+    }
 }
 
 fn as_json(s: &str) -> Value {
@@ -149,7 +194,18 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     if n + ops > pool.rows && n + (ops as f64 * 0.72) as usize > pool.rows {
         return Err(format!("the pool file holds {} rows: {n} to load and up to {ops} fresh vectors to write do not fit", pool.rows).into());
     }
+    check_ops(ops)?;
     let qs = read_queries(&a.req("queries"), 5000)?;
+    if qs.first().is_none_or(|q| q.len() != dim) {
+        return Err(format!("the query file has another dimension than the pool ({dim})").into());
+    }
+    if tune_n == 0 || qs.len() < NCK + tune_n {
+        return Err(format!(
+            "--tune-queries {tune_n}: the {} queries must hold the {NCK} scored ones and, after them, at least one tuning query",
+            qs.len()
+        )
+        .into());
+    }
     let truth = read_truth(&a.req("truth"))?;
     if truth.len() != 11 {
         return Err(format!(
@@ -198,7 +254,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let (b_anon, b_file, b_total) = sampler.peak(0);
     let hwm_load = status("VmHWM:");
     let stats_load = as_json(&idx.stats()?);
-    sampler.set_phase(1);
+    sampler.set_phase(1); // the save of the loaded index and the effort sweep: their own phase, not the stream's
     let mut size_after_load = 0u64;
     if a.get("no-save").is_none() && caps.persist {
         let p = work.join(format!("{label}-{mix}-{n}-r{rep}.load.idx"));
@@ -244,15 +300,15 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let maint_err = Arc::new(std::sync::Mutex::new(None::<String>));
     let inline_maint = caps.maintain && !caps.maintain_concurrent;
     let maint_thread = (caps.maintain && caps.maintain_concurrent).then(|| {
-        let (idx, stop, calls, busy, err) = (
+        let (idx, stop2, calls, busy, err) = (
             idx.clone(),
             stop.clone(),
             maint_calls.clone(),
             maint_busy_us.clone(),
             maint_err.clone(),
         );
-        std::thread::spawn(move || {
-            while !stop.load(Relaxed) {
+        MaintThread::start(stop.clone(), move || {
+            while !stop2.load(Relaxed) {
                 let t = Instant::now();
                 match idx.maintain(20_000) {
                     Ok(true) => {
@@ -276,6 +332,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let cpu0 = cpu_s();
     let mut pace = Pacer::start(rate);
     let (mut aborted, mut done) = (0usize, 0usize);
+    sampler.set_phase(2);
     let mut rss_max = status("VmRSS:");
     for i in 1..=ops {
         let op = w.next_op();
@@ -284,10 +341,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         let (c, probe): (usize, Option<(u32, usize)>) = match op {
             Op::Search(qi) => {
                 let (ids, _) = idx.search(&qs[qi], K, effort)?;
-                viol += ids
-                    .iter()
-                    .filter(|id| !w.map.contains_key(&(**id as u32)))
-                    .count() as u64;
+                viol += violations(&ids, &w.map);
                 (0, None)
             }
             Op::Add(id, pi) => {
@@ -357,12 +411,12 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     }
     let stream_s = pace.elapsed().as_secs_f64();
     let cpu_per_1k = (cpu_s() - cpu0) / done.max(1) as f64 * 1000.0;
-    stop.store(true, Relaxed);
-    if let Some(h) = maint_thread {
-        let _ = h.join();
+    if let Some(m) = maint_thread {
+        m.stop_and_join();
     }
     let maint_failed = maint_err.lock().unwrap().clone();
-    let (r_anon, r_file, r_total) = sampler.peak(1);
+    let (r_anon, r_file, r_total) = sampler.peak(2);
+    let (t_anon, t_file, t_total) = sampler.peak(1);
     let end = memstat::now();
     let pool_rss = {
         let (s, e) = pool.span();
@@ -415,6 +469,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             "driver_before_open": {"rss_anon_kib": base.anon_kib, "rss_file_kib": base.file_kib},
             "pool_mapping_rss_kib": pool_rss, "pool_file_bytes": pool.map.len(),
             "peak_load": {"anon_kib": b_anon, "file_kib": b_file, "total_kib": b_total},
+            "peak_save_and_tune": {"anon_kib": t_anon, "file_kib": t_file, "total_kib": t_total},
             "peak_stream": {"anon_kib": r_anon, "file_kib": r_file, "total_kib": r_total},
             "note": "nothing is subtracted; driver_before_open is the driver's own share (queries, truth, stream state) before the adapter exists; the pool mapping is shared with the adapter"
         },
@@ -422,7 +477,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         "sweep": sweep, "checkpoints": ck, "adapter_stats_load": stats_load, "adapter_stats_end": stats_end,
         "maintain": {"mode": if caps.maintain_concurrent {"thread"} else if caps.maintain {"inline"} else {"none"}, "calls_with_work": maint_calls.load(Relaxed), "busy_ms": maint_busy_us.load(Relaxed) / 1000, "error": maint_failed},
         "search_by_tenth": by_tenth, "search": sj, "add": aj, "update": uj, "delete": dj,
-        "recall_min": recall_min, "meets_limits": meets_limits(recall_min, p99, slowest, aborted > 0),
+        "recall_min": recall_min, "meets_limits": maint_failed.is_none() && meets_limits(recall_min, p99, slowest, aborted > 0),
         "pin": PIN,
     });
     let mut f = fs::OpenOptions::new()
@@ -440,5 +495,8 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         meets_limits(recall_min, p99, slowest, aborted > 0)
     );
     drop(sampler);
+    if let Some(e) = maint_failed {
+        return Err(format!("bk_maintain failed during the stream: {e}").into());
+    }
     Ok(())
 }

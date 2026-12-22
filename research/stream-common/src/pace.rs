@@ -59,13 +59,16 @@ mod tests {
     use super::*;
     #[test]
     fn paced_operation_waits_for_its_due_time() {
-        let mut p = Pacer::start(100.0); // 10 ms apart
         let t = Instant::now();
+        let mut p = Pacer::start(100.0); // 10 ms apart
         p.wait_for(3);
-        assert!(t.elapsed() >= Duration::from_millis(29));
+        let waited = t.elapsed();
+        assert!(waited >= Duration::from_millis(30), "{waited:?}");
+        // only the lateness counts: a scheduler may wake the thread late, never early, and the lateness is what is left of the wait
+        let late = p.latency_us(5);
         assert!(
-            p.latency_us(5) < 20_000,
-            "on time: only the lateness counts"
+            late as u128 <= (p.elapsed() - Duration::from_millis(30)).as_micros() + 1,
+            "{late} us"
         );
     }
     #[test]

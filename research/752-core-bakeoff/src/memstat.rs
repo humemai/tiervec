@@ -61,23 +61,23 @@ struct Peaks {
     file: AtomicU64,
     total: AtomicU64,
 }
-/// A thread that reads the process every 20 ms and keeps the largest anonymous, file-backed and total resident size of each phase.
+/// A thread that reads the process every 20 ms and keeps the largest anonymous, file-backed and total resident size of each of three phases.
 pub struct Sampler {
     stop: Arc<AtomicBool>,
     phase: Arc<AtomicUsize>,
-    peaks: Arc<[Peaks; 2]>,
+    peaks: Arc<[Peaks; 3]>,
     h: Option<JoinHandle<()>>,
 }
 impl Sampler {
     pub fn start() -> Sampler {
         let stop = Arc::new(AtomicBool::new(false));
         let phase = Arc::new(AtomicUsize::new(0));
-        let peaks: Arc<[Peaks; 2]> = Arc::new(Default::default());
+        let peaks: Arc<[Peaks; 3]> = Arc::new(Default::default());
         let (s, ph, pk) = (stop.clone(), phase.clone(), peaks.clone());
         let h = std::thread::spawn(move || {
             while !s.load(Relaxed) {
                 let n = now();
-                let p = &pk[ph.load(Relaxed).min(1)];
+                let p = &pk[ph.load(Relaxed).min(2)];
                 p.anon.fetch_max(n.anon_kib, Relaxed);
                 p.file.fetch_max(n.file_kib, Relaxed);
                 p.total.fetch_max(n.total_kib, Relaxed);
@@ -91,7 +91,7 @@ impl Sampler {
             h: Some(h),
         }
     }
-    /// 0 = load, 1 = stream
+    /// 0 = load, 1 = save of the loaded index and effort sweep, 2 = stream
     pub fn set_phase(&self, p: usize) {
         self.phase.store(p, Relaxed);
     }

@@ -5,9 +5,15 @@ HNSWLIB_COMMIT := $(shell cat PIN)
 CXX ?= g++
 CXXFLAGS ?= -O3 -mavx2 -mfma -std=c++17 -fPIC -Wall -Wextra -Wno-unused-parameter -DHNSWLIB_COMMIT='"$(HNSWLIB_COMMIT)"'
 
-build/libbk_hnswlib.so: adapter.cpp ../../include/bakeoff.h
+all: build/libbk_hnswlib.so
+
+# check-pin is phony, so `make` always checks the commit and rebuilds (about ten seconds): a library built from another commit is never reused
+.PHONY: all check-pin clean
+check-pin:
 	@test -f $(HNSWLIB_DIR)/hnswlib/hnswlib.h || { echo "run fetch.sh first (HNSWLIB_DIR=$(HNSWLIB_DIR))" >&2; exit 1; }
 	@test "$$(git -C $(HNSWLIB_DIR) rev-parse HEAD)" = "$(HNSWLIB_COMMIT)" || { echo "HNSWLIB_DIR is not at the pinned commit $(HNSWLIB_COMMIT)" >&2; exit 1; }
+
+build/libbk_hnswlib.so: adapter.cpp ../../include/bakeoff.h PIN check-pin
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -isystem $(HNSWLIB_DIR) -shared -o $@ adapter.cpp -pthread
 

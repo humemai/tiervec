@@ -89,11 +89,11 @@ impl Lat {
             .collect();
         format!(
             "{{\"n\":{n},\"mean_us\":{mean:.1},\"p50_us\":{},\"p99_us\":{},\"max_us\":{},\"sched_p50_us\":{},\"sched_p99_us\":{},\"sched_max_us\":{},\"over_100ms\":{over100},\"over_1s\":{over1000},\"slowest\":[{}],\"wait_p50_us\":{},\"wait_p99_us\":{},\"wait_max_us\":{},\"wait_gate_sum_us\":{},\"wait_lock_sum_us\":{},\"work_p50_us\":{},\"work_p99_us\":{},\"work_max_us\":{},\"bytes_per_op\":{:.0},\"nbr_reads_per_op\":{:.1},\"nbr_writes_per_op\":{:.1},\"vec_reads_per_op\":{:.1}}}",
-            pct(&mut self.us, 0.5),
-            pct(&mut self.us, 0.99),
+            pct(&mut self.us.clone(), 0.5),
+            pct(&mut self.us.clone(), 0.99),
             self.us.iter().max().copied().unwrap_or(0),
-            pct(&mut self.sch, 0.5),
-            pct(&mut self.sch, 0.99),
+            pct(&mut self.sch.clone(), 0.5),
+            pct(&mut self.sch.clone(), 0.99),
             self.sch.iter().max().copied().unwrap_or(0),
             slow.join(","),
             pct(&mut self.wait.clone(), 0.5),
@@ -186,6 +186,16 @@ mod tests {
         assert!(j.contains("\"p50_us\":1000"), "{j}");
         let t = l.by_tenth(3);
         assert!(t.starts_with("[{\"tenth\":1,\"n\":1"), "{t}");
+    }
+
+    #[test]
+    fn serializing_does_not_reorder_the_records_that_by_tenth_reads() {
+        let mut l = Lat::default();
+        l.push(1_000, 2_000, 1, 0, 0);
+        l.push(100, 200, 2, 0, 0);
+        let before = l.by_tenth(2);
+        let _ = l.json();
+        assert_eq!(l.by_tenth(2), before);
     }
 
     #[test]

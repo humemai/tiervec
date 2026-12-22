@@ -17,7 +17,11 @@
 #include <unordered_set>
 #include <vector>
 
+#include <sys/stat.h>
 #include <unistd.h>
+
+#include <fstream>
+#include <sstream>
 
 #include "../../include/bakeoff.h"
 #include "hnswlib/hnswlib.h"
@@ -145,6 +149,12 @@ bool finite_vec(const float* v, uint32_t dim) {
   return true;
 }
 
+bool has_length(const float* v, uint32_t dim) {
+  double s = 0;
+  for (uint32_t i = 0; i < dim; ++i) s += (double)v[i] * v[i];
+  return s > 0 && std::isfinite(s);
+}
+
 // the vector as stored: unit length for cosine. Returns false for a zero vector.
 bool prepare(bk_index* h, const float* v, float* out) {
   if (!h->cosine) { std::memcpy(out, v, sizeof(float) * h->dim); return true; }
@@ -180,8 +190,16 @@ int make(uint32_t dim, int metric, const char* params, uint32_t threads, bk_inde
   h->scratch.resize(dim);
   size_t cap = std::max<size_t>(h->prm.capacity, 16);
   if (load_path) {
+    // the saved path is a directory with index.bin (hnswlib's file) and meta.txt (dimension and metric: hnswlib's file has neither, and a
+    // wrong dimension would make its distance functions read past the stored vectors)
+    std::ifstream meta(std::string(load_path) + "/meta.txt");
+    std::string tag;
+    uint32_t sdim = 0;
+    int smetric = -1;
+    if (!(meta >> tag >> sdim >> smetric) || tag != "bk-hnswlib-1") return fail(nullptr, BK_E_IO, "no saved hnswlib index at this path");
+    if (sdim != dim || smetric != metric) return fail(nullptr, BK_E_ARG, "the saved index has another dimension or metric");
     // hnswlib throws on a missing or damaged file
-    h->hnsw = std::make_unique<hnswlib::HierarchicalNSW<float>>(h->space.get(), std::string(load_path), false, cap, true);
+    h->hnsw = std::make_unique<hnswlib::HierarchicalNSW<float>>(h->space.get(), std::string(load_path) + "/index.bin", false, cap, true);
     h->touched = true;
   } else {
     h->hnsw = std::make_unique<hnswlib::HierarchicalNSW<float>>(h->space.get(), cap, h->prm.M, h->prm.ef_construction, h->prm.seed, true);
@@ -240,8 +258,11 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors)
     for (uint64_t i = 0; i < n; ++i)
       if (!seen.insert(ids[i]).second) return fail(h, BK_E_ARG, "duplicate id in bk_build");
   }
-  for (uint64_t i = 0; i < n; ++i)
-    if (!finite_vec(vectors + i * h->dim, h->dim)) return fail(h, BK_E_ARG, "a vector has a non-finite component");
+  for (uint64_t i = 0; i < n; ++i) {
+    const float* v = vectors + i * h->dim;
+    if (!finite_vec(v, h->dim)) return fail(h, BK_E_ARG, "a vector has a non-finite component");
+    if (h->cosine && !has_length(v, h->dim)) return fail(h, BK_E_ARG, "a zero vector under cosine");  // before any row is added
+  }
   if (n > h->hnsw->max_elements_) h->hnsw->resizeIndex(n + n / 8 + 16);
   std::atomic<uint64_t> next{0};
   std::atomic<int> bad{0};
@@ -362,7 +383,13 @@ int bk_save(bk_index* h, const char* path) {
   if (!path) return fail(h, BK_E_ARG, "path is NULL");
   if (access(path, F_OK) == 0) return fail(h, BK_E_IO, "path exists already");
   try {
-    h->hnsw->saveIndex(path);
+    if (mkdir(path, 0777) != 0) return fail(h, BK_E_IO, "cannot create the directory");
+    {
+      std::ofstream meta(std::string(path) + "/meta.txt");
+      meta << "bk-hnswlib-1 " << h->dim << " " << h->metric << "\n";
+      if (!meta) return fail(h, BK_E_IO, "cannot write meta.txt");
+    }
+    h->hnsw->saveIndex(std::string(path) + "/index.bin");
     return BK_OK;
   } catch (const std::exception& e) {
     return fail(h, BK_E_IO, std::string("hnswlib save: ") + e.what());

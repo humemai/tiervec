@@ -115,14 +115,17 @@ impl Run<'_> {
         all.extend(more);
         Ok((idx, all, qs))
     }
-    fn settle(&self, idx: &Index) {
+    fn settle(&self, idx: &Index) -> T {
         if self.a.caps.maintain {
             for _ in 0..2000 {
-                if !idx.maintain(50_000).unwrap_or(false) {
-                    break;
+                match idx.maintain(50_000) {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(e) => return Err(format!("bk_maintain: {e}")),
                 }
             }
         }
+        Ok(())
     }
 }
 
@@ -130,7 +133,7 @@ type T = Result<(), String>;
 
 fn t_recall(r: &Run) -> T {
     let (idx, all, qs) = r.filled(1)?;
-    r.settle(&idx);
+    r.settle(&idx)?;
     let mut sum = 0.0;
     for q in &qs {
         let (ids, d) = idx
@@ -209,7 +212,7 @@ fn t_removed(r: &Run) -> T {
                 }
             }
         }
-        r.settle(&idx);
+        r.settle(&idx)?;
     }
     let mut sum = 0.0;
     for q in &qs {
@@ -330,7 +333,7 @@ fn t_save_load(r: &Run) -> T {
     for id in &removed {
         idx.remove(*id).map_err(|e| e.to_string())?;
     }
-    r.settle(&idx);
+    r.settle(&idx)?;
     let p = r
         .work
         .join(format!("conf-save-{}", if r.cos { "cos" } else { "l2" }));
@@ -360,6 +363,24 @@ fn t_save_load(r: &Run) -> T {
         return Err("a search after bk_save answers differently".into());
     }
     drop(idx); // a library may keep the path locked until its handle is closed
+    // a saved index is not loaded under another dimension or metric
+    for (what, d, m) in [
+        ("dimension", DIM as u32 + 1, r.metric),
+        ("metric", DIM as u32, 1 - r.metric),
+    ] {
+        match r
+            .a
+            .load_index(p.to_str().unwrap(), d, m, &r.params, r.threads)
+        {
+            Err(e) if e.code == ffi::E_ARG => {}
+            Err(e) => {
+                return Err(format!(
+                    "bk_load with another {what}: expected BK_E_ARG, got {e}"
+                ));
+            }
+            Ok(_) => return Err(format!("bk_load with another {what} succeeded")),
+        }
+    }
     let back =
         r.a.load_index(
             p.to_str().unwrap(),
@@ -598,38 +619,37 @@ fn t_errors(r: &Run) -> T {
         if ids != vec![1] {
             return Err("bad calls changed the index".into());
         }
-        let mut h2: *mut std::ffi::c_void = std::ptr::null_mut();
         let json_bad = std::ffi::CString::new("{not json").unwrap();
-        for (what, rc) in [
+        let (m, th) = (r.metric, r.threads);
+        type OpenCall<'a> = Box<dyn Fn(*mut *mut std::ffi::c_void) -> i32 + 'a>;
+        let calls: Vec<(&str, OpenCall)> = vec![
             (
                 "open(dim 0)",
-                (f.open)(0, r.metric, c"{}".as_ptr(), r.threads, &mut h2),
+                Box::new(|o| (f.open)(0, m, c"{}".as_ptr(), th, o)),
             ),
             (
                 "open(unknown metric 9)",
-                (f.open)(DIM as u32, 9, c"{}".as_ptr(), r.threads, &mut h2),
+                Box::new(|o| (f.open)(DIM as u32, 9, c"{}".as_ptr(), th, o)),
             ),
             (
                 "open(broken JSON)",
-                (f.open)(DIM as u32, r.metric, json_bad.as_ptr(), r.threads, &mut h2),
+                Box::new(|o| (f.open)(DIM as u32, m, json_bad.as_ptr(), th, o)),
             ),
-            (
-                "open(NULL out)",
-                (f.open)(
-                    DIM as u32,
-                    r.metric,
-                    c"{}".as_ptr(),
-                    r.threads,
-                    std::ptr::null_mut(),
-                ),
-            ),
-        ] {
+        ];
+        // each call is made and checked on its own, with its own out pointer
+        for (what, call) in calls {
+            let mut h2: *mut std::ffi::c_void = std::ptr::null_mut();
+            let rc = call(&mut h2);
             if rc != ffi::E_ARG {
                 return Err(format!("{what}: expected BK_E_ARG, got {rc}"));
             }
             if !h2.is_null() {
                 return Err(format!("{what} wrote a handle"));
             }
+        }
+        let rc = (f.open)(DIM as u32, m, c"{}".as_ptr(), th, std::ptr::null_mut());
+        if rc != ffi::E_ARG {
+            return Err(format!("open(NULL out): expected BK_E_ARG, got {rc}"));
         }
         (f.close)(std::ptr::null_mut()); // a no-op
     }

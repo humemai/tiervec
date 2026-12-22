@@ -176,12 +176,25 @@ fn make(
             }
             let raw =
                 std::fs::read(p.join("live.ids")).map_err(|e| (E_IO, format!("live.ids: {e}")))?;
+            if raw.len() % 8 != 0 {
+                return Err((E_IO, "live.ids is truncated".into()));
+            }
             let ids: HashSet<u64> = raw
                 .as_chunks::<8>()
                 .0
                 .iter()
                 .map(|c| u64::from_le_bytes(*c))
                 .collect();
+            if ids.len() != t.len() {
+                return Err((
+                    E_IO,
+                    format!(
+                        "live.ids holds {} ids, the index {} rows",
+                        ids.len(),
+                        t.len()
+                    ),
+                ));
+            }
             (t, ids)
         }
     };

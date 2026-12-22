@@ -39,6 +39,9 @@ cd research/752-core-bakeoff && cargo build --release            # target/releas
 # hnswlib: fetch at the pinned commit (not vendored), build
 bash adapters/hnswlib/fetch.sh && make -C adapters/hnswlib        # adapters/hnswlib/build/libbk_hnswlib.so
 
+# usearch 2.26.6: fetch at the pinned commit with its NumKong submodule (cmake from `uvx cmake` if missing), build
+bash adapters/usearch/fetch.sh && make -C adapters/usearch         # adapters/usearch/build/libbk_usearch.so
+
 # tiervec's core: a cdylib over ../../rust
 cargo build --release --manifest-path adapters/tiervec/Cargo.toml # adapters/tiervec/target/release/libbk_tiervec.so
 
@@ -121,14 +124,14 @@ The check at 100,000 vectors only shows that the adapter works under the stream;
 
 ## The candidates of #752
 
-Tier 1 is run; tier 2 is read in code and papers only (no full runs). "Fit" is a first reading of each library's public interface, to be confirmed by the feasibility step (a candidate that cannot run under the stream moves to tier 2). The two reference adapters are built and pass the conformance test.
+Tier 1 is run; tier 2 is read in code and papers only (no full runs). "Fit" is a first reading of each library's public interface, to be confirmed by the feasibility step (a candidate that cannot run under the stream moves to tier 2). The two reference adapters and the usearch adapter are built and pass the conformance test (usearch with `dtype` i8: the cosine tests only, since i8 refuses L2).
 
 | Candidate | Language and build | License | Adapter note |
 | --- | --- | --- | --- |
 | hnswlib | C++, header only; `adapters/hnswlib` (done) | Apache-2.0 | `markDelete` plus `addPoint(replace_deleted)`; `addPoint` on a live label is its update; no codes, float32 |
 | tiervec core | Rust cdylib over `../../rust`, no SQLite (done) | Apache-2.0 | segments plus tail; delete is a tombstone, maintenance is `maintain_step`; codes by `params` (SQ8, RaBitQ 1, 2, 4 bits, fp16) |
 | FAISS | C++ with CMake, BLAS and OpenMP; the adapter links the C++ API (the C API is too small for these indexes) | MIT | IVF-PQ has `remove_ids` and `add`; HNSW has no delete (adapter filter plus rebuild in `bk_maintain`); RaBitQ index for binary codes with rerank; training needs `add_before_build: false` |
-| usearch | C++ core with a C99 header (`usearch.h`), SimSIMD for distances | Apache-2.0 | `usearch_add`, `usearch_remove`, scalar kinds f32, f16, i8 and b1; `usearch_save`; also the index inside DuckDB |
+| usearch | C++ header API (`index_dense_t`) with NumKong SIMD kernels (run-time dispatch); `adapters/usearch` (done); 2.26.6 pinned, not `main` (the 3.0 rewrite cannot delete) | Apache-2.0 | one HNSW graph; `dtype` f32, f16, i8 (i8 is cosine only and drops the length); native delete (slot on a free list, next add re-links it), no update of a live key (driver removes and adds); `compact` only reorders slots, `isolate` is `isolate_after_removes`; the bulk build is serial because concurrent adds strand nodes (usearch#735, open); two more recall losses on slot reuse are known upstream (see the adapter header) |
 | DiskANN3 | Rust, the crate `diskann-inmem` of Microsoft's DiskANN at the commit in `adapters/diskann3/PIN` (`main` changed its interface after 0.64.0 under the same version number); `adapters/diskann3` (done), cdylib, cargo fetches the sources | MIT | the library's own in-memory provider `Index<_, u64>`, so no id map and no provider of ours; in-place delete (two-hop repair, 3 replacements) is native, the slot is reusable after `try_reclaim` (that is `bk_maintain`, concurrent); the library has no public sweep for the dangling edges, no update (the driver removes and adds) and no save; `params`: `repr` full, scalar (1, 2, 4, 8 bits), spherical (1, 2, 4), product, `rerank` f16 or none, `R`, `L_build`, `alpha`; effort is the search list size L |
 | Lucene | Java, JVM in the process (see above), Maven jar | Apache-2.0 | HNSW with int4, int7 and binary quantization (`Lucene99HnswScalarQuantizedVectorsFormat` and the binary format); deletes are live-docs bits, space returns at merges; near-real-time refresh per write |
 | JVector | Java, JVM in the process (see above), Maven jar | Apache-2.0 | DiskANN-style graph with PQ and NVQ codes; `GraphIndexBuilder` for the mutable graph, `markNodeDeleted` plus `cleanup`; on-disk graph for the save |

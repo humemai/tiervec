@@ -1,6 +1,6 @@
 # Evidence
 
-All the studies on this page ran on the Java implementation, which was removed on 2026-12-17 (last state: branch `java-final`), unless a row says Rust. The commands name Java classes that are no longer on `main`; they are kept because the tables below are checked against them and against the result files. A claim for the Rust build needs its own runs ([#321](https://github.com/humemai/tiervec/issues/321)).
+All the studies on this page ran on the Java implementation, which was removed on 2026-12-17 (last state: branch `java-final`), unless a row says Rust. The commands name Java classes that are no longer on `main`; they are kept because the tables below are checked against them and against the result files. A claim for the Rust build needs its own runs ([#321](https://github.com/humemai/tiervec/issues/321)). The [timed comparison of the Rust core with FAISS HNSW](BENCHMARKS.md#timed-comparison-with-faiss-hnsw-rust-2026-12-22) is on the benchmarks page, because its result files are not in this repository.
 
 This page lists the studies behind what the repository says about tiervec: the question, what the result does and does not claim, the commit it ran on, the command, and the result files. The files hold numbers only, and the tables here are printed from them by [`scripts/evidence_tables.py`](../scripts/evidence_tables.py):
 

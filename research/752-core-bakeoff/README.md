@@ -9,6 +9,7 @@ The bake-off compares vector index **libraries** (cores), not databases, at 1,00
 | The stream, the exact answers, the pacing, the scorer, the aging workload | [`../stream-common`](../stream-common), shared with the #723 harness (`../723-reuse/diskann3`), not copied |
 | Reference adapter, C++ | [`adapters/hnswlib`](adapters/hnswlib) |
 | Reference adapter, Rust: tiervec's own core, no SQLite | [`adapters/tiervec`](adapters/tiervec) |
+| Adapter, C++: usearch | [`adapters/usearch`](adapters/usearch) |
 | Adapter, Java via JNI: Lucene (and the shared JVM bridge for later Java adapters) | [`adapters/lucene`](adapters/lucene), [`adapters/jvm-bridge`](adapters/jvm-bridge) |
 | Adapter, Java via JNI: JVector | [`adapters/jvector`](adapters/jvector) |
 | Adapter, Rust: DiskANN3's in-memory index | [`adapters/diskann3`](adapters/diskann3) |
@@ -374,7 +375,7 @@ Not fitting: no update call; no incremental or budgeted cleanup; the vectors are
 
 ## The candidates of #752
 
-Tier 1 is run; tier 2 is read in code and papers only (no full runs). "Fit" is a first reading of each library's public interface, to be confirmed by the feasibility step (a candidate that cannot run under the stream moves to tier 2). The two reference adapters and the usearch adapter are built and pass the conformance test (usearch with `dtype` i8: the cosine tests only, since i8 refuses L2).
+Tier 1 is run; tier 2 is read in code and papers only (no full runs). "Fit" is a first reading of each library's public interface, to be confirmed by the feasibility step (a candidate that cannot run under the stream moves to tier 2). A candidate marked done below, and each of the two reference adapters, has its adapter in `adapters/` (usearch with `dtype` i8 passes the cosine conformance tests only, since i8 refuses L2).
 
 | Candidate | Language and build | License | Adapter note |
 | --- | --- | --- | --- |

@@ -1,6 +1,6 @@
 # Benchmarks
 
-This page records the benchmark harness of the Java implementation, and says what exists for the Rust crate. The Java implementation was removed on 2026-12-17; its last state, with the harness (`Bench`, `PacedWrites`, `MergeGenerations`, `ScaleGate`, `SmallMemoryGate`, the JVector and Lucene arms) and the workflows that ran it, is the branch `java-final`. Every result file under `results/` that names the JDK, a Java class or a `.java` file was written by that harness. The result files stay in the repository as the record, and so does the description of the harness below. The commands that started the Java harness are gone from this page, because the code they ran is no longer on `main`.
+This page records the benchmark harness of the Java implementation, says what exists for the Rust crate, and holds [one timed comparison of the Rust core with FAISS](#timed-comparison-with-faiss-hnsw-rust-2026-12-22). The Java implementation was removed on 2026-12-17; its last state, with the harness (`Bench`, `PacedWrites`, `MergeGenerations`, `ScaleGate`, `SmallMemoryGate`, the JVector and Lucene arms) and the workflows that ran it, is the branch `java-final`. Every result file under `results/` that names the JDK, a Java class or a `.java` file was written by that harness. The result files stay in the repository as the record, and so does the description of the harness below. The commands that started the Java harness are gone from this page, because the code they ran is no longer on `main`.
 
 ## What exists for Rust
 
@@ -16,7 +16,38 @@ This page records the benchmark harness of the Java implementation, and says wha
 | Churn study kit | `research/632-churn/` | [#632](https://github.com/humemai/tiervec/issues/632) |
 | Release gate kit | `research/321-release-gates/` | The gates are to be run on the Rust build ([#321](https://github.com/humemai/tiervec/issues/321)) |
 
-There is no Rust port yet of the static recall and latency harness, the write-stream programs, the release gate programs or the small-memory gates. Each one is to be ported before a claim that rests on it is made for the Rust build: the gates under [#321](https://github.com/humemai/tiervec/issues/321), the churn comparison under [#632](https://github.com/humemai/tiervec/issues/632). Until then the recall, latency and memory figures below describe the Java implementation and say nothing about Rust.
+There is no Rust port yet of the static recall and latency harness, the write-stream programs, the release gate programs or the small-memory gates. Each one is to be ported before a claim that rests on it is made for the Rust build: the gates under [#321](https://github.com/humemai/tiervec/issues/321), the churn comparison under [#632](https://github.com/humemai/tiervec/issues/632). Until then the recall, latency, and memory figures of the Java harness, from its section on, describe the Java implementation and say nothing about Rust.
+
+## Timed comparison with FAISS HNSW (Rust, 2026-12-22)
+
+Search and build before and after the four-row kernels of [PR #760](https://github.com/humemai/tiervec/pull/760), beside FAISS HNSW ([#722](https://github.com/humemai/tiervec/issues/722)). The source of every figure is [this comment](https://github.com/humemai/tiervec/issues/722#issuecomment-7949093316). The kit (`tiervec-722-score-in-fours-20261222`) and its result files are not in this repository. Before is commit `3da70583`, and after is `ccf6be56`, the head of #760.
+
+Cohere Wikipedia, 768 dimensions, inner product, M 16, efConstruction 200, 4 build threads, one search thread, on an Intel Core Ultra 7 265. The ratio is to tiervec before #760 in the same round (below 1 is faster), median with the lowest and highest round in brackets.
+
+**100,000 rows, 5 rounds**
+
+| | search, ef 40, us | recall@10 | search, ef 120, us | recall@10 | build, s |
+|---|---:|---:|---:|---:|---:|
+| tiervec before #760 | 231.9 | 0.8638 | 562.5 | 0.9628 | 20.2 |
+| tiervec with #760 | 155.1 (0.67, 0.62 to 0.72) | 0.8650 | 381.7 (0.68, 0.64 to 0.72) | 0.9625 | 17.2 (0.85, 0.81 to 0.89) |
+| FAISS HNSW 1.16.1 | 152.6 (0.64, 0.62 to 0.73) | 0.8646 | 371.2 (0.66, 0.63 to 0.69) | 0.9617 | 18.7 (0.93, 0.91 to 0.96) |
+
+**1,000,000 rows, 3 rounds**
+
+| | search, ef 40, us | recall@10 | search, ef 120, us | recall@10 | build, s |
+|---|---:|---:|---:|---:|---:|
+| tiervec before #760 | 303.4 | 0.8524 | 778.0 | 0.9465 | 327.8 |
+| tiervec with #760 | 183.9 (0.63, 0.60 to 0.64) | 0.8522 | 447.9 (0.64, 0.57 to 0.66) | 0.9459 | 259.7 (0.79, 0.79 to 1.04) |
+| FAISS HNSW 1.16.1 | 193.4 (0.62, 0.58 to 0.64) | 0.8485 | 479.1 (0.62, 0.60 to 0.62) | 0.9447 | 273.2 (0.83, 0.82 to 0.85) |
+
+The limits of this result:
+
+- It is one machine and one data set, at two search efforts (40 and 120) and at 100,000 and 1,000,000 rows.
+- Recall 0.99 and the 1,536-dimension data set are not measured, so [#722](https://github.com/humemai/tiervec/issues/722) stays open.
+- The effort was fixed, so the recalls of tiervec and FAISS differ slightly.
+- The host ran other jobs on its other cores.
+- Before and after give the same hits bit for bit when built with one thread. With 4 threads, every build makes a slightly different graph.
+- It compares the standalone core, not the SQLite adapter, and says nothing about other libraries.
 
 ## The Java harness (state at `java-final`)
 

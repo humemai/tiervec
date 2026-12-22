@@ -28,7 +28,8 @@ fn setting(name: &str, default: usize) -> usize {
             Ok(n) if n > 0 => n,
             _ => panic!("{name}={v} is not a positive whole number"),
         },
-        Err(_) => default,
+        Err(std::env::VarError::NotPresent) => default,
+        Err(e) => panic!("{name}: {e}"),
     }
 }
 
@@ -351,6 +352,10 @@ fn main() {
     let dim = pool.dim;
     let initial = setting("ROWS", 100_000);
     let seed_span = setting("SEED_SPAN", 3 * initial);
+    assert!(
+        seed_span >= initial,
+        "SEED_SPAN is smaller than ROWS: the seeds would share rows"
+    );
     // changes between two calls of the merge policy, and the rows from which a merge took the largest segment
     let (step, large) = ((initial * 3 / 100).max(1), initial / 2);
     let base_row = (seed as usize - 1) * seed_span;

@@ -41,7 +41,7 @@ The test program stays as the standing benchmark of vector libraries in this rep
 
 ### How the engine is picked
 
-tiervec keeps its own graph if its memory at the peak comes down to that of DiskANN3 with the same codes, links, and stream ([#773](https://github.com/humemai/tiervec/issues/773)), and it meets the limits, aging included. If it does not, and DiskANN3 also holds up with SQLite around it ([#723](https://github.com/humemai/tiervec/issues/723)), tiervec is built on DiskANN3. The SQLite layer, with its transactions and crash safety, is needed in both cases.
+The use decides: vector search for the memory of agents, inside an embedded database. So a library is judged with SQLite around it, with its transactions and crashes, and not only alone ([#723](https://github.com/humemai/tiervec/issues/723)). If one meets the limits there, aging included, it is used, and DiskANN3 is the closest candidate. tiervec keeps its own graph only if it is clearly better for this use, and only if its memory at the peak comes down to that of DiskANN3 with the same codes, links, and stream ([#773](https://github.com/humemai/tiervec/issues/773)). When the two are close, the library wins, because an engine of our own has to be maintained.
 
 ## The next release
 

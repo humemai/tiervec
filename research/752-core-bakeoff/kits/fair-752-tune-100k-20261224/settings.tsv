@@ -2,7 +2,7 @@ tiervec-s1	tiervec	{"graph.sq8":true,"graph.sq8Only":true}
 tiervec-s2	tiervec	{"graph.sq8":true,"graph.sq8Only":true,"graph.efConstruction":100}
 tiervec-s3	tiervec	{"graph.sq8":true,"graph.sq8Only":true,"graph.efConstruction":400}
 tiervec-s4	tiervec	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT"}
-tiervec-s5	tiervec	{"graph.sq8":true,"graph.sq8Only":true,"maxSegments":1}
+tiervec-s5	tiervec	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","maxSegments":1,"tailLimit":5000}
 tiervec-s6	tiervec	{"graph.sq8":true,"graph.sq8Only":true,"tailLimit":5000}
 faiss-s1	faiss	{"index":"hnswsq","M":16,"rerank_k":0,"ef_construction":40}
 faiss-s2	faiss	{"index":"hnswsq","M":16,"rerank_k":0,"ef_construction":100}

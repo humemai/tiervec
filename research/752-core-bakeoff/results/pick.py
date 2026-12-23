@@ -41,7 +41,7 @@ def pick(runs):
         return s, f"eligible: {r['cpu_s_per_1000_ops']:.3f} CPU s per 1,000 operations, peak {peak_anon(r)} KiB"
     rest = [(s, r) for s, r in runs if r and r["violations_deleted_returned"] == 0]
     if not rest:
-        raise ValueError("no run has a result without a deleted row")
+        return runs[0][0], "NONE ELIGIBLE: no run gave a result without a deleted row, so the first setting enters"
     s, r = max(rest, key=lambda x: (x[1]["aborted_at_op"] == 0, x[1]["recall_min"]))  # max keeps the first of equals
     return s, f"NONE ELIGIBLE: highest lowest recall {r['recall_min']:.3f}"
 

@@ -137,7 +137,7 @@ def links(adapter, p):
     if adapter == "rabitq":
         return str(2 * p.get("M", 16))
     if adapter == "diskann3":
-        return str(p.get("max_degree") or p.get("R", 64))
+        return str(p["max_degree"]) if p.get("max_degree") else f"{p.get('R', 64)} + slack"
     if adapter == "svs":
         return str(p.get("R", 64))
     if adapter == "vsag":
@@ -332,7 +332,7 @@ How to read the tables:
 - **Own memory** is anonymous memory of the process. It includes about 0.1 GiB of the test program at 1,000,000 vectors. It does not include the mapped input file of vectors (about 3 GiB resident at 1,000,000).
 - **Mapped files** is file-backed memory at the peak of the stream without the input file of vectors: index files that the library maps and that were in memory. A page mapped twice counts twice. The figure is approximate, and it is shown above 0.25 GiB.
 - Latencies are work times. "due" adds the figure counted from the moment the operation was due, when it is much higher. The limits and the slowest operation are judged from the due moment.
-- **Links** is the number of links per row on the base layer of the graph. Rows with different numbers are not on equal terms.
+- **Links** is the number of links per row on the base layer of the graph. Rows with different numbers are not on equal terms. "+ slack" (DiskANN3) means that a row may keep up to 1.3 times as many before its list is pruned.
 - CPU time is for the whole process during the stream, so it includes merges, rebuilds, and the checks of the test program.
 - **Effort** is the search effort that the test program chose: the least of its grid that reached recall 0.97 on queries that are not scored. "tuning target missed" means that no effort reached it: the latencies of the row are those of the effort with the best recall in the tuning, not of the target. "top of the grid" means that the chosen effort is the highest that was tried.
 - **Disk** is the size of a save at the end. "of it full vectors" is the part that is 16 or 32 bit vectors, where the adapter can tell; the rest is codes, graph, and ids.
@@ -343,8 +343,8 @@ How to read the tables:
 
 
 def size(r):
-    """The rows of the first load; a stopped run without a result line has the size of its test."""
-    return (r.get("result") or {}).get("n") or MAIN_N[r["test"]]
+    """The rows of the first load. A stopped run has no result line: its kit says it, or, in an older file, its test."""
+    return (r.get("result") or {}).get("n") or r.get("n") or MAIN_N[r["test"]]
 
 
 def render(runs):

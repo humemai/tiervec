@@ -59,7 +59,9 @@ def build(folder, reason=None, version=None, cores=None, note=None, replaced_by=
         cores = len(allowed)
     name, test, run_name, table = run_parts(folder.name, kit)
     settings = dict((s[0], s) for s in (line.split("\t") for line in table.read_text().splitlines()) if len(s) == 3)
-    sha = re.search(r"^TIERVEC_SHA=(\w+)", (kit / "config.env").read_text(), re.M).group(1)
+    config = (kit / "config.env").read_text()
+    sha = re.search(r"^TIERVEC_SHA=(\w+)", config, re.M).group(1)
+    n = re.search(r"^N=(\d+)", config, re.M)
     path = folder / "result.jsonl"
     lines = path.read_text().strip().splitlines() if path.exists() else []
     result = json.loads(lines[-1]) if lines else None
@@ -80,6 +82,7 @@ def build(folder, reason=None, version=None, cores=None, note=None, replaced_by=
         "kit": kit.name,
         "run": run_name,
         "test": test,
+        **({"n": int(n.group(1))} if n else {}),
         "started": env[0],
         "adapter": adapter,
         "library": lib,

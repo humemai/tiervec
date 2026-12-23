@@ -117,8 +117,19 @@ def test_a_run_of_another_size_gets_its_own_section():
     assert "They do not compare the libraries." in rest and "They do not compare the libraries." not in main
 
 
+def test_a_stopped_run_of_another_size_stays_out_of_the_main_table():
+    run = {"test": "write", "result": None}
+    assert m.size(run) == 1_000_000
+    assert m.size(run | {"n": 100_000}) == 100_000
+
+
+def test_a_library_whose_runs_all_failed_enters_with_its_first_setting():
+    setting, why = pick.pick([("a", None), ("b", result(1, 1, deleted=2))])
+    assert setting == "a" and why.startswith("NONE ELIGIBLE")
+
+
 def test_links_of_diskann3_are_its_hard_limit():
-    assert m.links("diskann3", {"R": 32}) == "32"
+    assert m.links("diskann3", {"R": 32}) == "32 + slack"
     assert m.links("diskann3", {"R": 32, "max_degree": 40}) == "40"
     assert m.links("svs", {"R": 48}) == "48"
 

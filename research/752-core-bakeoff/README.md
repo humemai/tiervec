@@ -39,7 +39,7 @@ The earlier 1,000,000-row runs cannot decide between libraries: tiervec could sp
 | s2 | efConstruction 100: half the default. | [default 200](https://github.com/humemai/tiervec/blob/49b1863285ed1087496eef884d6f873c83e35404/rust/src/config.rs#L92) |
 | s3 | efConstruction 400: twice the default. | [default 200](https://github.com/humemai/tiervec/blob/49b1863285ed1087496eef884d6f873c83e35404/rust/src/config.rs#L92) |
 | s4 | `mergeMode` INSERT, the other merge mode. | [default REBUILD](https://github.com/humemai/tiervec/blob/49b1863285ed1087496eef884d6f873c83e35404/rust/src/config.rs#L235), [tier policy](../../docs/TIER-POLICY.md) |
-| s5 | `maxSegments` 1: one graph. | [default 2](https://github.com/humemai/tiervec/blob/49b1863285ed1087496eef884d6f873c83e35404/rust/src/config.rs#L225) |
+| s5 | One graph: `maxSegments` 1, `mergeMode` INSERT, `tailLimit` 5,000. Three settings at once, because one graph makes sense only with merges that keep it; known from [#781](https://github.com/humemai/tiervec/issues/781). | [default 2](https://github.com/humemai/tiervec/blob/49b1863285ed1087496eef884d6f873c83e35404/rust/src/config.rs#L225) |
 | s6 | `tailLimit` 5,000: fewer, larger merges. | [default 2,000](https://github.com/humemai/tiervec/blob/49b1863285ed1087496eef884d6f873c83e35404/rust/src/config.rs#L222) |
 | **faiss** | Every setting: `hnswsq` (8-bit), M 16, no rescore. | [adapter](adapters/faiss/adapter.cpp) |
 | s1 | efConstruction 40, the library's default. | [HNSW.h](https://github.com/facebookresearch/faiss/blob/44f29b1cbd60a48af764a37d2eacf3fbe3bd004f/faiss/impl/HNSW.h#L141) |
@@ -53,7 +53,7 @@ The earlier 1,000,000-row runs cannot decide between libraries: tiervec could sp
 | **diskann3** | Every setting: 8-bit scalar, no rerank, pruned degree 28 with a maximum of 32. | [the library's stream example](https://github.com/microsoft/DiskANN/blob/b5030451cabbba0bd66cc3f7155a0d99051317ce/diskann-benchmark/example/inmem2-stream.json#L10-L17) |
 | s1 | L_build 100, alpha 1.2, scalar range 2.0 standard deviations. | [example](https://github.com/microsoft/DiskANN/blob/b5030451cabbba0bd66cc3f7155a0d99051317ce/diskann-benchmark/example/inmem2-stream.json#L10-L17), ["a good starting value is generally 2.0"](https://github.com/microsoft/DiskANN/blob/b5030451cabbba0bd66cc3f7155a0d99051317ce/diskann-quantization/src/scalar/train.rs#L36) |
 | s2, s3 | L_build 200, 400. | [example](https://github.com/microsoft/DiskANN/blob/b5030451cabbba0bd66cc3f7155a0d99051317ce/diskann-benchmark/example/inmem2-stream.json#L10-L17) |
-| s4, s5 | scalar range 1.5 (the adapter's old default), 3.0. | [train.rs](https://github.com/microsoft/DiskANN/blob/b5030451cabbba0bd66cc3f7155a0d99051317ce/diskann-quantization/src/scalar/train.rs#L36) |
+| s4, s5 | scalar range 1.5 (the default of my adapter, used in the earlier rounds), 3.0. | [train.rs](https://github.com/microsoft/DiskANN/blob/b5030451cabbba0bd66cc3f7155a0d99051317ce/diskann-quantization/src/scalar/train.rs#L36) |
 | s6 | alpha 1.4. | [default 1.2](https://github.com/microsoft/DiskANN/blob/b5030451cabbba0bd66cc3f7155a0d99051317ce/diskann/src/graph/config/defaults.rs#L27-L31) |
 | **vsag** | Every setting: HGraph, `sq8`, no rerank, max_degree 32. | [hgraph.md](https://github.com/antgroup/vsag/blob/e18db3eb05b645b26a122c34196bd1af58a1c778/docs/docs/en/src/indexes/hgraph.md#L68-L70) |
 | s1 | ef_construction 400, the library's default. | [hgraph.md](https://github.com/antgroup/vsag/blob/e18db3eb05b645b26a122c34196bd1af58a1c778/docs/docs/en/src/indexes/hgraph.md#L68-L70) |
@@ -75,7 +75,7 @@ The exact params are in [`settings.tsv`](kits/fair-752-tune-100k-20261224/settin
 3. of those within 5 percent of the lowest, the lowest peak anonymous memory;
 4. of equals, the one listed first.
 
-A library with no eligible setting still enters the final, with the setting that returned no deleted row, was not stopped, and has the highest lowest recall. Its rows say that it misses.
+A library with no eligible setting still enters the final, with the setting that returned no deleted row, was not stopped, and has the highest lowest recall. Its rows say that it misses. If no run of a library gave such a result, its first setting enters.
 
 **Final** (`fair-752-1m-20261224`): the picked settings at 1,000,000 vectors and 600,000 operations, seed 1, three rounds. The kit refuses another order:
 

@@ -16,7 +16,9 @@
 // added while its old row waits gets a fresh internal label (from 2^62 up; ids must be below 2^62 when N > 1) that searches translate back.
 // vsag does not save its marks, so bk_save first removes the pending rows (a save changes the graph) and writes the fresh labels to labels.txt.
 // Updates: no call here; the driver removes and adds (vsag's UpdateVector rewrites the vector without this repair, so it is not used).
-// Threads: vsag lets searches run beside adds, and a force remove takes an exclusive lock. The driver calls from one thread, so no two calls overlap.
+// Threads: searches run beside adds and removes ("search_beside_write"). The library says so itself: HGraph declares SUPPORT_SEARCH_CONCURRENT,
+// SUPPORT_ADD_SEARCH_CONCURRENT and SUPPORT_ADD_SEARCH_DELETE_CONCURRENT (src/algorithm/hgraph/hgraph_build.cpp at the commit in PIN), and a
+// force remove takes its exclusive lock against searches. The adapter guards what it adds: the label maps and the error text.
 // Cosine: vsag's own "cosine" metric (distance 1 - cosine similarity), L2 is squared Euclidean.
 // Training: the codes need data, so bk_add before any bk_build is BK_E_STATE ("add_before_build": false).
 #include <algorithm>
@@ -26,6 +28,8 @@
 #include <fstream>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -196,12 +200,19 @@ struct bk_index {
   // 2^62 and up are the fresh labels, once there can be any
   uint64_t id_limit() const { return prm.remove_batch > 1 || !label_by_id.empty() ? (uint64_t)kFreshLabel : 1ULL << 63; }
   std::string err;
+  std::mutex err_mu;                  // a search and a write may both fail
+  std::shared_mutex labels_mu;        // searches read the label maps while a write changes them
 };
 
 namespace {
 
 int fail(bk_index* h, int code, const std::string& msg) {
-  if (h) h->err = msg; else tls_error = msg;
+  if (h) {
+    std::lock_guard<std::mutex> lk(h->err_mu);
+    h->err = msg;
+  } else {
+    tls_error = msg;
+  }
   return code;
 }
 
@@ -316,6 +327,7 @@ const char* bk_capabilities(void) {
          "\"delete_note\":\"FORCE_REMOVE: neighbours are pruned again, the last row moves into the hole, storage shrinks on every call. "
          "With remove_batch N > 1 (default 1): a delete only marks (never returned by a search), and every N-th delete force removes the N "
          "marked rows in one call\","
+         "\"search_beside_write\":true,"
          "\"filters\":true,\"add_before_build\":false,\"maintain\":false,\"maintain_concurrent\":false,\"persist\":true,"
          "\"effort_name\":\"ef_search\",\"effort_grid\":[10,20,30,40,60,80,100,120,160,200,240,320,400,480,640,800,1000],\"effort_auto\":false,\"abi\":1}";
 }
@@ -382,6 +394,7 @@ int bk_add(bk_index* h, uint64_t id, const float* vector) {
   if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag add: " + r.error().message);
   if (!r.value().empty()) return fail(h, BK_E_INTERNAL, "vsag add rejected the row");
   if (fresh) {
+    std::unique_lock<std::shared_mutex> lk(h->labels_mu);
     h->label_by_id[(int64_t)id] = label;
     h->id_by_label[label] = (int64_t)id;
     ++h->next_label;
@@ -407,6 +420,7 @@ int bk_remove(bk_index* h, uint64_t id) {
   if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag remove: " + r.error().message);
   if (r.value() != 1) return fail(h, BK_E_INTERNAL, "vsag removed " + std::to_string(r.value()) + " rows");
   if (label != (int64_t)id) {
+    std::unique_lock<std::shared_mutex> lk(h->labels_mu);
     h->label_by_id.erase((int64_t)id);
     h->id_by_label.erase(label);
   }
@@ -438,12 +452,20 @@ int bk_search(bk_index* h, const float* query, uint32_t k, double effort, uint64
   if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag search: " + r.error().message);
   const auto& res = r.value();
   uint32_t n = (uint32_t)std::min<int64_t>(res->GetDim(), k);
+  uint32_t kept = 0;
   for (uint32_t i = 0; i < n; ++i) {
-    const int64_t label = res->GetIds()[i];
-    out_ids[i] = (uint64_t)(label >= kFreshLabel && !h->id_by_label.empty() ? h->id_by_label.at(label) : label);
-    out_distances[i] = res->GetDistances()[i];
+    int64_t label = res->GetIds()[i];
+    if (label >= kFreshLabel) {
+      std::shared_lock<std::shared_mutex> lk(h->labels_mu);
+      auto it = h->id_by_label.find(label);
+      if (it != h->id_by_label.end()) label = it->second;
+      else if (h->prm.remove_batch > 1) continue;  // removed, or not yet entered, by a write that runs beside this search
+    }
+    out_ids[kept] = (uint64_t)label;
+    out_distances[kept] = res->GetDistances()[i];
+    ++kept;
   }
-  *out_n = n;
+  *out_n = kept;
   return BK_OK;
   GUARD_END(h)
 }

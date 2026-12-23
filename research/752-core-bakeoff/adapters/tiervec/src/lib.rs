@@ -38,7 +38,8 @@ pub struct bk_index {
     cosine: bool,
     tier: TieredIndex,
     live: Mutex<HashSet<u64>>,
-    scratch: Mutex<Scratch>,
+    /// one scratch space per search that runs: two searches do not wait for each other
+    scratch: Mutex<Vec<Scratch>>,
     err: Mutex<CString>,
     touched: AtomicBool,
     threads: u32,
@@ -240,7 +241,7 @@ fn make(
         tier,
         touched: AtomicBool::new(load.is_some()),
         live: Mutex::new(live),
-        scratch: Mutex::new(Scratch::new()),
+        scratch: Mutex::new(Vec::new()),
         err: Mutex::new(CString::default()),
         threads,
         params: text,
@@ -268,6 +269,9 @@ pub extern "C" fn bk_capabilities() -> *const c_char {
             "vectors": "ram", "borrows_vectors": false,
             "native_update": false, "native_delete": true,
             "delete_note": "delete hides the row with a tombstone mark at once; space comes back when the segment is merged or compacted (deadFraction)",
+            // the library's own words, rust/src/tiered.rs (module documentation): "A search takes no lock and never waits for a writer";
+            // rust/README.md, "How it works": a search takes the view that is there, a write stores the next one
+            "search_beside_write": true,
             "filters": true, "maintain": true, "maintain_concurrent": true, "persist": true,
             "effort_name": "ef (beam of a segment search; compact beam equal)",
             "effort_grid": [20, 40, 80, 120, 160, 240, 320, 480, 640], "effort_auto": true, "abi": 1
@@ -447,10 +451,11 @@ pub unsafe extern "C" fn bk_search(
             let ef = effort as usize;
             SearchParams::new(k as usize, ef).compact_ef(ef)
         };
-        let hits = {
-            let mut sc = ix.scratch.lock().unwrap_or_else(|e| e.into_inner());
-            ix.tier.search(q, &params, &mut sc).map_err(lib_err)?
-        };
+        let pool = || ix.scratch.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sc = pool().pop().unwrap_or_default();
+        let hits = ix.tier.search(q, &params, &mut sc);
+        pool().push(sc);
+        let hits = hits.map_err(lib_err)?;
         let mut n = 0usize;
         // no filter here: the library hides a deleted row itself, and a row that it should not return has to be seen by the driver
         for hit in hits.iter().take(k as usize) {

@@ -58,8 +58,16 @@
  *
  * Threads (the driver follows this exactly; "driver thread" is the one thread that runs the stream)
  *   - bk_build, bk_save, bk_close and bk_load run alone: no other call on that handle runs beside them.
- *   - bk_add, bk_update, bk_remove, bk_search, bk_stats are called from the driver thread, one at a time, never two at once on one handle
- *     (the adapter needs no lock between them). They may use their own worker threads inside the call (at most `threads` of bk_open).
+ *   - bk_add, bk_update, bk_remove, bk_search, bk_stats are called one at a time, never two at once on one handle (the adapter needs no
+ *     lock between them), unless the adapter claims "search_beside_write" (next rule). `run` and `conformance` call them from the driver
+ *     thread; `beside` searches from a second thread, so an adapter must not tie a handle to the thread that made it. They may use their own
+ *     worker threads inside the call (at most `threads` of bk_open).
+ *   - "search_beside_write": true (optional, default false): bk_search may run while ONE bk_add, bk_update or bk_remove runs on another
+ *     thread, and two bk_search calls may run at once. The library must say so itself: the adapter cites the line of its documentation or
+ *     code next to the capability. Without it `bakeoff beside` holds one reader-writer lock around the calls, and the wait for the lock is
+ *     part of the latency. With it: a search that started after bk_remove returned never returns that id, a row is found by a search that
+ *     starts after its bk_add or bk_update returned, and the adapter's own state (scratch buffers, id maps, the error text) is safe for
+ *     these overlaps. bk_stats, bk_save and bk_close still run without a write beside them.
  *   - bk_maintain is called from a SECOND thread, concurrently with the calls above, only if the capabilities say "maintain_concurrent":
  *     true; the adapter must then be safe for that. With "maintain_concurrent": false the driver calls bk_maintain from the driver thread, after
  *     a write, never beside another call (its time then counts in the latency of that write). An adapter that needs no maintenance says
@@ -134,6 +142,7 @@ uint32_t bk_abi_version(void);
  *   "filters"         bool     the library can filter by id or attribute during search (not used by the driver; recorded for the survey)
  *   "add_before_build" bool    optional, default true: false for a library that must train on data first (IVF, PQ); bk_add on an index that never
  *                              had a bk_build is then BK_E_STATE (a search of such an index is still BK_OK with 0 rows). The driver always builds first.
+ *   "search_beside_write" bool optional, default false: see "Threads"
  *   "maintain"        bool     bk_maintain does anything
  *   "maintain_concurrent" bool bk_maintain may run on a second thread beside the other calls
  *   "persist"         bool     bk_save and bk_load work

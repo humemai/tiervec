@@ -65,6 +65,8 @@ pub struct Caps {
     pub persist: bool,
     pub borrows_vectors: bool,
     pub add_before_build: bool,
+    /// bk_search may run beside one write and beside another search (optional in the capabilities, default false)
+    pub search_beside_write: bool,
     pub effort_auto: bool,
     pub effort_grid: Vec<f64>,
 }
@@ -130,6 +132,7 @@ impl Caps {
             persist: b("persist")?,
             borrows_vectors: b("borrows_vectors")?,
             add_before_build: v["add_before_build"].as_bool().unwrap_or(true),
+            search_beside_write: v["search_beside_write"].as_bool().unwrap_or(false),
             effort_auto: b("effort_auto")?,
             effort_grid: grid,
             raw: v,
@@ -276,11 +279,15 @@ pub struct Index {
     h: Handle,
     pub dim: usize,
 }
-// SAFETY: bakeoff.h: calls on one handle are serialized by the driver, except bk_maintain on a second thread when the capabilities allow it
+// SAFETY: bakeoff.h: calls on one handle are serialized by the driver, except what the capabilities allow: bk_maintain on a second thread
+// ("maintain_concurrent") and bk_search beside a write and beside another search ("search_beside_write"; else `beside::Gate` serializes)
 unsafe impl Send for Index {}
 unsafe impl Sync for Index {}
 
 impl Index {
+    pub fn caps(&self) -> &Caps {
+        &self.a.caps
+    }
     pub fn raw(&self) -> Handle {
         self.h
     }

@@ -5,7 +5,7 @@ The bake-off compares vector index **libraries** (cores), not databases, at 1,00
 | Part | Where |
 | --- | --- |
 | The C interface, with the exact rules | [`include/bakeoff.h`](include/bakeoff.h) |
-| The driver (`gen`, `run`, `conformance`, `caps`) | [`src/`](src), Rust |
+| The driver (`gen`, `run`, `beside`, `conformance`, `caps`) | [`src/`](src), Rust |
 | The stream, the exact answers, the pacing, the scorer, the aging workload | [`../stream-common`](../stream-common), shared with the #723 harness (`../723-reuse/diskann3`), not copied |
 | Reference adapter, C++ | [`adapters/hnswlib`](adapters/hnswlib) |
 | Reference adapter, Rust: tiervec's own core, no SQLite | [`adapters/tiervec`](adapters/tiervec) |
@@ -131,9 +131,42 @@ The original order has no drift (0.004 apart). The derived order drifts, but mod
 
 Plain file order would give an arrival of tiny blocks with no change of topic over time, which is the uniform case that hides trouble for partition-based indexes, so the derived order is used.
 
+## Searches beside writes (`beside`)
+
+`run` does everything on one thread, so a library whose search waits for a write looks like one whose search does not. `bakeoff beside` takes the same stream and gives its searches and its writes to two threads, each with its own schedule ([#800](https://github.com/humemai/tiervec/issues/800)). It reads the truth file that `run` reads (same `--n`, `--ops`, `--mix`, `--seed`, `--metric`), and picks the effort the same way.
+
+```bash
+./target/release/bakeoff beside --adapter <lib.so> --pool <pool.bin> --queries <queries.bin> --truth <truth.bin> \
+  --n 100000 --ops 20000 --mix write --metric cos --work <scratch dir> --out results.jsonl
+```
+
+Each of the ten checkpoint blocks has three phases on the same index:
+
+| Phase | Searches | Writes |
+| --- | --- | --- |
+| `quiet` | the list of the block | none |
+| `beside` | the same list | half of the block's writes |
+| `alone` | none | the other half |
+
+Odd blocks run `quiet`, `beside`, `alone`, and even blocks run them backwards, so that growth does not look like contention. Recall is scored after each block, with nothing running. The rates are the shares of `--rate 200` in the mix (`write`: 22.2 searches and 177.8 writes a second), or `--search-rate` and `--write-rate`. Latency counts from the due time, and the work time (`work_*`, without the wait for the lock) is reported beside it. Background maintenance runs as in `run`, so a `quiet` phase can still share the machine with a merge that earlier writes started.
+
+**Who may overlap.** An adapter that says `search_beside_write` in its capabilities is called from both threads at once. For the others the driver holds one reader-writer lock around the calls, and the wait is in the latency. An adapter claims it only with a line of the library that says so:
+
+| Adapter | Claims it | The line |
+| --- | --- | --- |
+| tiervec | yes | `rust/src/tiered.rs`: "A search takes no lock and never waits for a writer" |
+| DiskANN3 | yes | `diskann-inmem/src/epoch.rs`: "read-heavy algorithms with a moderate level of concurrent writes", "Many threads can use this interface concurrently" |
+| vsag | yes | `hgraph_build.cpp` sets `SUPPORT_ADD_SEARCH_DELETE_CONCURRENT` on HGraph |
+| Qdrant | yes (from code, no sentence of documentation) | `qdrant-edge` `edge_shard/update.rs` writes under the shared side of the segment lock, which searches take; `segment_holder/locked.rs` keeps the update lock outside it "to allow read access to segments" |
+| hnswlib | no | README: `add_items` is "Thread-safe with other `add_items` calls, but not with `knn_query`" |
+| FAISS | no | wiki: functions that change the index "need to implement mutual exclusion" |
+| all other adapters | no | not looked at; the default |
+
+**What the line holds.** `search_quiet` and `search_beside` (latency records as in `run`), `write_alone` and `write_beside` (all writes, and each kind), `ratio` (p50, p99, and max from the due time: beside over quiet for searches, beside over alone for writes), the phases of every block, `lock`, `violations_deleted_returned` (an id whose delete had returned before the search started, an id that no write had started, or a repeat), and `probe_not_found` (every 20th write is searched for as soon as it returns). `meets_limits` uses recall, the search p99 beside writes, and the slowest operation. A broken adapter that fails only beside writes is in [`tests/broken_adapter.c`](tests/broken_adapter.c); `cargo test` checks that `conformance` and `beside` catch it (it needs a C compiler).
+
 ## The conformance test
 
-`bakeoff conformance --adapter <lib.so> --work <dir>` runs seven tests, for cosine and for L2 where the adapter supports them, on small synthetic data (32-d vectors of unequal length, 2,000 rows, no data file needed). **An adapter must pass all of them before it is measured.** Each test prints `RUN` first, so a crash shows where.
+`bakeoff conformance --adapter <lib.so> --work <dir>` runs eight tests (`--only <text>` picks by name; the counts of 14 in the adapter sections below are from the seven tests that existed when they were run, without "searches beside writes"), for cosine and for L2 where the adapter supports them, on small synthetic data (32-d vectors of unequal length, 2,000 rows, no data file needed). **An adapter must pass all of them before it is measured.** Each test prints `RUN` first, so a crash shows where.
 
 | Test | What it checks |
 | --- | --- |

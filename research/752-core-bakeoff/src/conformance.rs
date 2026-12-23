@@ -1,12 +1,14 @@
 //! `conformance`: what every adapter must pass before it may be measured. Small, synthetic, self-contained (no data files): 32-d random
 //! vectors of unequal length, for cosine and L2 where the adapter supports them. Each test prints RUN before it starts, so a crash shows where.
 use crate::Args;
+use crate::beside::Gate;
 use crate::driver::metric_code;
 use crate::ffi::{self, Adapter, Index};
 use bakeoff_stream::Res;
 use std::collections::HashSet;
 use std::io::Write;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
 
 const DIM: usize = 32;
 const NBASE: usize = 1500;
@@ -735,12 +737,97 @@ fn t_two_instances(r: &Run) -> T {
     Ok(())
 }
 
+/// One thread writes while another searches without a pause, under the lock that `beside` would hold (none for an adapter that claims
+/// "search_beside_write"). A row must be found by a search that starts after its add returned, and a row must not come back to a search
+/// that starts after its delete returned. The searcher asks for the deleted rows' own vectors, so a row that lingers is the nearest hit.
+fn t_beside(r: &Run) -> T {
+    const WRITES: usize = 400;
+    let (idx, all, qs) = r.filled(31)?;
+    let gate = Gate::new(&r.a.caps);
+    let e = r.max_effort();
+    let gone: Mutex<Vec<(u64, &[f32])>> = Mutex::new(Vec::new());
+    let done = AtomicBool::new(false);
+    let mut g = Rng(32);
+    let new: Vec<(u64, &'static [f32])> = (0..WRITES)
+        .map(|i| (2_000_000 + i as u64, keep(&g.vector())))
+        .collect();
+    std::thread::scope(|s| {
+        let searcher = s.spawn(|| -> T {
+            let mut i = 0usize;
+            while !done.load(SeqCst) {
+                // what is deleted before this search starts
+                let (n_gone, q) = {
+                    let gone = gone.lock().unwrap();
+                    let n = gone.len();
+                    let q = match n {
+                        0 => qs[i % qs.len()].clone(),
+                        _ if i.is_multiple_of(2) => gone[n - 1 - (i / 2) % n.min(8)].1.to_vec(),
+                        _ => qs[i % qs.len()].clone(),
+                    };
+                    (n, q)
+                };
+                let found = {
+                    let _g = gate.search();
+                    idx.search(&q, 10, e)
+                        .map_err(|x| format!("a search beside writes: {x}"))?
+                };
+                let gone = gone.lock().unwrap();
+                if let Some(id) = found
+                    .0
+                    .iter()
+                    .find(|id| gone[..n_gone].iter().any(|g| g.0 == **id))
+                {
+                    return Err(format!(
+                        "a search that started after the delete of {id} returned it"
+                    ));
+                }
+                i += 1;
+            }
+            Ok(())
+        });
+        let writes = || -> T {
+            for (i, (id, v)) in new.iter().enumerate() {
+                {
+                    let _g = gate.write();
+                    idx.add(*id, v).map_err(|x| x.to_string())?;
+                }
+                let found = gate.probe(|| idx.search(v, 10, e).map_err(|x| x.to_string()))?;
+                if !found.0.contains(id) {
+                    return Err(format!(
+                        "row {id} was not found by a search that started after its add returned"
+                    ));
+                }
+                let (old, ov) = &all[i * 3];
+                {
+                    let _g = gate.write();
+                    idx.remove(*old).map_err(|x| x.to_string())?;
+                }
+                gone.lock().unwrap().push((*old, ov.as_slice()));
+                if r.a.caps.maintain {
+                    let _g = (!r.a.caps.maintain_concurrent).then(|| gate.write());
+                    idx.maintain(2_000).map_err(|x| x.to_string())?;
+                }
+                std::thread::sleep(std::time::Duration::from_micros(500));
+            }
+            Ok(())
+        };
+        let w = writes();
+        done.store(true, SeqCst);
+        let s = searcher
+            .join()
+            .map_err(|_| "the searching thread panicked".to_string())?;
+        w.and(s)
+    })
+}
+
 pub fn conformance_cmd(a: &Args) -> Res<()> {
     let adapter = Adapter::load(&a.req("adapter"))?;
     let work = std::path::PathBuf::from(a.req("work"));
     std::fs::create_dir_all(&work)?;
     let threads: u32 = a.num("threads", Some(2));
     let params = a.get("params").unwrap_or_else(|| "{}".into());
+    // `--only <text>`: the tests whose name holds the text
+    let only = a.get("only").unwrap_or_default();
     println!(
         "CONFORMANCE adapter {} ({})",
         adapter.caps.name, adapter.path
@@ -757,7 +844,7 @@ pub fn conformance_cmd(a: &Args) -> Res<()> {
             threads,
             params: params.clone(),
         };
-        let tests: [(&str, Test); 7] = [
+        let tests: [(&str, Test); 8] = [
             ("results against exact search", t_recall),
             ("removed ids are never returned", t_removed),
             ("a new row is found right after its add", t_add_visible),
@@ -768,8 +855,9 @@ pub fn conformance_cmd(a: &Args) -> Res<()> {
             ("save and load", t_save_load),
             ("errors instead of crashes on wrong input", t_errors),
             ("two instances at once", t_two_instances),
+            ("searches beside writes", t_beside),
         ];
-        for (name, f) in tests {
+        for (name, f) in tests.into_iter().filter(|t| t.0.contains(&only)) {
             println!("RUN  [{m}] {name}");
             std::io::stdout().flush().ok();
             match f(&run) {
@@ -788,6 +876,9 @@ pub fn conformance_cmd(a: &Args) -> Res<()> {
         "CONFORMANCE {}: {pass} passed, {fail} failed",
         adapter.caps.name
     );
+    if pass + fail == 0 {
+        return Err(format!("--only {only}: no test has that in its name").into());
+    }
     if fail > 0 {
         return Err(format!("{fail} conformance test(s) failed").into());
     }

@@ -430,6 +430,9 @@ pub extern "C" fn bk_capabilities() -> *const c_char {
             "vectors": "ram", "borrows_vectors": false,
             "native_update": false, "native_delete": true,
             "delete_note": "Write::delete: the library's in-place two-hop repair with 3 replacements, the slot is retired at once and reusable after an epoch advance (bk_maintain = Index::try_reclaim); edges into a deleted slot that the repair did not reach stay (diskann-inmem has no public consolidation sweep); capacity is fixed at open",
+            // the library's own words at the pinned commit, diskann-inmem/src/epoch.rs: epoch-based reclamation implements "read-heavy algorithms
+            // with a moderate level of concurrent writes", and "Many threads can use this interface concurrently" (read_guard and write_guard)
+            "search_beside_write": true,
             "filters": true, "add_before_build": true, "maintain": true, "maintain_concurrent": true, "persist": false,
             "effort_name": "search_L (Knn::new(L, beam=1); at least k)",
             "effort_grid": [10, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768], "effort_auto": false, "abi": 1

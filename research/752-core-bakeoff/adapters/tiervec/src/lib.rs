@@ -40,7 +40,6 @@ pub struct bk_index {
     live: Mutex<HashSet<u64>>,
     /// one scratch space per search that runs: two searches do not wait for each other
     scratch: Mutex<Vec<Scratch>>,
-    err: Mutex<CString>,
     touched: AtomicBool,
     threads: u32,
     params: String,
@@ -63,19 +62,15 @@ fn new_home(parent: &Path) -> R<PathBuf> {
 }
 
 thread_local! {
-    static TLS_ERR: std::cell::RefCell<CString> = std::cell::RefCell::new(CString::default());
+    // the handle (0 for open and load) and the text of this thread's last failure: a search and a write may fail at the same time
+    static TLS_ERR: std::cell::RefCell<(usize, CString)> = std::cell::RefCell::new((0, CString::default()));
 }
 
 fn cstring(s: &str) -> CString {
     CString::new(s.replace('\0', " ")).unwrap_or_default()
 }
 fn fail(h: *const bk_index, code: c_int, msg: &str) -> c_int {
-    if h.is_null() {
-        TLS_ERR.with(|e| *e.borrow_mut() = cstring(msg));
-    } else {
-        // SAFETY: a non-null handle is one that bk_open returned
-        *unsafe { &*h }.err.lock().unwrap_or_else(|e| e.into_inner()) = cstring(msg);
-    }
+    TLS_ERR.with(|e| *e.borrow_mut() = (h as usize, cstring(msg)));
     code
 }
 fn guard(h: *const bk_index, f: impl FnOnce() -> Result<(), (c_int, String)>) -> c_int {
@@ -242,7 +237,6 @@ fn make(
         touched: AtomicBool::new(load.is_some()),
         live: Mutex::new(live),
         scratch: Mutex::new(Vec::new()),
-        err: Mutex::new(CString::default()),
         threads,
         params: text,
         home,
@@ -591,12 +585,15 @@ fn copy_files(from: &Path, to: &Path) -> std::io::Result<()> {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn bk_last_error(h: *mut bk_index) -> *const c_char {
-    // SAFETY: NULL or a live handle
-    match unsafe { h.as_ref() } {
-        // the pointer stays valid until the next call on the handle (header): the CString is replaced only by `fail`
-        Some(ix) => ix.err.lock().unwrap_or_else(|e| e.into_inner()).as_ptr(),
-        None => TLS_ERR.with(|e| e.borrow().as_ptr()),
-    }
+    TLS_ERR.with(|e| {
+        let e = e.borrow();
+        // valid until the next failure on this thread
+        if e.0 == h as usize {
+            e.1.as_ptr()
+        } else {
+            c"".as_ptr()
+        }
+    })
 }
 
 #[unsafe(no_mangle)]

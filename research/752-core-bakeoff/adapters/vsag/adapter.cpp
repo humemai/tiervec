@@ -22,6 +22,7 @@
 // Cosine: vsag's own "cosine" metric (distance 1 - cosine similarity), L2 is squared Euclidean.
 // Training: the codes need data, so bk_add before any bk_build is BK_E_STATE ("add_before_build": false).
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -51,7 +52,9 @@
 
 namespace {
 
+// the error text is per thread: a search and a write may fail at the same time, and each thread reads its own
 thread_local std::string tls_error;
+thread_local const void* tls_owner = nullptr;  // the handle it belongs to, nullptr for bk_open and bk_load
 
 struct Params {
   std::string base = "sq8", rerank = "fp16";
@@ -199,20 +202,15 @@ struct bk_index {
   }
   // 2^62 and up are the fresh labels, once there can be any
   uint64_t id_limit() const { return prm.remove_batch > 1 || !label_by_id.empty() ? (uint64_t)kFreshLabel : 1ULL << 63; }
-  std::string err;
-  std::mutex err_mu;                  // a search and a write may both fail
   std::shared_mutex labels_mu;        // searches read the label maps while a write changes them
+  std::atomic<bool> used_fresh{false};  // a fresh label was made or loaded: an unmapped one of 2^62 and up is not a row's id
 };
 
 namespace {
 
 int fail(bk_index* h, int code, const std::string& msg) {
-  if (h) {
-    std::lock_guard<std::mutex> lk(h->err_mu);
-    h->err = msg;
-  } else {
-    tls_error = msg;
-  }
+  tls_owner = h;
+  tls_error = msg;
   return code;
 }
 
@@ -243,9 +241,9 @@ std::string create_json(const bk_index* h) {
   return s + "}}";
 }
 
-bool new_index(bk_index* h) {
+bool new_index(bk_index* h, std::string* why) {
   auto made = vsag::Factory::CreateIndex("hgraph", create_json(h));
-  if (!made.has_value()) { h->err = "vsag create: " + made.error().message; return false; }
+  if (!made.has_value()) { *why = "vsag create: " + made.error().message; return false; }
   h->index = made.value();
   return true;
 }
@@ -292,7 +290,8 @@ int make(uint32_t dim, int metric, const char* params, uint32_t threads, bk_inde
     if (sdim != dim || smetric != metric) return fail(nullptr, BK_E_ARG, "the saved index has another dimension or metric");
     if (!(meta >> fresh_labels)) fresh_labels = 0;
     h->prm = Params{base, rerank, md, ef, h->prm.remove_batch};  // the batch size is the caller's, not the saved index's
-    if (!new_index(h.get())) return fail(nullptr, BK_E_IO, h->err);
+    std::string why;
+    if (!new_index(h.get(), &why)) return fail(nullptr, BK_E_IO, why);
     std::ifstream in(std::string(load_path) + "/index.vsag", std::ios::binary);
     if (!in) return fail(nullptr, BK_E_IO, "no index.vsag at this path");
     auto r = h->index->Deserialize(in);
@@ -302,12 +301,13 @@ int make(uint32_t dim, int metric, const char* params, uint32_t threads, bk_inde
     for (size_t i = 0; i < fresh_labels; ++i) {
       int64_t id = 0, label = 0;
       if (!(labels >> id >> label)) return fail(nullptr, BK_E_IO, "labels.txt is missing or short");
+      h->used_fresh = true;
       h->label_by_id[id] = label;
       h->id_by_label[label] = id;
       h->next_label = std::max(h->next_label, label + 1);
     }
-  } else if (!new_index(h.get())) {
-    return fail(nullptr, BK_E_ARG, h->err);
+  } else if (std::string why; !new_index(h.get(), &why)) {
+    return fail(nullptr, BK_E_ARG, why);
   }
   *out = h.release();
   return BK_OK;
@@ -390,6 +390,7 @@ int bk_add(bk_index* h, uint64_t id, const float* vector) {
   // the id's own label is taken while its old row waits for its batch
   const bool fresh = h->pending_set.count((int64_t)id) != 0;
   const int64_t label = fresh ? h->next_label : (int64_t)id;
+  if (fresh) h->used_fresh = true;  // before the row is there for a search to find
   auto r = h->index->Add(rows(h, 1, &label, vector));
   if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag add: " + r.error().message);
   if (!r.value().empty()) return fail(h, BK_E_INTERNAL, "vsag add rejected the row");
@@ -459,7 +460,7 @@ int bk_search(bk_index* h, const float* query, uint32_t k, double effort, uint64
       std::shared_lock<std::shared_mutex> lk(h->labels_mu);
       auto it = h->id_by_label.find(label);
       if (it != h->id_by_label.end()) label = it->second;
-      else if (h->prm.remove_batch > 1) continue;  // removed, or not yet entered, by a write that runs beside this search
+      else if (h->used_fresh) continue;  // removed, or not yet entered, by a write that runs beside this search
     }
     out_ids[kept] = (uint64_t)label;
     out_distances[kept] = res->GetDistances()[i];
@@ -529,7 +530,7 @@ int bk_save(bk_index* h, const char* path) {
   }
 }
 
-const char* bk_last_error(bk_index* h) { return h ? h->err.c_str() : tls_error.c_str(); }
+const char* bk_last_error(bk_index* h) { return h == tls_owner ? tls_error.c_str() : ""; }
 
 int bk_close(bk_index* h) {
   try { delete h; } catch (...) {}

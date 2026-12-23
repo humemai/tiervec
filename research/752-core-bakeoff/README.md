@@ -148,7 +148,7 @@ Each of the ten checkpoint blocks has three phases on the same index:
 | `beside` | the same list | half of the block's writes |
 | `alone` | none | the other half |
 
-Odd blocks run `quiet`, `beside`, `alone`, and even blocks run them backwards, so that growth does not look like contention. Recall is scored after each block, with nothing running. The rates are the shares of `--rate 200` in the mix (`write`: 22.2 searches and 177.8 writes a second), or `--search-rate` and `--write-rate`. Latency counts from the due time, and the work time (`work_*`, without the wait for the lock) is reported beside it. Background maintenance runs as in `run`, so a `quiet` phase can still share the machine with a merge that earlier writes started.
+A `beside` sample counts only when its call started while the other thread was still at work. When one side is slower than its schedule, its remaining calls still run (the stream stays whole) but go to `search_beside_tail` or `write_beside_tail`, which no ratio reads, and `overlap` gives the share of each side that counted. Read a ratio with its overlap. Odd blocks run `quiet`, `beside`, `alone`, and even blocks run them backwards, so that growth does not look like contention. Recall is scored after each block, with nothing running. The rates are the shares of `--rate 200` in the mix (`write`: 22.2 searches and 177.8 writes a second), or `--search-rate` and `--write-rate`. Latency counts from the due time, and the work time (`work_*`, without the wait for the lock) is reported beside it. Background maintenance runs as in `run`, so a `quiet` phase can still share the machine with a merge that earlier writes started.
 
 **Who may overlap.** An adapter that says `search_beside_write` in its capabilities is called from both threads at once. For the others the driver holds one reader-writer lock around the calls, and the wait is in the latency. An adapter claims it only with a line of the library that says so:
 
@@ -162,7 +162,7 @@ Odd blocks run `quiet`, `beside`, `alone`, and even blocks run them backwards, s
 | FAISS | no | wiki: functions that change the index "need to implement mutual exclusion" |
 | all other adapters | no | not looked at; the default |
 
-**What the line holds.** `search_quiet` and `search_beside` (latency records as in `run`), `write_alone` and `write_beside` (all writes, and each kind), `ratio` (p50, p99, and max from the due time: beside over quiet for searches, beside over alone for writes), the phases of every block, `lock`, `violations_deleted_returned` (an id whose delete had returned before the search started, an id that no write had started, or a repeat), and `probe_not_found` (every 20th write is searched for as soon as it returns). `meets_limits` uses recall, the search p99 beside writes, and the slowest operation. A broken adapter that fails only beside writes is in [`tests/broken_adapter.c`](tests/broken_adapter.c); `cargo test` checks that `conformance` and `beside` catch it (it needs a C compiler).
+**What the line holds.** `search_quiet` and `search_beside` (latency records as in `run`), `write_alone` and `write_beside` (all writes, and each kind), `ratio` (p50, p99, and max from the due time: beside over quiet for searches, beside over alone for writes), `overlap` with `search_beside_tail` and `write_beside_tail`, the phases of every block, `lock`, `violations_deleted_returned` (an id whose delete had returned before the search started, an id that no write had started, or a repeat), and `probe_not_found` (every 20th write is searched for as soon as it returns). `meets_limits` uses recall, the search p99 beside writes, and the slowest operation. A broken adapter that fails only beside writes is in [`tests/broken_adapter.c`](tests/broken_adapter.c); `cargo test` checks that `conformance` and `beside` catch it (it needs a C compiler).
 
 ## The conformance test
 
@@ -177,6 +177,7 @@ Odd blocks run `quiet`, `beside`, `alone`, and even blocks run them backwards, s
 | save and load | the loaded index answers like the saved one; removed ids stay removed; live ids stay live (`BK_E_EXISTS`); it takes writes; a second save to the same path and a load of a missing path are errors |
 | errors instead of crashes on wrong input | NaN, infinity, zero vector under cosine, `k = 0`, NaN effort, NULL pointers and NULL handles, dim 0, unknown metric, broken JSON, duplicate id, build on a non-empty index, a too small stats buffer; the handle works afterwards |
 | two instances at once | two handles on two threads with different rows, neither sees the other's ids, closing one leaves the other working |
+| searches beside writes | one thread adds and removes while another searches, under the driver lock unless the adapter claims `search_beside_write`: a row is found by a search that starts after its add returned, and no search that starts after a delete returned brings the row back |
 
 The test is only as good as its power to fail: mutants of the hnswlib adapter (a `bk_remove` that does not remove, a `bk_update` that does not update) fail it, as they must.
 
@@ -441,7 +442,7 @@ Not fitting: no update call; no incremental or budgeted cleanup; the vectors are
 | Exact copy (`rerank`) | `fp16` (default), `fp32`, or `none`. With a copy the graph is built on it, without one on the codes |
 | Delete | `FORCE_REMOVE` with `support_force_remove` and `use_reverse_edges`: the neighbours are pruned again, the last row moves into the hole, and the storage shrinks. One id per call by default; `remove_batch` N groups them (below) |
 | Update | none in the adapter (the driver removes and adds); vsag's `UpdateVector` does not do the delete repair |
-| Threads | vsag lets searches run beside adds, and a force remove takes an exclusive lock; the driver calls from one thread, so nothing overlaps and `maintain` is false |
+| Threads | vsag lets searches run beside adds, and a force remove takes an exclusive lock. `run` calls from one thread; `beside` and `conformance` search from a second one (`search_beside_write`). `maintain` is false |
 | Effort | `ef_search` |
 
 Seen in the source and in the checks:

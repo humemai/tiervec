@@ -6,6 +6,10 @@
 //!   alone   the other half of the writes, no searches (so the writers have a figure without searches too)
 //! Odd blocks run quiet, beside, alone; even blocks run alone, beside, quiet, so that no kind of phase sees a larger index on average.
 //! Recall is scored after each block, with nothing running.
+//!
+//! In a `beside` phase one thread may finish before the other. A sample counts as `beside` only when its call started while the other
+//! thread was still at work; the rest of the slower side still runs (the stream must stay whole) and is recorded as `beside_tail`, which
+//! no ratio reads. `overlap` is the share of each side that counted.
 use crate::Args;
 use crate::driver::{self, MaintThread, Pool, as_json, recall_on, scored_ids};
 use crate::ffi::{Adapter, Caps, Index};
@@ -18,7 +22,7 @@ use serde_json::{Value, json};
 use std::fs;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed, Ordering::SeqCst};
-use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
 /// What the driver holds around the calls of one handle when the adapter may not be called from two threads at once: a reader-writer
@@ -27,15 +31,15 @@ use std::time::{Duration, Instant};
 pub(crate) struct Gate {
     lock: RwLock<()>,
     pub gated: bool,
-    /// nanoseconds the lock was held for probes, which are not part of the measure
-    probe_ns: AtomicU64,
+    /// when a probe held the lock (from, to): that time is not part of the measure
+    probes: Mutex<Vec<(Instant, Instant)>>,
 }
 impl Gate {
     pub fn new(caps: &Caps) -> Gate {
         Gate {
             lock: RwLock::new(()),
             gated: !caps.search_beside_write || (caps.maintain && !caps.maintain_concurrent),
-            probe_ns: AtomicU64::new(0),
+            probes: Mutex::new(Vec::new()),
         }
     }
     pub fn search(&self) -> Option<RwLockReadGuard<'_, ()>> {
@@ -53,10 +57,22 @@ impl Gate {
         let t = Instant::now();
         let r = f();
         if self.gated {
-            self.probe_ns
-                .fetch_add(t.elapsed().as_nanos() as u64, SeqCst);
+            // recorded before the lock is given up, so a search that waited for it sees it
+            self.held().push((t, Instant::now()));
         }
         r
+    }
+    fn held(&self) -> std::sync::MutexGuard<'_, Vec<(Instant, Instant)>> {
+        self.probes.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// How much of a search's wait for the lock, from `from` to `to`, was a probe holding it. One searcher, so its waits do not go
+    /// back in time: a probe that ended before `from` is forgotten.
+    fn probed(&self, from: Instant, to: Instant) -> Duration {
+        let mut held = self.held();
+        held.retain(|p| p.1 > from);
+        held.iter()
+            .map(|p| p.1.min(to).saturating_duration_since(p.0.max(from)))
+            .sum()
     }
 }
 
@@ -111,34 +127,86 @@ struct Ctx<'a> {
     stop: AtomicBool,
 }
 
-/// Searches `queries` at `rate` on the calling thread. Returns the violations.
-fn search_phase(c: &Ctx, queries: &[usize], rate: f64, lat: &mut Lat) -> Res<u64> {
-    let mut viol = 0;
+/// One measured call.
+#[derive(Clone, Copy)]
+struct Sample {
+    /// when the call started (for a search or a write under the lock: when it began to wait)
+    started: Instant,
+    us: u64,
+    sch: u64,
+    wait: u64,
+    /// the number of the operation in the stream
+    op: usize,
+}
+impl Sample {
+    fn push(&self, lat: &mut Lat) {
+        lat.push(self.us, self.sch, self.op, self.wait, 0);
+    }
+}
+
+/// What one thread did in one phase.
+#[derive(Default)]
+struct Ran {
+    samples: Vec<Sample>,
+    /// when its last call had returned
+    ended: Option<Instant>,
+    /// its time without the probes
+    seconds: f64,
+    violations: u64,
+}
+impl Ran {
+    /// The samples that started before the other side had ended, and the rest.
+    fn split(&self, other_ended: Option<Instant>) -> (Vec<Sample>, Vec<Sample>) {
+        self.samples
+            .iter()
+            .partition(|s| other_ended.is_some_and(|end| s.started < end))
+    }
+}
+
+/// Searches `queries` (the operation's number in the stream, the query) at `rate` on the calling thread.
+fn search_phase(c: &Ctx, queries: &[(usize, usize)], rate: f64) -> Res<Ran> {
+    let mut ran = Ran::default();
+    let begun = Instant::now();
     let mut pace = Pacer::start(rate);
-    for (j, &qi) in queries.iter().enumerate() {
+    for (j, &(op, qi)) in queries.iter().enumerate() {
         if c.stop.load(SeqCst) {
             break;
         }
         pace.wait_for(j + 1);
-        let probed = c.gate.probe_ns.load(SeqCst);
         let t = Instant::now();
         let guard = c.gate.search();
-        let mut wait = t.elapsed().as_micros() as u64;
+        let locked = Instant::now();
         let before = c.seen.deletes.load(SeqCst);
         let (ids, _) = c.idx.search(&c.qs[qi], K, c.effort)?;
-        let mut us = t.elapsed().as_micros() as u64;
-        let mut sch = pace.latency_us(us);
+        let us = t.elapsed().as_micros() as u64;
+        let sch = pace.latency_us(us);
         drop(guard);
-        viol += c.seen.violations(&ids, before);
-        // the driver's own probe is not the library's doing
-        let probe = ((c.gate.probe_ns.load(SeqCst) - probed) / 1000).min(wait);
-        (wait, us, sch) = (wait - probe, us - probe, sch.saturating_sub(probe));
-        lat.push(us, sch, j + 1, wait, 0);
+        ran.violations += c.seen.violations(&ids, before);
+        // the driver's own probe is not the library's doing: its share of this wait is taken out, and the schedule moves by it, as the
+        // writer's does
+        let probe = if c.gate.gated {
+            c.gate.probed(t, locked)
+        } else {
+            Duration::ZERO
+        };
+        pace.untimed(probe);
+        let probe = probe.as_micros() as u64;
+        let wait = ((locked - t).as_micros() as u64).saturating_sub(probe);
+        let (us, sch) = (us.saturating_sub(probe), sch.saturating_sub(probe));
+        ran.samples.push(Sample {
+            started: t,
+            us,
+            sch,
+            wait,
+            op,
+        });
         if sch as f64 > c.max_lag_s * 1e6 {
             c.stop.store(true, SeqCst);
         }
     }
-    Ok(viol)
+    ran.ended = Some(Instant::now());
+    ran.seconds = begun.elapsed().saturating_sub(pace.shift()).as_secs_f64();
+    Ok(ran)
 }
 
 #[derive(Default)]
@@ -157,6 +225,15 @@ struct Writes {
     delete: Lat,
 }
 impl Writes {
+    fn push(&mut self, op: Op, s: &Sample) {
+        let class = match op {
+            Op::Add(..) => &mut self.add,
+            Op::Update(..) => &mut self.update,
+            _ => &mut self.delete,
+        };
+        s.push(class);
+        s.push(&mut self.all);
+    }
     fn json(&mut self) -> Value {
         json!({
             "all": as_json(&self.all.json()), "add": as_json(&self.add.json()),
@@ -170,10 +247,11 @@ fn write_phase(
     c: &Ctx,
     writes: &[(usize, Op)],
     rate: f64,
-    lat: &mut Writes,
     probes: &mut Probes,
     maint: (bool, &AtomicU64),
-) -> Res<()> {
+) -> Res<Ran> {
+    let mut ran = Ran::default();
+    let begun = Instant::now();
     let caps = c.idx.caps();
     let top = caps.effort_grid.last().copied().unwrap_or(c.effort);
     let mut pace = Pacer::start(rate);
@@ -217,13 +295,13 @@ fn write_phase(
         let us = t.elapsed().as_micros() as u64;
         let sch = pace.latency_us(us);
         drop(guard);
-        let class = match op {
-            Op::Add(..) => &mut lat.add,
-            Op::Update(..) => &mut lat.update,
-            _ => &mut lat.delete,
-        };
-        class.push(us, sch, i, wait, 0);
-        lat.all.push(us, sch, i, wait, 0);
+        ran.samples.push(Sample {
+            started: t,
+            us,
+            sch,
+            wait,
+            op: i,
+        });
         if sch as f64 > c.max_lag_s * 1e6 {
             c.stop.store(true, SeqCst);
         }
@@ -244,7 +322,9 @@ fn write_phase(
             pace.untimed(u.elapsed());
         }
     }
-    Ok(())
+    ran.ended = Some(Instant::now());
+    ran.seconds = begun.elapsed().saturating_sub(pace.shift()).as_secs_f64();
+    Ok(ran)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -421,9 +501,11 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
     };
     let (mut quiet, mut beside) = (Lat::default(), Lat::default());
     let (mut w_beside, mut w_alone) = (Writes::default(), Writes::default());
+    // what ran in a `beside` phase after the other side had finished
+    let (mut s_tail, mut w_tail) = (Lat::default(), Writes::default());
     let mut probes = Probes::default();
     let (mut viol, mut aborted) = (0u64, 0usize);
-    // searches done and seconds spent, per kind of phase with searches; writes and seconds, per kind with writes
+    // calls done and seconds spent without the probes: searches quiet, searches beside, writes beside, writes alone
     let mut spent = [[0.0f64; 2]; 4];
     sampler.set_phase(2);
     let started = Instant::now();
@@ -431,7 +513,7 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
         let (mut writes, mut searches) = (Vec::new(), Vec::new());
         for i in (c - 1) * (ops / 10) + 1..=c * (ops / 10) {
             match w.next_op() {
-                Op::Search(qi) => searches.push(qi),
+                Op::Search(qi) => searches.push((i, qi)),
                 op => writes.push((i, op)),
             }
         }
@@ -449,7 +531,7 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
                 format!("--ops {ops}: a block holds no searches to run beside its writes").into(),
             );
         }
-        let queries: Vec<usize> = searches.iter().copied().cycle().take(m).collect();
+        let queries: Vec<(usize, usize)> = searches.iter().copied().cycle().take(m).collect();
         let order = if odd {
             [Phase::Quiet, Phase::Beside, Phase::Alone]
         } else {
@@ -457,72 +539,80 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
         };
         let mut phases = Vec::new();
         for phase in order {
-            let t = Instant::now();
             let mut entry = json!({"phase": phase.name()});
             match phase {
                 Phase::Quiet => {
-                    let at = quiet.sch.len();
-                    viol += std::thread::scope(|s| {
+                    let ran = std::thread::scope(|s| {
                         s.spawn(|| {
-                            search_phase(&ctx, &queries, search_rate, &mut quiet)
-                                .map_err(|e| e.to_string())
+                            search_phase(&ctx, &queries, search_rate).map_err(|e| e.to_string())
                         })
                         .join()
                         .map_err(|_| "the searching thread panicked".to_string())?
                     })?;
-                    entry["search"] = tail(&quiet.sch[at..]);
-                    spent[0][0] += (quiet.sch.len() - at) as f64;
-                    spent[0][1] += t.elapsed().as_secs_f64();
+                    viol += ran.violations;
+                    ran.samples.iter().for_each(|x| x.push(&mut quiet));
+                    entry["search"] = tail(&ran.samples.iter().map(|x| x.sch).collect::<Vec<_>>());
+                    spent[0][0] += ran.samples.len() as f64;
+                    spent[0][1] += ran.seconds;
                 }
                 Phase::Beside => {
-                    let (s_at, w_at) = (beside.sch.len(), w_beside.all.sch.len());
-                    viol += std::thread::scope(|s| {
+                    let (searched, wrote) = std::thread::scope(|s| {
                         let searcher = s.spawn(|| {
-                            let r = search_phase(&ctx, &queries, search_rate, &mut beside)
+                            let r = search_phase(&ctx, &queries, search_rate)
                                 .map_err(|e| e.to_string());
                             if r.is_err() {
                                 ctx.stop.store(true, SeqCst);
                             }
-                            (r, t.elapsed().as_secs_f64())
+                            r
                         });
                         let wrote = write_phase(
                             &ctx,
                             with,
                             write_rate,
-                            &mut w_beside,
                             &mut probes,
                             (inline_maint, &maint_busy_us),
                         );
                         if wrote.is_err() {
                             ctx.stop.store(true, SeqCst);
                         }
-                        let write_s = t.elapsed().as_secs_f64();
-                        let (found, search_s) = searcher
+                        let searched = searcher
                             .join()
-                            .map_err(|_| "the searching thread panicked".to_string())?;
-                        spent[1][1] += search_s;
-                        spent[2][1] += write_s;
-                        wrote.map_err(|e| e.to_string())?;
-                        found
+                            .map_err(|_| "the searching thread panicked".to_string())??;
+                        Ok::<_, String>((searched, wrote.map_err(|e| e.to_string())?))
                     })?;
-                    entry["search"] = tail(&beside.sch[s_at..]);
-                    entry["write"] = tail(&w_beside.all.sch[w_at..]);
-                    spent[1][0] += (beside.sch.len() - s_at) as f64;
-                    spent[2][0] += (w_beside.all.sch.len() - w_at) as f64;
+                    viol += searched.violations;
+                    let (in_s, out_s) = searched.split(wrote.ended);
+                    let (in_w, out_w) = wrote.split(searched.ended);
+                    in_s.iter().for_each(|x| x.push(&mut beside));
+                    out_s.iter().for_each(|x| x.push(&mut s_tail));
+                    // `with` is in stream order, so an operation number finds its write
+                    let op_of = |x: &Sample| with[with.partition_point(|w| w.0 < x.op)].1;
+                    in_w.iter().for_each(|x| w_beside.push(op_of(x), x));
+                    out_w.iter().for_each(|x| w_tail.push(op_of(x), x));
+                    entry["search"] = tail(&in_s.iter().map(|x| x.sch).collect::<Vec<_>>());
+                    entry["write"] = tail(&in_w.iter().map(|x| x.sch).collect::<Vec<_>>());
+                    entry["search_tail_n"] = json!(out_s.len());
+                    entry["write_tail_n"] = json!(out_w.len());
+                    spent[1][0] += searched.samples.len() as f64;
+                    spent[1][1] += searched.seconds;
+                    spent[2][0] += wrote.samples.len() as f64;
+                    spent[2][1] += wrote.seconds;
                 }
                 Phase::Alone => {
-                    let at = w_alone.all.sch.len();
-                    write_phase(
+                    let ran = write_phase(
                         &ctx,
                         without,
                         write_rate,
-                        &mut w_alone,
                         &mut probes,
                         (inline_maint, &maint_busy_us),
                     )?;
-                    entry["write"] = tail(&w_alone.all.sch[at..]);
-                    spent[3][0] += (w_alone.all.sch.len() - at) as f64;
-                    spent[3][1] += t.elapsed().as_secs_f64();
+                    for x in &ran.samples {
+                        let op = without[without.partition_point(|w| w.0 < x.op)].1;
+                        w_alone.push(op, x);
+                    }
+                    entry["write"] = tail(&ran.samples.iter().map(|x| x.sch).collect::<Vec<_>>());
+                    spent[3][0] += ran.samples.len() as f64;
+                    spent[3][1] += ran.seconds;
                 }
             }
             phases.push(entry);
@@ -549,17 +639,30 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
         .iter()
         .filter_map(|c| c["recall"].as_f64())
         .fold(f64::MAX, f64::min);
-    let slowest = [&quiet, &beside, &w_beside.all, &w_alone.all]
-        .iter()
-        .filter_map(|l| l.sch.iter().max().copied())
-        .max()
-        .unwrap_or(0);
+    let slowest = [
+        &quiet,
+        &beside,
+        &s_tail,
+        &w_beside.all,
+        &w_alone.all,
+        &w_tail.all,
+    ]
+    .iter()
+    .filter_map(|l| l.sch.iter().max().copied())
+    .max()
+    .unwrap_or(0);
     let p99 = pct(&mut beside.sch.clone(), 0.99);
     let verdict = maint_failed.is_none() && meets_limits(recall_min, p99, slowest, aborted > 0);
     let ratio = json!({
         "search_beside_over_quiet": over(&beside.sch, &quiet.sch),
         "write_beside_over_alone": over(&w_beside.all.sch, &w_alone.all.sch),
     });
+    let share = |counted: usize, tail: usize| counted as f64 / (counted + tail).max(1) as f64;
+    let overlap = json!({
+        "search": share(beside.sch.len(), s_tail.sch.len()),
+        "write": share(w_beside.all.sch.len(), w_tail.all.sch.len()),
+    });
+    let writes_done = w_beside.all.sch.len() + w_tail.all.sch.len() + w_alone.all.sch.len();
     let per_s = |k: usize| spent[k][0] / spent[k][1].max(1e-9);
     let line = json!({
         "arm": label, "kind": "beside", "adapter": caps.raw, "params": pj, "metric": metric_name,
@@ -568,12 +671,13 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
         "mix": mix, "search_rate": search_rate, "write_rate": write_rate, "n": n, "ops": ops, "seed": seed, "rep": rep, "threads": threads,
         "setting": effort, "effort_rule": if fixed_effort.is_some() { "fixed" } else { "least effort with tune recall@10 >= target" },
         "target_met": target_met, "target": target, "tune_queries": tune_n, "load_s": load_s, "live_end": w.len(),
-        "stream_s": stream_s, "writes_done": w_beside.all.sch.len() + w_alone.all.sch.len(), "aborted_at_op": aborted,
+        "stream_s": stream_s, "writes_done": writes_done, "aborted_at_op": aborted,
         "achieved_ops_s": {"search_quiet": per_s(0), "search_beside": per_s(1), "write_beside": per_s(2), "write_alone": per_s(3)},
         "violations_deleted_returned": viol, "probe_checked": probes.checked, "probe_not_found": probes.not_found,
         "probe_not_found_but_found_at_top_effort": probes.found_at_top,
         "search_quiet": as_json(&quiet.json()), "search_beside": as_json(&beside.json()),
         "write_beside": w_beside.json(), "write_alone": w_alone.json(), "ratio": ratio,
+        "overlap": overlap, "search_beside_tail": as_json(&s_tail.json()), "write_beside_tail": w_tail.json(),
         "recall_min": recall_min, "meets_limits": verdict,
         "mem": {"peak_stream": {"anon_kib": r_anon, "file_kib": r_file, "total_kib": r_total}},
         "maintain": {"mode": if caps.maintain_concurrent {"thread"} else if caps.maintain {"inline"} else {"none"}, "busy_ms": maint_busy_us.load(Relaxed) / 1000, "error": maint_failed},
@@ -586,8 +690,12 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
         .open(a.req("out"))?;
     writeln!(f, "{line}")?;
     let ms = |l: &Lat, p: f64| pct(&mut l.sch.clone(), p) as f64 / 1000.0;
+    let (s_over, w_over) = (
+        overlap["search"].as_f64().unwrap_or(0.0),
+        overlap["write"].as_f64().unwrap_or(0.0),
+    );
     println!(
-        "{label} n={n} rep={rep}: effort {effort}, recall min {recall_min:.3}, {}, search p50/p99/max {:.2}/{:.2}/{:.2} ms quiet, {:.2}/{:.2}/{:.2} ms beside writes, write p99 {:.2} ms alone, {:.2} ms beside searches, deleted returned {viol}, not found {}, meets limits: {verdict}",
+        "{label} n={n} rep={rep}: effort {effort}, recall min {recall_min:.3}, {}, search p50/p99/max {:.2}/{:.2}/{:.2} ms quiet, {:.2}/{:.2}/{:.2} ms beside writes, write p99 {:.2} ms alone, {:.2} ms beside searches, overlap {s_over:.2} of searches and {w_over:.2} of writes, deleted returned {viol}, not found {}, meets limits: {verdict}",
         if ctx.gate.gated {
             "driver lock"
         } else {

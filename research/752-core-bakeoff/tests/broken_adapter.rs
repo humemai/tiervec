@@ -157,7 +157,28 @@ fn beside_counts_what_a_broken_adapter_returns_and_loses() {
     assert_eq!(sound["lock"], "none");
     assert_eq!(sound["checkpoints"].as_array().unwrap().len(), 11);
     assert!(sound["search_beside"]["n"].as_u64().unwrap() > 0);
-    assert_eq!(sound["search_beside"]["n"], sound["search_quiet"]["n"]);
+    let n = |v: &serde_json::Value| v["n"].as_u64().unwrap();
+    assert_eq!(
+        n(&sound["search_beside"]) + n(&sound["search_beside_tail"]),
+        n(&sound["search_quiet"])
+    );
+    // writes that take longer than their schedule: the searches end first, and the writes after that are not beside anything
+    let slow = run("slow_writes");
+    let (counted, tail) = (
+        n(&slow["write_beside"]["all"]),
+        n(&slow["write_beside_tail"]["all"]),
+    );
+    let share = |side: &str| slow["overlap"][side].as_f64().unwrap();
+    assert!(share("write") < 0.6, "{}", slow["overlap"]);
+    assert!(share("search") > 0.9, "{}", slow["overlap"]);
+    assert!(
+        tail > counted / 2,
+        "{counted} beside, {tail} after the searches"
+    );
+    assert_eq!(
+        counted + tail + n(&slow["write_alone"]["all"]),
+        slow["writes_done"].as_u64().unwrap()
+    );
     assert!(
         run("deleted")["violations_deleted_returned"]
             .as_u64()

@@ -32,7 +32,7 @@
 //!
 //! # What a search keeps
 //!
-//! A handle keeps what the last search read: the tail rows, at most `tail_limit` of them, and the rows of each segment that a mark hides, with
+//! A handle keeps what the last search read: the tail rows, at most twice `tail_limit` of them, and the rows of each segment that a mark hides, with
 //! the tag of the snapshot they were read in (the manifest's `instance` and `stamp` and the schema cookie). A search reads the tag first, in its own
 //! snapshot, and takes what was kept only when the tag is equal. The `stamp` is replaced by a random number in the transaction of every change that a
 //! search could see: a write to the host table (the triggers), `add` and `delete`, a seal and a merge. A rollback, also to a savepoint, takes the new stamp
@@ -1017,6 +1017,9 @@ struct MarksKey {
     token: Option<i64>,
     segments: Vec<(i64, i64)>,
 }
+
+/// how many times `tail_limit` rows a handle keeps of the tail (see `SqliteIndex::kept_rows`)
+const KEPT_TAILS: usize = 2;
 
 /// the `seg` of the row of `<name>_tv_del` that holds the token of the marks in its `ver` (no segment has a negative id; `-1` is the hint
 /// of a vector that read as NULL). A release that does not know the row never reads it: its queries name `seg = 0`, `seg = -1` or a segment
@@ -3595,7 +3598,7 @@ impl SqliteIndex {
 
     /// What a search scans of the tail of the connection's snapshot. With a `tag`, the handle keeps the rows and reads the vectors of those
     /// whose token is new (issue #825); the lock of what is kept is never held across a read of the database, and a list of more than
-    /// `tail_limit` rows is not kept.
+    /// `tail_limit` rows times [`KEPT_TAILS`] is not kept.
     fn tail_view(
         &self,
         conn: &Connection,
@@ -3630,7 +3633,7 @@ impl SqliteIndex {
             return Ok(self.read_whole_tail(conn, params, scratch, None)?.view());
         };
         // the limit is on the rows with a vector: `listed` also names those without one, which cost an id and a token each
-        let limit = self.cfg.tail_limit as usize;
+        let limit = self.kept_rows();
         let need: Option<Vec<i64>> = lock()
             .as_mut()
             .filter(here)
@@ -3726,9 +3729,16 @@ impl SqliteIndex {
         )?)
     }
 
+    /// The most tail rows that a handle keeps between searches. A seal starts when the tail holds `tail_limit` rows and the writes go on
+    /// while it builds, so the tail is above `tail_limit` during every seal: with `tail_limit` as the bound, each search in that time
+    /// read the whole tail from the database.
+    fn kept_rows(&self) -> usize {
+        (self.cfg.tail_limit as usize).saturating_mul(KEPT_TAILS)
+    }
+
     /// What a search reads of the connection's snapshot: the one that the last search of this handle read when the tag says that nothing it
-    /// read has changed since, else read again (and kept, unless the tail holds more than `tail_limit` rows, so that what the handle keeps
-    /// is at most that many vectors). A tag is read in the snapshot that the rest is read in, so a search sees its own transaction's
+    /// read has changed since, else read again (and kept, unless the tail holds more than [`SqliteIndex::kept_rows`] rows, so that what the
+    /// handle keeps is at most that many vectors). A tag is read in the snapshot that the rest is read in, so a search sees its own transaction's
     /// changes, nothing of a rollback, the commits of other connections and processes, and an older snapshot's own state: a snapshot
     /// with another tag than the kept one reads again and replaces it. Only a search that wants the tail (`Freshness::Fresh`) keeps or uses one.
     fn snapshot(
@@ -3754,7 +3764,7 @@ impl SqliteIndex {
         }
         self.snapshot_reads.fetch_add(1, Ordering::Relaxed);
         let snap = Arc::new(self.read_snapshot(conn, params, scratch, Some(tag))?);
-        if snap.tail_rows <= self.cfg.tail_limit as usize {
+        if snap.tail_rows <= self.kept_rows() {
             *self.kept.lock().unwrap_or_else(|p| p.into_inner()) = Some((tag, Arc::clone(&snap)));
         }
         Ok(snap)

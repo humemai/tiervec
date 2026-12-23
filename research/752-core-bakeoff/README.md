@@ -194,6 +194,8 @@ For any other adapter, and with `--filter post`, the driver asks `bk_search` for
 
 **Effort.** One per size, by the rule of `run`: the least value of the grid whose recall@10 on the tuning queries, asked as users of that size, reaches `--target` (0.97). When none does, the best one, marked `target_met: false`.
 
+In a small check (10,000 rows, 10,000 operations, `--mix even`), FAISS HNSW did not reach the target for the 0.1 percent users at the top of its effort grid (`efSearch` 2048, recall@10 0.86 to 0.87 on the loaded index), while a direct FAISS program without the adapter, on the same rows and filter, returned the same ids for all 100 queries and reached 1.000 at `efSearch` 10,000.
+
 **What the line holds.** Per size: the effort, the search latency beside the stream, the lowest recall@10 over the eleven checkpoints (hits over the size of the exact answer, so a user with fewer than ten rows can reach 1), and `returned_fewer_than_ten` of the searches whose user had ten rows or more. For the run: rows of another user or deleted rows that came back (both must be 0, else `meets_limits` is false), and `probe_not_found` (every 20th write of a user's row is searched for by that user). `summarize.py` prints one row per size. `cargo test` checks that a broken adapter which returns another user's row is caught.
 
 ## The conformance test

@@ -13,7 +13,7 @@ check-pin:
 	@test -f $(INST)/faiss/lib/libfaiss_avx2.a || test -f $(INST)/faiss/lib64/libfaiss_avx2.a || { echo "run fetch.sh and build-deps.sh first (FAISS_ROOT=$(FAISS_ROOT))" >&2; exit 1; }
 	@test "$$(git -C $(FAISS_ROOT)/faiss rev-parse HEAD)" = "$(FAISS_COMMIT)" || { echo "FAISS_ROOT/faiss is not at the pinned commit" >&2; exit 1; }
 
-build/libbk_faiss.so: adapter.cpp ../../include/bakeoff.h PIN check-pin
+build/libbk_faiss.so: adapter.cpp ../common/tags.h ../../include/bakeoff.h PIN check-pin
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -I$(INST)/faiss/include -shared -o $@ adapter.cpp \
 	  $$(ls $(INST)/faiss/lib*/libfaiss_avx2.a | head -1) -L$(INST)/openblas/lib -lopenblas -Wl,-rpath,$(INST)/openblas/lib -pthread

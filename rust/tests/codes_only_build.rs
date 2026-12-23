@@ -81,7 +81,7 @@ fn config(centered: bool, mode: MergeMode) -> Config {
     cfg.graph.ef_construction = 32;
     cfg.graph.sq8 = true;
     cfg.graph.sq8_only = true;
-    cfg.graph.sq8_centered = centered;
+    cfg.graph.sq8_centered = Some(centered);
     cfg.vector_storage = VectorStorage::Heap;
     cfg.merge_mode = mode;
     cfg.build_threads = 1;

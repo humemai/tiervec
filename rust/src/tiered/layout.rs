@@ -357,7 +357,7 @@ impl TieredIndex {
             let codes = match &seg.sq8 {
                 Some(q) => q,
                 None => {
-                    computed = seg.quantized(cfg.graph.sq8_centered);
+                    computed = seg.quantized(cfg.graph.centered());
                     &computed
                 }
             };
@@ -377,7 +377,7 @@ impl TieredIndex {
                 match &seg.sq8 {
                     Some(q) => Some(q),
                     None => {
-                        computed = seg.quantized(cfg.graph.sq8_centered);
+                        computed = seg.quantized(cfg.graph.centered());
                         Some(&computed)
                     }
                 }

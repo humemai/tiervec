@@ -28,7 +28,7 @@ fn config() -> Config {
     c.graph.ef_construction = 64;
     c.graph.sq8 = true;
     c.graph.sq8_only = true;
-    c.graph.sq8_centered = true;
+    c.graph.sq8_centered = Some(true);
     c.merge_mode = MergeMode::Rebuild;
     c.build_threads = 1;
     c.small_limit = 0;

@@ -721,7 +721,7 @@ impl Segment {
                 fp16: i.fp16,
                 sq8_only: i.sq8_only,
                 rabitq_bits: i.rabitq_bits,
-                sq8_centered: sq8.is_some_and(|q| !q.mean.is_empty()),
+                sq8_centered: Some(sq8.is_some_and(|q| !q.mean.is_empty())),
                 build_precision: None,
             },
             ids: &self.ids,
@@ -790,7 +790,7 @@ mod tests {
         let layout = |fp16: bool, sq8: bool, only: bool, centered: bool, rabitq: u8| {
             let mut p = base;
             (p.fp16, p.sq8, p.sq8_only, p.sq8_centered, p.rabitq_bits) =
-                (fp16, sq8, only, centered, rabitq);
+                (fp16, sq8, only, Some(centered), rabitq);
             p
         };
         let layouts = [
@@ -983,7 +983,7 @@ mod tests {
                 fp16: i.fp16,
                 sq8_only: i.sq8_only,
                 rabitq_bits: i.rabitq_bits,
-                sq8_centered: false,
+                sq8_centered: Some(false),
                 build_precision: None,
             };
             let mut b =

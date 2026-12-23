@@ -13,19 +13,25 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use qdrant_edge::{
-    Distance, EdgeConfig, EdgeShard, EdgeVectorParams, HnswIndexConfig, IndexingAlgorithm, Memory,
-    NamedQuery, PointId, PointInsertOperations, PointOperations, PointStructPersisted,
-    QuantizationSearchParams, QueryEnum, ScalarQuantizationConfig, ScalarType,
-    ScrollRequestBuilder, SearchParams, SearchRequest, UpdateOperation, VectorInternal,
-    VectorStructPersisted,
+    Condition, CreateIndex, Distance, EdgeConfig, EdgeShard, EdgeVectorParams, FieldCondition,
+    FieldIndexOperations, Filter, HnswIndexConfig, IndexingAlgorithm, JsonPath, Match, MatchValue,
+    Memory, NamedQuery, Payload, PayloadFieldSchema, PayloadSchemaType, PointId,
+    PointInsertOperations, PointOperations, PointStructPersisted, QuantizationSearchParams,
+    QueryEnum, ScalarQuantizationConfig, ScalarType, ScrollRequestBuilder, SearchParams,
+    SearchRequest, UpdateOperation, ValueVariants, VectorInternal, VectorStructPersisted,
 };
 
 #[path = "../../rust-shim/shim.rs"]
 mod shim;
-use shim::{Backend, E_IO, Params, R, arg, internal};
+use shim::{Backend, E_IO, Filtered, Params, R, arg, internal};
+
+/// The payload field that holds a row's owner.
+const OWNER: &str = "owner";
 
 const VECTOR: &str = qdrant_edge::DEFAULT_VECTOR_NAME;
 const BUILD_BATCH: usize = 1000;
@@ -59,6 +65,10 @@ pub struct Qdrant {
     optimizes: AtomicU64,
     optimize_ms: AtomicU64,
     flush_ms: AtomicU64,
+    /// the owner of every row of a filtered test: a write sends the whole point, so an update sends the owner again
+    owners: Mutex<HashMap<u64, u32>>,
+    /// set once the payload index of the owner exists
+    indexed: AtomicBool,
 }
 
 fn settings(o: &Params) -> R<Settings> {
@@ -143,11 +153,21 @@ fn config(dim: usize, cosine: bool, s: &Settings, threads: usize) -> EdgeConfig 
     c
 }
 
-fn point(id: u64, v: &[f32]) -> PointStructPersisted {
+fn owner_path() -> R<JsonPath> {
+    OWNER
+        .parse()
+        .map_err(|()| (shim::E_INTERNAL, "the path of the owner field".to_string()))
+}
+
+fn point(id: u64, v: &[f32], owner: Option<u32>) -> PointStructPersisted {
     PointStructPersisted {
         id: PointId::NumId(id),
         vector: VectorStructPersisted::Single(v.to_vec()),
-        payload: None,
+        payload: owner.map(|tag| {
+            let mut m = serde_json::Map::new();
+            m.insert(OWNER.to_string(), tag.into());
+            Payload(m)
+        }),
     }
 }
 
@@ -177,6 +197,8 @@ impl Qdrant {
             optimizes: AtomicU64::new(0),
             optimize_ms: AtomicU64::new(0),
             flush_ms: AtomicU64::new(0),
+            owners: Mutex::new(HashMap::new()),
+            indexed: AtomicBool::new(false),
         }
     }
 
@@ -187,6 +209,92 @@ impl Qdrant {
         self.shard.update(op).map_err(internal("upsert"))?;
         self.writes.fetch_add(1, Ordering::SeqCst);
         Ok(())
+    }
+
+    fn owners(&self) -> std::sync::MutexGuard<'_, HashMap<u64, u32>> {
+        self.owners.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The integer payload index of the owner field, made before the first tagged row so that the HNSW builds use it (Qdrant's documented
+    /// way to filter: a payload index, from which its planner picks a plain or a graph search, with extra graph links per value).
+    fn index_owner(&self) -> R<()> {
+        if self.indexed.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let op =
+            UpdateOperation::FieldIndexOperation(FieldIndexOperations::CreateIndex(CreateIndex {
+                field_name: owner_path()?,
+                field_schema: Some(PayloadFieldSchema::FieldType(PayloadSchemaType::Integer)),
+            }));
+        self.shard.update(op).map_err(internal("create index"))?;
+        self.indexed.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn load_rows(&self, ids: &[u64], vectors: &[f32], tags: Option<&[u32]>) -> R<()> {
+        let dim = vectors.len() / ids.len();
+        // the library's documented bulk load: upload everything, then index once
+        for (i, (chunk, vs)) in ids
+            .chunks(BUILD_BATCH)
+            .zip(vectors.chunks(BUILD_BATCH * dim))
+            .enumerate()
+        {
+            self.upsert(
+                chunk
+                    .iter()
+                    .zip(vs.chunks_exact(dim))
+                    .enumerate()
+                    .map(|(j, (id, v))| point(*id, v, tags.map(|t| t[i * BUILD_BATCH + j])))
+                    .collect(),
+            )?;
+        }
+        self.optimize()?;
+        self.flush()
+    }
+
+    fn query(
+        &self,
+        q: &[f32],
+        k: usize,
+        effort: usize,
+        filter: Option<Filter>,
+    ) -> R<Vec<(u64, f32)>> {
+        let quantization = self.set.sq8.then(|| QuantizationSearchParams {
+            ignore: false,
+            rescore: Some(self.set.rescore),
+            oversampling: self
+                .set
+                .rescore
+                .then(|| (effort as f64 / k as f64).max(1.0)),
+        });
+        let mut req = SearchRequest::new(
+            QueryEnum::Nearest(NamedQuery {
+                query: VectorInternal::Dense(q.to_vec()),
+                using: None,
+            }),
+            k,
+        );
+        req.filter = filter;
+        req.params = Some(SearchParams {
+            hnsw_ef: Some(effort),
+            quantization,
+            ..Default::default()
+        });
+        let hits = self.shard.search(req).map_err(internal("search"))?;
+        hits.into_iter()
+            .map(|h| {
+                let PointId::NumId(id) = h.id else {
+                    return Err((shim::E_INTERNAL, "a uuid id".to_string()));
+                };
+                // cosine: the score is the similarity; Euclid: the distance (not squared)
+                let d = if self.cosine {
+                    1.0 - h.score
+                } else {
+                    h.score * h.score
+                };
+                Ok((id, d))
+            })
+            .collect()
     }
 
     /// The library's optimizers until none has a plan (it has no time budget, so `bk_maintain`'s is not kept: it runs on the second thread), then a flush, which also removes the replaced segment files.
@@ -293,30 +401,18 @@ impl Backend for Qdrant {
     }
 
     fn build(&self, ids: &[u64], vectors: &[f32]) -> R<()> {
-        let dim = vectors.len() / ids.len();
-        // the library's documented bulk load: upload everything, then index once
-        for (chunk, vs) in ids
-            .chunks(BUILD_BATCH)
-            .zip(vectors.chunks(BUILD_BATCH * dim))
-        {
-            self.upsert(
-                chunk
-                    .iter()
-                    .zip(vs.chunks_exact(dim))
-                    .map(|(id, v)| point(*id, v))
-                    .collect(),
-            )?;
-        }
-        self.optimize()?;
-        self.flush()
+        self.load_rows(ids, vectors, None)
     }
 
     fn add(&self, id: u64, v: &[f32]) -> R<()> {
-        self.upsert(vec![point(id, v)])
+        // untagged in a filtered test: tag 0, which a row without the field has
+        self.owners().remove(&id);
+        self.upsert(vec![point(id, v, None)])
     }
 
     fn update(&self, id: u64, v: &[f32]) -> R<()> {
-        self.upsert(vec![point(id, v)])
+        let owner = self.owners().get(&id).copied();
+        self.upsert(vec![point(id, v, owner)])
     }
 
     fn remove(&self, id: u64) -> R<()> {
@@ -325,45 +421,12 @@ impl Backend for Qdrant {
         });
         self.shard.update(op).map_err(internal("delete"))?;
         self.writes.fetch_add(1, Ordering::SeqCst);
+        self.owners().remove(&id);
         Ok(())
     }
 
     fn search(&self, q: &[f32], k: usize, effort: usize) -> R<Vec<(u64, f32)>> {
-        let quantization = self.set.sq8.then(|| QuantizationSearchParams {
-            ignore: false,
-            rescore: Some(self.set.rescore),
-            oversampling: self
-                .set
-                .rescore
-                .then(|| (effort as f64 / k as f64).max(1.0)),
-        });
-        let mut req = SearchRequest::new(
-            QueryEnum::Nearest(NamedQuery {
-                query: VectorInternal::Dense(q.to_vec()),
-                using: None,
-            }),
-            k,
-        );
-        req.params = Some(SearchParams {
-            hnsw_ef: Some(effort),
-            quantization,
-            ..Default::default()
-        });
-        let hits = self.shard.search(req).map_err(internal("search"))?;
-        hits.into_iter()
-            .map(|h| {
-                let PointId::NumId(id) = h.id else {
-                    return Err((shim::E_INTERNAL, "a uuid id".to_string()));
-                };
-                // cosine: the score is the similarity; Euclid: the distance (not squared)
-                let d = if self.cosine {
-                    1.0 - h.score
-                } else {
-                    h.score * h.score
-                };
-                Ok((id, d))
-            })
-            .collect()
+        self.query(q, k, effort, None)
     }
 
     fn maintain(&self, _budget_us: u64) -> R<bool> {
@@ -391,3 +454,41 @@ impl Backend for Qdrant {
 }
 
 export!(Qdrant);
+export_filtered!();
+
+impl Filtered for Qdrant {
+    fn build_tagged(&self, ids: &[u64], vectors: &[f32], tags: &[u32]) -> R<()> {
+        self.index_owner()?;
+        self.owners()
+            .extend(ids.iter().copied().zip(tags.iter().copied()));
+        self.load_rows(ids, vectors, Some(tags))
+    }
+
+    fn add_tagged(&self, id: u64, v: &[f32], tag: u32) -> R<()> {
+        self.index_owner()?;
+        self.upsert(vec![point(id, v, Some(tag))])?;
+        self.owners().insert(id, tag);
+        Ok(())
+    }
+
+    /// Qdrant's own payload filter in the search request.
+    fn search_filtered(&self, q: &[f32], k: usize, effort: usize, tag: u32) -> R<Vec<(u64, f32)>> {
+        let owner = Condition::Field(FieldCondition::new_match(
+            owner_path()?,
+            Match::Value(MatchValue {
+                value: ValueVariants::Integer(i64::from(tag)),
+            }),
+        ));
+        // tag 0 is also every row without the field
+        let filter = if tag == 0 {
+            let mut f = Filter::new_should(owner);
+            if let Some(should) = f.should.as_mut() {
+                should.push(Condition::IsEmpty(owner_path()?.into()));
+            }
+            f
+        } else {
+            Filter::new_must(owner)
+        };
+        self.query(q, k, effort, Some(filter))
+    }
+}

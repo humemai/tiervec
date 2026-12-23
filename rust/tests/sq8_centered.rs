@@ -41,7 +41,7 @@ fn config(centered: bool, only: bool) -> Config {
     c.graph.ef_construction = 64;
     c.graph.sq8 = true;
     c.graph.sq8_only = only;
-    c.graph.sq8_centered = centered;
+    c.graph.sq8_centered = Some(centered);
     c.build_threads = 1;
     c.small_limit = 0;
     c.vector_storage = VectorStorage::Heap;
@@ -105,7 +105,7 @@ fn section_bytes(path: &Path, id: u16) -> Option<Vec<u8>> {
 #[test]
 fn the_flag_needs_sq8_and_is_in_the_fingerprint_only_when_set() {
     let mut c = Config::defaults();
-    c.graph.sq8_centered = true;
+    c.graph.sq8_centered = Some(true);
     assert!(c.validate().is_err());
     c.graph.sq8 = true;
     assert!(c.validate().is_ok());
@@ -114,7 +114,7 @@ fn the_flag_needs_sq8_and_is_in_the_fingerprint_only_when_set() {
         text.ends_with(";graph.sq8Centered=true;layer0=csr"),
         "{text}"
     );
-    c.graph.sq8_centered = false;
+    c.graph.sq8_centered = Some(false);
     assert!(
         !c.fingerprint(8, Metric::L2)
             .unwrap()
@@ -122,7 +122,7 @@ fn the_flag_needs_sq8_and_is_in_the_fingerprint_only_when_set() {
             .contains("Centered")
     );
     let c = Config::from_map([("graph.sq8", "true"), ("graph.sq8Centered", "true")]).unwrap();
-    assert!(c.graph.sq8_centered);
+    assert_eq!(c.graph.sq8_centered, Some(true));
     assert!(Config::from_map([("graph.sq8Centered", "true")]).is_err());
 }
 

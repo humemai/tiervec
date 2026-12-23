@@ -493,7 +493,7 @@ pub(super) enum MergeOutcome {
 /// rows of the inputs are decoded codes: coded again about the mean that they were coded about, they keep their values. The mean is that of
 /// the input with the most visible rows that has one (the oldest on a tie), so that only the rows of the other inputs are coded anew.
 fn kept_mean(graph: &GraphParams, picked: &[Arc<SealedPart>], seen: &[Vec<u64>]) -> Vec<f32> {
-    if !(graph.sq8_only && graph.sq8_centered) {
+    if !(graph.sq8_only && graph.centered()) {
         return Vec::new();
     }
     picked

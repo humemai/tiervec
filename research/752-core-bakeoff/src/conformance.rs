@@ -737,6 +737,172 @@ fn t_two_instances(r: &Run) -> T {
     Ok(())
 }
 
+/// The optional filtered search (bakeoff.h): only the asked owner's live rows, and every write seen by the next search.
+fn t_filtered(r: &Run) -> T {
+    if r.a.tagged.is_none() {
+        println!("     skipped: the adapter has no filtered search");
+        return Ok(());
+    }
+    // tags 1 to 3 have about a third of the rows each, tag 4 has three rows, tag 7 none
+    const RARE: u32 = 4;
+    let (base, more, qs) = r.data(41);
+    let idx = r.open()?;
+    let e = r.max_effort();
+    let mut tag_of: std::collections::HashMap<u64, u32> = Default::default();
+    let mut tags = Vec::new();
+    for (i, (id, _)) in base.iter().enumerate() {
+        let tag = if i % 500 == 7 { RARE } else { 1 + i as u32 % 3 };
+        tags.push(tag);
+        tag_of.insert(*id, tag);
+    }
+    let (ids, vs) = flat(&base);
+    idx.build_tagged(&ids, keep(&vs), &tags)
+        .map_err(|x| format!("bk_build_tagged: {x}"))?;
+    let mut rows: std::collections::BTreeMap<u64, Vec<f32>> = base.iter().cloned().collect();
+    for (i, (id, v)) in more.iter().enumerate() {
+        let tag = 1 + i as u32 % 3;
+        idx.add_tagged(*id, keep(v), tag)
+            .map_err(|x| format!("bk_add_tagged: {x}"))?;
+        tag_of.insert(*id, tag);
+        rows.insert(*id, v.clone());
+    }
+    r.settle(&idx)?;
+    let search = |q: &[f32], k: usize, tag: u32| {
+        idx.search_filtered(q, k, e, tag)
+            .map_err(|x| format!("bk_search_filtered: {x}"))
+    };
+    // every returned row is live, of the asked owner, and there once
+    let check = |found: &[u64],
+                 tag: u32,
+                 rows: &std::collections::BTreeMap<u64, Vec<f32>>,
+                 tag_of: &std::collections::HashMap<u64, u32>|
+     -> T {
+        let mut seen = HashSet::new();
+        for id in found {
+            if !seen.insert(*id) {
+                return Err(format!("a filtered search returned id {id} twice"));
+            }
+            if !rows.contains_key(id) {
+                return Err(format!(
+                    "a filtered search returned id {id}, which is not live"
+                ));
+            }
+            if tag_of[id] != tag {
+                return Err(format!(
+                    "a filtered search for owner {tag} returned id {id} of owner {}",
+                    tag_of[id]
+                ));
+            }
+        }
+        Ok(())
+    };
+    let of = |tag: u32,
+              rows: &std::collections::BTreeMap<u64, Vec<f32>>,
+              tag_of: &std::collections::HashMap<u64, u32>| {
+        rows.iter()
+            .filter(|(id, _)| tag_of[id] == tag)
+            .map(|(id, v)| (*id, v.clone()))
+            .collect::<Rows>()
+    };
+    for tag in 1..=RARE {
+        let mine = of(tag, &rows, &tag_of);
+        let mut hit = 0.0;
+        for q in qs.iter().take(20) {
+            let found = search(q, 10, tag)?;
+            check(&found, tag, &rows, &tag_of)?;
+            hit += overlap(&found, &exact_top(&mine, q, 10, r.cos));
+        }
+        // the three rows of the rare owner must all be found: a filter is no use if it loses a small user
+        let need = if tag == RARE { 0.99 } else { 0.90 };
+        if hit / 20.0 < need {
+            return Err(format!(
+                "filtered recall@10 {:.3} for an owner with {} rows",
+                hit / 20.0,
+                mine.len()
+            ));
+        }
+    }
+    if !search(&qs[0], 10, 7)?.is_empty() {
+        return Err("a search for an owner without rows returned rows".into());
+    }
+    // unfiltered searches still see every row
+    let all: Rows = rows.iter().map(|(a, b)| (*a, b.clone())).collect();
+    let mut hit = 0.0;
+    for q in qs.iter().take(20) {
+        let (found, _) = idx.search(q, 10, e).map_err(|x| format!("search: {x}"))?;
+        hit += overlap(&found, &exact_top(&all, q, 10, r.cos));
+    }
+    if hit / 20.0 < 0.90 {
+        return Err(format!(
+            "unfiltered recall@10 {:.3} on a tagged index",
+            hit / 20.0
+        ));
+    }
+    // writes: a removed row stays away, an update keeps the owner, a new row is found by its owner only
+    let mut g = Rng(42);
+    for (n, id) in ids.iter().enumerate().take(60) {
+        let (id, tag) = (*id, tag_of[id]);
+        let old = rows[&id].clone();
+        match n % 3 {
+            0 => {
+                idx.remove(id).map_err(|x| x.to_string())?;
+                rows.remove(&id);
+                let found = search(&old, 10, tag)?;
+                check(&found, tag, &rows, &tag_of)?;
+            }
+            1 => {
+                let v = g.vector();
+                if r.a.caps.native_update {
+                    idx.update(id, keep(&v)).map_err(|x| x.to_string())?;
+                } else {
+                    idx.remove(id).map_err(|x| x.to_string())?;
+                    idx.add_tagged(id, keep(&v), tag)
+                        .map_err(|x| x.to_string())?;
+                }
+                rows.insert(id, v.clone());
+                let found = search(&v, 10, tag)?;
+                check(&found, tag, &rows, &tag_of)?;
+                if !found.contains(&id) {
+                    return Err(format!(
+                        "row {id} is not found by its owner after its update"
+                    ));
+                }
+            }
+            _ => {
+                // the id goes to another owner
+                let other = 1 + tag % 3;
+                let v = g.vector();
+                idx.remove(id).map_err(|x| x.to_string())?;
+                idx.add_tagged(id, keep(&v), other)
+                    .map_err(|x| x.to_string())?;
+                tag_of.insert(id, other);
+                rows.insert(id, v.clone());
+                let found = search(&v, 10, other)?;
+                check(&found, other, &rows, &tag_of)?;
+                if !found.contains(&id) {
+                    return Err(format!(
+                        "row {id}, added again for another owner, is not found by that owner"
+                    ));
+                }
+                check(&search(&v, 10, tag)?, tag, &rows, &tag_of)?;
+            }
+        }
+    }
+    // a row added without a tag belongs to owner 0
+    let v = g.vector();
+    idx.add(5, keep(&v)).map_err(|x| x.to_string())?;
+    rows.insert(5, v.clone());
+    tag_of.insert(5, 0);
+    let found = search(&v, 10, 0)?;
+    check(&found, 0, &rows, &tag_of)?;
+    if found != [5] {
+        return Err(format!(
+            "owner 0 has one row, id 5; the search returned {found:?}"
+        ));
+    }
+    Ok(())
+}
+
 /// One thread writes while another searches without a pause, under the lock that `beside` would hold (none for an adapter that claims
 /// "search_beside_write"). A row must be found by a search that starts after its add returned, and a row must not come back to a search
 /// that starts after its delete returned. The searcher asks for the deleted rows' own vectors, so a row that lingers is the nearest hit.
@@ -859,7 +1025,7 @@ pub fn conformance_cmd(a: &Args) -> Res<()> {
             threads,
             params: params.clone(),
         };
-        let tests: [(&str, Test); 8] = [
+        let tests: [(&str, Test); 9] = [
             ("results against exact search", t_recall),
             ("removed ids are never returned", t_removed),
             ("a new row is found right after its add", t_add_visible),
@@ -871,6 +1037,7 @@ pub fn conformance_cmd(a: &Args) -> Res<()> {
             ("errors instead of crashes on wrong input", t_errors),
             ("two instances at once", t_two_instances),
             ("searches beside writes", t_beside),
+            ("filtered search", t_filtered),
         ];
         for (name, f) in tests.into_iter().filter(|t| t.0.contains(&only)) {
             println!("RUN  [{m}] {name}");

@@ -1,5 +1,6 @@
 //! An adapter that returns deleted rows, or loses new ones, when a search runs beside the write (tests/broken_adapter.c) must be caught by
-//! `conformance` and counted by `beside` (humemai/tiervec#800). Needs a C compiler (`CC`, default `cc`).
+//! `conformance` and counted by `beside` (humemai/tiervec#800), as must one that returns another user's row from a
+//! filtered search (`conformance` and `filtered`). Needs a C compiler (`CC`, default `cc`).
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -196,4 +197,116 @@ fn beside_counts_what_a_broken_adapter_returns_and_loses() {
             > 0
     );
     assert!(run("lost_new")["probe_not_found"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn another_users_row_is_caught_by_conformance_and_counted_by_filtered() {
+    let d = dir("broken-filtered");
+    let so = adapter(&d);
+    for (fault, ok) in [("none", true), ("other_user", false)] {
+        let params = format!("{{\"fault\":\"{fault}\"}}");
+        let out = bakeoff(&[
+            "conformance",
+            "--adapter",
+            &so,
+            "--work",
+            d.to_str().unwrap(),
+            "--params",
+            &params,
+            "--only",
+            "filtered",
+        ]);
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.success(), ok, "{text}");
+        assert_eq!(text.contains("of owner"), !ok, "{text}");
+    }
+    let p = |n: &str| d.join(n).to_str().unwrap().to_string();
+    let (pool, queries, truth) = (p("pool.bin"), p("queries.bin"), p("truth.bin"));
+    vectors(Path::new(&pool), 4000, 1);
+    vectors(Path::new(&queries), 5000, 2);
+    let stream = [
+        "--n", "2000", "--ops", "1000", "--mix", "even", "--metric", "l2", "--layout", "topic",
+    ];
+    let out = bakeoff(
+        &[
+            &[
+                "gen",
+                "--pool",
+                &pool,
+                "--queries",
+                &queries,
+                "--out",
+                &truth,
+            ],
+            &stream[..],
+        ]
+        .concat(),
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let run = |name: &str, fault: &str, filter: &str| -> serde_json::Value {
+        let params = format!("{{\"fault\":\"{fault}\"}}");
+        let result = p(&format!("{name}.jsonl"));
+        let out = bakeoff(
+            &[
+                &[
+                    "filtered",
+                    "--adapter",
+                    &so,
+                    "--pool",
+                    &pool,
+                    "--queries",
+                    &queries,
+                    "--truth",
+                    &truth,
+                    "--work",
+                    d.to_str().unwrap(),
+                    "--out",
+                    &result,
+                    "--params",
+                    &params,
+                    "--filter",
+                    filter,
+                    "--rate",
+                    "2000",
+                    "--tune-queries",
+                    "10",
+                    "--effort",
+                    "1",
+                ],
+                &stream[..],
+            ]
+            .concat(),
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_str(&std::fs::read_to_string(result).unwrap()).unwrap()
+    };
+    // a brute force finds every exact answer, by its own filter and by the driver's
+    for filter in ["native", "post"] {
+        let r = run(filter, "none", filter);
+        assert_eq!(r["violations_other_user_returned"], 0, "{filter}");
+        assert_eq!(r["violations_deleted_returned"], 0, "{filter}");
+        assert_eq!(r["probe_not_found"], 0, "{filter}");
+        let sizes = r["sizes"].as_array().unwrap();
+        assert_eq!(sizes.len(), 4);
+        for s in sizes {
+            // the post-filter asks for twice the rows that hold ten on average, so it may miss some of a topic user
+            if filter == "native" {
+                assert_eq!(s["recall_min"], 1.0, "{}", s["percent"]);
+                assert_eq!(s["returned_fewer_than_ten"], 0, "{}", s["percent"]);
+            }
+            assert!(s["search"]["n"].as_u64().unwrap() > 0);
+            assert_eq!(s["checkpoints"].as_array().unwrap().len(), 11);
+        }
+    }
+    let r = run("other", "other_user", "native");
+    assert!(r["violations_other_user_returned"].as_u64().unwrap() > 0);
+    assert_eq!(r["meets_limits"], false);
 }

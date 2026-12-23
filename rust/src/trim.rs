@@ -5,7 +5,7 @@
 //! big arrays of a build are not the problem (they are one allocation each, mapped, and go back when freed); the call is for what the many
 //! small blocks leave behind. It is made once at the end of a build, on the thread that built, and does nothing where the allocator has no
 //! such call (macOS, Windows, musl) or is not glibc's (a host that sets its own global allocator).
-//! The in-memory tier calls it at the end of a rebuild and of a merge that takes the largest segment (issue #752).
+//! The in-memory tier calls it at the end of a rebuild and of a merge (issues #703 and #752).
 
 /// Asks glibc to return the free pages of its arenas to the system; a no-op elsewhere.
 pub(crate) fn give_back_freed() {

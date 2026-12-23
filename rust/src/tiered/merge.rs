@@ -500,11 +500,9 @@ impl TieredIndex {
         drop(turn); // the counters go to a sink of the host, which may call the tier: not under the work lock
         // the rows that the merge built in: with MergeMode.INSERT the copied graph of the base is not one of them (`built` of Java)
         self.count_merge(built_rows, big_merge, started.elapsed());
-        // the graph's lists are many small blocks that glibc would keep (issue #752). Only after a merge that took the largest segment: the call
-        // costs time, and what a small merge leaves is used again by the next. No lock is held here
-        if big_merge {
-            crate::trim::give_back_freed();
-        }
+        // the graph's lists are many small blocks that glibc would keep (issues #703 and #752). After every merge: what the small merges of a
+        // load leave is not all used again by the next, and it adds up. No lock is held here
+        crate::trim::give_back_freed();
         Ok(MergeOutcome::Ran)
     }
 }

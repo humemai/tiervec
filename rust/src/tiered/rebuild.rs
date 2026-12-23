@@ -214,10 +214,10 @@ impl TieredIndex {
                 let how = self.layout_of(&w);
                 let pinned = self.pinned(&w.cfg, how);
                 // the rows that the build reads, beside the old state that is held until the swap; codes only holds their codes, and for centered
-                // codes a 16-bit copy until the mean is known (issue #784)
+                // codes a 16-bit copy that is let go as the codes are made from it (issues #784 and #773), so the most is that copy and the ids
                 let dim = self.dim as u64;
                 let per_row = if packing && codes_only {
-                    dim + 12 + if centered { 2 * dim + 8 } else { 0 }
+                    dim + 12 + if centered { dim + 8 } else { 0 }
                 } else {
                     4 * dim
                 };

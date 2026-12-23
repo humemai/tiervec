@@ -5,7 +5,8 @@ and a minute later, the lowest, the slope, the burst, and memory and size at the
 table of their own, and lines of `bakeoff filtered` another, with one row for each size of user.
 Every figure comes from the file; nothing is typed. Latency is from the scheduled start of each operation (a late operation counts its wait).
 A field that an older line does not have is shown as "not measured". The effort says when it is the top of its grid, and when the tuning did not
-reach its target: the latencies of such a row are those of the effort with the best recall in the tuning, not of the target recall.
+reach its target: the latencies of such a row are those of the least effort within 0.002 of the best recall of the tuning, and at least 0.95 when the best is
+(before the fair round: of the best recall itself), not of the target recall.
 """
 import json
 import sys

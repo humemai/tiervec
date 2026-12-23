@@ -57,7 +57,7 @@ bash adapters/usearch/fetch.sh && make -C adapters/usearch         # adapters/us
 # FAISS and OpenBLAS: fetch at the pinned commits, build both under ~/build-scratch/bakeoff-third/faiss-adapter (no root; needs g++, make, cmake or uvx), then the adapter
 bash adapters/faiss/fetch.sh && bash adapters/faiss/build-deps.sh && make -C adapters/faiss   # adapters/faiss/build/libbk_faiss.so
 
-# ScaNN: fetch the source, Bazel and Clang 19 (about 1.6 GB of downloads) into ~/build-scratch/bakeoff-third/scann (no root; needs gcc, git, curl, python3), then build
+# ScaNN: fetch the source, Bazel and Clang 19 (about 1.6 GB of downloads) into ~/build-scratch/bakeoff-third/scann (no root; needs gcc, git, curl, and a python3 with its headers, the system one or one from `uv python install`), then build
 bash adapters/scann/fetch.sh && make -C adapters/scann           # adapters/scann/build/libbk_scann.so
 
 # RaBitQ-Library: fetch at the pinned commit, build the library (cmake from `uvx cmake` if missing) and the adapter

@@ -14,6 +14,7 @@ use crate::crc32c::{Crc32c, crc32c};
 use crate::error::Error;
 use crate::kernel::{Kernel, SumOrder};
 use crate::mapped::{HalfWords, Vectors};
+use crate::rows::Rows;
 use crate::segment::{
     BYID, ENDIAN_PROBE, ENTRY_LEN, HEADER_BLOCK, HEADER_LEN, IDS, L0_EDGES, L0_OFF, LEVEL,
     LOCATOR_LEN, LOCATOR_MAGIC, MAGIC, MAJOR, MAJOR_CODES_ONLY, META_LEN, Metric, RABITQ_CENTROID,
@@ -35,7 +36,7 @@ const REQUIRED: u16 = 1;
 pub(crate) enum StoredVectors<'a> {
     F32(&'a [f32]),
     /// the half words of the fp16 copy, written as they are
-    Half(&'a [u16]),
+    Half(&'a HalfWords),
 }
 
 /// What a file holds: borrowed arrays, so that a built graph and a loaded segment write through the same code.
@@ -139,6 +140,33 @@ impl<E, F: FnMut(&[u8]) -> Result<(), E>> Out<F, E> {
         }
     }
 
+    /// `le` of the elements of `rows`, one row after another, passed on in the pieces of the same length that one array would give
+    fn le_rows<'a, T: Copy + 'a, const W: usize>(
+        &mut self,
+        rows: impl Iterator<Item = &'a [T]>,
+        bytes: fn(T) -> [u8; W],
+    ) {
+        let mut buf = std::mem::take(&mut self.buf);
+        buf.clear();
+        for mut row in rows {
+            while !row.is_empty() {
+                let take = ((CHUNK - buf.len()) / W).min(row.len());
+                for &v in &row[..take] {
+                    buf.extend_from_slice(&bytes(v));
+                }
+                row = &row[take..];
+                if buf.len() == CHUNK {
+                    self.data(&buf);
+                    buf.clear();
+                }
+            }
+        }
+        if !buf.is_empty() {
+            self.data(&buf);
+        }
+        self.buf = buf;
+    }
+
     /// pads to the next aligned offset with zeros, which no checksum covers; then runs `fill`, and records the section
     fn section(
         &mut self,
@@ -178,9 +206,7 @@ fn capacity(p: &Parts<'_>) -> usize {
         false => n * dim * if p.params.fp16 { 2 } else { 4 },
     };
     let links = p.off0.len() + p.edges0.len() + p.up_idx.len() + p.up_off.len() + p.up_edges.len();
-    let sq8 = p
-        .sq8
-        .map_or(0, |q| q.codes.len() + 4 * (3 * n + q.mean.len()));
+    let sq8 = p.sq8.map_or(0, |q| n * dim + 4 * (3 * n + q.mean.len()));
     let rabitq = p.rabitq.map_or(0, |r| {
         r.codes.code_bytes().len() + 4 * (5 * r.codes.len() + r.rq.centroid().len())
     });
@@ -262,12 +288,14 @@ pub(crate) fn emit<E>(p: &Parts<'_>, sink: impl FnMut(&[u8]) -> Result<(), E>) -
     } else if p.params.fp16 {
         img.section(VEC16, REQUIRED, 2, n64 * dim64, |o| match p.vectors {
             StoredVectors::F32(v) => o.le(v, half_to_le),
-            StoredVectors::Half(h) => o.le(h, u16::to_le_bytes),
+            StoredVectors::Half(h) => o.le_rows(h.iter(p.dim), u16::to_le_bytes),
         });
     } else {
         img.section(VEC, REQUIRED, 4, n64 * dim64, |o| match p.vectors {
             StoredVectors::F32(v) => o.le(v, f32::to_le_bytes),
-            StoredVectors::Half(h) => o.le(h, |w| crate::segment::f16_to_f32(w).to_le_bytes()),
+            StoredVectors::Half(h) => o.le_rows(h.iter(p.dim), |w| {
+                crate::segment::f16_to_f32(w).to_le_bytes()
+            }),
         });
     }
     img.section(LEVEL, REQUIRED, 1, n64, |o| o.data(p.level));
@@ -288,7 +316,7 @@ pub(crate) fn emit<E>(p: &Parts<'_>, sink: impl FnMut(&[u8]) -> Result<(), E>) -
     });
     if let Some(q) = p.sq8 {
         img.section(SQ8_CODES, 0, 1, n64 * dim64, |o| {
-            o.le(&q.codes, |c| [c as u8])
+            o.le_rows(q.codes.iter(), |c| [c as u8])
         });
         img.section(SQ8_PARAMS, 0, 4, 3 * n64, |o| {
             o.le(&q.base, f32::to_le_bytes);
@@ -403,7 +431,7 @@ pub(crate) fn built_image_with(
     }
     let by_id = rows_by_id(&built.ids);
     // a packed build (issue #642) holds its rows as the fp16 copy alone
-    let packed = built.vectors.is_empty() && !built.half.is_empty();
+    let packed = built.vectors.is_empty() && built.half.rows(dim) > 0;
     let rabitq = (params.rabitq_bits != 0 && !external)
         .then(|| {
             // a dimension of 1 has no RaBitQ code (the quantizer refuses it): the segment then walks on its vectors
@@ -441,11 +469,21 @@ pub(crate) fn built_image_with(
     })
 }
 
+/// an fp16 copy of no row
+fn no_halves(dim: usize) -> HalfWords {
+    HalfWords::Heap(Rows::new(dim))
+}
+
 impl RabitqSeg {
     /// `make` for the rows of an fp16 copy, which gives the codes of the widened rows without an array of them
-    fn make_half(half: &[u16], dim: usize, bits: u8, metric: Metric) -> Result<RabitqSeg, Error> {
+    fn make_half(
+        half: &HalfWords,
+        dim: usize,
+        bits: u8,
+        metric: Metric,
+    ) -> Result<RabitqSeg, Error> {
         let (rq, codes) = crate::rabitq::Rabitq::encode_half_rows(
-            half,
+            half.iter(dim),
             dim,
             usize::from(bits),
             metric,
@@ -486,7 +524,7 @@ impl Segment {
             vectors = Vec::new();
         }
         // a packed build (issue #642) holds its rows as the fp16 copy alone
-        let packed = vectors.is_empty() && !half.is_empty();
+        let packed = vectors.is_empty() && half.rows(dim) > 0;
         let rabitq = (params.rabitq_bits != 0 && !external)
             .then(|| {
                 // a dimension of 1 has no RaBitQ code (the quantizer refuses it): the segment then walks on its vectors
@@ -500,25 +538,29 @@ impl Segment {
         // the rows in the form that the segment holds them
         if external || params.sq8_only {
             vectors = Vec::new();
-            half = Vec::new();
+            half = no_halves(dim);
         } else if params.fp16 {
             if !packed {
-                half = halves_of(std::mem::take(&mut vectors));
+                half =
+                    HalfWords::Heap(Rows::from_vec(dim, halves_of(std::mem::take(&mut vectors))));
             }
             vectors = Vec::new();
         } else if packed {
             vectors = half
-                .iter()
+                .iter(dim)
+                .flatten()
                 .map(|&w| crate::segment::f16_to_f32(w))
                 .collect();
-            half = Vec::new();
+            half = no_halves(dim);
         } else {
-            half = Vec::new();
+            half = no_halves(dim);
         }
         // the arrays of a build may have room to spare, which a segment would hold for its whole life
         ids.shrink_to_fit();
         vectors.shrink_to_fit();
-        half.shrink_to_fit();
+        if let HalfWords::Heap(h) = &mut half {
+            h.shrink_to_fit();
+        }
         level.shrink_to_fit();
         off0.shrink_to_fit();
         edges0.shrink_to_fit();
@@ -567,7 +609,7 @@ impl Segment {
         } else if params.sq8_only {
             Vectors::Codes
         } else if params.fp16 {
-            Vectors::Half(HalfWords::Heap(half))
+            Vectors::Half(half)
         } else {
             Vectors::Heap(vectors)
         };
@@ -606,7 +648,7 @@ impl Segment {
     pub(crate) fn quantized(&self, centered: bool) -> crate::segment::Sq8 {
         let (n, dim) = (self.info.n, self.info.dim);
         let mut q = crate::segment::Sq8 {
-            codes: vec![0; n * dim],
+            codes: Rows::new(dim),
             base: Vec::with_capacity(n),
             delta: Vec::with_capacity(n),
             norm: Vec::with_capacity(n),
@@ -622,7 +664,7 @@ impl Segment {
                 &q.mean,
                 self.info.metric,
                 &self.row_vector(row),
-                &mut q.codes[row * dim..(row + 1) * dim],
+                q.codes.push_zeroed(),
             );
             q.base.push(b);
             q.delta.push(d);

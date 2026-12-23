@@ -132,6 +132,9 @@ pub(crate) mod merge;
 mod packed_tests;
 mod persist;
 mod rebuild;
+#[cfg(all(test, not(any(loom, shuttle))))]
+#[path = "tiered/shared_chunks_tests.rs"]
+mod shared_chunks_tests;
 #[cfg(not(any(loom, shuttle)))]
 mod worker;
 #[cfg(not(any(loom, shuttle)))]

@@ -98,7 +98,7 @@ fn assert_segment(seg: &Segment, want: &Built, cfg: &Config, metric: Metric, wha
         panic!("{what}: no fp16 copy");
     };
     let want_half = halves(&want.vectors);
-    assert!(h == want_half.as_slice(), "{what}: fp16 rows");
+    assert!(h.to_vec(DIM) == want_half, "{what}: fp16 rows");
     match (&seg.sq8, cfg.graph.sq8) {
         (Some(q), true) => {
             let w = want.sq8.as_ref().unwrap();
@@ -199,7 +199,7 @@ fn a_packed_builder_gives_the_graph_of_the_fp32_builder_with_replaces_and_delete
         let (a, b) = (a.finish(), b.finish());
         assert!(b.vectors.is_empty(), "a packed build holds no fp32 row");
         assert_eq!((&a.ids, &a.off0, &a.edges0), (&b.ids, &b.off0, &b.edges0));
-        assert_eq!(b.half, halves(&a.vectors));
+        assert_eq!(b.half.to_vec(DIM), halves(&a.vectors));
         assert!(a.sq8.unwrap().codes == b.sq8.unwrap().codes);
     }
 }
@@ -227,7 +227,7 @@ fn rows_put_as_they_come_and_taken_in_pieces_build_the_graph_of_add_many() {
         (&a.off0, &a.edges0, &a.level),
         (&b.off0, &b.edges0, &b.level)
     );
-    assert_eq!(b.half, halves(&a.vectors));
+    assert_eq!(b.half.to_vec(DIM), halves(&a.vectors));
 }
 
 #[test]
@@ -540,17 +540,14 @@ fn assert_centered(seg: &Segment, mean: Option<&[f32]>, metric: Metric, what: &s
     let StoredVectors::Half(half) = seg.stored_vectors() else {
         panic!("{what}: no fp16 copy");
     };
-    let wide: Vec<f32> = half.iter().map(|&w| f16_to_f32(w)).collect();
+    let wide: Vec<f32> = half.to_vec(DIM).iter().map(|&w| f16_to_f32(w)).collect();
     let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
     let want = mean.map_or_else(|| mean_of(&wide, DIM), <[f32]>::to_vec);
     assert_eq!(bits(&q.mean), bits(&want), "{what}: mean");
     let mut codes = vec![0i8; DIM];
     for (r, row) in wide.as_chunks::<DIM>().0.iter().enumerate() {
         let (base, delta, norm) = quantize_about(&q.mean, metric, row, &mut codes);
-        assert!(
-            codes == q.codes[r * DIM..(r + 1) * DIM],
-            "{what}: codes {r}"
-        );
+        assert!(codes == q.codes.row(r), "{what}: codes {r}");
         assert_eq!(
             bits(&[base, delta, norm]),
             bits(&[q.base[r], q.delta[r], q.norm[r]]),

@@ -15,6 +15,8 @@ use crate::crc32c::crc32c;
 use crate::error::Error;
 use crate::graph::{Hidden, Scratch, candidates_leaving_out, search_leaving_out};
 use crate::kernel::{Kernel, SumOrder};
+use crate::mapped::HalfWords;
+use crate::rows::Rows as Chunked;
 use crate::segment::{Metric, Segment, f16_to_f32};
 use crate::source::VectorSource;
 #[cfg(test)]
@@ -66,7 +68,7 @@ struct BuildRows<'a> {
 /// what the build held of the rows when it ended
 enum Kept {
     F32(Vec<f32>),
-    Half(Vec<u16>),
+    Half(HalfWords),
 }
 
 impl BuildRows<'_> {
@@ -75,7 +77,7 @@ impl BuildRows<'_> {
         match self.kept {
             Kept::F32(v) => out.copy_from_slice(&v[row * dim..(row + 1) * dim]),
             Kept::Half(h) => {
-                for (o, &w) in out.iter_mut().zip(&h[row * dim..(row + 1) * dim]) {
+                for (o, &w) in out.iter_mut().zip(h.row(row, dim)) {
                     *o = f16_to_f32(w);
                 }
             }
@@ -537,7 +539,10 @@ pub(crate) fn measured_segment(
     let wanted = wanted(&built, &params);
     let kept = (wanted && external).then(|| {
         if built.vectors.is_empty() {
-            Kept::Half(std::mem::take(&mut built.half))
+            Kept::Half(std::mem::replace(
+                &mut built.half,
+                HalfWords::Heap(Chunked::new(dim)),
+            ))
         } else {
             Kept::F32(std::mem::take(&mut built.vectors))
         }
@@ -609,7 +614,7 @@ fn exact_of(
             return false;
         }
         let (b, d, nn) = crate::sq8mean::quantize_about(&sq8.mean, metric, row, &mut codes);
-        let same = codes[..] == sq8.codes[at * dim..(at + 1) * dim]
+        let same = codes[..] == *sq8.codes.row(at)
             && b.to_bits() == sq8.base[at].to_bits()
             && d.to_bits() == sq8.delta[at].to_bits()
             && nn.to_bits() == sq8.norm[at].to_bits();
@@ -1064,7 +1069,7 @@ mod tests {
             .iter()
             .map(|&x| crate::segment::f32_to_f16(3.0 * x))
             .collect();
-        let kept = Kept::Half(half.clone());
+        let kept = Kept::Half(HalfWords::Heap(Chunked::from_vec(DIM, half.clone())));
         let rows = BuildRows {
             seg: &seg,
             kept: &kept,

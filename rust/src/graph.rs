@@ -482,7 +482,7 @@ impl Search<'_> {
             let row = x as usize;
             match (self.ahead, self.seg.sq8.as_ref(), self.seg.rabitq.as_ref()) {
                 (Ahead::Codes, Some(sq8), _) => {
-                    prefetch::range(&sq8.codes, row * dim, dim);
+                    prefetch::range(sq8.codes.row(row), 0, dim);
                     prefetch::range(&sq8.base, row, 1);
                     prefetch::range(&sq8.delta, row, 1);
                     prefetch::range(&sq8.norm, row, 1);
@@ -490,7 +490,7 @@ impl Search<'_> {
                 (Ahead::Rabitq, _, Some(r)) => r.codes.prefetch(&r.rq, row),
                 _ => {
                     if let Vectors::Half(h) = &self.seg.vectors {
-                        prefetch::range(h, row * dim, dim);
+                        prefetch::range(h.row(row, dim), 0, dim);
                     } else if let Some(f) = self.seg.vectors.as_f32() {
                         prefetch::range(f, row * dim, dim);
                     }
@@ -513,8 +513,7 @@ impl Search<'_> {
             return self.exact(query, row);
         };
         self.walked.set(self.walked.get() + 1);
-        let dim = self.seg.info.dim;
-        let codes = &sq8.codes[row * dim..(row + 1) * dim];
+        let codes = sq8.codes.row(row);
         let coded = self.centered.as_deref().unwrap_or(query);
         let dv = sq8.base[row] * self.query_sum
             + sq8.delta[row] * (self.seg.kernel.dot_q8)(coded, codes)
@@ -551,8 +550,7 @@ impl Search<'_> {
             return self.exact4(query, rows);
         };
         self.walked.set(self.walked.get() + 4);
-        let dim = self.seg.info.dim;
-        let codes = rows.map(|row| &sq8.codes[row * dim..(row + 1) * dim]);
+        let codes = rows.map(|row| sq8.codes.row(row));
         let coded = self.centered.as_deref().unwrap_or(query);
         let dots = (self.seg.kernel.dot_q8_4)(coded, codes);
         let mut out = [0.0f32; 4];
@@ -1018,7 +1016,7 @@ fn ahead(seg: &Segment, force: Option<bool>) -> Ahead {
     let codes = seg.sq8.as_ref().filter(|_| walks_on_codes(seg));
     match (codes, force) {
         (Some(_), Some(true)) => Ahead::Codes,
-        (Some(c), None) if c.codes.len() >= PREFETCH_MIN_CODE_BYTES => Ahead::Codes,
+        (Some(c), None) if c.codes.rows() * seg.info.dim >= PREFETCH_MIN_CODE_BYTES => Ahead::Codes,
         (None, Some(true)) => Ahead::Rows,
         _ => Ahead::No,
     }

@@ -11,7 +11,9 @@ use crate::config::{BuildPrecision, GraphParams};
 use crate::error::Error;
 use crate::graph::Heap;
 use crate::kernel::Kernel;
+use crate::mapped::{HalfWords, Vectors};
 use crate::quantkernel::QuantKernel;
+use crate::rows::Rows;
 use crate::segment::{Metric, Segment, Sq8, f16_to_f32, f32_to_f16};
 use crate::sq8mean::{MeanSum, mean_of, quantize_about};
 use crate::writer::StoredVectors;
@@ -33,7 +35,7 @@ pub(crate) struct Built {
     pub(crate) vectors: Vec<f32>,
     /// the fp16 copy that a build on fp16 rows (`add_many_half`) read, which holds the rows when `vectors` is empty (the measurement of
     /// `effort.rs` reads it); empty for every other build
-    pub(crate) half: Vec<u16>,
+    pub(crate) half: HalfWords,
     pub(crate) level: Vec<u8>,
     pub(crate) off0: Vec<u32>,
     pub(crate) edges0: Vec<u32>,
@@ -194,6 +196,25 @@ impl Packed {
     }
 }
 
+/// appends the fp16 copy of a row
+fn push_half(half: &mut Rows<u16>, row: &[f32]) {
+    for (h, &x) in half.push_zeroed().iter_mut().zip(row) {
+        *h = f32_to_f16(x);
+    }
+}
+
+/// keeps the elements whose row `map` numbers (`u32::MAX` marks a removed one), moved to the front
+fn compact<T>(values: &mut Vec<T>, map: &[u32]) {
+    if values.is_empty() {
+        return;
+    }
+    let mut at = 0;
+    values.retain(|_| {
+        at += 1;
+        map[at - 1] != u32::MAX
+    });
+}
+
 /// Writes `row` as 65,536 levels over its own range and returns the lowest value and the step: a value is then at most half a step off,
 /// for any finite row (a temporary of a centered codes-only rebuild, issue #784)
 pub(crate) fn levels16(row: &[f32], out: &mut [u16]) -> (f32, f32) {
@@ -315,7 +336,7 @@ pub(crate) struct GraphBuilder {
     alpha: f32,
     ids: Vec<i64>,
     vectors: Vec<f32>,
-    codes: Vec<i8>,
+    codes: Rows<i8>,
     qbase: Vec<f32>,
     qdelta: Vec<f32>,
     qnorm: Vec<f32>,
@@ -330,7 +351,7 @@ pub(crate) struct GraphBuilder {
     precision: BuildPrecision,
     qk: QuantKernel,
     /// the fp16 copy of every row, for `Fp16` and for a `packed` builder
-    half: Vec<u16>,
+    half: Rows<u16>,
     /// the builder holds no `vectors`: it walks the codes and holds `half` beside them, or nothing when the index keeps the codes alone
     /// (`new_packed`)
     packed: bool,
@@ -523,7 +544,7 @@ impl GraphBuilder {
             },
             ids: Vec::new(),
             vectors: Vec::new(),
-            codes: Vec::new(),
+            codes: Rows::new(dim),
             qbase: Vec::new(),
             qdelta: Vec::new(),
             qnorm: Vec::new(),
@@ -532,7 +553,7 @@ impl GraphBuilder {
             mean_norm: 0.0,
             precision: p.build_precision.unwrap_or_default(),
             qk: QuantKernel::detect(),
-            half: Vec::new(),
+            half: Rows::new(dim),
             packed: false,
             qsum: Vec::new(),
             links: Vec::new(),
@@ -620,12 +641,17 @@ impl GraphBuilder {
     fn copy_segment(mut b: GraphBuilder, seg: &Segment, rows: bool) -> Result<GraphBuilder, Error> {
         let (dim, p) = (b.dim, b.p);
         let n = seg.info().n;
-        if b.packed {
-            if !p.sq8_only {
-                b.half.reserve_exact(n * dim);
-            }
-            b.codes.reserve_exact(n * dim);
+        // the codes and the fp16 rows of the segment are its chunks, shared and not copied (issue #796)
+        if let Some(q) = seg.sq8.as_ref().filter(|_| p.sq8) {
+            b.codes = q.codes.clone();
         }
+        let half_shared = match &seg.vectors {
+            Vectors::Half(HalfWords::Heap(h)) if b.packed && !p.sq8_only => {
+                b.half = h.clone();
+                true
+            }
+            _ => false,
+        };
         if p.sq8 {
             match &seg.sq8 {
                 // the codes are copied, so their mean comes with them, and the rows that are added later are coded about it
@@ -648,33 +674,28 @@ impl GraphBuilder {
             } else {
                 Default::default()
             };
-            if b.packed && !p.sq8_only {
+            if b.packed && !p.sq8_only && !half_shared {
                 match seg.stored_vectors() {
-                    StoredVectors::Half(h) => b.half.extend_from_slice(&h[r * dim..(r + 1) * dim]),
-                    StoredVectors::F32(_) => b
-                        .half
-                        .extend(seg.row_vector(r).iter().map(|&x| f32_to_f16(x))),
+                    StoredVectors::Half(h) => b.half.push(h.row(r, dim)),
+                    StoredVectors::F32(_) => push_half(&mut b.half, &seg.row_vector(r)),
                 }
             }
             if !b.packed {
                 b.vectors.extend_from_slice(&v);
             }
             if b.precision == BuildPrecision::Fp16 {
-                b.half.extend(v.iter().map(|&x| f32_to_f16(x)));
+                push_half(&mut b.half, &v);
             }
             if p.sq8 {
                 match &seg.sq8 {
                     Some(q) => {
-                        b.codes.extend_from_slice(&q.codes[r * dim..(r + 1) * dim]);
                         b.qbase.push(q.base[r]);
                         b.qdelta.push(q.delta[r]);
                         b.qnorm.push(q.norm[r]);
                     }
                     None => {
-                        let at = b.codes.len();
-                        b.codes.resize(at + dim, 0);
                         let (base, delta, norm) =
-                            quantize_about(&b.mean, b.metric, &v, &mut b.codes[at..]);
+                            quantize_about(&b.mean, b.metric, &v, b.codes.push_zeroed());
                         b.qbase.push(base);
                         b.qdelta.push(delta);
                         b.qnorm.push(norm);
@@ -710,7 +731,7 @@ impl GraphBuilder {
             b.dead.push(false);
         }
         if b.precision == BuildPrecision::Sq8Sym {
-            b.qsum = b.codes.chunks_exact(dim).map(code_sum).collect();
+            b.qsum = b.codes.iter().map(code_sum).collect();
         }
         b.fill_shift();
         *b.started.get_mut() = n;
@@ -739,9 +760,9 @@ impl GraphBuilder {
         if self.mean.is_empty() || self.metric == Metric::L2 {
             return;
         }
-        for row in self.qshift.len()..self.codes.len() / self.dim {
+        for row in self.qshift.len()..self.codes.rows() {
             let (base, delta) = (f64::from(self.qbase[row]), f64::from(self.qdelta[row]));
-            let codes = &self.codes[row * self.dim..(row + 1) * self.dim];
+            let codes = self.codes.row(row);
             let shift: f64 = codes
                 .iter()
                 .zip(&self.mean)
@@ -848,13 +869,11 @@ impl GraphBuilder {
     }
 
     fn row_codes(&self, row: u32) -> &[i8] {
-        let at = row as usize * self.dim;
-        &self.codes[at..at + self.dim]
+        self.codes.row(row as usize)
     }
 
     fn row_half(&self, row: u32) -> &[u16] {
-        let at = row as usize * self.dim;
-        &self.half[at..at + self.dim]
+        self.half.row(row as usize)
     }
 
     /// the row as construction reads it: the fp16 copy widened, or the SQ8 code decoded (`GraphIndex.decode`)
@@ -1107,7 +1126,7 @@ impl GraphBuilder {
         if self.packed {
             self.push_codes(&stored);
             if !self.p.sq8_only {
-                self.half.extend(stored.iter().map(|&x| f32_to_f16(x)));
+                push_half(&mut self.half, &stored);
             }
             self.ids.push(id);
             return self.register_row(id);
@@ -1127,21 +1146,20 @@ impl GraphBuilder {
         }
         if self.precision == BuildPrecision::Fp16 {
             let row = &self.vectors[at_row * self.dim..(at_row + 1) * self.dim];
-            self.half.extend(row.iter().map(|&x| f32_to_f16(x)));
+            push_half(&mut self.half, row);
         }
         self.register_row(id)
     }
 
     /// appends the SQ8 codes of a row in graph form, and their three numbers
     fn push_codes(&mut self, row: &[f32]) {
-        let at = self.codes.len();
-        self.codes.resize(at + self.dim, 0);
-        let (b, d, n) = quantize_about(&self.mean, self.metric, row, &mut self.codes[at..]);
+        let (b, d, n) = quantize_about(&self.mean, self.metric, row, self.codes.push_zeroed());
         self.qbase.push(b);
         self.qdelta.push(d);
         self.qnorm.push(n);
         if self.precision == BuildPrecision::Sq8Sym {
-            self.qsum.push(code_sum(&self.codes[at..]));
+            self.qsum
+                .push(code_sum(self.codes.row(self.codes.rows() - 1)));
         }
     }
 
@@ -1208,10 +1226,6 @@ impl GraphBuilder {
         }
         if self.packed {
             self.ids.reserve_exact(n);
-            if !self.p.sq8_only {
-                self.half.reserve_exact(n * self.dim);
-            }
-            self.codes.reserve_exact(n * self.dim);
             self.qbase.reserve_exact(n);
             self.qdelta.reserve_exact(n);
             self.qnorm.reserve_exact(n);
@@ -1274,13 +1288,9 @@ impl GraphBuilder {
         self.vectors = vectors;
         self.ids.reserve_exact(n);
         if self.p.sq8 {
-            self.codes.reserve_exact(n * self.dim);
             self.qbase.reserve_exact(n);
             self.qdelta.reserve_exact(n);
             self.qnorm.reserve_exact(n);
-        }
-        if self.precision == BuildPrecision::Fp16 {
-            self.half.reserve_exact(n * self.dim);
         }
         let mut todo: Vec<(u32, usize)> = Vec::with_capacity(n);
         let mut replaced = Vec::new();
@@ -1325,8 +1335,8 @@ impl GraphBuilder {
                 "add_many_half takes an empty fp16 builder with codes, and the rows of ids as fp16 and as codes".into(),
             ));
         }
-        self.half = half;
-        self.codes = codes;
+        self.half = Rows::from_vec(d, half);
+        self.codes = Rows::from_vec(d, codes);
         self.qbase = base;
         self.qdelta = delta;
         self.qnorm = norm;
@@ -1376,13 +1386,14 @@ impl GraphBuilder {
         }
         self.qsum.extend(codes.chunks_exact(d.max(1)).map(code_sum));
         if self.ids.is_empty() {
-            self.codes = codes;
+            self.codes = Rows::from_vec(d, codes);
             self.qbase = base;
             self.qdelta = delta;
             self.qnorm = norm;
         } else {
-            self.codes.reserve_exact(codes.len());
-            self.codes.extend_from_slice(&codes);
+            codes
+                .chunks_exact(d.max(1))
+                .for_each(|c| self.codes.push(c));
             self.qbase.extend_from_slice(&base);
             self.qdelta.extend_from_slice(&delta);
             self.qnorm.extend_from_slice(&norm);
@@ -1423,7 +1434,7 @@ impl GraphBuilder {
             let mean = rows.code_about_mean(self.dim, self.metric);
             self.set_mean(mean);
         }
-        self.half = rows.half;
+        self.half = Rows::from_vec(self.dim, rows.half);
         self.add_many_codes(
             ids, rows.codes, rows.base, rows.delta, rows.norm, threads, pace, tick,
         )
@@ -2237,57 +2248,41 @@ impl GraphBuilder {
             }
             _ => (0, 0),
         };
-        let mut half = std::mem::take(&mut self.half);
+        // every array that has a row per row of the graph is compacted where it is, so no second one is made (issue #796)
+        let mut half = std::mem::replace(&mut self.half, Rows::new(self.dim));
         if self.n_dead > 0 {
             if self.packed && !self.p.sq8_only {
-                // the rows of a packed build are these: the live ones move down in place, so no second array of them is made
-                let dim = self.dim;
-                for o in (0..hi).filter(|&o| map[o] != u32::MAX) {
-                    half.copy_within(o * dim..(o + 1) * dim, map[o] as usize * dim);
-                }
-                half.truncate(n * dim);
+                half.retain(|o| map[o] != u32::MAX);
             } else {
-                half = Vec::new();
+                half = Rows::new(self.dim);
             }
-        }
-        let (ids, vectors, sq8) = if self.n_dead == 0 {
-            let sq8 = self.p.sq8.then_some(Sq8 {
-                codes: self.codes,
-                base: self.qbase,
-                delta: self.qdelta,
-                norm: self.qnorm,
-                mean: self.mean,
-            });
-            (self.ids, self.vectors, sq8)
-        } else {
             let dim = self.dim;
-            let mut ids = Vec::with_capacity(n);
-            let mut vectors = Vec::with_capacity(if self.vectors.is_empty() { 0 } else { n * dim });
-            let mut sq8 = self.p.sq8.then(|| Sq8 {
-                codes: Vec::with_capacity(n * dim),
-                base: Vec::with_capacity(n),
-                delta: Vec::with_capacity(n),
-                norm: Vec::with_capacity(n),
-                mean: self.mean,
-            });
-            for o in 0..hi {
-                if map[o] == u32::MAX {
-                    continue;
+            if !self.vectors.is_empty() {
+                for o in (0..hi).filter(|&o| map[o] != u32::MAX) {
+                    let to = map[o] as usize * dim;
+                    self.vectors.copy_within(o * dim..(o + 1) * dim, to);
                 }
-                ids.push(self.ids[o]);
-                if !self.vectors.is_empty() {
-                    vectors.extend_from_slice(&self.vectors[o * dim..(o + 1) * dim]);
-                }
-                if let Some(q) = sq8.as_mut() {
-                    q.codes
-                        .extend_from_slice(&self.codes[o * dim..(o + 1) * dim]);
-                    q.base.push(self.qbase[o]);
-                    q.delta.push(self.qdelta[o]);
-                    q.norm.push(self.qnorm[o]);
-                }
+                self.vectors.truncate(n * dim);
             }
-            (ids, vectors, sq8)
-        };
+            compact(&mut self.ids, &map);
+            compact(&mut self.qbase, &map);
+            compact(&mut self.qdelta, &map);
+            compact(&mut self.qnorm, &map);
+        } else if self.packed && !self.p.sq8_only {
+            half.retain(|_| true); // folds the chunks that are less than half full
+        }
+        if self.p.sq8 {
+            self.codes.retain(|o| map[o] != u32::MAX);
+        }
+        let (ids, vectors) = (self.ids, self.vectors);
+        let sq8 = self.p.sq8.then_some(Sq8 {
+            codes: self.codes,
+            base: self.qbase,
+            delta: self.qdelta,
+            norm: self.qnorm,
+            mean: self.mean,
+        });
+        let half = HalfWords::Heap(half);
         Built {
             ids,
             vectors,
@@ -2548,7 +2543,7 @@ mod tests {
         }
         eat(b.entry_row as u64);
         if let Some(q) = &b.sq8 {
-            for &c in &q.codes {
+            for &c in q.codes.iter().flatten() {
                 eat(c as u8 as u64);
             }
         }

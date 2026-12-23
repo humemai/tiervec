@@ -347,8 +347,8 @@ impl Rabitq {
 
     /// `encode_rows` of the rows of an fp16 copy (`dim` half words a row), widened one at a time: the same centroid and codes as for the widened
     /// array, which is never made (issue #642)
-    pub(crate) fn encode_half_rows(
-        half: &[u16],
+    pub(crate) fn encode_half_rows<'a>(
+        half: impl ExactSizeIterator<Item = &'a [u16]> + Clone,
         dim: usize,
         bits: usize,
         metric: Metric,
@@ -358,17 +358,17 @@ impl Rabitq {
         let widen = |row: &mut [f32], h: &[u16]| {
             row.iter_mut().zip(h).for_each(|(x, &w)| *x = f16_to_f32(w));
         };
-        let centroid = (!half.is_empty()).then(|| {
+        let centroid = (half.len() > 0).then(|| {
             let mut sum = vec![0.0f64; dim];
-            for h in half.chunks_exact(dim) {
+            for h in half.clone() {
                 widen(&mut row, h);
                 add_to(&mut sum, &row);
             }
-            average(&sum, half.len() / dim)
+            average(&sum, half.len())
         });
         let rq = Rabitq::new(dim, bits, metric, centroid.as_deref(), seed)?;
         let mut codes = RabitqCodes::new();
-        for h in half.chunks_exact(dim) {
+        for h in half {
             widen(&mut row, h);
             codes.push(&rq, &row);
         }

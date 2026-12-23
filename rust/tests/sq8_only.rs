@@ -242,7 +242,7 @@ fn decoding_the_best_candidates_answers_as_decoding_all_of_them() {
     for metric in [Metric::L2, Metric::Cosine, Metric::Dot] {
         for centered in [false, true] {
             let mut c = config(true);
-            c.graph.sq8_centered = centered;
+            c.graph.sq8_centered = Some(centered);
             let t = TieredIndex::create_with(DIM, metric, c, SumOrder::Scalar).unwrap();
             // every tenth id has the vector of the id before it, so that equal distances cross the k-th place
             let of = |id: i64| vector(7, if id % 10 == 9 { id - 1 } else { id });

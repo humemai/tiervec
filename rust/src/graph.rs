@@ -1462,7 +1462,7 @@ mod tests {
                         cfg.graph.ef_construction = 20;
                         cfg.graph.sq8 = true;
                         cfg.graph.sq8_only = true;
-                        cfg.graph.sq8_centered = centered;
+                        cfg.graph.sq8_centered = Some(centered);
                         cfg.build_threads = 1;
                         let t = crate::TieredIndex::create_with(dim, metric, cfg, order).unwrap();
                         for (i, row) in v.chunks_exact(dim).enumerate() {

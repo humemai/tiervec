@@ -12,7 +12,7 @@
 //! this module: a second [`DirectoryLock::try_acquire`] of a held directory is refused. A library of another language in the same process
 //! that holds the directory is not covered by it.
 //!
-//! The read path of this crate does not take the lock yet (`rust/README.md`).
+//! `SealedIndex` does not take the lock (`rust/README.md`).
 
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};

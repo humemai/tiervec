@@ -1,10 +1,6 @@
 //! `TieredIndex.Config` of the Java build, its text form (`Config.toMap`, `Config.fromMap`, `Config.fromStoredMap`) and the rule of
 //! `TieredIndex.reconfigure`. The names are the Java ones in snake case; the keys of the text form are the Java ones unchanged, so that a
-//! configuration that one build wrote is read by the other.
-//!
-//! In this phase the tier keeps everything in memory, so only the settings of the tail and the search-time knobs act:
-//! `tail_quant` (AUTO, NONE or SQ8), `split_beam`, `compact_ef_search`, `graph.ef_search` (the beam of a search that names none). The
-//! rest is held, validated and written out, for the phases that seal, merge and checkpoint.
+//! configuration that the Java build wrote can be read.
 
 use std::collections::BTreeMap;
 
@@ -16,7 +12,7 @@ use crate::segment::Metric;
 pub enum Quant {
     /// no codes: every search is an exact fp32 scan
     None,
-    /// symmetric int8 codes, scanned and then reranked in fp32 (not in the write path yet)
+    /// symmetric int8 codes, scanned and then reranked in fp32
     Sq8,
     /// one sign bit per dimension (flat index only)
     Binary,

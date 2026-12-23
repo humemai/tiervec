@@ -3,7 +3,7 @@
 //! A checkpoint changes a directory only through [`Fs`]: write a file, flush a file, rename, flush a directory, remove, make a directory.
 //! [`StdFs`] does them with the standard library. A test that wants to cut a publish short, or to see which flushes a publish asks for and in
 //! which order, passes its own [`Fs`] (a wrapper that fails at the n-th operation, or one that records every operation, as the file system
-//! of `SimulatedFsCrashTest` does in the Java build). Reads are not behind the trait: they never change a directory.
+//! of `SimulatedFsCrashTest` did in the Java build). Reads are not behind the trait: they never change a directory.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};

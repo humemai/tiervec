@@ -1,4 +1,4 @@
-//! The sealed segments of an index directory, searched together as `TieredIndex` of Java searches them after `open`.
+//! The sealed segments of an index directory, searched together as `TieredIndex` of the Java build searched them after `open`.
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};

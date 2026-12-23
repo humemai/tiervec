@@ -2,11 +2,11 @@
 //! from what the other tiers leave free.
 //!
 //! Each tier reports its own figure when its segments change and when its tail has grown or shrunk by a step; the figure of a tier that is closed
-//! or dropped leaves the sum at once (Java frees it when the garbage collector has freed the tier). Nothing here starts a thread.
+//! or dropped leaves the sum at once (the Java build freed it when the garbage collector had freed the tier). Nothing here starts a thread.
 //!
-//! Java takes the free room from `Runtime.maxMemory()`, the maximum heap of the JVM. A Rust process has no such number, so the limit of the process
-//! is `u64::MAX` (none) until a host sets it with [`set_process_limit`], and the room of a tier is then the smaller of the budget of its host and
-//! what the limit leaves beside the other tiers, the same arithmetic as `roomBeside` of Java.
+//! The Java build took the free room from `Runtime.maxMemory()`, the maximum heap of the JVM. A Rust process has no such number, so the limit of
+//! the process is `u64::MAX` (none) until a host sets it with [`set_process_limit`], and the room of a tier is then the smaller of the budget of
+//! its host and what the limit leaves beside the other tiers, the same arithmetic as `roomBeside` of Java.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

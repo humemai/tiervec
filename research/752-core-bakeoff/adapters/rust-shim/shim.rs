@@ -61,10 +61,18 @@ impl WorkDir {
         } else {
             base.into()
         };
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = base.join(format!("{prefix}-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&dir).map_err(|e| (E_IO, format!("{}: {e}", dir.display())))?;
-        Ok(WorkDir(dir))
+        let io = |p: &Path, e: std::io::Error| (E_IO, format!("{}: {e}", p.display()));
+        std::fs::create_dir_all(&base).map_err(|e| io(&base, e))?;
+        // only a directory this call made is ever removed: one left by an earlier process with the same pid is passed over
+        loop {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = base.join(format!("{prefix}-{}-{n}", std::process::id()));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return Ok(WorkDir(dir)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(io(&dir, e)),
+            }
+        }
     }
     pub fn path(&self) -> &Path {
         &self.0

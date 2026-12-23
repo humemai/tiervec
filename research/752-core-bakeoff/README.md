@@ -19,6 +19,9 @@ The bake-off compares vector index **libraries** (cores), not databases, at 1,00
 | Adapter, C++: NGT (`ANNG`) | [`adapters/ngt`](adapters/ngt) |
 | Adapter, C++: ScaNN (partition tree with 4-bit hashing; built with Bazel and Clang, no Python) | [`adapters/scann`](adapters/scann) |
 | Adapter, C++: RaBitQ-Library's HNSW (4-bit or 8-bit codes, no stored floats) | [`adapters/rabitq`](adapters/rabitq) |
+| Adapter, Rust: Qdrant's index, through `qdrant-edge` | [`adapters/qdrant`](adapters/qdrant) |
+| Adapter, Rust: Lance, IVF-HNSW-SQ | [`adapters/lance`](adapters/lance) |
+| The C boundary the Qdrant and Lance adapters share | [`adapters/rust-shim`](adapters/rust-shim) |
 | End-to-end check at 100,000 vectors (and the smaller `aging` check) | [`run_check.sh`](run_check.sh) |
 
 ## What the driver does
@@ -69,6 +72,10 @@ bash adapters/ngt/fetch.sh && bash adapters/ngt/build-deps.sh && make -C adapter
 
 # DiskANN3: cargo fetches the pinned commit (adapters/diskann3/PIN); no other tool is needed
 cargo build --release --manifest-path adapters/diskann3/Cargo.toml # adapters/diskann3/target/release/libbk_diskann3.so
+
+# Qdrant's index (qdrant-edge 0.10.0) and Lance 15.0.0: cargo fetches the pinned crates (PIN holds the version and checksum)
+cargo build --release --manifest-path adapters/qdrant/Cargo.toml  # adapters/qdrant/target/release/libbk_qdrant.so
+cargo build --release --manifest-path adapters/lance/Cargo.toml   # adapters/lance/target/release/libbk_lance.so
 
 ./target/release/bakeoff caps         --adapter <lib.so>
 ./target/release/bakeoff conformance  --adapter <lib.so> --work <scratch dir>
@@ -488,6 +495,54 @@ One run of each at 100,000 vectors (20,000 operations; `aging` at 10,000 rows an
 - The `aging` result is close to the limit: an earlier run of the same build had a lowest recall of 0.949 (and a search p99 of 264 ms on a busier laptop), so it did not meet the limits that time.
 - A rebuild runs on one thread, as for the FAISS graphs, so at 1,000,000 rows one rebuild may last most of the stream.
 
+## The Qdrant adapter (`adapters/qdrant`)
+
+[`qdrant-edge`](https://crates.io/crates/qdrant-edge) 0.10.0 (Apache-2.0) is the segment, HNSW, quantization and optimizer code of the Qdrant server as an in-process library over a directory. The server's network layer and background workers are not in it: optimization runs when the caller calls `EdgeShard::optimize`, which is `bk_maintain`. The header of [`adapters/qdrant/src/lib.rs`](adapters/qdrant/src/lib.rs) says how it stores writes.
+
+- **Index**: HNSW, `m` 16 (32 links per row on the base layer: the library doubles `m` there), `ef_construct` 200, int8 scalar codes (`quantile` 0.99) pinned in memory, float32 originals in mapped files. `indexing_algorithm` is `hnsw`; the library's `auto` may build large segments with PiPNN, which does not take `ef_construct`.
+- **Writes**: an upsert goes into the appendable segment, which has no graph and is searched exactly, so it is visible at once. `bk_update` is an upsert.
+- **Delete**: the point is marked in every segment and searches skip it. The graph keeps the node. A segment is rebuilt (`vacuum`) when more than 0.2 of its points, and at least 1,000, are deleted.
+- **Maintenance**: `optimize` (index, merge, vacuum) until it has no plan, then `flush`, which removes the replaced files. It runs beside writes (proxy segments). The call takes no time budget, so `budget_us` is not honored.
+- **Not the server**: the write-ahead log is off (`wal`), as the other adapters have none. A bulk load is one upload and then one `optimize`, the documented bulk pattern.
+- **Effort**: `hnsw_ef`. With `rescore` (the default) the whole beam is rescored with the float32 vectors; `{"rescore":false}` ranks by codes only and leaves the originals out of memory.
+
+## The Lance adapter (`adapters/lance`)
+
+[Lance](https://github.com/lance-format/lance) 15.0.0 (Apache-2.0, without the cloud store features) with its IVF-HNSW-SQ index (one partition, `m` 16, so 32 links on level 0; `ef_construction` 200; 8-bit scalar codes) and a B-tree index on `id`, over a dataset in a directory. The header of [`adapters/lance/src/lib.rs`](adapters/lance/src/lib.rs) has the detail.
+
+- **Writes**: each one commits a new version of the dataset. An add appends a one-row fragment, an update is `merge_insert` on `id`, a delete is `Dataset::delete`, which writes a deletion file. Rows that no index covers yet are scanned exactly, so a write is visible when the call returns.
+- **Delete**: searches mask deleted rows. The space comes back when a compaction rewrites a fragment with more than 10 percent deleted rows.
+- **Maintenance**: `compact_files`, `optimize_indices`, `cleanup_old_versions`, once 100 writes are pending (`optimize_every`), beside writes. `optimize_indices` appends one delta index segment per call, and every search visits each, so past 8 (`max_deltas`) the deltas are merged into one. A step whose commit loses against the writes is tried again at the next call. The calls take no time budget, so `budget_us` is not honored.
+- **Effort**: `ef`, and with `rescore` (the default) `refine_factor` = `ef` / `k` rounded down, at least 1: `k` times that many candidates are rechecked.
+- **Not used**: the MemWAL write path, which buffers writes in memory tables; the library has no built-in job that folds them back into the table and its index.
+- Lance sizes its compute pool from the CPUs the process sees; set `LANCE_CPU_THREADS` to the number of build threads.
+
+### Settings to run at 1,000,000 vectors
+
+| `params` | What |
+| --- | --- |
+| `{}` | 8-bit codes with a recheck against float32 (both libraries) |
+| `{"rescore":false}` | 8-bit codes only (both libraries) |
+
+### Check at 100,000 vectors (not a claim about either library)
+
+One run of each, cosine, `--cpus 0-3`, 3 threads, on the laptop while it ran other jobs (load average 9 to 15), so the latencies say little. `write` and `read` are 100,000 rows and 20,000 operations at 200 per second; `aging` is 10,000 rows and 40,000 operations at 300 per second. A run that falls more than 30 s behind the stream stops.
+
+| Library | Setting | Mix | Operations done | Effort chosen | Recall min | Search p99 with wait (ms) | Slowest op with its wait (ms) | Deleted ids returned | Probes not found | Meets limits | Load (s) | Peak memory in the stream, anonymous + mapped files (MB) |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |
+| Qdrant | recheck | write | 20,000 of 20,000 | 96 | 0.966 | 523 | 834 | 0 | 0 of 711 | no | 15 | 275 + 1,689 |
+| Qdrant | recheck | read | 20,000 of 20,000 | 96 | 0.971 | 10 | 250 | 0 | 0 of 184 | yes | 17 | 139 + 626 |
+| Qdrant | codes only | read | 20,000 of 20,000 | 768 | 0.876 | 632 | 796 | 0 | 0 of 184 | no | 27 | 139 + 340 |
+| Qdrant | recheck | aging | 40,000 of 40,000 | 64 | 0.971 | 138 | 356 | 0 | 0 of 825 | no | 2 | 76 + 296 |
+| Lance | recheck | write | 19,190 of 20,000 | 96 | 0.978 | 29,161 | 30,006 | 0 | 0 of 684 | no | 20 | 3,761 + 428 |
+| Lance | recheck | read | 17,184 of 20,000 | 96 | 0.973 | 28,820 | 30,007 | 0 | 0 of 159 | no | 19 | 1,397 + 395 |
+| Lance | codes only | read | 9,132 of 20,000 | 768 | 0.961 | 29,270 | 30,004 | 0 | 0 of 79 | no | 26 | 1,193 + 387 |
+| Lance | recheck | aging | 7,526 of 40,000 | 64 | 0.978 | 28,980 | 30,247 | 0 | 0 of 146 | no | 2 | 2,513 + 133 |
+
+- Lance's working directory grew during the streams with most writes: 401 MB after the load and 1,817 MB at the end of `write`, 40 MB and 1,710 MB in `aging` (32 and 42 maintenance commits lost against the writes). `bk_save` cleans all of it up, so the size the driver reports does not show it.
+- Deleted ids came back in none of the runs, and no probe for a new row missed.
+- Qdrant with codes only stays below the 0.95 recall target: its `int8` codes use the values 0 to 127 with one scale for all dimensions. Without quantile clipping (`quantile` 1.0) the lowest recall was 0.880 against 0.876 with 0.99, one run each.
+- Lance did not keep up with the stream in any of these runs: every write is a commit of its own, and compaction and index optimization run beside the writes. How often to run them (`optimize_every`, `max_deltas`) I set after a few short runs on the same loaded laptop, so they may not be the best values.
 
 ## The candidates of #752
 
@@ -507,8 +562,8 @@ Tier 1 is run; tier 2 is read in code and papers only (no full runs). "Fit" is a
 | Intel SVS | C++20 header-only; `adapters/svs` (done, 14 of 14), v0.5.1 pinned, built by `make` without cmake, AVX2 or AVX-512 kernels chosen at run time | Apache-2.0 | `ConcurrentDynamicVamana` (consolidate beside searches) or the plain `DynamicVamana`; delete marks the slot, `consolidate` frees it; no update; open forms float32, float16, scalar 8 bit (plain index only); LVQ and LeanVec exist in current releases only in Intel's binary-only library, so they are not a candidate and were not compared |
 | NGT | C++ with CMake; `adapters/ngt` (done, ANNG), v2.9.3 | Apache-2.0 | ANNG takes add and remove; the quantized graph (QG) is built once and does not take updates |
 | vsag | C++ with CMake; `adapters/vsag` (done, HGraph), v1.1.0; added to tier 1 for its delete that repairs the graph | Apache-2.0 | `FORCE_REMOVE` from the C++ API; scalar codes with or without an fp16 copy |
-| Qdrant's index | Rust, the `segment` crate inside the qdrant workspace (large dependency tree, no stable API); a Rust cdylib adapter | Apache-2.0 | HNSW with scalar, PQ and binary codes, filtered search, deleted flags; the server itself is a database and is not a core candidate |
-| Lance | Rust (`lance`), async over a dataset; a Rust cdylib adapter with its own runtime | Apache-2.0 | IVF-PQ and IVF-HNSW-SQ on disk; writes are appended fragments plus deletion files, a new index version is needed for new rows to be indexed: expect `bk_maintain` to do index optimization, and visibility rules to be the hardest part |
+| Qdrant's index | Rust, the crate `qdrant-edge` 0.10.0 (the server's segment code in process); `adapters/qdrant` (done, 14 of 14), cdylib | Apache-2.0 | HNSW with int8 codes; native delete (a mark, space back at `vacuum`) and upsert; new rows in an unindexed segment until `optimize` |
+| Lance | Rust, the crate `lance` 15.0.0 over a dataset directory; `adapters/lance` (done, 14 of 14), cdylib with its own runtime | Apache-2.0 | IVF-HNSW-SQ; one dataset version per write, deletion files, `optimize_indices` and compaction in `bk_maintain` |
 
 Tier 2 (read only): pgvectorscale (StreamingDiskANN), Weaviate (rotational quantization), SPFresh and FreshDiskANN.
 

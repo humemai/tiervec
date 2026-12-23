@@ -271,12 +271,12 @@ impl Backend for Lance {
             "name": "lance", "version": env!("LANCE_VERSION"), "commit": env!("LANCE_CHECKSUM"), "license": "Apache-2.0", "language": "rust",
             "metrics": ["l2", "cosine"], "code_widths": [8],
             "code_note": "IVF-HNSW-SQ, 8-bit scalar codes in the index; rows that no index covers yet are scanned as float32",
-            "rerank": "fp32 from the data files, the whole beam (rescore true, default); codes only (rescore false)",
+            "rerank": "fp32 from the data files, k times (ef / k rounded down) candidates (rescore true, default); codes only (rescore false)",
             "vectors": "disk", "borrows_vectors": false,
             "native_update": true, "native_delete": true,
             "delete_note": "Dataset::delete writes a deletion file that searches mask; the space comes back when bk_maintain compacts a fragment with more than 10 percent deleted rows, updates the indexes and removes old versions",
             "filters": true, "add_before_build": true, "maintain": true, "maintain_concurrent": true, "persist": true,
-            "effort_name": "ef of the HNSW search; with rescore also refine_factor = ef / k, so the whole beam is rescored",
+            "effort_name": "ef of the HNSW search; with rescore also refine_factor = ef / k rounded down (at least 1), so k times that many candidates are rescored",
             "effort_grid": [10, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768], "effort_auto": false, "abi": 1
         })
     }

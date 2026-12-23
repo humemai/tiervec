@@ -81,9 +81,9 @@ def test_no_table_mixes_stored_forms_or_cores():
     assert text.count("| Library | Run and settings |") == len(forms)
 
 
-def result(cpu, anon, recall=0.96, aborted=0, met=True, target=True, deleted=0):
+def result(cpu, anon, recall=0.96, aborted=0, met=True, target=True, deleted=0, failed=None):
     peak = {"anon_kib": anon}
-    r = {"cpu_s_per_1000_ops": cpu, "mem": {"peak_load": peak, "peak_stream": {"anon_kib": 1}}, "recall_min": recall}
+    r = {"cpu_s_per_1000_ops": cpu, "mem": {"peak_load": peak, "peak_stream": {"anon_kib": 1}}, "recall_min": recall, "maintain": {"error": failed}}
     return r | {"aborted_at_op": aborted, "meets_limits": met, "target_met": target, "violations_deleted_returned": deleted}
 
 
@@ -95,12 +95,13 @@ def test_the_picked_setting_is_the_cheapest_and_near_ties_go_to_memory_then_orde
 
 
 def test_a_setting_that_misses_is_not_picked_while_another_is_eligible():
-    misses = [result(0.1, 1, met=False), result(0.1, 1, target=False), result(0.1, 1, deleted=1), result(0.1, 1, aborted=5), None]
+    misses = [result(0.1, 1, met=False), result(0.1, 1, target=False), result(0.1, 1, deleted=1), result(0.1, 1, aborted=5)]
+    misses += [result(0.1, 1, failed="no space"), None]
     for bad in misses:
         assert pick.pick([("bad", bad), ("good", result(9.0, 900))])[0] == "good"
 
 
-def test_a_library_without_an_eligible_setting_enters_with_its_best_recall():
+def test_a_library_without_an_eligible_setting_enters_with_the_cheapest_near_its_best_recall():
     runs = [("a", result(1, 1, recall=0.99, aborted=5, met=False)), ("b", result(9, 1, recall=0.93, met=False))]
     runs.append(("c", result(1, 1, recall=0.94, met=False)))
     setting, why = pick.pick(runs)
@@ -110,6 +111,9 @@ def test_a_library_without_an_eligible_setting_enters_with_its_best_recall():
     assert pick.pick(same)[0] == "cheap"
     # a cheaper one more than 0.005 below the highest recall does not
     assert pick.pick(same + [("low", result(1, 1, recall=0.946, target=False))])[0] == "cheap"
+    assert pick.pick([("ok", result(9, 1, recall=0.94, met=False)), ("bad", result(1, 1, recall=0.94, met=False, failed="x"))])[0] == "ok"
+    # nor one below the recall limit while another one is above it
+    assert pick.pick([("over", result(9, 1, recall=0.952, met=False)), ("under", result(1, 1, recall=0.948, met=False))])[0] == "over"
     assert pick.pick(same + [("misses", result(1, 1, recall=0.949, target=False, met=False))])[0] == "cheap"
 
 

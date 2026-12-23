@@ -719,7 +719,7 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
         "search_beside_write": caps.search_beside_write,
         "lock": if ctx.gate.gated { "driver reader-writer lock" } else { "none" },
         "mix": mix, "search_rate": search_rate, "write_rate": write_rate, "n": n, "ops": ops, "seed": seed, "rep": rep, "threads": threads,
-        "setting": effort, "effort_rule": if fixed_effort.is_some() { "fixed" } else { "least effort with tune recall@10 >= target, else within 0.002 of the best" },
+        "setting": effort, "effort_rule": if fixed_effort.is_some() { "fixed" } else { "least effort with tune recall@10 >= target, else within 0.002 of the best, at least 0.95 when the best is" },
         "target_met": target_met, "target": target, "tune_queries": tune_n, "load_s": load_s, "live_end": ctx.live.load(SeqCst),
         "stream_s": stream_s, "writes_done": writes_done, "aborted_at_op": aborted,
         "achieved_ops_s": {"search_quiet": per_s(0), "search_beside": per_s(1), "write_beside": per_s(2), "write_alone": per_s(3)},

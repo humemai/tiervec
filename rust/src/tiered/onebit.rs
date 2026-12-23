@@ -3,12 +3,12 @@
 //! A segment that a seal, a merge or a rebuild builds gets them before it is published. A segment that was read from a file has none until a
 //! maintenance step makes them (`maintain_step`, which the merge worker and a host's tasks run), and no search makes them. They are the
 //! first thing left out when memory is tight, and optional: they never cause a refusal. A build makes them where they fit beside it, a build
-//! that does not fit beside them drops them, and maintenance makes them only where the largest build that may come next fits beside them too.
-//! Without them a segment walks on its 8-bit codes.
+//! that does not fit beside them drops them, and maintenance makes them only where the largest build that may come next fits beside them too
+//! and the host grants their bytes. Without them a segment walks on its 8-bit codes.
 
 use std::sync::atomic::Ordering;
 
-use super::maintain::SEAL;
+use super::maintain::{Done, RECORDS, SEAL};
 use super::*;
 use crate::rabitq::records::{OneBit, OneBitPlan, record_bytes};
 use crate::sync::Arc;
@@ -120,31 +120,40 @@ impl TieredIndex {
         self.held_and_reserved(w) > self.records_room() && Self::one_bit_held(w) > 0
     }
 
-    /// whether `tend_one_bit` has something to do; false while a writer holds the write lock
+    /// whether `tend_one_bit` has something to do; false while a writer holds the write lock, and for records that the host has refused, until
+    /// their retry is due
     pub(super) fn one_bit_due(&self) -> bool {
+        let ready = self.ready(RECORDS);
         try_lock(&self.write)
-            .is_some_and(|w| self.one_bit_over(&w) || self.one_bit_missing(&w).is_some())
+            .is_some_and(|w| self.one_bit_over(&w) || (ready && self.one_bit_missing(&w).is_some()))
     }
 
-    /// One step of the records: drops them all when the tier is above its room, or makes those of one segment that lacks them. True when it
-    /// made them. A due seal goes first, also in the middle of a segment; a turn of the work lock that another job holds is not waited for.
-    pub(super) fn tend_one_bit(&self) -> bool {
+    /// One step of the records: drops them all when the tier is above its room, or makes those of one segment that lacks them, with a permit
+    /// of the host for their bytes. A due seal goes first, also in the middle of a segment; a turn of the work lock that another job holds is
+    /// not waited for.
+    pub(super) fn tend_one_bit(&self) -> Done {
         let stop = || self.closed.load(Ordering::Acquire) || (self.ready(SEAL) && self.seal_due());
-        if stop() || !self.one_bit_due() {
-            return false;
+        if stop() {
+            return Done::Cut;
         }
+        let _permit; // its release is a callback of the host: after the work lock
         let Some(_turn) = self.try_lock_work() else {
-            return false;
+            return Done::Cut;
         };
         let (part, threads) = {
             let w = lock(&self.write);
             if self.one_bit_over(&w) {
                 self.drop_one_bit(&w);
-                return false;
+                return Done::Idle;
             }
             let Some(part) = self.one_bit_missing(&w) else {
-                return false;
+                return Done::Idle;
             };
+            let bytes = self.one_bit_estimate(&w.cfg, part.rows());
+            let Some(granted) = self.env.acquire_build(BuildKind::Merge, bytes) else {
+                return Done::Deferred;
+            };
+            _permit = granted;
             (part, w.cfg.build_threads as usize)
         };
         let seg = &part.segment;
@@ -157,10 +166,10 @@ impl TieredIndex {
             .as_ref()
             .and_then(|q| OneBit::make(q, self.dim, self.metric, plan, &stop));
         let Some(made) = made else {
-            return false; // stopped
+            return Done::Cut; // stopped
         };
         seg.one_bit.store(Arc::new(Some(Arc::new(made))));
         self.report_held(&lock(&self.write));
-        true
+        Done::Ran
     }
 }

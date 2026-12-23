@@ -167,7 +167,7 @@ thread_local! {
 }
 
 /// what one maintenance step came to
-enum Done {
+pub(super) enum Done {
     /// nothing was to do
     Idle,
     /// the work was done
@@ -182,6 +182,7 @@ enum Done {
 pub(super) const SEAL: usize = 0;
 const MERGE: usize = 1;
 const RELAYOUT: usize = 2;
+pub(super) const RECORDS: usize = 3;
 /// the value of `queued` between the claim of the place and the number of the submission
 const CLAIMING: u64 = u64::MAX;
 /// what `last_error` says when the host's executor has refused a task
@@ -255,12 +256,12 @@ pub(super) struct Maint {
     pub(super) waker: SyncMutex<Option<Box<dyn Fn() + Send + Sync>>>,
     /// the counters of the bound sink, in the order of `COUNTER_NAMES`; empty when none is bound
     sink: Cell<Vec<Increment>>,
-    fails: [AtomicU32; 3],
-    backoff: SyncMutex<[Backoff; 3]>,
+    fails: [AtomicU32; 4],
+    backoff: SyncMutex<[Backoff; 4]>,
     /// the diagnostic of the last build step that failed or was refused (the refusal of the executor is not in it: it is `rejected`)
     pub(super) last_error: SyncMutex<Option<String>>,
     /// the number of the newest work turn whose outcome was recorded, per kind: an outcome of an older turn that comes in late is dropped
-    step_turn: SyncMutex<[u64; 3]>,
+    step_turn: SyncMutex<[u64; 4]>,
     /// the number of the work turns taken (under `work`, so it follows the order of the lock)
     turns: AtomicU64,
     activity: AtomicU32,
@@ -416,9 +417,9 @@ impl Maint {
             waker: SyncMutex::new(None),
             sink: Cell::new(Arc::new(Vec::new())),
             fails: Default::default(),
-            backoff: SyncMutex::new([Backoff::default(); 3]),
+            backoff: SyncMutex::new([Backoff::default(); 4]),
             last_error: SyncMutex::new(None),
-            step_turn: SyncMutex::new([0; 3]),
+            step_turn: SyncMutex::new([0; 4]),
             turns: AtomicU64::new(0),
             activity: AtomicU32::new(0),
             merge_reserved: AtomicU64::new(0),
@@ -994,8 +995,9 @@ impl TieredIndex {
             }
         }
         // the 1-bit records that a segment lacks (a tier after `open`); not on a thread that waits with a deadline
-        if inline_deadline().is_none() && refused.is_none() && self.tend_one_bit() {
-            return Ok(Some(Work::Records)); // one segment: the caller's next step looks for a due seal or merge first
+        if inline_deadline().is_none() && refused.is_none() && self.one_bit_due() {
+            // one segment: the caller's next step looks for a due seal or merge first
+            return self.step(RECORDS, Work::Records, || Ok(self.tend_one_bit()));
         }
         refused.map_or(Ok(None), Err)
     }

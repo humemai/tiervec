@@ -323,10 +323,11 @@ fn after_open_a_maintenance_step_makes_the_records_and_no_search_does() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// refuses the first permit that it is asked for and grants every later one
+/// refuses the first permit that it is asked for, and every one while `refuse` is set
 #[derive(Default)]
 struct RefusesFirst {
     asked: std::sync::Mutex<Vec<u64>>,
+    refuse: std::sync::atomic::AtomicBool,
 }
 
 impl HostEnv for RefusesFirst {
@@ -336,7 +337,7 @@ impl HostEnv for RefusesFirst {
     fn acquire_build(&self, _: BuildKind, estimated: u64) -> Option<Permit> {
         let mut asked = lock(&self.asked);
         asked.push(estimated);
-        (asked.len() > 1).then(Permit::granted)
+        (asked.len() > 1 && !self.refuse.load(Ordering::Acquire)).then(Permit::granted)
     }
     fn memory_budget_bytes(&self) -> u64 {
         u64::MAX
@@ -353,6 +354,20 @@ fn a_host_that_refuses_the_records_still_gets_its_seal_without_them() {
     let records = N as u64 * crate::rabitq::records::record_bytes(DIM) as u64;
     assert_eq!(asked, [asked[1] + records, asked[1]]);
     assert_eq!(has_records(&t), [false]);
+    // maintenance asks for the bytes of the records too; refused, it waits instead of asking at every step
+    env.refuse.store(true, Ordering::Release);
+    let start = std::time::Instant::now();
+    assert_eq!(t.maintain_step().unwrap(), None);
+    assert_eq!(lock(&env.asked)[2..], [records]);
+    assert_eq!(t.maintain_step().unwrap(), None);
+    let asked_again = lock(&env.asked).len() > 3;
+    // the first wait is 50 ms: a machine that stood still for longer may ask again
+    assert!(!asked_again || start.elapsed() >= std::time::Duration::from_millis(50));
+    assert_eq!(has_records(&t), [false]);
+    env.refuse.store(false, Ordering::Release);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(t.maintain_step().unwrap(), Some(Work::Records));
+    assert_eq!(has_records(&t), [true]);
 }
 
 #[test]

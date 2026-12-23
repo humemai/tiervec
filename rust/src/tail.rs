@@ -224,6 +224,22 @@ impl FrozenRows {
     }
 }
 
+/// The sum of `term` over the residuals `x - scale * code` of a slot. In eight lanes: a single running sum of f64 has to be added in order,
+/// which keeps the loop from using vector instructions, and an add spends much of its time here.
+fn residual_sum(x: &[f32], codes: &[i8], scale: f32, term: impl Fn(f64) -> f64) -> f64 {
+    let scale = f64::from(scale);
+    let of = |x: f32, c: i8| term(f64::from(x) - scale * f64::from(c));
+    let ((x8, x_rest), (c8, c_rest)) = (x.as_chunks::<8>(), codes.as_chunks::<8>());
+    let mut lanes = [0.0f64; 8];
+    for (x, c) in x8.iter().zip(c8) {
+        for j in 0..8 {
+            lanes[j] += of(x[j], c[j]);
+        }
+    }
+    let rest = x_rest.iter().zip(c_rest).map(|(&x, &c)| of(x, c));
+    lanes.into_iter().chain(rest).sum()
+}
+
 /// The writer's side of a tail: under the write lock only.
 pub(crate) struct TailWriter {
     dim: usize,
@@ -429,30 +445,25 @@ impl TailWriter {
         let chunk = &self.chunks[i];
         let off = slot - start;
         chunk.ids[off].store(id, Ordering::Relaxed);
-        for (j, x) in stored.iter().enumerate() {
-            chunk.vecs[off * self.dim + j].store(x.to_bits(), Ordering::Relaxed);
+        // the slot as a slice, so that the loop has no index to compute and check for each float
+        for (to, x) in chunk.vecs[off * self.dim..][..self.dim].iter().zip(stored) {
+            to.store(x.to_bits(), Ordering::Relaxed);
         }
         if self.quant == Quant::Sq8 {
             let mut codes = vec![0i8; self.dim];
             let scale = encode_sq8(stored, &mut codes, 1);
             let cw = self.dim.div_ceil(4);
-            for (w, four) in codes.chunks(4).enumerate() {
-                let word = four
-                    .iter()
-                    .enumerate()
-                    .fold(0u32, |acc, (j, &c)| acc | u32::from(c as u8) << (8 * j));
-                chunk.codes[off * cw + w].store(word, Ordering::Relaxed);
+            for (word, four) in chunk.codes[off * cw..][..cw].iter().zip(codes.chunks(4)) {
+                let mut bytes = [0u8; 4];
+                for (byte, &c) in bytes.iter_mut().zip(four) {
+                    *byte = c as u8;
+                }
+                word.store(u32::from_le_bytes(bytes), Ordering::Relaxed);
             }
             chunk.scale[off].store(scale.to_bits(), Ordering::Relaxed);
-            let lost = || {
-                stored
-                    .iter()
-                    .zip(&codes)
-                    .map(|(&x, &c)| f64::from(x) - f64::from(scale) * f64::from(c))
-            };
-            let sum: f64 = lost().sum();
+            let sum = residual_sum(stored, &codes, scale, |r| r);
             let mean = sum / self.dim.max(1) as f64;
-            let left = lost().map(|r| (r - mean) * (r - mean)).sum::<f64>().sqrt();
+            let left = residual_sum(stored, &codes, scale, |r| (r - mean) * (r - mean)).sqrt();
             chunk.lost_sum[off].store((sum as f32).to_bits(), Ordering::Relaxed);
             chunk.lost_norm[off].store((left as f32).to_bits(), Ordering::Relaxed);
             if self.metric == Metric::L2 {
@@ -1311,6 +1322,17 @@ mod tests {
                 let hits = snap.search(&scan, &q, 1, &mut crate::graph::Scratch::new());
                 assert_eq!(hits[0].id, 23, "case {case} {metric:?}");
             }
+        }
+    }
+
+    /// the lanes and the rest add up to the plain sum, at lengths around a multiple of eight
+    #[test]
+    fn the_residual_sum_takes_every_component_once() {
+        for dim in [1, 7, 8, 9, 16, 29] {
+            // the residual of component `j` is `j + 1`: every value is exact
+            let x: Vec<f32> = (0..dim).map(|j| (j + 1) as f32 + 0.5).collect();
+            let sum = residual_sum(&x, &vec![1i8; dim], 0.5, |r| r);
+            assert_eq!(sum, (dim * (dim + 1) / 2) as f64, "{dim}");
         }
     }
 

@@ -4,6 +4,8 @@ One table for the streams `write` and `read`, and a second one for the `aging` w
 and a minute later, the lowest, the slope, the burst, and memory and size at the start and at the end). Lines of `bakeoff beside` have a
 table of their own, and lines of `bakeoff filtered` another, with one row for each size of user.
 Every figure comes from the file; nothing is typed. Latency is from the scheduled start of each operation (a late operation counts its wait).
+A field that an older line does not have is shown as "not measured". The effort says when it is the top of its grid, and when the tuning did not
+reach its target: the latencies of such a row are those of the effort with the best recall in the tuning, not of the target recall.
 """
 import json
 import sys
@@ -11,6 +13,46 @@ import sys
 
 def ms(us):
     return f"{us / 1000:.1f}"
+
+
+NOT_MEASURED = "not measured"
+
+
+def effort(r):
+    """The chosen effort, with what a reader has to know about it: it is the top of its grid, or the tuning target was not reached."""
+    at_top = r.get("effort_at_grid_top")
+    if at_top is None:  # an older line: the grid is the adapter's
+        grid = (r.get("adapter") or {}).get("effort_grid")
+        at_top = bool(grid) and r["setting"] >= grid[-1]
+    marks = [m for m, on in (("top of the grid", at_top), ("tuning target missed", r.get("target_met") is False)) if on]
+    return f"{r['setting']:g}" + (f" ({', '.join(marks)})" if marks else "")
+
+
+def written(r):
+    """MB the process wrote to disk in the load, the save and tuning, and the stream; in brackets what was cancelled before it got there."""
+    io = r.get("disk_io")
+    if not io:
+        return NOT_MEASURED
+
+    def one(w):
+        if not w:
+            return NOT_MEASURED
+        c = w["cancelled_write_bytes"]
+        return f"{w['write_bytes'] / 1e6:.0f}" + (f" ({c / 1e6:.0f} cancelled)" if c >= 5e5 else "")
+
+    return " / ".join(one(io.get(k)) for k in ("load", "save_and_tune", "stream"))
+
+
+def full_vectors(r):
+    """MB of the size on disk at the end that are full-precision vectors, where the adapter can tell."""
+    b = r.get("size_end_full_vector_bytes")
+    return NOT_MEASURED if b is None else f"{b / 1e6:.0f}"
+
+
+def size_end(r):
+    if not r["size_end"] and (r.get("adapter") or {}).get("persist") is False:
+        return "cannot save"
+    return f"{r['size_end'] / 1e6:.0f}"
 
 
 def row(r):
@@ -23,14 +65,16 @@ def row(r):
         r["mix"],
         str(r["n"]),
         f"{r['ops_done']}/{r['ops']}",
-        f"{r['setting']:g}",
+        effort(r),
         f"{min(c['recall'] for c in r['checkpoints']):.3f}",
         f"{ms(s['sched_p50_us'])} / {ms(s['sched_p99_us'])}",
         ms(slow),
         f"{r['load_s']:.1f}",
         f"{m['peak_load']['total_kib'] / 1024:.0f}",
         f"{m['peak_stream']['anon_kib'] / 1024:.0f} + {m['peak_stream']['file_kib'] / 1024:.0f}",
-        f"{r['size_end'] / 1e6:.0f}",
+        size_end(r),
+        full_vectors(r),
+        written(r),
         f"{r['violations_deleted_returned']} / {r['probe_not_found']} of {r['probe_checked']}",
         "yes" if r["meets_limits"] else "no",
     ]
@@ -38,7 +82,8 @@ def row(r):
 
 HEAD = [
     "adapter", "metric", "mix", "n", "ops done", "effort", "lowest recall@10", "search p50 / p99 ms", "slowest op ms",
-    "load s", "peak MB load", "peak MB stream anon + file", "size on disk MB", "deleted returned / probes missed", "meets limits",
+    "load s", "peak MB load", "peak MB stream anon + file", "size on disk MB", "of it full vectors MB",
+    "written MB: load / save and tune / stream", "deleted returned / probes missed", "meets limits",
 ]
 
 

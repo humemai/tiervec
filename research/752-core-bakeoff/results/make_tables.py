@@ -30,7 +30,8 @@ FORMS = [
     "PQ codes, 32-bit recheck",
     "2-bit ASH codes, 32-bit recheck",
 ]
-TESTS = {"write": "Write mix at 1,000,000 vectors", "aging": "Aging at 100,000 vectors"}
+TITLES = {"write": "Write mix", "aging": "Aging"}
+MAIN_N = {"write": 1_000_000, "aging": 100_000}  # the size of each test; a run of another size gets a section of its own
 NAMES = {
     "diskann3": "DiskANN3",
     "faiss": "FAISS",
@@ -135,7 +136,9 @@ def links(adapter, p):
         return str(2 * p.get("m", 16))
     if adapter == "rabitq":
         return str(2 * p.get("M", 16))
-    if adapter in ("diskann3", "svs"):
+    if adapter == "diskann3":
+        return str(p["max_degree"]) if p.get("max_degree") else f"{p.get('R', 64)} + slack"
+    if adapter == "svs":
         return str(p.get("R", 64))
     if adapter == "vsag":
         return str(p.get("max_degree", 32))
@@ -199,6 +202,33 @@ def peak_kib(run):
     return max(r["mem"]["peak_load"]["anon_kib"], r["mem"]["peak_stream"]["anon_kib"])
 
 
+NOT_MEASURED = "not measured"
+
+
+def effort(r):
+    """The chosen effort, with what a reader has to know about it: it is the top of its grid, or the tuning target was not reached."""
+    at_top = r.get("effort_at_grid_top")
+    if at_top is None:  # an older line: the grid is the adapter's
+        grid = (r.get("adapter") or {}).get("effort_grid")
+        at_top = bool(grid) and r["setting"] >= grid[-1]
+    marks = [m for m, on in (("top of the grid", at_top), ("tuning target missed", r.get("target_met") is False)) if on]
+    return f"{r['setting']:g}" + (f" ({', '.join(marks)})" if marks else "")
+
+
+def written(r, phase):
+    """GiB the process wrote to disk in one phase; in brackets what was cancelled before it got there."""
+    w = (r.get("disk_io") or {}).get(phase)
+    if not w:
+        return NOT_MEASURED
+    c = w["cancelled_write_bytes"]
+    return f"{w['write_bytes'] / 1024**3:.2f}" + (f" ({c / 1024**3:.2f} cancelled)" if c >= 1024**3 / 200 else "")
+
+
+def full_vectors(r):
+    b = r.get("size_end_full_vector_bytes")
+    return NOT_MEASURED if b is None else f"{b / 1024**3:.2f}"
+
+
 def library(run):
     name = NAMES.get(run["adapter"], run["adapter"])
     lib = run["library"]
@@ -238,6 +268,7 @@ def row(run, test):
     mem = r["mem"]
     mapped = mem["peak_stream"]["file_kib"] - mem["pool_mapping_rss_kib"]
     cells = head + [
+        effort(r),
         f"{r['recall_min']:.3f}",
         lat(r["search"], "p50"),
         lat(r["search"], "p99"),
@@ -254,6 +285,10 @@ def row(run, test):
         gib(r["rss_anon_end_kib"], test),
         gib(mapped, test) if mapped > 256 * 1024 else "-",
         f"{r['size_end'] / 1024**3:.2f}" if r["size_end"] else "-",
+        full_vectors(r),
+        written(r, "load"),
+        written(r, "save_and_tune"),
+        written(r, "stream"),
         f"{r['cpu_s_per_1000_ops']:.2f}",
         f"{r['probe_not_found']:,} of {r['probe_checked']:,}",
     ]
@@ -272,10 +307,11 @@ def row(run, test):
 
 
 def columns(test):
-    cols = ["Library", "Run and settings", "Links", "Lowest recall@10", "Search p50 ms", "Search p99 ms", "Add p50 ms"]
+    cols = ["Library", "Run and settings", "Links", "Effort", "Lowest recall@10", "Search p50 ms", "Search p99 ms", "Add p50 ms"]
     cols += ["Add p99 ms", "Update p50 ms", "Update p99 ms", "Delete p50 ms", "Delete p99 ms", "Slowest op ms"]
     cols += ["Build s", "Peak own GiB, build", "Peak own GiB, stream"]
-    cols += ["Own GiB, end", "Mapped files GiB", "Disk GiB", "CPU s per 1,000 ops", "New rows not found"]
+    cols += ["Own GiB, end", "Mapped files GiB", "Disk GiB", "of it full vectors GiB"]
+    cols += ["Written GiB, build", "Written GiB, save and tune", "Written GiB, stream", "CPU s per 1,000 ops", "New rows not found"]
     if test == "aging":
         cols += ["Recall start", "Recall end", "Aged minus fresh", "Renewals"]
     return cols + ["Meets the limits"]
@@ -296,11 +332,19 @@ How to read the tables:
 - **Own memory** is anonymous memory of the process. It includes about 0.1 GiB of the test program at 1,000,000 vectors. It does not include the mapped input file of vectors (about 3 GiB resident at 1,000,000).
 - **Mapped files** is file-backed memory at the peak of the stream without the input file of vectors: index files that the library maps and that were in memory. A page mapped twice counts twice. The figure is approximate, and it is shown above 0.25 GiB.
 - Latencies are work times. "due" adds the figure counted from the moment the operation was due, when it is much higher. The limits and the slowest operation are judged from the due moment.
-- **Links** is the number of links per row on the base layer of the graph. Rows with different numbers are not on equal terms.
+- **Links** is the number of links per row on the base layer of the graph. Rows with different numbers are not on equal terms. "+ slack" (DiskANN3) means that a row may keep up to 1.3 times as many before its list is pruned.
 - CPU time is for the whole process during the stream, so it includes merges, rebuilds, and the checks of the test program.
+- **Effort** is the search effort that the test program chose: the least of its grid that reached recall 0.97 on queries that are not scored. "tuning target missed" means that no effort reached it: the latencies of the row are those of the effort with the best recall in the tuning, not of the target. "top of the grid" means that the chosen effort is the highest that was tried.
+- **Disk** is the size of a save at the end. "of it full vectors" is the part that is 16 or 32 bit vectors, where the adapter can tell; the rest is codes, graph, and ids.
+- **Written** is what the process wrote to disk (`/proc/self/io`), for the build, for the save and the choice of the effort, and for the stream. A page counts when it is changed; "cancelled" bytes were removed again before they reached the disk. The test program writes no file in these windows.
 - **Build** is the first load of all rows into an empty index. Every run builds with 3 threads, also on 2 cores.
 - "-" means not measured or not there. A stopped run has figures only for the part that it ran.
 """
+
+
+def size(r):
+    """The rows of the first load. A stopped run has no result line: its kit says it, or, in an older file, its test."""
+    return (r.get("result") or {}).get("n") or r.get("n") or MAIN_N[r["test"]]
 
 
 def render(runs):
@@ -309,11 +353,12 @@ def render(runs):
     out.append(f"Deleted rows that a search returned, over all runs: {returned:,}.\n")
     for r in runs:
         status(r)
-    for test, title in TESTS.items():
-        here = [r for r in runs if r["test"] == test]
-        if not here:
-            continue
-        out.append(f"\n## {title}\n")
+    sections = {(r["test"], size(r)) for r in runs}
+    for test, n in sorted(sections, key=lambda s: (list(TITLES).index(s[0]), s[1] != MAIN_N[s[0]], s[1])):
+        here = [r for r in runs if (r["test"], size(r)) == (test, n)]
+        out.append(f"\n## {TITLES[test]} at {n:,} vectors\n")
+        if n != MAIN_N[test]:
+            out.append("These runs choose the settings of each library for the larger test. They do not compare the libraries.\n")
         if test == "write":
             out.append("The lowest recall is over 100 queries at each checkpoint.\n")
         else:

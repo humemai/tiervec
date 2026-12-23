@@ -896,12 +896,15 @@ int bk_stats(bk_index* h, char* buf, size_t cap, size_t* needed) {
     bytes += (double)h->int2ext.size() * 9.0;
     if (h->rb_active) bytes += (double)h->rb_ext.size() * (code_size + 13 + (uses_store(h) ? h->dim * 4.0 : 0.0));  // rb_store itself belongs to the other thread
   }
+  // the float32 rows that bk_save writes: the rerank copy of the live rows, and the float32 storage of ivfflat and hnswflat
+  double saved_full = uses_store(h) ? (double)h->live.size() * h->dim * 4.0 : 0.0;
+  if (h->prm.kind == Kind::IVFFlat || h->prm.kind == Kind::HNSWFlat) saved_full += (double)ntotal * h->dim * 4.0;
   char tmp[1024];
   int n = std::snprintf(tmp, sizeof tmp,
-      "{\"index\":\"%s\",\"faiss\":\"%s\",\"live\":%zu,\"ntotal\":%zu,\"nlist\":%zu,\"nprobe_max\":%zu,\"code_bytes_per_row\":%zu,\"rerank_k\":%zu,"
+      "{\"saved_full_vector_bytes\":%.0f,\"index\":\"%s\",\"faiss\":\"%s\",\"live\":%zu,\"ntotal\":%zu,\"nlist\":%zu,\"nprobe_max\":%zu,\"code_bytes_per_row\":%zu,\"rerank_k\":%zu,"
       "\"dead_rows\":%zu,\"rebuilds\":%llu,\"rebuild_active\":%d,\"rebuild_rows_copied\":%llu,\"bytes_held\":%.0f,\"bytes_rerank_store\":%.0f,\"build_threads\":%u,"
       "\"op_threads\":1,\"blas\":\"OpenBLAS (see build-deps.sh)\"}",
-      h->prm.kind_name.c_str(), FAISS_TAG, h->live.size(), ntotal, h->nlist_used, h->nlist_used, code_size, h->prm.rerank_k, h->n_dead,
+      saved_full, h->prm.kind_name.c_str(), FAISS_TAG, h->live.size(), ntotal, h->nlist_used, h->nlist_used, code_size, h->prm.rerank_k, h->n_dead,
       (unsigned long long)h->rebuilds, h->rb_active ? 1 : 0, (unsigned long long)h->rb_rows_copied, bytes, (double)h->store.bytes(), h->threads);
   *needed = (size_t)n + 1;
   if (cap < *needed) return fail(h, BK_E_ARG, "stats buffer too small");

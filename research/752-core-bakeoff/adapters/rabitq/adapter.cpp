@@ -494,7 +494,8 @@ int bk_stats(bk_index* h, char* buf, size_t cap, size_t* needed) {
   const size_t capacity = g.ix && !g.ext.empty() ? g.ix->capacity() : 0;
   // an estimate: codes, 2 M base links and about 32 bytes of factors and ids per slot
   const uint64_t bytes = (uint64_t)capacity * (h->pdim * h->prm.nbits / 8 + 2 * h->prm.M * 4 + 32);
-  const std::string s = "{\"code_bits\":" + std::to_string(h->prm.nbits) + ",\"live\":" + std::to_string(g.live.size()) +
+  // the library stores codes and no raw vector, so a save holds no full-precision vector
+  const std::string s = "{\"saved_full_vector_bytes\":0,\"code_bits\":" + std::to_string(h->prm.nbits) + ",\"live\":" + std::to_string(g.live.size()) +
                         ",\"stored\":" + std::to_string(g.ext.size()) + ",\"dead_rows\":" + std::to_string(g.n_dead) +
                         ",\"capacity\":" + std::to_string(capacity) + ",\"M\":" + std::to_string(h->prm.M) +
                         ",\"ef_construction\":" + std::to_string(h->prm.ef_construction) + ",\"rebuilds\":" + std::to_string(h->rebuilds) +

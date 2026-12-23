@@ -38,6 +38,8 @@ Qdrant and Lance also keep the 32-bit rows on disk here. No search reads them.
 
 | Library | Run and settings | Links | Effort | Lowest recall@10 | Search p50 ms | Search p99 ms | Add p50 ms | Add p99 ms | Update p50 ms | Update p99 ms | Delete p50 ms | Delete p99 ms | Slowest op ms | Build s | Peak own GiB, build | Peak own GiB, stream | Own GiB, end | Mapped files GiB | Disk GiB | of it full vectors GiB | Written GiB, build | Written GiB, save and tune | Written GiB, stream | CPU s per 1,000 ops | New rows not found | Meets the limits |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| tiervec `67236473` | [`tv-c-onegraph-t5000`](results/bakeoff-752-1m-y-20261223/tv-c-onegraph-t5000-write.json): sq8=true, sq8Centered=true, sq8Only=true, maxSegments=1, mergeMode=INSERT, tailLimit=5000 | 32 | 240 | 0.977 | 1.56 | 2.96 | 0.03 | 0.07 | 0.03 | 0.07 | 0.01 | 0.03 | 23.7 | 200 | 1.7 | 2.0 | 1.4 | - | 1.01 | not measured | not measured | not measured | not measured | 1.48 | 0 of 21,425 | yes |
+| tiervec `67236473` | [`tv-c-segments`](results/bakeoff-752-1m-y-20261223/tv-c-segments-write.json): sq8=true, sq8Centered=true, sq8Only=true, mergeMode=INSERT | 32 | 240 | 0.979 | 2.04 | 3.87 | 0.03 | 0.07 | 0.03 | 0.07 | 0.01 | 0.03 | 14.9 | 194 | 1.7 | 2.0 | 1.4 | - | 1.01 | not measured | not measured | not measured | not measured | 1.39 | 0 of 21,425 | yes |
 | FAISS 1.16.1 | [`faiss-hnswsq8-m16`](results/bakeoff-752-1m-f-20261223/faiss-hnswsq8-m16-write.json): hnswsq, M=16, ef_construction=200, rerank_k=0 | 32 | 256 | 0.965 | 0.96 | 1.42 | 0.80 | 1.58 | 0.80 | 1.59 | 0.00 | 0.01 | 31.2 | 202 | 1.7 | 2.3 | 1.3 | - | 1.11 | not measured | not measured | not measured | not measured | 1.80 | 13 of 21,425 | yes |
 | tiervec `96c684e5` | [`tv-c-onegraph-t5000`](results/bakeoff-752-1m-x-20261223/tv-c-onegraph-t5000-write.json): sq8=true, sq8Centered=true, sq8Only=true, maxSegments=1, mergeMode=INSERT, tailLimit=5000 | 32 | 240 | 0.977 | 1.68 | 3.61 | 0.02 | 0.04 | 0.02 | 0.04 | 0.01 | 0.03 | 18.0 | 202 | 2.4 | 2.0 | 1.4 | - | 1.01 | not measured | not measured | not measured | not measured | 2.41 | 0 of 21,425 | yes |
 | tiervec `96c684e5` | [`tv-c-segments`](results/bakeoff-752-1m-x-20261223/tv-c-segments-write.json): sq8=true, sq8Centered=true, sq8Only=true, mergeMode=INSERT | 32 | 240 | 0.979 | 2.00 | 4.00 | 0.02 | 0.04 | 0.02 | 0.05 | 0.01 | 0.03 | 8.21 | 187 | 2.4 | 2.1 | 1.4 | - | 1.01 | not measured | not measured | not measured | not measured | 5.61 | 0 of 21,425 | yes |
@@ -133,6 +135,14 @@ Qdrant and Lance also keep the 32-bit rows on disk here. No search reads them.
 
 
 ### 16-bit floats only
+
+
+**4 cores**
+
+| Library | Run and settings | Links | Effort | Lowest recall@10 | Search p50 ms | Search p99 ms | Add p50 ms | Add p99 ms | Update p50 ms | Update p99 ms | Delete p50 ms | Delete p99 ms | Slowest op ms | Build s | Peak own GiB, build | Peak own GiB, stream | Own GiB, end | Mapped files GiB | Disk GiB | of it full vectors GiB | Written GiB, build | Written GiB, save and tune | Written GiB, stream | CPU s per 1,000 ops | New rows not found | Meets the limits |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| NGT 2.9.3 | [`ngt-f16`](results/bakeoff-752-1m-v4c-20261223/ngt-f16-write.json): object=f16 | about 32 | 1.15 | 0.984 | 1.11 | 10.6 | 0.71 | 5.43 (due 7.15) | 1.11 | 6.42 (due 8.27) | 0.25 | 3.45 (due 5.27) | 7,373 | 441 | 2.1 | 2.5 | 2.5 | - | 2.01 | not measured | not measured | not measured | not measured | 1.32 | 4 of 21,425 | no: slowest operation 7.4 s |
+| SVS 0.5.1 | [`svs-f16`](results/bakeoff-752-1m-b4c-20261223/svs-f16-write.json): L_build=200, R=64, repr=f16 | 64 | 60 | 0.949 | 0.59 | 0.88 | 1.98 | 3.34 | 1.98 | 3.35 | 0.00 | 0.01 | 226.3 | 1,053 | 8.9 | 7.3 | 7.2 | - | 1.95 | not measured | not measured | not measured | not measured | 3.34 | 0 of 21,425 | no: lowest recall 0.949 |
 
 
 **2 cores**
@@ -266,6 +276,13 @@ The lowest recall is over 500 queries at each checkpoint. **Aged minus fresh** c
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | DiskANN3 0.64.0+main | [`diskann3-sq8-r32`](results/aging-752-100k-20261222/diskann3-sq8-r32-aging.json): L_build=200, R=32, alpha=1.2, bits=8, repr=scalar, rerank=f16 | 32 + slack | 192 | 0.970 | 1.34 | 1.82 | 1.30 | 1.97 | 2.13 | 3.83 (due 11.0) | 0.69 | 1.42 | 118.6 | 33 | 0.64 | 0.43 | 0.43 | - | - | not measured | not measured | not measured | not measured | 1.21 | 0 of 17,034 | 0.979 | 0.977 | -0.009 | 3.07 | yes |
 | tiervec `93b98205` | [`tv-sq8`](results/aging-752-100k-20261222/tv-sq8-aging.json): fp16=true, sq8=true, mergeMode=INSERT | 32 | 320 | 0.970 | 1.36 | 2.30 | 0.01 | 0.03 | 0.02 | 0.03 | 0.01 | 0.02 | 15.7 | 11 | 0.50 | 0.87 | 0.36 | - | 0.23 | not measured | not measured | not measured | not measured | 0.73 | 0 of 17,034 | 0.970 | 0.973 | -0.006 | 3.07 | yes |
+
+
+**2 cores**
+
+| Library | Run and settings | Links | Effort | Lowest recall@10 | Search p50 ms | Search p99 ms | Add p50 ms | Add p99 ms | Update p50 ms | Update p99 ms | Delete p50 ms | Delete p99 ms | Slowest op ms | Build s | Peak own GiB, build | Peak own GiB, stream | Own GiB, end | Mapped files GiB | Disk GiB | of it full vectors GiB | Written GiB, build | Written GiB, save and tune | Written GiB, stream | CPU s per 1,000 ops | New rows not found | Recall start | Recall end | Aged minus fresh | Renewals | Meets the limits |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| vsag 1.1.0 | [`vsag-sq8-fp16-b16`](results/aging-752-100k-v2-20261223/vsag-sq8-fp16-b16-aging.json): base=sq8, remove_batch=16, rerank=fp16 | 32 | 320 | 0.966 | 1.16 | 2.09 (due 9.27) | 1.23 | 2.51 (due 10.3) | 1.47 | 14.0 | 0.01 | 11.6 | 30.4 | 32 | 0.80 | 0.66 | 0.66 | - | 0.23 | not measured | not measured | not measured | not measured | 1.03 | 44 of 17,034 | 0.972 | 0.975 | -0.006 | 3.07 | yes |
 
 
 ### 8-bit codes, 32-bit recheck

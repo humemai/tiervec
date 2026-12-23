@@ -24,7 +24,7 @@ $NAME: DiskANN3 (8-bit codes in RAM), a change log in SQLite, and a snapshot fil
 test of humemai/tiervec#723, cosine, 768 dimensions, 200 operations per second. Commit $SHA.
 Labels, in order: build; smoke; truth-100k-write, truth-100k-read, truth-1m-write, truth-1m-read (untimed);
 100k-write-commit, 100k-write-background, 100k-read-commit, 100k-read-background, then the same four for 1m
-(timed, exactly 4 cores from HUMEM_HOST_CPUS each); summary.
+(timed, a quota of 4 cores each, HUMEM_HOST_CPU); summary.
 Question: recall@10 at least 0.95 at every checkpoint, search p99 at most 100 ms, slowest operation at most 1 s, no deleted row returned.
 EOT
 (cd "$DEST" && sha256sum run_ab.sh settings.tsv config.env README.txt > SHA256SUMS && bash -n run_ab.sh)

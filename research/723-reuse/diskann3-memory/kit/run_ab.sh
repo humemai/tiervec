@@ -5,7 +5,7 @@
 #   smoke                  the correctness tests (cosine, L2) and both mixes at 20,000 rows: rows scored, no deleted row returned (untimed)
 #   truth-<size>-<mix>     the exact answers of one stream (untimed)
 #   <size>-<mix>-<apply>   one run: load, choice of the effort, the stream at 200 operations per second, then the open time of the
-#                          database it leaves; on exactly 4 cores that nothing else uses (timed). size 100k 1m, mix write read,
+#                          database it leaves; with a quota of 4 cores on the cores that the Worker gives (timed). size 100k 1m, mix write read,
 #                          apply commit (the writer updates the graph in the write call) or background (a thread)
 #   summary                the table of every run
 # Results: results/$OUT/{result.jsonl, open.json, console.txt, env.txt}.
@@ -83,8 +83,7 @@ case "$OUT" in
         IFS=- read -r size mix apply <<< "$OUT"; export DKM_APPLY="$apply"
         t="$(truth_of "$size" "$mix")"; [ -s "$t" ] || fail "no truth: run OUT=truth-$size-$mix" 4
         [ "$allowed" = "${HUMEM_HOST_CPUS:-}" ] || fail "cpus $allowed, given ${HUMEM_HOST_CPUS:-none}" 5
-        count=0; for part in ${allowed//,/ }; do count=$((count + ${part#*-} - ${part%-*} + 1)); done
-        [ "$count" = 4 ] || fail "$count cpus given, the run takes 4" 5
+        [ "${HUMEM_HOST_CPU:-}" = 4 ] || fail "a quota of ${HUMEM_HOST_CPU:-no} cores, the run takes 4" 5
         export DK_CACHE_MIB; DK_CACHE_MIB="$(field "$size" 5)"
         w="$WORK/run/$OUT"; rm -rf "$w"; mkdir -p "$w"; : > "$R/result.jsonl"; : > "$R/open.json"
         run "$(field "$size" 2)" "$(ops_of "$size" "$mix")" "$mix" "$t" 200 "$R" || { rm -rf "$w"; fail "$OUT"; }

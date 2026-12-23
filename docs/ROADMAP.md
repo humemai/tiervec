@@ -34,7 +34,7 @@ For 100 million vectors, 2-bit codes come first and a graph on disk ([#405](http
 Many libraries are screened once, and only the best two or three are tested in depth. All get the same data, stream, cores, limits, and rule for the search effort, and a table never mixes groups with different settings. The tests and who takes them are in the table of [#752](https://github.com/humemai/tiervec/issues/752).
 
 - **Screening:** mostly changes at 1,000,000 vectors. Those that pass also get the aging test (every row replaced about three times, at 100,000 vectors) and mostly searches.
-- **Finalists, alone and three times each:** searches while writes run, search with a filter, a tight memory limit, and aging at 1,000,000 vectors. The driver does not have the first two yet.
+- **Finalists, alone on the machine and three times each,** with the same number of cores, on one core type and not on chosen cores: searches while writes run, search with a filter, a tight memory limit, and aging at 1,000,000 vectors. The driver does not have the first two yet.
 - **The winner and the best other library:** 10M.
 
 The test program stays as the standing benchmark of vector libraries in this repository ([#787](https://github.com/humemai/tiervec/issues/787)).

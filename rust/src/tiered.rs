@@ -1477,13 +1477,13 @@ impl TieredIndex {
         Ok(out)
     }
 
-    /// The segment of a merge by insertion (`MergeMode.INSERT`): a copy of the graph of `largest` without its hidden rows (`seen`: the rows hidden
+    /// The segment of a merge by insertion (`MergeMode.INSERT`): a copy of the graph of `base` without its hidden rows (`seen`: the rows hidden
     /// when the merge began), into which the rows of `others` (in the order of their versions) are inserted, then repaired and sealed. `vers` has
-    /// the version of each row of `largest`. `params` are the parameters that the graph keeps (those of `largest`, with the layout's `sq8`).
+    /// the version of each row of `base`. `params` are the parameters that the graph keeps (those of `base`, with the layout's `sq8`).
     #[allow(clippy::too_many_arguments)]
     fn build_inserted<V: RowVector + Sync>(
         &self,
-        largest: &SealedPart,
+        base: &SealedPart,
         seen: &[u64],
         others: &[(i64, u64, V)],
         params: GraphParams,
@@ -1492,7 +1492,7 @@ impl TieredIndex {
         threads: usize,
         beside: Option<&merge::Beside>,
     ) -> Result<Built, Error> {
-        let seg = &largest.segment;
+        let seg = &base.segment;
         let mut b = match packed_params(&params) {
             Some(p) => {
                 GraphBuilder::from_segment_packed(self.dim, self.metric, self.kernel, &p, seg)?
@@ -1500,7 +1500,7 @@ impl TieredIndex {
             None => GraphBuilder::from_segment(self.dim, self.metric, self.kernel, &params, seg)?,
         };
         let mut vers: std::collections::HashMap<i64, i64> = std::collections::HashMap::new();
-        for row in 0..largest.rows() {
+        for row in 0..base.rows() {
             if seen[row >> 6] >> (row & 63) & 1 != 0 {
                 b.delete(seg.ids[row]); // before the inserts: another input may hold the newer vector of the id
             } else {

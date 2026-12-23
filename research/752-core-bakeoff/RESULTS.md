@@ -42,6 +42,7 @@ Qdrant and Lance also keep the 32-bit rows on disk here. No search reads them.
 | tiervec `ee3519cb` | [`tiervec-sq8only-onegraph`](results/bakeoff-752-1m-one-20261222/tiervec-sq8only-onegraph-write.json): sq8=true, sq8Only=true, maxSegments=1, mergeMode=INSERT, tailLimit=10000 | 32 | 0.950 | 4.09 | 7.32 (due 30.5) | 0.03 | 0.05 (due 22.5) | 0.05 (due 24.7) | 613.8 | 411 | 7.7 | 11.3 | 1.2 | - | 1.02 | 3.53 | 0 of 21,425 | yes |
 | usearch 2.26.6 | [`usearch-i8`](results/bakeoff-752-1m-20261222/usearch-i8-write.json): dtype=i8 | 32 | 0.854 | 8.01 | 11.2 (due 15.2) | 0.63 | 1.27 (due 6.76) | 1.26 (due 6.76) | 99.9 | 363 | 1.1 | 1.3 | 1.3 | - | 0.99 | 1.67 | 56 of 21,425 | no: lowest recall 0.854 |
 | DiskANN3 0.64.0+main | [`diskann3-sq8-r32-codes`](results/bakeoff-752-1m-f-20261223/diskann3-sq8-r32-codes-write.json): L_build=200, R=32, alpha=1.2, bits=8, repr=scalar, rerank=none | 32 | 0.922 | 6.17 | 9.16 | 2.02 | 3.09 (due 5.81) | 4.45 (due 6.90) | 143.7 | 528 | 1.6 | 1.4 | 1.4 | - | - | 2.88 | 0 of 21,425 | no: lowest recall 0.922 |
+| Qdrant (`qdrant-edge`) 0.10.0 | [`qdrant-sq8-m16-codes`](results/bakeoff-752-1m-q4c-20261223/qdrant-sq8-m16-codes-write.json): rescore=false | 32 | 0.883 | 2.28 | 5.63 | 0.07 | 0.13 | 0.14 | 103.7 | 117 | 1.3 | 2.5 | 1.6 | 8.1 | 4.57 | 1.54 | 0 of 21,425 | no: lowest recall 0.883 |
 
 
 **2 cores**
@@ -88,6 +89,7 @@ Qdrant and Lance also keep the 32-bit rows on disk here. No search reads them.
 
 | Library | Run and settings | Links | Lowest recall@10 | Search p50 ms | Search p99 ms | Add p50 ms | Add p99 ms | Update p99 ms | Slowest op ms | Load s | Peak own GiB, load | Peak own GiB, stream | Own GiB, end | Mapped files GiB | Disk GiB | CPU s per 1,000 ops | New rows not found | Meets the limits |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Qdrant (`qdrant-edge`) 0.10.0 | [`qdrant-sq8-m16-recheck`](results/bakeoff-752-1m-q4c-20261223/qdrant-sq8-m16-recheck-write.json) | 32 | 0.974 | 0.93 | 2.33 | 0.06 | 0.12 | 0.13 | 68.4 | 103 | 1.3 | 2.5 | 1.8 | 11.3 | 4.49 | 1.03 | 0 of 21,425 | yes |
 | FAISS 1.16.1 | [`faiss-sq8-m16-recheck`](results/bakeoff-752-1m-f-20261223/faiss-sq8-m16-recheck-write.json): hnswsq, M=16, ef_construction=200, rerank_k=100 | 32 | 0.963 | 0.83 | 1.15 | 0.84 | 1.61 | 1.62 | 31.5 | 245 | 4.2 | 9.1 | 5.0 | - | 4.43 | 1.78 | 13 of 21,425 | yes |
 | Lucene 10.6.1 | [`lucene-sq8`](results/bakeoff-752-1m-20261222/lucene-sq8-write.json): encoding=UNSIGNED_BYTE, format=sq | 32 | 0.943 | 3.35 | 6.33 | 0.79 | 1.27 | 1.41 | 2,255 | 152 | 10.2 | 10.3 | 10.3 | 5.8 | 4.35 | 2.75 | 0 of 21,425 | no: lowest recall 0.943, slowest operation 2.3 s |
 

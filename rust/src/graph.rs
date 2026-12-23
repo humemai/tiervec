@@ -592,27 +592,29 @@ impl Search<'_> {
     }
 
     /// Issue #723: where the distance to the host's vector of a row is expected to be, and how far off that can be (one deviation), from the
-    /// code distance `d` of the row. A coordinate is off by at most half a step `delta`, taken as evenly spread and with no tie to the query.
+    /// code distance `d` of the row. What is the same for every row of the segment is computed once, here. A coordinate is off by at most half a step `delta`, taken as evenly spread and with no tie to the query.
     /// The dot product is then off by about `|q| * delta / sqrt(12)`. An L2 distance to the decoded row is larger than the one to the host's
     /// vector by the squared length of the error, `dim * delta^2 / 12` on average, and off around that by twice the distance times
     /// `delta / sqrt(12)`, and by the spread of that length, `delta^2 * sqrt(dim / 180)`. The rounding of the sums is added. Without codes
     /// there is no bound.
-    fn host_bound(&self, d: f32, row: usize) -> (f32, f32) {
-        let Some(sq8) = self.seg.sq8.as_ref() else {
-            return (d, f32::INFINITY);
-        };
+    fn host_bound(&self) -> impl Fn(f32, usize) -> (f32, f32) + '_ {
+        let codes = self.seg.sq8.as_ref().map(|sq8| (sq8, self.rounding(sq8)));
         let dim = self.seg.info.dim as f32;
-        let step = sq8.delta[row];
-        let rounding = self.rounding(sq8)(row) / HOST_SIGMAS;
-        match self.seg.info.metric {
-            Metric::L2 => {
-                let added = dim * step * step / 12.0;
-                let center = d - added;
-                let spread = step * step * (center.max(0.0) / 3.0 + dim * step * step / 180.0);
-                (center, spread.sqrt() + rounding)
-            }
-            Metric::Cosine | Metric::Dot => {
-                (d, self.query_norm.sqrt() * step / 12f32.sqrt() + rounding)
+        let q = self.query_norm.sqrt();
+        move |d, row| {
+            let Some((sq8, rounding)) = &codes else {
+                return (d, f32::INFINITY);
+            };
+            let step = sq8.delta[row];
+            let rounding = rounding(row) / HOST_SIGMAS;
+            match self.seg.info.metric {
+                Metric::L2 => {
+                    let added = dim * step * step / 12.0;
+                    let center = d - added;
+                    let spread = step * step * (center.max(0.0) / 3.0 + dim * step * step / 180.0);
+                    (center, spread.sqrt() + rounding)
+                }
+                Metric::Cosine | Metric::Dot => (d, q * step / 12f32.sqrt() + rounding),
             }
         }
     }
@@ -1231,8 +1233,9 @@ pub(crate) fn rescore_hosted(
         .collect();
     let mut unread = Vec::new();
     for (part, (p, search)) in parts.iter().zip(&searches).enumerate() {
+        let host_bound = search.host_bound();
         for (place, &(row, d)) in p.rows.iter().enumerate() {
-            let (center, deviation) = search.host_bound(d, row as usize);
+            let (center, deviation) = host_bound(d, row as usize);
             unread.push(Unread {
                 lower: center - HOST_SIGMAS * deviation,
                 center,
@@ -1700,9 +1703,10 @@ mod tests {
                     for q in queries.chunks_exact(dim) {
                         let mut s = Scratch::new();
                         let search = prepare(&seg, q, None, None, None, Some(&rows), &mut s);
+                        let host_bound = search.host_bound();
                         for row in 0..n {
                             let walk = search.distance(&s.query, row);
-                            let (center, deviation) = search.host_bound(walk, row);
+                            let (center, deviation) = host_bound(walk, row);
                             let slack = HOST_SIGMAS * deviation;
                             let exact = search.hosted(&s.query, row).unwrap();
                             seen += 1;

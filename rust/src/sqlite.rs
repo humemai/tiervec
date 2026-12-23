@@ -4319,8 +4319,8 @@ impl SqliteIndex {
 
     /// The output of an insert merge: the graph of `base` without its hidden rows, with the rows of `base.added` (which `stored` holds)
     /// inserted. `rows` are the live `(id, ver)` of all inputs, by id. Over codes no fp32 row of the copied graph is read. A kept effort
-    /// (`Carried`) needs no second read; only a merge that measures reads every row from the host, one at a time, as after a build from
-    /// all rows.
+    /// (`Carried`) needs no second read; only a merge of a segment with external vectors that measures reads every row from the host,
+    /// one at a time, as after a build from all rows.
     fn build_insert(
         &self,
         conn: &Connection,
@@ -4381,7 +4381,8 @@ impl SqliteIndex {
         // `rows` is in the order of the ids and holds every row of the graph (`plan_insert`)
         let ver_of = |id: &i64| rows[rows.partition_point(|r| r.0 < *id)].1;
         let vers: Vec<i64> = built.ids.iter().map(ver_of).collect();
-        let segment = if on_codes {
+        // a codes-only segment is measured on its own rows, as after a seal or a rebuild
+        let segment = if on_codes && self.external() {
             let ids = built.ids.clone();
             let mut reread = self.reread(conn, &ids)?;
             measured_segment_on_codes(
@@ -4601,9 +4602,10 @@ impl SqliteIndex {
         let base = largest_of(shapes, idx.iter().copied());
         let (seg, segment) = &segments[base];
         let info = segment.info();
-        // codes-only rows over a host column are built on `Sq8Sym`; a segment of an index with its own vectors holds them
+        // over a host column the added rows are read from it and coded (`Sq8Sym`), whether the segment has external vectors or codes only; a
+        // segment of an index with its own vectors holds them
         let layout = if self.host.is_some() {
-            self.codes_on_read() && info.external && segment.sq8.is_some()
+            self.codes_on_read() && segment.sq8.is_some()
         } else {
             !info.external && !info.sq8_only
         };

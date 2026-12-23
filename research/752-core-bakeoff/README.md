@@ -17,6 +17,8 @@ The bake-off compares vector index **libraries** (cores), not databases, at 1,00
 | Adapter, C++: Intel SVS (`DynamicVamana`) | [`adapters/svs`](adapters/svs) |
 | Adapter, C++: vsag (`HGraph`) | [`adapters/vsag`](adapters/vsag) |
 | Adapter, C++: NGT (`ANNG`) | [`adapters/ngt`](adapters/ngt) |
+| Adapter, C++: ScaNN (partition tree with 4-bit hashing; built with Bazel and Clang, no Python) | [`adapters/scann`](adapters/scann) |
+| Adapter, C++: RaBitQ-Library's HNSW (4-bit or 8-bit codes, no stored floats) | [`adapters/rabitq`](adapters/rabitq) |
 | End-to-end check at 100,000 vectors (and the smaller `aging` check) | [`run_check.sh`](run_check.sh) |
 
 ## What the driver does
@@ -51,6 +53,12 @@ bash adapters/usearch/fetch.sh && make -C adapters/usearch         # adapters/us
 
 # FAISS and OpenBLAS: fetch at the pinned commits, build both under ~/build-scratch/bakeoff-third/faiss-adapter (no root; needs g++, make, cmake or uvx), then the adapter
 bash adapters/faiss/fetch.sh && bash adapters/faiss/build-deps.sh && make -C adapters/faiss   # adapters/faiss/build/libbk_faiss.so
+
+# ScaNN: fetch the source, Bazel and Clang 19 (about 1.6 GB of downloads) into ~/build-scratch/bakeoff-third/scann (no root; needs gcc, git, curl, python3), then build
+bash adapters/scann/fetch.sh && make -C adapters/scann           # adapters/scann/build/libbk_scann.so
+
+# RaBitQ-Library: fetch at the pinned commit, build the library (cmake from `uvx cmake` if missing) and the adapter
+bash adapters/rabitq/fetch.sh && make -C adapters/rabitq         # adapters/rabitq/build/libbk_rabitq.so
 
 # tiervec's core: a cdylib over ../../rust
 cargo build --release --manifest-path adapters/tiervec/Cargo.toml # adapters/tiervec/target/release/libbk_tiervec.so
@@ -431,6 +439,54 @@ The uniform forms were run with 4,000 operations: lowest recall 0.388 (`sq8_unif
 
 What a force remove costs did not grow with the size in this check: the work time of one delete of `vsag-sq8-fp16` was 0.44 ms at p50 and 2.6 ms at p99 at 20,000 vectors, and 0.54 ms and 2.6 ms at 200,000 (6,000 operations). At 200,000 vectors 4 of 210 probes did not find a new row at the chosen effort (1 of them was found at the highest effort). NGT with `f16` at 200,000 vectors: lowest recall 0.973 at effort 1.1, 0 of 210 probes not found.
 
+## The ScaNN adapter (`adapters/scann`)
+
+ScaNN (Apache-2.0, `google-research/scann`) at the commit in `adapters/scann/PIN`. No Python and no TensorFlow: the adapter links the C++ `ScannInterface` (`scann/scann_ops/cc/scann.h`), the class under the released package, and calls the same mutator as the package's `upsert` and `delete` (`scann/scann_ops/cc/scann_npy.cc`). `fetch.sh` downloads Bazel 7.7.1 and Clang 19.1.7 (GCC 15 does not compile the library's intrinsics code), both checked by SHA-256, and `make` adds the adapter to the fetched tree as a Bazel package.
+
+The index is the library's own autopilot configuration with `ONLINE_INCREMENTAL` mode: a partition tree, 4-bit asymmetric hashing and an exact reordering of 317 candidates on float32 (`params.reorder`: `float32`, `bfloat16`, `int8`). Effort is the number of partitions searched. Below about 8,400 rows at 768 dimensions autopilot uses exact brute force. Add, update and delete are native and visible at once; a delete moves the last row into the freed place, so nothing is left to reclaim and there is no filter in the adapter. The library splits, shrinks and reassigns partitions in `IncrementalMaintenance()`, which the adapter calls after each write on the driver's thread, as the Python wrapper does, so maintenance shows in write latency.
+
+`bakeoff conformance` passes 14 of 14 with the default `params`, and with a fixed tree (`{"leaves":20}`, which makes the 2,000-row tests use partitions). `reorder` `int8` cannot be mutated under L2 ("Mutation not supported for reordering helper of type FixedPointFloatSquaredL2Reordering"), so it is a cosine-only setting.
+
+One run of each at 100,000 vectors (20,000 operations; `aging` at 10,000 rows and 40,000 operations), cosine, `--cpus 0-3`, 3 threads, on the laptop while other jobs ran. It shows that the adapter works under the stream; it says nothing about the library at 1,000,000.
+
+| Setting | Mix | Effort chosen | Recall min | Search p99 with wait (ms) | Slowest op with its wait (ms) | Deleted ids returned | Probes not found | Meets limits | Load (s) | Peak anonymous memory in the stream (MB) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |
+| float32 reorder | write | 96 | 0.963 | 33.5 | 169 | 0 | 0 of 711 | yes | 13 | 1298 |
+| float32 reorder | read | 96 | 0.969 | 3.8 | 58 | 0 | 0 of 184 | yes | 18 | 1303 |
+| int8 reorder | write | 512 | 0.961 | 35.1 | 134 | 0 | 0 of 711 | yes | 15 | 1080 |
+| bfloat16 reorder | write | 192 | 0.965 | 37.0 | 148 | 0 | 0 of 711 | yes | 16 | 1157 |
+| float32 reorder | aging | 24 | 0.932 | 78.3 | 252 | 0 | 0 of 825 | no | 1 | 177 |
+
+- **The `aging` line misses the recall limit.** The effort is chosen once, after the load. Recall fell as the stream went on, to 0.932; at the end the aged index scored 0.932 and a fresh index over the same rows 0.937 at that effort, so most of the fall is harder data at the chosen effort, not age.
+- **Saving costs memory.** The driver saves after the load and at the end. The float32 `write` run has a stream peak of 1298 MB of anonymous memory; the same run with `--no-save` has 397 MB. At 1,000,000 vectors the save is likely the largest memory use of the run.
+- `int8` reordering needed almost every partition to reach the tuning target.
+
+## The RaBitQ-Library adapter (`adapters/rabitq`)
+
+RaBitQ-Library v0.10.1 (Apache-2.0; it carries Eigen, MPL-2.0, and hnswlib headers) at the commit in `adapters/rabitq/PIN`, its own CMake build, static. The adapter uses the public `rabitqlib::HnswIndex`: codes of `nbits` bits (`params.nbits`, default 8; the runs use 4 and 8), no stored floats and no rerank, `M` 16 (32 base links), build beam 200, 16 centroids, the library's cosine. Dimensions below 64 are padded with zeros.
+
+- **Delete only marks.** The row keeps its codes, links and slot, the search walks through it, and no later add reuses it. At 10 percent marked rows `bk_maintain` builds the graph again from the live rows, on the maintenance thread with one build thread, while the old graph serves searches and writes; the writes made meanwhile are replayed before the swap.
+- **The rebuild needs the raw vectors,** which the library does not keep. The adapter keeps the pointers into the driver's mapped file (`borrows_vectors`), as an application would read them back from its own store. A rebuild also needs a temporary float32 copy of the live rows and both graphs at once. An index loaded from disk is never rebuilt.
+- **No update** (the driver removes and adds), and `add`, `remove` need exclusive access: the adapter has a read/write lock.
+- **Added rows are linked differently.** The first add links by exact distances; every later add links through the codes (the library's documentation, "How added points are linked").
+- The adapter reserves 1.5 n slots at the build (the library zero-fills them), so that the `write` stream does not make it double its capacity.
+
+`bakeoff conformance` passes 14 of 14 at 8 bits. At 4 bits 11 pass; the 3 that fail are recall floors on the 32-dimensional synthetic data (0.87 to 0.92 against 0.95 required), which codes without a rerank do not reach.
+
+One run of each at 100,000 vectors (20,000 operations; `aging` at 10,000 rows and 40,000 operations), cosine, `--cpus 0-3`, 3 threads, on the laptop while other jobs ran. It shows that the adapter works under the stream; it says nothing about the library at 1,000,000.
+
+| Setting | Mix | Effort chosen | Recall min | Search p99 with wait (ms) | Slowest op with its wait (ms) | Deleted ids returned | Probes not found | Meets limits | Load (s) | Peak anonymous memory in the stream (MB) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |
+| 8 bit | write | 120 | 0.968 | 11.9 | 50 | 0 | 1 of 711 | yes | 66 | 143 |
+| 8 bit | read | 120 | 0.965 | 11.5 | 64 | 0 | 2 of 184 | yes | 59 | 131 |
+| 4 bit | write | 4000 | 0.941 | 20.4 | 86 | 0 | 0 of 711 | no | 48 | 101 |
+| 8 bit | aging | 100 | 0.969 | 20.1 | 78 | 0 | 0 of 825 | yes | 5 | 169 |
+
+- 4-bit codes did not reach 0.95 even at the highest effort of the grid.
+- The `aging` run rebuilt 13 times under the stream; aged minus fresh recall at the end was -0.0026. The `write` check stopped below 10 percent marked rows and did not rebuild.
+- A rebuild runs on one thread, as for the FAISS graphs, so at 1,000,000 rows one rebuild may last most of the stream.
+
+
 ## The candidates of #752
 
 Tier 1 is run; tier 2 is read in code and papers only (no full runs). "Fit" is a first reading of each library's public interface, to be confirmed by the feasibility step (a candidate that cannot run under the stream moves to tier 2). A candidate marked done below, and each of the two reference adapters, has its adapter in `adapters/` (usearch with `dtype` i8 passes the cosine conformance tests only, since i8 refuses L2).
@@ -444,20 +500,21 @@ Tier 1 is run; tier 2 is read in code and papers only (no full runs). "Fit" is a
 | DiskANN3 | Rust, the crate `diskann-inmem` of Microsoft's DiskANN at the commit in `adapters/diskann3/PIN` (`main` changed its interface after 0.64.0 under the same version number); `adapters/diskann3` (done), cdylib, cargo fetches the sources | MIT | the library's own in-memory provider `Index<_, u64>`, so no id map and no provider of ours; in-place delete (two-hop repair, 3 replacements) is native, the slot is reusable after `try_reclaim` (that is `bk_maintain`, concurrent); the library has no public sweep for the dangling edges, no update (the driver removes and adds) and no save; `params`: `repr` full, scalar (1, 2, 4, 8 bits), spherical (1, 2, 4), product, `rerank` f16 or none, `R`, `L_build`, `alpha`; effort is the search list size L |
 | Lucene | Java, JVM in the process, Maven jar; `adapters/lucene` (done, 14 of 14) | Apache-2.0 | HNSW float32 or scalar quantized (8, 4, 2, 1 bit) with float32 rescore (`Lucene104HnswScalarQuantizedVectorsFormat`); deletes by id term (live-docs bits, space back at merges); near-real-time refresh per write; merges by `ConcurrentMergeScheduler` |
 | JVector | Java, JVM in the process, Maven jars; `adapters/jvector` (done, 14 of 14) | Apache-2.0 | DiskANN-style graph with a hierarchy, walking float32, PQ or ASH codes; `GraphIndexBuilder` for the mutable graph, `markNodeDeleted` plus `cleanup`; no update call (a new ordinal plus a delete) |
-| ScaNN | C++ with Bazel; the Python wheel is the usual way in, there is no C API: the adapter links the C++ `ScannInterface` | Apache-2.0 | anisotropic quantization; to be checked: whether a build can take adds and deletes at all (otherwise tombstones plus rebuild in `bk_maintain`, or tier 2) |
+| ScaNN | C++ with Bazel and Clang; no C API: the adapter links the C++ `ScannInterface`; `adapters/scann` (done) | Apache-2.0 | native add, update and delete through the searcher's mutator, partitions maintained inline; anisotropic quantization, 4-bit hashing |
+| RaBitQ-Library HNSW | C++ with CMake and OpenMP; `adapters/rabitq` (done) | Apache-2.0 | 1 to 9 bit codes, no stored floats; `remove` only marks (rebuild in `bk_maintain`), no update; a read/write lock in the adapter |
 | Intel SVS | C++20 header-only; `adapters/svs` (done, 14 of 14), v0.5.1 pinned, built by `make` without cmake, AVX2 or AVX-512 kernels chosen at run time | Apache-2.0 | `ConcurrentDynamicVamana` (consolidate beside searches) or the plain `DynamicVamana`; delete marks the slot, `consolidate` frees it; no update; open forms float32, float16, scalar 8 bit (plain index only); LVQ and LeanVec exist in current releases only in Intel's binary-only library, so they are not a candidate and were not compared |
 | NGT | C++ with CMake; `adapters/ngt` (done, ANNG), v2.9.3 | Apache-2.0 | ANNG takes add and remove; the quantized graph (QG) is built once and does not take updates |
 | vsag | C++ with CMake; `adapters/vsag` (done, HGraph), v1.1.0; added to tier 1 for its delete that repairs the graph | Apache-2.0 | `FORCE_REMOVE` from the C++ API; scalar codes with or without an fp16 copy |
 | Qdrant's index | Rust, the `segment` crate inside the qdrant workspace (large dependency tree, no stable API); a Rust cdylib adapter | Apache-2.0 | HNSW with scalar, PQ and binary codes, filtered search, deleted flags; the server itself is a database and is not a core candidate |
 | Lance | Rust (`lance`), async over a dataset; a Rust cdylib adapter with its own runtime | Apache-2.0 | IVF-PQ and IVF-HNSW-SQ on disk; writes are appended fragments plus deletion files, a new index version is needed for new rows to be indexed: expect `bk_maintain` to do index optimization, and visibility rules to be the hardest part |
 
-Tier 2 (read only): pgvectorscale (StreamingDiskANN), Weaviate (rotational quantization), SPFresh and FreshDiskANN, extended RaBitQ.
+Tier 2 (read only): pgvectorscale (StreamingDiskANN), Weaviate (rotational quantization), SPFresh and FreshDiskANN.
 
 ## Where a real library will not fit
 
 These are the places where the interface asks something that a library may not give. Each is handled by an adapter rule, and the result line says so (capabilities and `bk_stats`).
 
-- **No delete** (FAISS HNSW, ScaNN, NGT-QG): the adapter filters, and rebuilds in `bk_maintain`. The cost of the rebuild is real and is counted, but the library does not "fit": `native_delete` is false.
+- **No delete** (FAISS HNSW, NGT-QG): the adapter filters, and rebuilds in `bk_maintain`. The cost of the rebuild is real and is counted, but the library does not "fit": `native_delete` is false. A library that only marks (hnswlib, RaBitQ-Library) filters itself and says `native_delete: true`; RaBitQ-Library also needs the rebuild to get the space back.
 - **Not visible at once** (Lucene needs a refresh, Lance needs a new version, DiskANN3-style systems fold updates in later): the adapter must make a write visible before it returns, and its latency shows the price.
 - **Training before use** (IVF, PQ, ScaNN): `add_before_build: false`; the build gets all rows and trains inside it. A stream that starts with an empty index would not work for these.
 - **More than one search knob** (nprobe and rerank factor; leaves and reorder; num candidates and overquery; search window and buffer): one number is mapped onto them by the adapter. The grid is the adapter's decision, and a poor mapping underrates the library.

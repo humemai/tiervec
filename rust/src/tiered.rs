@@ -723,7 +723,7 @@ impl TieredIndex {
             seal_hooks: Mutex::new((None, None)),
         };
         index.limit_held.store(
-            Self::limit_held_by(&lock(&index.write), dim),
+            Self::limit_held_by(&lock(&index.write), dim, metric),
             Ordering::Release,
         );
         // what a directory restored is held from now on: the others must leave room for it before the first write
@@ -1017,8 +1017,10 @@ impl TieredIndex {
     /// caller has finished the writes that took those versions.
     fn publish(&self, w: &Writer) {
         self.maint.note_tail(w.tail.live() == 0);
-        self.limit_held
-            .store(Self::limit_held_by(w, self.dim), Ordering::Release);
+        self.limit_held.store(
+            Self::limit_held_by(w, self.dim, self.metric),
+            Ordering::Release,
+        );
         self.frozen_held
             .store(w.frozen.is_some(), Ordering::Release);
         self.report_held(w);
@@ -1046,7 +1048,7 @@ impl TieredIndex {
         if self.closed.load(Ordering::Acquire) {
             return;
         }
-        let held = Self::limit_held_by(w, self.dim);
+        let held = Self::limit_held_by(w, self.dim, self.metric);
         let segs = Arc::as_ptr(&w.segs) as usize;
         let mut seen = lock(&self.shared_segs);
         let changed = *seen != segs;

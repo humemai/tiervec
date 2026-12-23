@@ -443,10 +443,11 @@ impl TieredIndex {
     }
 
     /// what the segments and the tail rows hold, by arithmetic and without a lock (`heldBytesForLimit`): a tail row holds its vector, and the
-    /// id, the version, the live bit and the id map around it, 4 * dim + 64 bytes
-    pub(super) fn limit_held_by(w: &Writer, dim: usize) -> u64 {
+    /// id, the version, the live bit and the id map around it, 4 * dim + 64 bytes, and its codes if the list has them
+    pub(super) fn limit_held_by(w: &Writer, dim: usize, metric: Metric) -> u64 {
         let tails = w.tail.live() + w.frozen.as_ref().map_or(0, TailWriter::live);
-        tails as u64 * (4 * dim as u64 + 64)
+        let codes = crate::tail::code_bytes(dim, metric, crate::tail::quant_of(&w.cfg));
+        tails as u64 * (4 * dim as u64 + 64 + codes as u64)
             + w.segs.iter().map(|p| p.heap_bytes() as u64).sum::<u64>()
     }
 
@@ -465,7 +466,9 @@ impl TieredIndex {
         if budget == u64::MAX {
             return limit;
         }
-        let per_row = 4 * self.dim as u64 + 64;
+        let quant = crate::tail::quant_of(&self.fixed);
+        let codes = crate::tail::code_bytes(self.dim, self.metric, quant);
+        let per_row = 4 * self.dim as u64 + 64 + codes as u64;
         let by_budget = (budget / 8 / per_row).min(limit as u64) as usize;
         by_budget.max(MIN_TAIL.min(limit))
     }

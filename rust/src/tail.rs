@@ -249,10 +249,11 @@ impl TailWriter {
         cfg: &Config,
         kernel: Kernel,
     ) -> TailWriter {
-        let (quant, min_coded) = match cfg.tail_quant {
-            Some(quant) => (quant, 0),
-            None if cfg.graph.sq8 => (Quant::Sq8, AUTO_CODED_VALUES.div_ceil(dim.max(1))),
-            None => (Quant::None, 0),
+        let quant = quant_of(cfg);
+        let min_coded = if cfg.tail_quant.is_none() && quant == Quant::Sq8 {
+            AUTO_CODED_VALUES.div_ceil(dim.max(1))
+        } else {
+            0
         };
         TailWriter {
             min_coded,
@@ -321,11 +322,7 @@ impl TailWriter {
     /// the bytes that this tail owns: its chunks (an id, a retire mark and `dim` floats per slot, with SQ8 the codes, a scale and for L2 a
     /// norm) and the version of each slot
     pub(crate) fn held_bytes(&self) -> usize {
-        let coded = if self.quant == Quant::Sq8 {
-            4 * self.dim.div_ceil(4) + 4 + if self.metric == Metric::L2 { 4 } else { 0 }
-        } else {
-            0
-        };
+        let coded = code_bytes(self.dim, self.metric, self.quant);
         self.chunks
             .iter()
             .map(|c| c.cap * (16 + 4 * self.dim + coded))
@@ -775,10 +772,15 @@ impl Scan<'_> {
             a
         };
         let (half, slot) = (spread * scale, chunk.start + off);
+        let (mut low, mut high) = (estimate - half, estimate + half);
+        // a norm that overflows fp32 gives no interval: such a row is kept and scored in fp32
+        if !(low.is_finite() && high.is_finite()) {
+            (low, high) = (f32::NEG_INFINITY, f32::INFINITY);
+        }
         // the k-th lower end only rises, so a slot below it now stays below
-        if top.least().is_none_or(|least| estimate + half >= least) {
-            kept.push((estimate + half, slot, id));
-            top.offer(estimate - half, id, slot);
+        if top.least().is_none_or(|least| high >= least) {
+            kept.push((high, slot, id));
+            top.offer(low, id, slot);
         }
     }
 
@@ -829,6 +831,24 @@ impl Scan<'_> {
             Metric::Cosine | Metric::Dot => (self.kernel.flat_dot)(query, row),
         }
     }
+}
+
+/// the bytes that the codes of one row take in a list of `quant`
+pub(crate) fn code_bytes(dim: usize, metric: Metric, quant: Quant) -> usize {
+    if quant == Quant::Sq8 {
+        4 * dim.div_ceil(4) + 4 + if metric == Metric::L2 { 4 } else { 0 }
+    } else {
+        0
+    }
+}
+
+/// the quantization of the list of an index with `cfg`
+pub(crate) fn quant_of(cfg: &Config) -> Quant {
+    cfg.tail_quant.unwrap_or(if cfg.graph.sq8 {
+        Quant::Sq8
+    } else {
+        Quant::None
+    })
 }
 
 /// a slot that a coded scan keeps: the upper end of its score's interval, the slot, and the id
@@ -1126,6 +1146,22 @@ mod tests {
             }
             assert_eq!(w.snapshot().coded(5), long, "{sq8} {set:?}");
         }
+    }
+
+    #[test]
+    fn a_norm_that_overflows_leaves_the_rows_to_fp32() {
+        let dim = 8;
+        let v = vec![1e20f32; dim];
+        let kernel = Kernel::of(SumOrder::Scalar);
+        let mut w = TailWriter::new(dim, Metric::L2, Quant::Sq8, kernel);
+        for id in 0..20 {
+            w.put(id, &v, id as u64 + 1);
+        }
+        let scan = scan_of(&kernel, Metric::L2, dim, 20);
+        let hits = w
+            .snapshot()
+            .search(&scan, &v, 3, &mut crate::graph::Scratch::new());
+        assert_eq!(hits.iter().map(|h| h.id).collect::<Vec<_>>(), [0, 1, 2]);
     }
 
     /// issue #722: a search reads the rows of its snapshot where they lie while the writer fills later slots of the same chunk; the answer is

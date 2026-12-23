@@ -5,10 +5,10 @@
 //! queries; a filter leaves the segment's rows out). The p50 are of unfiltered searches, timed in turn for `--rounds` rounds, so each holds
 //! the same walk of the small segment.
 //! Before each timed search `--evict` bytes of another buffer are read, so that the list is not in the cache, as after a walk of a large
-//! graph.
+//! graph. The default is 0: searches back to back.
 //!
 //! ```text
-//! cargo run --release --example tailcodes722 -- --cohere FILE.bin --sift vectors.f32
+//! cargo run --release --example tailcodes722 -- --cohere FILE.bin --sift vectors.f32 --evict 67108864
 //! ```
 //! `--cohere` is two little-endian u32 (rows, dim) and then the fp32 rows; `--sift` is fp32 rows of 128 dimensions with no header. A data
 //! set whose flag is missing is left out; the clustered one is made here, `--noise` wide around its `--centres` centres.
@@ -159,6 +159,15 @@ fn main() {
     let cohere = arg("--cohere", "");
     if !cohere.is_empty() {
         let dim = 768;
+        let mut head = [0u8; 8];
+        std::fs::File::open(&cohere)
+            .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head))
+            .unwrap();
+        assert_eq!(
+            u32::from_le_bytes(head[4..].try_into().unwrap()),
+            768,
+            "--cohere must hold 768 dimensions"
+        );
         let rows = floats(&cohere, 8, most * dim);
         let queries = floats(&cohere, 8 + 900_000 * dim * 4, QUERIES * dim);
         sets.push(("cohere768", dim, rows, queries));
@@ -175,6 +184,7 @@ fn main() {
     let queries = all.split_off(most * dim);
     sets.push(("clustered768", dim, all, queries));
 
+    eprintln!("evict bytes: {}", 8 * evict.len());
     println!(
         "data\tmetric\trows\tk\tfp32_us\tauto_us\tauto/fp32 (low-high)\tsq8_us\tsq8/fp32 (low-high)\trecall_auto\trecall_sq8"
     );

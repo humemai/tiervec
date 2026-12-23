@@ -37,7 +37,7 @@ How to read it:
 
 ### Tail
 
-`add` writes into the active tail, a `FlatIndex`, and every search scans it exactly ([DESIGN.md](DESIGN.md#exact-tail)). With `tailQuant` `NONE` the scan is fp32. With `SQ8` it scans int8 codes with one scale per vector and rescores in fp32 every row that the codes' error leaves among the best `k` (`BINARY` is refused for the tail). The default `AUTO` is `SQ8` from 4 MiB of fp32 rows on (1,366 rows of 768 dimensions) for an index with `graph.sq8`, and `NONE` otherwise ([#722](https://github.com/humemai/tiervec/issues/722)). Once the tier holds `smallLimit` live rows, a seal freezes the tail at `tailLimit` (2,000) rows or when its oldest row is older than `tailAgeMs` (60,000 ms), and writers wait at `hardTailFactor` times `max(tailLimit, smallLimit)`, 8,000 rows with the defaults ([DESIGN.md](DESIGN.md#bounds-and-threads)).
+`add` writes into the active tail, a `FlatIndex`, and every search scans all of it ([DESIGN.md](DESIGN.md#exact-tail)). With `tailQuant` `NONE` the scan is fp32. With `SQ8` it scans int8 codes with one scale per vector and rescores in fp32 every row that the codes' error leaves among the best `k` (`BINARY` is refused for the tail). The default `AUTO` is `SQ8` from 4 MiB of fp32 rows on (1,366 rows of 768 dimensions) for an index with `graph.sq8`, and `NONE` otherwise ([#722](https://github.com/humemai/tiervec/issues/722)). Once the tier holds `smallLimit` live rows, a seal freezes the tail at `tailLimit` (2,000) rows or when its oldest row is older than `tailAgeMs` (60,000 ms), and writers wait at `hardTailFactor` times `max(tailLimit, smallLimit)`, 8,000 rows with the defaults ([DESIGN.md](DESIGN.md#bounds-and-threads)).
 
 Evidence: none for the values. The tail size and whether a small graph on the tail would pay are unmeasured, and the sweep of `smallLimit` and `tailLimit` that [#4](https://github.com/humemai/tiervec/issues/4) asks for ran as screen [S26](SCREEN-IDEAS.md#s26-results) after this proposal was written (counts only, no timing): no other value of either passed its bars, so both stay. SQ8 in the tail was measured on one laptop (`rust/examples/tailcodes722.rs`). `hardTailFactor` ran as counts in screen [S44](SCREEN-IDEAS.md#s44-results): 2 and 8 each passed rule 3 against 4 on `a10k` (a tail of half the peak with more build work, or less build work with a larger peak), so they are candidates and 4 stays until a change of default is decided on its own issue.
 
@@ -45,7 +45,7 @@ From the code (`TieredIndex.sealDue`): once the tier holds `smallLimit` live row
 
 ### Small collection below `smallLimit`
 
-Below `smallLimit` (1,000) live rows no graph is built and every search is the exact tail scan ([DESIGN.md](DESIGN.md#sealed-hnsw-segments)). The idea matches practice: Lucene builds no graph for a tiny segment (a threshold of 100 expected visits), and Weaviate's dynamic index starts flat and switches to HNSW above 10,000 objects by default.
+Below `smallLimit` (1,000) live rows no graph is built and every search is the brute-force tail scan ([DESIGN.md](DESIGN.md#sealed-hnsw-segments)). The idea matches practice: Lucene builds no graph for a tiny segment (a threshold of 100 expected visits), and Weaviate's dynamic index starts flat and switches to HNSW above 10,000 objects by default.
 
 Evidence: the value 1,000 is unproven. In the study of many small collections, one tier per collection answered at a p50 of 57.2 µs for 200 rows, below `smallLimit`, and 149.8 µs for 2,000 rows, at recall 1.0000, on generated data of 384 dimensions; at 10,000 collections of 20 rows it used 4.53 times the heap of one shared tier, and an empty tier held about 115 KiB, about 17 KiB since [#239](https://github.com/humemai/tiervec/pull/239) ([BENCHMARKS.md](BENCHMARKS.md#many-small-collections)). In the screen, the tier built no graph on the shapes `p20` and `p200` ([results](SCREEN-IDEAS.md#segments-against-one-graph-results)).
 
@@ -92,7 +92,7 @@ Evidence: a walk of fp32 vectors took 0.92 to 1.40 times as long on mapped rows 
 
 ### Filtered search
 
-The tails are always scanned exactly. In a segment, a `SizedIdFilter` that allows at most `ef` ids is scanned exactly; otherwise the walk runs with a budget of `max(50 * ef, rows / 20)` visits, and a walk that its budget stops is replaced by an exact scan ([DESIGN.md](DESIGN.md#segment-graphs)). With `filterScanBelow` above 0 (default 0.02 since [#272](https://github.com/humemai/tiervec/pull/272); 0 is off), a walk that has asked the filter more than 5 times `ef` and has not ended takes a sample of 256 rows, and a sampled share at or below the threshold is scanned exactly (walk first, since [#298](https://github.com/humemai/tiervec/issues/298)). A segment with hidden rows takes this path even without a filter.
+The tails are always scanned whole. In a segment, a `SizedIdFilter` that allows at most `ef` ids is scanned exactly; otherwise the walk runs with a budget of `max(50 * ef, rows / 20)` visits, and a walk that its budget stops is replaced by an exact scan ([DESIGN.md](DESIGN.md#segment-graphs)). With `filterScanBelow` above 0 (default 0.02 since [#272](https://github.com/humemai/tiervec/pull/272); 0 is off), a walk that has asked the filter more than 5 times `ef` and has not ended takes a sample of 256 rows, and a sampled share at or below the threshold is scanned exactly (walk first, since [#298](https://github.com/humemai/tiervec/issues/298)). A segment with hidden rows takes this path even without a filter.
 
 | Study or screen | Result | Source |
 |---|---|---|
@@ -224,7 +224,6 @@ Nothing below exists. It shows how per-tier choices could be configured without 
 | Key | Tier | Default | Fingerprint | Rank |
 |---|---|---|---|---|
 | `tailQuant` (exists) | Tail, small | `AUTO` | No | 2 |
-| `tail.rerankFactor` (new) | Tail, small | 5, the fixed factor today | No, search time | 2 |
 | `smallLimit`, `tailLimit`, `tailAgeMs`, `hardTailFactor` (exist) | Tail, small | 1000, 2000, 60000, 4 | No | 3, 6 |
 | `seal.graphMinRows` (new) | Sealed | 0: every seal builds a graph | No; the file says its kind | 3 |
 | `graph.M`, `graph.efConstruction`, `graph.alpha`, `graph.sq8` (exist) | Sealed, merged | 16, 200, 1.0, false | Yes, as today | 4, 7 |

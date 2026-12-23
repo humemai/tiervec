@@ -1506,8 +1506,8 @@ impl TieredIndex {
     }
 
     /// The segment of a merge by insertion (`MergeMode.INSERT`): a copy of the graph of `base` without its hidden rows (`seen`: the rows hidden
-    /// when the merge began), into which the rows of `others` (in the order of their versions) are inserted, then repaired and sealed. `vers` has
-    /// the version of each row of `base`. `params` are the parameters that the graph keeps (those of `base`, with the layout's `sq8`).
+    /// when the merge began), into which the rows of `others` (in the order of their versions) are inserted, then repaired and sealed.
+    /// `params` are the parameters that the graph keeps (those of `base`, with the layout's `sq8`).
     #[allow(clippy::too_many_arguments)]
     fn build_inserted<V: RowVector + Sync>(
         &self,
@@ -1530,24 +1530,26 @@ impl TieredIndex {
         };
         let removed = seen.iter().map(|b| b.count_ones() as usize).sum();
         let carried = Carried::over(seg.info(), removed, others.len());
-        let mut vers: std::collections::HashMap<i64, i64> = std::collections::HashMap::new();
-        for row in 0..base.rows() {
-            if seen[row >> 6] >> (row & 63) & 1 != 0 {
-                b.delete(seg.ids[row]); // before the inserts: another input may hold the newer vector of the id
-            } else {
-                vers.insert(seg.ids[row], seg.versions.as_ref().map_or(0, |v| v[row]));
-            }
+        b.delete_rows(seen); // before the inserts: another input may hold the newer vector of the id
+        // the versions of the result in the order of its rows, which is the one that `finish` keeps: the visible rows of the base, then the
+        // others
+        let visible = |row: usize| seen[row >> 6] >> (row & 63) & 1 == 0;
+        let mut by_row = Vec::with_capacity(base.rows() + others.len());
+        for row in (0..base.rows()).filter(|&row| visible(row)) {
+            by_row.push(seg.versions.as_ref().map_or(0, |v| v[row]));
         }
-        for (id, ver, _) in others {
-            if vers.contains_key(id) {
+        let mut added = HashSet::with_capacity(others.len());
+        for &(id, ver, _) in others {
+            if !added.insert(id) || seg.row_of(id).is_some_and(visible) {
                 // ordinary writes hide the older copy of an id, so this is a directory that is not consistent: the rebuild would keep the newer one
                 return Err(Error::corrupt(
                     "VERS",
                     format!("id {id} is visible in two inputs"),
                 ));
             }
-            vers.insert(*id, *ver as i64);
+            by_row.push(ver as i64);
         }
+        drop(added);
         b.add_many(
             others.len(),
             &|i| (others[i].0, others[i].2.vector()),
@@ -1560,7 +1562,6 @@ impl TieredIndex {
         if !params.sq8 {
             built.sq8 = None; // the temporary codes of a build for a RaBitQ index
         }
-        let by_row: Vec<i64> = built.ids.iter().map(|id| vers[id]).collect();
         let base = seg.one_bit.load().as_ref().clone();
         built.one_bit = self.one_bit_plan(
             records,
@@ -1569,6 +1570,7 @@ impl TieredIndex {
             threads,
             base.map(|b| (b, seen.to_vec())),
         );
+        debug_assert_eq!(by_row.len(), built.ids.len());
         let spill = if how.mapped {
             {
                 let w = lock(&self.write);

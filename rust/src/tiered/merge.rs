@@ -411,7 +411,12 @@ impl TieredIndex {
         // takes it (`SegmentRow`)
         let live =
             |at: usize, row: usize| insert != Some(at) && seen[at][row >> 6] >> (row & 63) & 1 == 0;
-        let mut rows = Vec::with_capacity(visible);
+        // room for the rows that are listed below: not those of a graph that is copied
+        let listed = (picked.iter().enumerate())
+            .filter(|&(at, _)| insert != Some(at))
+            .map(|(_, p)| p.rows())
+            .sum::<usize>();
+        let mut rows = Vec::with_capacity(listed.min(visible));
         for (at, part) in picked.iter().enumerate() {
             if insert == Some(at) {
                 continue; // its graph is copied, not read row by row

@@ -4346,13 +4346,8 @@ impl SqliteIndex {
         };
         let mut builder = copy(self.dim, self.metric, self.kernel, &build, &segment)?;
         // the hidden rows leave before the inserts: an added row may be the newer vector of the same id
-        let mut dropped = 0;
-        for (row, &id) in segment.ids.iter().enumerate() {
-            if hidden[row >> 6] >> (row & 63) & 1 != 0 {
-                builder.delete(id);
-                dropped += 1;
-            }
-        }
+        builder.delete_rows(&hidden);
+        let dropped = hidden.iter().map(|b| b.count_ones() as usize).sum();
         let stats = InsertStats {
             kept: segment.ids.len() - dropped,
             dropped,
@@ -4383,8 +4378,9 @@ impl SqliteIndex {
             MergeRows::Half(_) => unreachable!("an insert merge is not planned on fp16 rows"),
         }
         let built = builder.finish();
-        let by_id: HashMap<i64, i64> = rows.iter().copied().collect();
-        let vers: Vec<i64> = built.ids.iter().map(|id| by_id[id]).collect();
+        // `rows` is in the order of the ids and holds every row of the graph (`plan_insert`)
+        let ver_of = |id: &i64| rows[rows.partition_point(|r| r.0 < *id)].1;
+        let vers: Vec<i64> = built.ids.iter().map(ver_of).collect();
         let segment = if on_codes {
             let ids = built.ids.clone();
             let mut reread = self.reread(conn, &ids)?;
@@ -4614,6 +4610,10 @@ impl SqliteIndex {
         if !layout {
             return Ok(None);
         }
+        if rows.windows(2).any(|w| w[0].0 == w[1].0) {
+            // an id visible in two inputs: the build from all rows handles it as before
+            return Ok(None);
+        }
         let bits = &hidden[base].0;
         let mut kept: Vec<i64> = segment
             .ids
@@ -4635,10 +4635,6 @@ impl SqliteIndex {
             .map(|r| r.0)
             .filter(|id| kept.binary_search(id).is_err())
             .collect();
-        if added.len() + kept.len() != rows.len() {
-            // an id visible in two inputs: the build from all rows handles it as before
-            return Ok(None);
-        }
         let reuse = Reuse {
             rows: rows.len(),
             cap: self.row_cap(),

@@ -187,16 +187,16 @@ A memory belongs to somebody, so a search asks for the nearest rows of one user.
 | FAISS | `IDSelector` in the search parameters (HNSW: together with the dead rows) |
 | DiskANN3 | `Read::filtered` with a predicate, then `inline_filtered` with the adaptive beam (100 samples, at most 16 times L) |
 | Qdrant | payload filter on an integer payload index, made before the first row |
-| vsag | its `Filter` class in `KnnSearch`, with the share of rows that pass, and `skip_ratio` 0 (with vsag's default 0.2 a row just written was sometimes not found by its user) |
+| vsag | its `Filter` class in `KnnSearch`, with the share of rows that pass, and `skip_ratio` 0 (with vsag's default 0.2 the conformance test, where a row just written has to be found by its user, failed under L2 in 7 to 20 of 20 runs; with 0 in none) |
 | tiervec | `SearchParams::filter` with an `IdFilter` that knows how many ids pass |
 
 For any other adapter, and with `--filter post`, the driver asks `bk_search` for twice as many rows as hold ten of the user's on average (40 at 50 percent, 200 at 10, 2,000 at 1, 20,000 at 0.1; never more than there are) and drops the other users' rows. The result line says which (`filter`).
 
-**Effort.** One per size, by the rule of `run`: the least value of the grid whose recall@10 on the tuning queries, asked as users of that size, reaches `--target` (0.97). When none does, the best one, marked `target_met: false`.
+**Effort.** One per size, by the rule of `run`: the least value of the grid (the adapter's own, then 4096, 8192, and 16384, the same for every library) whose recall@10 on the tuning queries, asked as users of that size, reaches `--target` (0.97). When none does, the best one, marked `target_met: false`.
 
-In a small check (10,000 rows, 10,000 operations, `--mix even`), FAISS HNSW did not reach the target for the 0.1 percent users at the top of its effort grid (`efSearch` 2048, recall@10 0.86 to 0.87 on the loaded index), while a direct FAISS program without the adapter, on the same rows and filter, returned the same ids for all 100 queries and reached 1.000 at `efSearch` 10,000.
+FAISS HNSW can need a very wide search for a small user. In a small check (10,000 rows), recall@10 for the 0.1 percent users was 0.86 to 0.87 on the loaded index at `efSearch` 2048, the end of its own grid; a direct FAISS program without the adapter, on the same rows and filter, returned the same ids for all 100 queries there and reached 1.000 at `efSearch` 10,000. With the wider grid the driver picked 4096 or 8192 for that size, at a recall@10 of 0.96 or more.
 
-**What the line holds.** Per size: the effort, the search latency beside the stream, the lowest recall@10 over the eleven checkpoints (hits over the size of the exact answer, so a user with fewer than ten rows can reach 1), and `returned_fewer_than_ten` of the searches whose user had ten rows or more. For the run: rows of another user or deleted rows that came back (both must be 0, else `meets_limits` is false), and `probe_not_found` (every 20th write of a user's row is searched for by that user). `summarize.py` prints one row per size. `cargo test` checks that a broken adapter which returns another user's row is caught.
+**What the line holds.** Per size: the effort, the search latency beside the stream, the lowest recall@10 over the eleven checkpoints (hits over the size of the exact answer, so a user with fewer than ten rows can reach 1), and `returned_fewer_than_ten` of the searches whose user had ten rows or more. For the run: rows of another user or deleted rows that came back (both must be 0, else `meets_limits` is false), and `probe_not_found` (every 20th write of a user's row is searched for by that user). `summarize.py` prints one row per size, and no row of a run with such a row or a failed `bk_maintain` says that it meets the limits. `cargo test` checks that a broken adapter which returns another user's row is caught.
 
 ## The conformance test
 

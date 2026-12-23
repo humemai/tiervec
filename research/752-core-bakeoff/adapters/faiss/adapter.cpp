@@ -568,7 +568,8 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors)
   GUARD_END(h)
 }
 
-int bk_add(bk_index* h, uint64_t id, const float* vector) {
+// the row's tag is set in the same locked section as the row
+static int add_row(bk_index* h, uint64_t id, const float* vector, uint32_t tag) {
   if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
   GUARD_BEGIN
   if (!vector || !id_ok(id)) return fail(h, BK_E_ARG, "bad id or vector");
@@ -580,7 +581,7 @@ int bk_add(bk_index* h, uint64_t id, const float* vector) {
   set_omp(1);
   WriterGate gate(h);
   std::unique_lock<std::shared_mutex> lk(h->mu);
-  h->tags.set(id, 0);
+  h->tags.set(id, tag);
   Live l{{NOSLOT, NOSLOT}};
   if (is_hnsw(h)) {
     l.at[h->side] = (uint32_t)h->hnsw->ntotal;
@@ -600,6 +601,8 @@ int bk_add(bk_index* h, uint64_t id, const float* vector) {
   return BK_OK;
   GUARD_END(h)
 }
+
+int bk_add(bk_index* h, uint64_t id, const float* vector) { return add_row(h, id, vector, 0); }
 
 int bk_remove(bk_index* h, uint64_t id) {
   if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
@@ -788,21 +791,12 @@ int bk_build_tagged(bk_index* h, uint64_t n, const uint64_t* ids, const float* v
   if (n && !tags) return fail(h, BK_E_ARG, "tags is NULL");
   GUARD_BEGIN
   if (int rc = bk_build(h, n, ids, vectors); rc != BK_OK) return rc;
-  std::unique_lock<std::shared_mutex> lk(h->mu);
   for (uint64_t i = 0; i < n; ++i) h->tags.set(ids[i], tags[i]);
   return BK_OK;
   GUARD_END(h)
 }
 
-int bk_add_tagged(bk_index* h, uint64_t id, const float* vector, uint32_t tag) {
-  if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
-  GUARD_BEGIN
-  if (int rc = bk_add(h, id, vector); rc != BK_OK) return rc;
-  std::unique_lock<std::shared_mutex> lk(h->mu);
-  h->tags.set(id, tag);
-  return BK_OK;
-  GUARD_END(h)
-}
+int bk_add_tagged(bk_index* h, uint64_t id, const float* vector, uint32_t tag) { return add_row(h, id, vector, tag); }
 
 int bk_maintain(bk_index* h, uint64_t budget_us, uint32_t* did_work) {
   if (!h || !did_work) return fail(h, BK_E_ARG, "bad argument");

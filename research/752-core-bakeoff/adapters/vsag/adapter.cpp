@@ -23,7 +23,7 @@
 // Filtered search: vsag's own `Filter` class (include/vsag/filter.h) passed to `KnnSearch`, with `ValidRatio` set to the share of the live
 // rows that pass, which the library uses to choose how to search; the adapter keeps the tag of each id and the count of each tag.
 // `skip_ratio` is 0, not vsag's default 0.2: with the default the filtered walk passes over some rejected neighbors, and a row that had just been
-// written was then not found by its owner (the "filtered search" conformance test failed under L2 in 7 to 14 of 20 runs, and in 0 of 20 with 0).
+// written was then not found by its owner (the "filtered search" conformance test failed under L2 in 7 to 20 of 20 runs over three param sets, and in 0 of 20 with 0).
 // Training: the codes need data, so bk_add before any bk_build is BK_E_STATE ("add_before_build": false).
 #include <algorithm>
 #include <atomic>
@@ -329,6 +329,7 @@ int make(uint32_t dim, int metric, const char* params, uint32_t threads, bk_inde
     auto r = h->index->Deserialize(in);
     if (!r.has_value()) return fail(nullptr, BK_E_IO, "vsag load: " + r.error().message);
     h->built = true;
+    h->tag_rows[0] = (uint64_t)h->index->GetNumElements();  // tags do not survive a load: every row is tag 0
     std::ifstream labels(std::string(load_path) + "/labels.txt");
     for (size_t i = 0; i < fresh_labels; ++i) {
       int64_t id = 0, label = 0;

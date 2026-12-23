@@ -737,9 +737,6 @@ fn t_two_instances(r: &Run) -> T {
     Ok(())
 }
 
-/// One thread writes while another searches without a pause, under the lock that `beside` would hold (none for an adapter that claims
-/// "search_beside_write"). A row must be found by a search that starts after its add returned, and a row must not come back to a search
-/// that starts after its delete returned. The searcher asks for the deleted rows' own vectors, so a row that lingers is the nearest hit.
 /// The optional filtered search (bakeoff.h): only the asked owner's live rows, and every write seen by the next search.
 fn t_filtered(r: &Run) -> T {
     if r.a.tagged.is_none() {
@@ -906,6 +903,9 @@ fn t_filtered(r: &Run) -> T {
     Ok(())
 }
 
+/// One thread writes while another searches without a pause, under the lock that `beside` would hold (none for an adapter that claims
+/// "search_beside_write"). A row must be found by a search that starts after its add returned, and a row must not come back to a search
+/// that starts after its delete returned. The searcher asks for the deleted rows' own vectors, so a row that lingers is the nearest hit.
 fn t_beside(r: &Run) -> T {
     const WRITES: usize = 400;
     let (idx, all, qs) = r.filled(31)?;

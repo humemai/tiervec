@@ -24,6 +24,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
+/// Efforts tried after an adapter's own grid, the same for every library: a selective filter can need a much wider search than an
+/// unfiltered one, and what that costs shows as latency. `run` and `beside` keep the adapter's grid.
+const WIDE_EFFORTS: [f64; 3] = [4096.0, 8192.0, 16384.0];
+
+fn effort_grid(own: &[f64]) -> Vec<f64> {
+    let last = own.last().copied().unwrap_or(0.0);
+    own.iter()
+        .copied()
+        .chain(WIDE_EFFORTS.into_iter().filter(|e| *e > last))
+        .collect()
+}
+
 /// What the driver knows of the rows: the owner of every id, which ids are live, and how many each tag has.
 struct Rows {
     tags: Vec<u32>,
@@ -318,6 +330,7 @@ pub fn filtered_cmd(a: &Args) -> Res<()> {
     let (b_anon, b_file, b_total) = sampler.peak(0);
     sampler.set_phase(1);
     let s = Searcher { idx: &idx, native };
+    let grid = effort_grid(&caps.effort_grid);
 
     // ---- the effort of each size: the least of the grid whose recall@10 on the tuning queries reaches the target
     let mut sizes: Vec<Size> = Vec::new();
@@ -333,7 +346,7 @@ pub fn filtered_cmd(a: &Args) -> Res<()> {
             }
             None => {
                 let mut recalls = Vec::new();
-                for &e in &caps.effort_grid {
+                for &e in &grid {
                     let mut r = score(&s, &tune, &tune_truth[z], z, e, 2, &rows, None)?;
                     size.sweep.push(json!({"setting": e, "tune_recall": r.recall, "p50_us": pct(&mut r.lat, 0.5), "p99_us": pct(&mut r.lat, 0.99)}));
                     recalls.push((e, r.recall));
@@ -393,6 +406,7 @@ pub fn filtered_cmd(a: &Args) -> Res<()> {
     };
     let mut writes: [Lat; 3] = Default::default(); // add, update, delete
     let (mut checked, mut notfound, mut notfound_at_top_found) = (0u64, 0u64, 0u64);
+    let mut owned_writes = 0u64; // adds and updates of rows that belong to a user
     let (mut searches, mut aborted, mut done) = (0usize, 0usize, 0usize);
     let mut pace = Pacer::start(rate);
     sampler.set_phase(2);
@@ -453,12 +467,13 @@ pub fn filtered_cmd(a: &Args) -> Res<()> {
             aborted = i;
             break;
         }
-        if i % 20 == 0
-            && let Some((id, pi)) = probe
+        if let Some((id, pi)) = probe
+            && let user = rows.tags[id as usize]
+            && let Some(z) = size_of_tag(user)
         {
-            // untimed: a row of a user must be found right after its write by a search of that user
-            let user = rows.tags[id as usize];
-            if let Some(z) = size_of_tag(user) {
+            owned_writes += 1;
+            if owned_writes.is_multiple_of(20) {
+                // untimed: a row of a user must be found right after its write by a search of that user
                 checked += 1;
                 let has = |effort: f64| -> Res<bool> {
                     let ids = s.search(pool.row(pi), user, z, effort, &rows)?;
@@ -466,7 +481,7 @@ pub fn filtered_cmd(a: &Args) -> Res<()> {
                 };
                 if !has(sizes[z].effort)? {
                     notfound += 1;
-                    let top = caps.effort_grid.last().copied().unwrap_or(sizes[z].effort);
+                    let top = grid.last().copied().unwrap_or(sizes[z].effort);
                     if has(top)? {
                         notfound_at_top_found += 1;
                     }
@@ -547,7 +562,7 @@ pub fn filtered_cmd(a: &Args) -> Res<()> {
         .open(a.req("out"))?;
     writeln!(f, "{line}")?;
     println!(
-        "{label} n={n} rep={rep}, {} layout, {}: {}; other user's rows {}, deleted rows {}, not found {}, meets limits: {verdict}",
+        "{label} n={n} rep={rep}, {} layout, {}: {}; other user's rows {}, deleted rows {}, repeated rows {}, not found {}, meets limits: {verdict}",
         spread.name(),
         if native {
             "the library's filter"
@@ -557,6 +572,7 @@ pub fn filtered_cmd(a: &Args) -> Res<()> {
         summary.join("; "),
         v.other_user,
         v.deleted,
+        v.repeated,
         notfound
     );
     drop(sampler);

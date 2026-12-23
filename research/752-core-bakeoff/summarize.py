@@ -111,6 +111,9 @@ BESIDE_HEAD = [
 
 
 def filtered_rows(r):
+    # a size meets the limits only in a run without a row that must not come back and without a failed bk_maintain
+    bad = [r["violations_other_user_returned"], r["violations_deleted_returned"], r["violations_repeated"]]
+    clean = not any(bad) and not r["maintain"]["error"]
     return [
         [
             r["arm"],
@@ -123,9 +126,9 @@ def filtered_rows(r):
             f3(s["recall_min"]),
             f"{ms(s['search']['sched_p50_us'])} / {ms(s['search']['sched_p99_us'])}",
             f"{s['returned_fewer_than_ten']} of {s['searches_of_users_with_ten_rows']}",
-            f"{r['violations_other_user_returned']} / {r['violations_deleted_returned']}",
+            " / ".join(str(n) for n in bad),
             str(r["aborted_at_op"] or "-"),
-            "yes" if s["meets_limits"] else "no",
+            "yes" if clean and s["meets_limits"] else "no",
         ]
         for s in r["sizes"]
     ]
@@ -133,7 +136,7 @@ def filtered_rows(r):
 
 FILTERED_HEAD = [
     "adapter", "metric", "n", "layout", "filter", "rows of the user", "effort", "lowest recall@10", "search p50 / p99 ms",
-    "fewer than ten", "other user's / deleted rows returned (whole run)", "stopped at op", "meets limits",
+    "fewer than ten", "other user's / deleted / repeated rows returned (whole run)", "stopped at op", "meets limits",
 ]
 
 

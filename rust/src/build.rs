@@ -18,7 +18,6 @@ use crate::segment::{Metric, Segment, Sq8, f16_to_f32, f32_to_f16};
 use crate::sq8mean::{MeanSum, mean_of, quantize_about};
 use crate::writer::StoredVectors;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -385,8 +384,6 @@ pub(crate) struct GraphBuilder {
     n_dead: usize,
     /// set by `finish` once the deleted rows are removed: no walk goes through them any more (`REMOVED` of Java)
     removed: bool,
-    /// the row of each id, for a builder that takes deletes and replaces (`from_segment`); `None` for a plain build
-    id_map: Option<HashMap<i64, u32>>,
 }
 
 /// The distances that graph construction has computed in this process (measurements only, feature `dist-count`).
@@ -569,7 +566,6 @@ impl GraphBuilder {
             dead: Vec::new(),
             n_dead: 0,
             removed: false,
-            id_map: None,
         })
     }
 
@@ -665,11 +661,8 @@ impl GraphBuilder {
                 None => {}
             }
         }
-        let mut map = HashMap::with_capacity(n);
         for r in 0..n {
-            let id = seg.ids[r];
-            b.ids.push(id);
-            map.insert(id, r as u32);
+            b.ids.push(seg.ids[r]);
             let v = if rows || (b.packed && seg.sq8.is_none()) {
                 seg.row_vector(r)
             } else {
@@ -746,7 +739,6 @@ impl GraphBuilder {
             *b.entry.get_mut().unwrap_or_else(PoisonError::into_inner) =
                 Some((e as u32, seg.level[e] as usize));
         }
-        b.id_map = Some(map);
         Ok(b)
     }
 
@@ -788,20 +780,10 @@ impl GraphBuilder {
         self.qshift.get(row as usize).copied().unwrap_or(0.0)
     }
 
-    /// `GraphIndex.delete`: the row of `id` leads walks as before, and is no hit and no neighbor after `finish`. False when the graph has no
-    /// such id (or no id map).
-    pub(crate) fn delete(&mut self, id: i64) -> bool {
-        let Some(o) = self.id_map.as_mut().and_then(|m| m.remove(&id)) else {
-            return false;
-        };
-        self.tombstone(o);
-        true
-    }
-
-    /// For a merge by insertion, on a builder that a segment was just copied into: deletes the rows that `hidden` marks and lets the map of
-    /// ids go. That map holds an entry for every row, and the merge finds its ids in the segment. The builder takes no `delete` after this.
+    /// Deletes the rows that `hidden` marks, one bit for each row: they lead walks as before, and are no hit and no neighbor after `finish`.
+    /// For a merge by insertion, on a builder that a segment was just copied into. The builder keeps no map of its ids: the caller sees to it
+    /// that no added row has the id of a row that stays.
     pub(crate) fn delete_rows(&mut self, hidden: &[u64]) {
-        self.id_map = None;
         for o in 0..self.ids.len() {
             if hidden[o >> 6] >> (o & 63) & 1 != 0 {
                 self.tombstone(o as u32);
@@ -1123,25 +1105,21 @@ impl GraphBuilder {
     /// a row whose vector is in the form of the graph already, inserted on this thread
     #[cfg(test)]
     pub(crate) fn push_row(&mut self, id: i64, stored: Vec<f32>) {
-        let (o, level, replaced) = self.prepare_row(id, stored);
+        let (o, level) = self.prepare_row(id, stored);
         let mut work = std::mem::replace(&mut self.work, Work::new());
         self.insert(&mut work, o, level);
         self.work = work;
-        if let Some(old) = replaced {
-            self.tombstone(old);
-        }
     }
 
-    /// Appends a row without linking it: its vector and codes, its layer, an empty list for each layer. Returns its number, its layer, and the
-    /// row of the same id that it replaces (`GraphIndex.add`: the old row is deleted once the new one is in).
-    fn prepare_row(&mut self, id: i64, stored: Vec<f32>) -> (u32, usize, Option<u32>) {
+    /// Appends a row without linking it: its vector and codes, its layer, an empty list for each layer. Returns its number and its layer.
+    fn prepare_row(&mut self, id: i64, stored: Vec<f32>) -> (u32, usize) {
         if self.packed {
             self.push_codes(&stored);
             if !self.p.sq8_only {
                 push_half(&mut self.half, &stored);
             }
             self.ids.push(id);
-            return self.register_row(id);
+            return self.register_row();
         }
         self.vectors.extend_from_slice(&stored);
         let at = self.ids.len();
@@ -1149,7 +1127,7 @@ impl GraphBuilder {
     }
 
     /// the registration of row `at` of `self.vectors` (already there, in graph form): its codes, level, lists and id map entry
-    fn prepare_row_meta(&mut self, id: i64, at_row: usize) -> (u32, usize, Option<u32>) {
+    fn prepare_row_meta(&mut self, id: i64, at_row: usize) -> (u32, usize) {
         self.ids.push(id);
         if self.p.sq8 {
             let vectors = std::mem::take(&mut self.vectors);
@@ -1160,7 +1138,7 @@ impl GraphBuilder {
             let row = &self.vectors[at_row * self.dim..(at_row + 1) * self.dim];
             push_half(&mut self.half, row);
         }
-        self.register_row(id)
+        self.register_row()
     }
 
     /// appends the SQ8 codes of a row in graph form, and their three numbers
@@ -1175,8 +1153,8 @@ impl GraphBuilder {
         }
     }
 
-    /// the part of a row's registration that does not read its vector: its layer, an empty list for each layer, its id map entry
-    fn register_row(&mut self, id: i64) -> (u32, usize, Option<u32>) {
+    /// the part of a row's registration that does not read its vector: its layer, an empty list for each layer
+    fn register_row(&mut self) -> (u32, usize) {
         let o = self.ids.len() as u32 - 1;
         let level = self.level_for();
         self.links.push(RwLock::new(vec![Vec::new(); level + 1]));
@@ -1186,8 +1164,7 @@ impl GraphBuilder {
         }
         self.live.push(AtomicBool::new(false));
         self.dead.push(false);
-        let replaced = self.id_map.as_mut().and_then(|m| m.insert(id, o));
-        (o, level, replaced)
+        (o, level)
     }
 
     /// Adds `n` rows, `row(i)` giving the id and the vector of the i-th, and inserts them with up to `threads` threads, as Java's `insertAll`
@@ -1206,7 +1183,6 @@ impl GraphBuilder {
         tick: &(dyn Fn(&Pace, usize) -> Result<(), Error> + Sync),
     ) -> Result<(), Error> {
         let mut todo: Vec<(u32, usize)> = Vec::with_capacity(n);
-        let mut replaced = Vec::new();
         for i in 0..n {
             let (_, v) = row(i);
             let v = v.as_ref();
@@ -1258,7 +1234,7 @@ impl GraphBuilder {
         for i in 0..n {
             let (id, v) = row(i);
             let v = v.as_ref();
-            let (o, level, old) = self.prepare_row(
+            let (o, level) = self.prepare_row(
                 id,
                 if stored {
                     v.to_vec() // unit length already: a second normalization can move the last bit of the fp16 copy
@@ -1267,9 +1243,8 @@ impl GraphBuilder {
                 },
             );
             todo.push((o, level));
-            replaced.extend(old);
         }
-        self.insert_prepared(n, todo, replaced, threads, pace, tick)
+        self.insert_prepared(n, todo, threads, pace, tick)
     }
 
     /// `add_many` for a builder that is empty, taking the rows as one array that it keeps: `vectors` holds `ids.len()` rows of `dim` floats, in
@@ -1305,13 +1280,11 @@ impl GraphBuilder {
             self.qnorm.reserve_exact(n);
         }
         let mut todo: Vec<(u32, usize)> = Vec::with_capacity(n);
-        let mut replaced = Vec::new();
         for (i, &id) in ids.iter().enumerate() {
-            let (o, level, old) = self.prepare_row_meta(id, i);
+            let (o, level) = self.prepare_row_meta(id, i);
             todo.push((o, level));
-            replaced.extend(old);
         }
-        self.insert_prepared(n, todo, replaced, threads, pace, tick)
+        self.insert_prepared(n, todo, threads, pace, tick)
     }
 
     /// `add_many_owned` for a builder of `BuildPrecision::Fp16` over a segment with external vectors (issue #734): the rows come as the fp16
@@ -1354,14 +1327,12 @@ impl GraphBuilder {
         self.qnorm = norm;
         self.ids.reserve_exact(n);
         let mut todo: Vec<(u32, usize)> = Vec::with_capacity(n);
-        let mut replaced = Vec::new();
         for &id in ids {
             self.ids.push(id);
-            let (o, level, old) = self.register_row(id);
+            let (o, level) = self.register_row();
             todo.push((o, level));
-            replaced.extend(old);
         }
-        self.insert_prepared(n, todo, replaced, threads, pace, tick)
+        self.insert_prepared(n, todo, threads, pace, tick)
     }
 
     /// `add_many_owned` for a builder of `BuildPrecision::Sq8Sym` over a segment with external vectors (issue #747): the rows come as the SQ8
@@ -1383,7 +1354,7 @@ impl GraphBuilder {
     ) -> Result<(), Error> {
         let n = ids.len();
         let d = self.dim;
-        if (!self.ids.is_empty() && (self.id_map.is_none() || !self.vectors.is_empty()))
+        if !self.vectors.is_empty()
             || self.precision != BuildPrecision::Sq8Sym
             || !self.p.sq8
             || codes.len() != n * d
@@ -1412,14 +1383,12 @@ impl GraphBuilder {
         }
         self.ids.reserve_exact(n);
         let mut todo: Vec<(u32, usize)> = Vec::with_capacity(n);
-        let mut replaced = Vec::new();
         for &id in ids {
             self.ids.push(id);
-            let (o, level, old) = self.register_row(id);
+            let (o, level) = self.register_row();
             todo.push((o, level));
-            replaced.extend(old);
         }
-        self.insert_prepared(n, todo, replaced, threads, pace, tick)
+        self.insert_prepared(n, todo, threads, pace, tick)
     }
 
     /// `add_many_codes` for a `new_packed` builder that is empty: the rows of `ids` as `rows` holds them, taken over, not copied
@@ -1457,14 +1426,13 @@ impl GraphBuilder {
         &mut self,
         n: usize,
         todo: Vec<(u32, usize)>,
-        replaced: Vec<u32>,
         threads: usize,
         pace: &mut Pace,
         tick: &(dyn Fn(&Pace, usize) -> Result<(), Error> + Sync),
     ) -> Result<(), Error> {
         self.fill_shift();
         let th = threads.clamp(1, n / 256 + 1);
-        let result = if th == 1 {
+        if th == 1 {
             let mut work = std::mem::replace(&mut self.work, Work::new());
             let r = self.insert_range(&mut work, &todo, pace, 1, tick, &AtomicBool::new(false));
             self.work = work;
@@ -1503,12 +1471,7 @@ impl GraphBuilder {
             // a later single-threaded call on the same pace (the last, smaller segment of a merge) waits for the whole of them, not only its own
             pace.inserted += n as u64;
             results.into_iter().collect()
-        };
-        // an id that the graph held already is replaced: its old row is deleted (`GraphIndex.add`)
-        for old in replaced {
-            self.tombstone(old);
         }
-        result
     }
 
     /// the inserts of one range of rows, on the calling thread; an error (or a stop that another range raised) ends it
@@ -2408,10 +2371,7 @@ mod tests {
         let mut b = GraphBuilder::new(DIM, Metric::L2, kernel, &p).unwrap();
         let n = 1600usize;
         let todo: Vec<(u32, usize)> = (0..n as u64)
-            .map(|i| {
-                let (o, level, _) = b.prepare_row(i as i64, graph_form(Metric::L2, &vec_of(i)));
-                (o, level)
-            })
+            .map(|i| b.prepare_row(i as i64, graph_form(Metric::L2, &vec_of(i))))
             .collect();
         let mut work = Work::new();
         for k in 0..100 {
@@ -2458,7 +2418,7 @@ mod tests {
                 z ^= z >> 7;
                 z ^= z << 17;
                 if z % 10 < 4 {
-                    assert!(g.delete(id as i64));
+                    g.tombstone(id as u32);
                 }
             }
             for id in n..n + 20 {
@@ -2497,7 +2457,7 @@ mod tests {
                 segment_of(built, DIM, Metric::L2, p, &vec![0i64; n], SumOrder::Scalar).unwrap();
             let mut g = GraphBuilder::from_segment(DIM, Metric::L2, kernel, &p, &seg).unwrap();
             for id in (0..n).filter(|id| id % 3 == 0) {
-                assert!(g.delete(id as i64));
+                g.tombstone(id as u32);
             }
             for id in n..n + 20 {
                 g.add(id as i64, &vec_of(seed * 10_000 + id as u64))
@@ -2527,7 +2487,7 @@ mod tests {
                 segment_of(built, DIM, Metric::L2, p, &vec![0i64; n], SumOrder::Scalar).unwrap();
             let mut g = GraphBuilder::from_segment(DIM, Metric::L2, kernel, &p, &seg).unwrap();
             for id in (0..n).filter(|id| id % 3 == 0) {
-                assert!(g.delete(id as i64));
+                g.tombstone(id as u32);
             }
             g.consolidate();
             let mut count = vec![0i32; n];

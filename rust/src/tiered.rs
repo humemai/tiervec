@@ -1506,7 +1506,8 @@ impl TieredIndex {
     }
 
     /// The segment of a merge by insertion (`MergeMode.INSERT`): a copy of the graph of `base` without its hidden rows (`seen`: the rows hidden
-    /// when the merge began), into which the rows of `others` (in the order of their versions) are inserted, then repaired and sealed. `params` are the parameters that the graph keeps (those of `base`, with the layout's `sq8`).
+    /// when the merge began), into which the rows of `others` (in the order of their versions) are inserted, then repaired and sealed.
+    /// `params` are the parameters that the graph keeps (those of `base`, with the layout's `sq8`).
     #[allow(clippy::too_many_arguments)]
     fn build_inserted<V: RowVector + Sync>(
         &self,

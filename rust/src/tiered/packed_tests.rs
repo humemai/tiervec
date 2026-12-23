@@ -371,11 +371,7 @@ fn a_merge_gives_the_segment_of_an_fp32_held_build_in_both_modes() {
                         GraphBuilder::from_segment(DIM, metric, t.kernel, &p, &with_codes).unwrap()
                     };
                     let bits = big.hidden_bits();
-                    for r in 0..big.rows() {
-                        if bits[r >> 6] >> (r & 63) & 1 != 0 {
-                            b.delete(big.segment.ids[r]);
-                        }
-                    }
+                    b.delete_rows(&bits);
                     rows = visible(&parts[1]);
                 } else {
                     rows = parts.iter().flat_map(|p| visible(p)).collect();
@@ -738,11 +734,7 @@ fn codes_only_builds_give_the_graph_of_an_sq8sym_build_that_holds_the_fp32_rows(
                     b = GraphBuilder::from_segment(DIM, metric, t.kernel, &p, &big.segment)
                         .unwrap();
                     let bits = big.hidden_bits();
-                    for r in 0..big.rows() {
-                        if bits[r >> 6] >> (r & 63) & 1 != 0 {
-                            b.delete(big.segment.ids[r]);
-                        }
-                    }
+                    b.delete_rows(&bits);
                     visible(&parts[1])
                 } else {
                     // a rebuild of decoded codes keeps the mean of the input with the most visible rows
@@ -832,7 +824,7 @@ fn a_merge_by_insertion_keeps_each_version_and_refuses_an_id_that_two_inputs_sho
         let rows: Vec<(i64, u64, &[f32])> =
             others.iter().map(|&id| (id, 1, v.as_slice())).collect();
         let how = t.layout_of(&lock(&t.write));
-        t.build_inserted(base, seen, &rows, cfg.graph, how, 0, 1, None)
+        t.build_inserted(base, seen, &rows, cfg.graph, how, 0, 1, None, false)
             .map(|_| ())
     };
     let hidden_in_base = base.segment.ids[(0..base.rows())

@@ -785,7 +785,7 @@ fn t_beside(r: &Run) -> T {
             }
             Ok(())
         });
-        let writes = || -> T {
+        let mut writes = || -> T {
             for (i, (id, v)) in new.iter().enumerate() {
                 {
                     let _g = gate.write();
@@ -796,6 +796,21 @@ fn t_beside(r: &Run) -> T {
                     return Err(format!(
                         "row {id} was not found by a search that started after its add returned"
                     ));
+                }
+                if r.a.caps.native_update {
+                    // another row than the ones that are removed; its new vector is what a later search must find it by
+                    let id = all[i * 3 + 1].0;
+                    let nv = keep(&g.vector());
+                    {
+                        let _g = gate.write();
+                        idx.update(id, nv).map_err(|x| x.to_string())?;
+                    }
+                    let found = gate.probe(|| idx.search(nv, 10, e).map_err(|x| x.to_string()))?;
+                    if !found.0.contains(&id) {
+                        return Err(format!(
+                            "row {id} was not found by its new vector by a search that started after its update returned"
+                        ));
+                    }
                 }
                 let (old, ov) = &all[i * 3];
                 {

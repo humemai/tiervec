@@ -1,7 +1,8 @@
 """Prints the result lines of `bakeoff run` as markdown tables: uv run --no-project python -I summarize.py results.jsonl [...]
 
 One table for the streams `write` and `read`, and a second one for the `aging` workload (recall at the start, at the end, right after the burst
-and a minute later, the lowest, the slope, the burst, and memory and size at the start and at the end).
+and a minute later, the lowest, the slope, the burst, and memory and size at the start and at the end). Lines of `bakeoff beside` have a
+table of their own.
 Every figure comes from the file; nothing is typed. Latency is from the scheduled start of each operation (a late operation counts its wait).
 """
 import json
@@ -79,6 +80,36 @@ AGING_HEAD = [
 ]
 
 
+def beside_row(r):
+    def pair(x):
+        return f"{ms(x['sched_p50_us'])} / {ms(x['sched_p99_us'])} / {ms(x['sched_max_us'])}"
+
+    return [
+        r["arm"],
+        r["metric"],
+        r["mix"],
+        str(r["n"]),
+        f"{r['setting']:g}",
+        f3(r["recall_min"] if r["recall_min"] < 2 else None),
+        "driver lock" if r["lock"] != "none" else "none",
+        pair(r["search_quiet"]),
+        pair(r["search_beside"]),
+        ms(r["write_alone"]["all"]["sched_p99_us"]),
+        ms(r["write_beside"]["all"]["sched_p99_us"]),
+        f"{r['overlap']['search']:.2f} / {r['overlap']['write']:.2f}",
+        f"{r['violations_deleted_returned']} / {r['probe_not_found']} of {r['probe_checked']}",
+        str(r["aborted_at_op"] or "-"),
+        "yes" if r["meets_limits"] else "no",
+    ]
+
+
+BESIDE_HEAD = [
+    "adapter", "metric", "mix", "n", "effort", "lowest recall@10", "lock", "search p50 / p99 / max ms, writes stopped",
+    "search p50 / p99 / max ms, beside writes", "write p99 ms alone", "write p99 ms beside searches", "overlap searches / writes",
+    "deleted returned / probes missed", "stopped at op", "meets limits",
+]
+
+
 def table(head, rows):
     print("| " + " | ".join(head) + " |")
     print("|" + "---|" * len(head))
@@ -91,6 +122,8 @@ def main(paths):
     for p in paths:
         with open(p) as f:
             lines += [json.loads(line) for line in f if line.strip()]
+    beside = [r for r in lines if r.get("kind") == "beside"]
+    lines = [r for r in lines if r.get("kind") != "beside"]
     std = [r for r in lines if r["mix"] != "aging"]
     aging = [r for r in lines if r["mix"] == "aging"]
     if std:
@@ -102,6 +135,10 @@ def main(paths):
         table(HEAD, [row(r) for r in aging])
         print()
         table(AGING_HEAD, [aging_row(r) for r in aging])
+    if beside:
+        if lines:
+            print()
+        table(BESIDE_HEAD, [beside_row(r) for r in beside])
 
 
 if __name__ == "__main__":

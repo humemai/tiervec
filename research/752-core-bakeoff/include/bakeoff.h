@@ -27,8 +27,10 @@
  *     BK_E_INTERNAL, where the only call that is guaranteed to work is bk_close.
  *   - bk_last_error(h) returns the text of the last error of that handle (empty when none). bk_last_error(NULL) returns the last error of
  *     bk_open or bk_load on the calling thread (those have no handle yet).
- *   - With "search_beside_write" the error text is per thread: a failure on one thread never changes what another thread was given. The
- *     caller reads it on the thread whose call failed, before that thread's next call.
+ *   - With "search_beside_write" an adapter keeps one error text per thread, the last failure on that thread, so that a failure on one
+ *     thread never changes what another thread was given. bk_last_error(h) returns it when that failure was on `h`, and an empty string
+ *     when the thread's last failure was on another handle (or on none). The caller reads it on the thread whose call failed, right after
+ *     that call.
  *
  * Ids, vectors, metrics
  *   - An id is a caller's uint64 below 2^63 (the driver's ids are u32; a library with signed 64-bit ids needs no mapping; an id of 2^63 or more is BK_E_ARG).

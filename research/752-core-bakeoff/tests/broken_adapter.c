@@ -4,7 +4,8 @@
  * a library does that is not safe beside writes:
  *   "deleted"   a row removed while a search runs stays searchable
  *   "lost_new"  a row added while a search runs is never found
- * "slow_writes" is no fault of the results: every write takes 4 ms, more than the schedule of the test gives it.
+ * "slow_writes" is no fault of the results: every write takes 4 ms, more than the schedule of the test gives it. "locking_writes": the
+ * same 4 ms with the mutex held, so that searches queue up behind the writes.
  * Not an adapter to copy: it checks no arguments, has no cosine, and no save.
  */
 #include <pthread.h>
@@ -23,7 +24,7 @@ typedef struct {
 
 struct bk_index {
   uint32_t dim;
-  int fault_deleted, fault_lost, slow_writes;
+  int fault_deleted, fault_lost, slow_writes, locking_writes;
   atomic_int searching;
   pthread_mutex_t mu;
   row* rows;
@@ -47,6 +48,7 @@ int bk_open(uint32_t dim, int metric, const char* params, uint32_t threads, bk_i
   h->fault_deleted = params && strstr(params, "\"fault\":\"deleted\"");
   h->fault_lost = params && strstr(params, "\"fault\":\"lost_new\"");
   h->slow_writes = params && strstr(params, "\"fault\":\"slow_writes\"");
+  h->locking_writes = params && strstr(params, "\"fault\":\"locking_writes\"");
   pthread_mutex_init(&h->mu, NULL);
   *out = h;
   return BK_OK;
@@ -82,6 +84,7 @@ int bk_add(bk_index* h, uint64_t id, const float* vector) {
   if (h->slow_writes) usleep(4000);
   int lost = h->fault_lost && atomic_load(&h->searching) > 0;
   pthread_mutex_lock(&h->mu);
+  if (h->locking_writes) usleep(4000);
   int rc = BK_OK;
   if (find(h, id)) rc = BK_E_EXISTS;
   else append(h, id, vector, !lost);
@@ -98,6 +101,7 @@ int bk_remove(bk_index* h, uint64_t id) {
   if (h->slow_writes) usleep(4000);
   int ghost = h->fault_deleted && atomic_load(&h->searching) > 0;
   pthread_mutex_lock(&h->mu);
+  if (h->locking_writes) usleep(4000);
   row* r = find(h, id);
   if (r) {
     r->live = 0;

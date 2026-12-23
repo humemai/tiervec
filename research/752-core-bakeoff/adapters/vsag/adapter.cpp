@@ -201,7 +201,7 @@ struct bk_index {
     return it == label_by_id.end() ? (int64_t)id : it->second;
   }
   // 2^62 and up are the fresh labels, once there can be any
-  uint64_t id_limit() const { return prm.remove_batch > 1 || !label_by_id.empty() ? (uint64_t)kFreshLabel : 1ULL << 63; }
+  uint64_t id_limit() const { return prm.remove_batch > 1 || used_fresh || !label_by_id.empty() ? (uint64_t)kFreshLabel : 1ULL << 63; }
   std::shared_mutex labels_mu;        // searches read the label maps while a write changes them
   std::atomic<bool> used_fresh{false};  // a fresh label was made or loaded: an unmapped one of 2^62 and up is not a row's id
 };

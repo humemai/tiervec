@@ -7,9 +7,14 @@
 //! Odd blocks run quiet, beside, alone; even blocks run alone, beside, quiet, so that no kind of phase sees a larger index on average.
 //! Recall is scored after each block, with nothing running.
 //!
-//! In a `beside` phase one thread may finish before the other. A sample counts as `beside` only when its call started while the other
-//! thread was still at work; the rest of the slower side still runs (the stream must stay whole) and is recorded as `beside_tail`, which
-//! no ratio reads. `overlap` is the share of each side that counted.
+//! In a `beside` phase one thread may finish before the other. A sample counts as `beside` when it was due while the other thread was still
+//! at work, also when its call only started after that (a search that queued up behind writes is the effect measured here). The rest is
+//! recorded as `beside_tail`, which no ratio reads. `overlap` is the share of each side whose call started while the other was at work:
+//! a low share says that the counted samples of that side ran mostly on their own, late.
+//!
+//! Two things to keep in mind when reading the figures. For an adapter that runs without the lock the writer's own probe searches (every
+//! 20th write, about 9 a second at the default rates) run beside the measured searches. And a `quiet` or `beside` phase searches about
+//! half of the block's searches of the stream: as many as fit into the time of the writes that run in it.
 use crate::Args;
 use crate::driver::{self, MaintThread, Pool, as_json, recall_on, scored_ids};
 use crate::ffi::{Adapter, Caps, Index};
@@ -125,12 +130,24 @@ struct Ctx<'a> {
     effort: f64,
     max_lag_s: f64,
     stop: AtomicBool,
+    /// the first operation that passed the lag limit (0: none), and the live rows after the writes that were applied
+    aborted_at: AtomicU64,
+    live: AtomicU64,
+}
+impl Ctx<'_> {
+    fn abort(&self, op: usize) {
+        let _ = self
+            .aborted_at
+            .compare_exchange(0, op as u64, SeqCst, SeqCst);
+        self.stop.store(true, SeqCst);
+    }
 }
 
 /// One measured call.
 #[derive(Clone, Copy)]
 struct Sample {
-    /// when the call started (for a search or a write under the lock: when it began to wait)
+    /// when the operation was due on its thread's schedule, and when its call started (under the lock: when it began to wait)
+    due: Instant,
     started: Instant,
     us: u64,
     sch: u64,
@@ -155,11 +172,17 @@ struct Ran {
     violations: u64,
 }
 impl Ran {
-    /// The samples that started before the other side had ended, and the rest.
+    /// The samples that were due before the other side had ended, and the rest.
     fn split(&self, other_ended: Option<Instant>) -> (Vec<Sample>, Vec<Sample>) {
         self.samples
             .iter()
-            .partition(|s| other_ended.is_some_and(|end| s.started < end))
+            .partition(|s| other_ended.is_some_and(|end| s.due < end))
+    }
+    /// How many calls started before the other side had ended.
+    fn started_beside(&self, other_ended: Option<Instant>) -> usize {
+        other_ended.map_or(0, |end| {
+            self.samples.iter().filter(|s| s.started < end).count()
+        })
     }
 }
 
@@ -180,6 +203,7 @@ fn search_phase(c: &Ctx, queries: &[(usize, usize)], rate: f64) -> Res<Ran> {
         let (ids, _) = c.idx.search(&c.qs[qi], K, c.effort)?;
         let us = t.elapsed().as_micros() as u64;
         let sch = pace.latency_us(us);
+        let returned = Instant::now();
         drop(guard);
         ran.violations += c.seen.violations(&ids, before);
         // the driver's own probe is not the library's doing: its share of this wait is taken out, and the schedule moves by it, as the
@@ -194,6 +218,7 @@ fn search_phase(c: &Ctx, queries: &[(usize, usize)], rate: f64) -> Res<Ran> {
         let wait = ((locked - t).as_micros() as u64).saturating_sub(probe);
         let (us, sch) = (us.saturating_sub(probe), sch.saturating_sub(probe));
         ran.samples.push(Sample {
+            due: returned - Duration::from_micros(sch),
             started: t,
             us,
             sch,
@@ -201,7 +226,7 @@ fn search_phase(c: &Ctx, queries: &[(usize, usize)], rate: f64) -> Res<Ran> {
             op,
         });
         if sch as f64 > c.max_lag_s * 1e6 {
-            c.stop.store(true, SeqCst);
+            c.abort(op);
         }
     }
     ran.ended = Some(Instant::now());
@@ -294,8 +319,19 @@ fn write_phase(
         }
         let us = t.elapsed().as_micros() as u64;
         let sch = pace.latency_us(us);
+        let returned = Instant::now();
         drop(guard);
+        match op {
+            Op::Add(..) => {
+                c.live.fetch_add(1, SeqCst);
+            }
+            Op::Delete(_) => {
+                c.live.fetch_sub(1, SeqCst);
+            }
+            _ => {}
+        }
         ran.samples.push(Sample {
+            due: returned - Duration::from_micros(sch),
             started: t,
             us,
             sch,
@@ -303,7 +339,7 @@ fn write_phase(
             op: i,
         });
         if sch as f64 > c.max_lag_s * 1e6 {
-            c.stop.store(true, SeqCst);
+            c.abort(i);
         }
         // read your writes, sampled as in `run`: a row must be found by a search that starts after its write returned
         if let Some((id, pi)) = probe.filter(|_| i % 20 == 0) {
@@ -498,6 +534,8 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
         effort,
         max_lag_s,
         stop: AtomicBool::new(false),
+        aborted_at: AtomicU64::new(0),
+        live: AtomicU64::new(n as u64),
     };
     let (mut quiet, mut beside) = (Lat::default(), Lat::default());
     let (mut w_beside, mut w_alone) = (Writes::default(), Writes::default());
@@ -505,6 +543,8 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
     let (mut s_tail, mut w_tail) = (Lat::default(), Writes::default());
     let mut probes = Probes::default();
     let (mut viol, mut aborted) = (0u64, 0usize);
+    // of each side of the `beside` phases, the calls that started while the other side was at work
+    let (mut s_started, mut w_started) = (0usize, 0usize);
     // calls done and seconds spent without the probes: searches quiet, searches beside, writes beside, writes alone
     let mut spent = [[0.0f64; 2]; 4];
     sampler.set_phase(2);
@@ -589,6 +629,8 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
                     let op_of = |x: &Sample| with[with.partition_point(|w| w.0 < x.op)].1;
                     in_w.iter().for_each(|x| w_beside.push(op_of(x), x));
                     out_w.iter().for_each(|x| w_tail.push(op_of(x), x));
+                    s_started += searched.started_beside(wrote.ended);
+                    w_started += wrote.started_beside(searched.ended);
                     entry["search"] = tail(&in_s.iter().map(|x| x.sch).collect::<Vec<_>>());
                     entry["write"] = tail(&in_w.iter().map(|x| x.sch).collect::<Vec<_>>());
                     entry["search_tail_n"] = json!(out_s.len());
@@ -617,11 +659,13 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
             }
             phases.push(entry);
             if ctx.stop.load(SeqCst) {
-                aborted = c * (ops / 10);
+                aborted = ctx.aborted_at.load(SeqCst) as usize;
                 break;
             }
         }
         if aborted > 0 {
+            // the block that was cut short: its phases as far as they ran, and no recall (the writes of the block are not all applied)
+            ck.push(json!({"ckpt": c, "op": aborted, "aborted": true, "phases": phases}));
             break;
         }
         let mut entry = score(c, w.len())?;
@@ -657,10 +701,10 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
         "search_beside_over_quiet": over(&beside.sch, &quiet.sch),
         "write_beside_over_alone": over(&w_beside.all.sch, &w_alone.all.sch),
     });
-    let share = |counted: usize, tail: usize| counted as f64 / (counted + tail).max(1) as f64;
+    let share = |started: usize, all: usize| started as f64 / all.max(1) as f64;
     let overlap = json!({
-        "search": share(beside.sch.len(), s_tail.sch.len()),
-        "write": share(w_beside.all.sch.len(), w_tail.all.sch.len()),
+        "search": share(s_started, beside.sch.len() + s_tail.sch.len()),
+        "write": share(w_started, w_beside.all.sch.len() + w_tail.all.sch.len()),
     });
     let writes_done = w_beside.all.sch.len() + w_tail.all.sch.len() + w_alone.all.sch.len();
     let per_s = |k: usize| spent[k][0] / spent[k][1].max(1e-9);
@@ -670,7 +714,7 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
         "lock": if ctx.gate.gated { "driver reader-writer lock" } else { "none" },
         "mix": mix, "search_rate": search_rate, "write_rate": write_rate, "n": n, "ops": ops, "seed": seed, "rep": rep, "threads": threads,
         "setting": effort, "effort_rule": if fixed_effort.is_some() { "fixed" } else { "least effort with tune recall@10 >= target" },
-        "target_met": target_met, "target": target, "tune_queries": tune_n, "load_s": load_s, "live_end": w.len(),
+        "target_met": target_met, "target": target, "tune_queries": tune_n, "load_s": load_s, "live_end": ctx.live.load(SeqCst),
         "stream_s": stream_s, "writes_done": writes_done, "aborted_at_op": aborted,
         "achieved_ops_s": {"search_quiet": per_s(0), "search_beside": per_s(1), "write_beside": per_s(2), "write_alone": per_s(3)},
         "violations_deleted_returned": viol, "probe_checked": probes.checked, "probe_not_found": probes.not_found,

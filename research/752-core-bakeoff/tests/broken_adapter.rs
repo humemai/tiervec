@@ -162,22 +162,32 @@ fn beside_counts_what_a_broken_adapter_returns_and_loses() {
         n(&sound["search_beside"]) + n(&sound["search_beside_tail"]),
         n(&sound["search_quiet"])
     );
-    // writes that take longer than their schedule: the searches end first, and the writes after that are not beside anything
+    // writes that take longer than their schedule: the searches end first, and the writes go on by themselves
     let slow = run("slow_writes");
-    let (counted, tail) = (
-        n(&slow["write_beside"]["all"]),
-        n(&slow["write_beside_tail"]["all"]),
-    );
-    let share = |side: &str| slow["overlap"][side].as_f64().unwrap();
-    assert!(share("write") < 0.6, "{}", slow["overlap"]);
-    assert!(share("search") > 0.9, "{}", slow["overlap"]);
-    assert!(
-        tail > counted / 2,
-        "{counted} beside, {tail} after the searches"
-    );
+    let share = |v: &serde_json::Value, side: &str| v["overlap"][side].as_f64().unwrap();
+    assert!(share(&slow, "write") < 0.6, "{}", slow["overlap"]);
+    assert!(share(&slow, "search") > 0.9, "{}", slow["overlap"]);
     assert_eq!(
-        counted + tail + n(&slow["write_alone"]["all"]),
+        n(&slow["write_beside"]["all"])
+            + n(&slow["write_beside_tail"]["all"])
+            + n(&slow["write_alone"]["all"]),
         slow["writes_done"].as_u64().unwrap()
+    );
+    // writes that hold the adapter's lock: the searches queue up behind them, many start only when the writes are over. They were due
+    // while the writes ran, so they count, and their wait shows
+    let queued = run("locking_writes");
+    assert_eq!(
+        n(&queued["search_beside"]),
+        n(&queued["search_quiet"]),
+        "{}",
+        queued["overlap"]
+    );
+    assert_eq!(n(&queued["search_beside_tail"]), 0);
+    let p99 = |v: &serde_json::Value| v["sched_p99_us"].as_u64().unwrap();
+    assert!(
+        p99(&queued["search_beside"]) > 100_000,
+        "{}",
+        queued["search_beside"]
     );
     assert!(
         run("deleted")["violations_deleted_returned"]

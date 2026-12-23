@@ -629,6 +629,7 @@ impl Segment {
             sq8,
             rabitq,
             proto: Default::default(),
+            records: Default::default(),
             dropped_code_bytes: 0,
         })
     }

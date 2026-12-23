@@ -193,6 +193,7 @@ impl Rotation {
         Rotation { n, signs, perms }
     }
 
+    #[inline(always)]
     /// `out = P x` for `x` of at most `n` coordinates (the rest is zero); `tmp` is scratch
     fn apply(&self, x: &[f32], out: &mut Vec<f32>, tmp: &mut Vec<f32>) {
         out.clear();
@@ -593,6 +594,25 @@ pub struct RabitqQuery {
 
 impl RabitqQuery {
     pub fn new(rq: &Rabitq, query: &[f32]) -> RabitqQuery {
+        RabitqQuery::prepare(rq, query)
+    }
+
+    /// PROTOTYPE (#803): `new` compiled for AVX2: the same operations in the same order, so the same query bit for bit
+    pub(crate) fn new_wide(rq: &Rabitq, query: &[f32]) -> RabitqQuery {
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("avx2") {
+            #[target_feature(enable = "avx2")]
+            fn wide(rq: &Rabitq, query: &[f32]) -> RabitqQuery {
+                RabitqQuery::prepare(rq, query)
+            }
+            // SAFETY: the CPU has AVX2
+            return unsafe { wide(rq, query) };
+        }
+        RabitqQuery::prepare(rq, query)
+    }
+
+    #[inline(always)]
+    fn prepare(rq: &Rabitq, query: &[f32]) -> RabitqQuery {
         let d = rq.padded;
         let cq = query
             .iter()
@@ -786,6 +806,432 @@ impl RabitqCodes {
 impl Default for RabitqCodes {
     fn default() -> Self {
         RabitqCodes::new()
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------
+// PROTOTYPE (#803): one record per row
+
+/// PROTOTYPE (#803): the 1-bit code of a row and its factors side by side: `code_bytes` of code, then three f32: the term that does not
+/// depend on the code (`nr^2` for L2, `<r, c>` else), `nr / kappa`, and `nr * err`. `sumu` is the popcount of the code, which the kernel
+/// counts.
+pub(crate) struct Records {
+    data: Vec<u8>,
+    pub(crate) stride: usize,
+    cb: usize,
+    avx2: bool,
+}
+
+impl Records {
+    pub(crate) fn new(rq: &Rabitq, codes: &RabitqCodes) -> Records {
+        assert_eq!(rq.bits, 1);
+        let cb = rq.code_bytes();
+        let stride = cb + 12;
+        let mut data = Vec::with_capacity(stride * codes.len());
+        for (code, f) in codes.codes.chunks_exact(cb).zip(&codes.factors) {
+            data.extend_from_slice(code);
+            let add = match rq.metric {
+                Metric::L2 => f.nr * f.nr,
+                Metric::Dot | Metric::Cosine => f.rc,
+            };
+            for v in [add, f.nr * f.inv_kappa, f.nr * f.err] {
+                data.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        #[cfg(target_arch = "x86_64")]
+        let avx2 = std::arch::is_x86_feature_detected!("avx2");
+        #[cfg(not(target_arch = "x86_64"))]
+        let avx2 = false;
+        Records {
+            data,
+            stride,
+            cb,
+            avx2,
+        }
+    }
+
+    #[inline(always)]
+    fn record(&self, row: usize) -> &[u8] {
+        &self.data[row * self.stride..(row + 1) * self.stride]
+    }
+
+    #[inline(always)]
+    pub(crate) fn prefetch(&self, row: usize) {
+        crate::prefetch::range(&self.data, row * self.stride, self.stride);
+    }
+
+    #[inline(always)]
+    fn finish(&self, rq: &Rabitq, q: &RabitqQuery, rec: &[u8], ipu: u32, sumu: u32) -> (f32, f32) {
+        let f: &[[u8; 4]] = rec[self.cb..].as_chunks::<4>().0;
+        let (add, scale, err) = (
+            f32::from_le_bytes(f[0]),
+            f32::from_le_bytes(f[1]),
+            f32::from_le_bytes(f[2]),
+        );
+        let ip = scale * (q.delta * ipu as f32 + q.vl * sumu as f32 - q.half_sumq);
+        match rq.metric {
+            Metric::L2 => (-(add + q.qq - 2.0 * ip), 2.0 * err * q.qnorm),
+            Metric::Dot | Metric::Cosine => {
+                (q.cq + (q.t * f64::from(add)) as f32 + ip, err * q.qnorm)
+            }
+        }
+    }
+
+    pub(crate) fn estimate(&self, rq: &Rabitq, q: &RabitqQuery, row: usize) -> (f32, f32) {
+        let rec = self.record(row);
+        let [(ipu, sumu)] = self.sums([&rec[..self.cb]], &q.q);
+        self.finish(rq, q, rec, ipu, sumu)
+    }
+
+    pub(crate) fn estimate4(
+        &self,
+        rq: &Rabitq,
+        q: &RabitqQuery,
+        rows: [u32; 4],
+    ) -> [(f32, f32); 4] {
+        let rec = rows.map(|r| self.record(r as usize));
+        let sums = self.sums(rec.map(|r| &r[..self.cb]), &q.q);
+        std::array::from_fn(|i| self.finish(rq, q, rec[i], sums[i].0, sums[i].1))
+    }
+
+    /// `(sum of popcount(code & plane k) << k, popcount(code))` of each code
+    #[inline(always)]
+    fn sums<const N: usize>(&self, codes: [&[u8]; N], planes: &[u8]) -> [(u32, u32); N] {
+        #[cfg(target_arch = "x86_64")]
+        if self.avx2 {
+            assert!(codes.iter().all(|c| c.len() == self.cb) && planes.len() == 4 * self.cb);
+            // SAFETY: the CPU has AVX2 and the lengths are checked
+            return unsafe { sums_avx2(codes, planes) };
+        }
+        codes.map(|c| {
+            (
+                portable::dot1(c, planes),
+                c.iter().map(|b| b.count_ones()).sum(),
+            )
+        })
+    }
+}
+
+/// PROTOTYPE (#803): `N` codes against the four planes of the query, each plane loaded once for all of them. A byte of the weighted count is
+/// at most `8 * (1 + 2 + 4 + 8) = 120`, so one `vpsadbw` a block and code does what four did. A code is a multiple of 8 bytes; what is
+/// left after the blocks of 32 goes by words.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,popcnt")]
+#[allow(unused_unsafe)]
+unsafe fn sums_avx2<const N: usize>(codes: [&[u8]; N], planes: &[u8]) -> [(u32, u32); N] {
+    use std::arch::x86_64::*;
+    let n = codes[0].len();
+    let mut out = [(0u32, 0u32); N];
+    let mut at = 0;
+    // SAFETY: every load reads 32 bytes below `n` of a code or of a plane (the planes hold `4 * n` bytes), as the caller checked
+    unsafe {
+        let lut = _mm256_setr_epi8(
+            0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4, 0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2,
+            3, 3, 4,
+        );
+        let low = _mm256_set1_epi8(0x0f);
+        let zero = _mm256_setzero_si256();
+        let count = |x| {
+            let lo = _mm256_and_si256(x, low);
+            let hi = _mm256_and_si256(_mm256_srli_epi16(x, 4), low);
+            _mm256_add_epi8(_mm256_shuffle_epi8(lut, lo), _mm256_shuffle_epi8(lut, hi))
+        };
+        let mut dot = [zero; N];
+        let mut ones = [zero; N];
+        while at + 32 <= n {
+            let p: [__m256i; 4] =
+                std::array::from_fn(|k| _mm256_loadu_si256(planes.as_ptr().add(k * n + at).cast()));
+            for i in 0..N {
+                let c = _mm256_loadu_si256(codes[i].as_ptr().add(at).cast());
+                let mut w = count(_mm256_and_si256(c, p[3]));
+                for k in [2, 1, 0] {
+                    w = _mm256_add_epi8(_mm256_add_epi8(w, w), count(_mm256_and_si256(c, p[k])));
+                }
+                dot[i] = _mm256_add_epi64(dot[i], _mm256_sad_epu8(w, zero));
+                ones[i] = _mm256_add_epi64(ones[i], _mm256_sad_epu8(count(c), zero));
+            }
+            at += 32;
+        }
+        for i in 0..N {
+            for (v, o) in [(dot[i], &mut out[i].0), (ones[i], &mut out[i].1)] {
+                let s = _mm_add_epi64(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
+                *o = (_mm_cvtsi128_si64(s) + _mm_extract_epi64(s, 1)) as u32;
+            }
+        }
+    }
+    while at < n {
+        let word =
+            |s: &[u8], a: usize| u64::from_le_bytes(s[a..a + 8].try_into().expect("8 bytes"));
+        for i in 0..N {
+            let c = word(codes[i], at);
+            out[i].1 += c.count_ones();
+            for k in 0..4 {
+                out[i].0 += (c & word(planes, k * n + at)).count_ones() << k;
+            }
+        }
+        at += 8;
+    }
+    out
+}
+
+/// PROTOTYPE (#803): how often the true score of a row is past `score + bound`, the only way in which the bound can drop a row that
+/// belongs in the results. Run by hand: `cargo test --release --lib bound_misses -- --ignored --nocapture`; `TV803_REAL=name:file:skip:dim`
+/// adds a data file (fp32 rows, normalized here; its last 200 rows of the first 20,200 are the queries).
+#[cfg(test)]
+mod bound_test {
+    use super::*;
+
+    fn unit(rows: &mut [f32], dim: usize) {
+        for r in rows.chunks_mut(dim) {
+            let n = r.iter().map(|x| x * x).sum::<f32>().sqrt();
+            r.iter_mut().for_each(|x| *x /= n.max(f32::MIN_POSITIVE));
+        }
+    }
+
+    fn uniform(x: &mut u64) -> f32 {
+        (next(x) >> 40) as f32 / (1u64 << 24) as f32
+    }
+
+    fn gauss(x: &mut u64) -> f32 {
+        (-2.0 * (1.0 - uniform(x)).ln()).sqrt() * (std::f32::consts::TAU * uniform(x)).cos()
+    }
+
+    fn measure(name: &str, dim: usize, metric: Metric, mut rows: Vec<f32>, mut queries: Vec<f32>) {
+        if metric == Metric::Cosine {
+            unit(&mut rows, dim);
+            unit(&mut queries, dim);
+        }
+        let (rq, codes) = Rabitq::encode_rows(&rows, dim, 1, metric, 1).unwrap();
+        let rec = Records::new(&rq, &codes);
+        let n = rows.len() / dim;
+        let (mut all, mut all_miss, mut top, mut top_miss) = (0u64, 0u64, 0u64, 0u64);
+        for query in queries.chunks_exact(dim) {
+            let q = RabitqQuery::new(&rq, query);
+            let mut truth: Vec<(f32, usize)> = rows
+                .chunks_exact(dim)
+                .enumerate()
+                .map(|(i, r)| {
+                    let score = match metric {
+                        Metric::L2 => -r
+                            .iter()
+                            .zip(query)
+                            .map(|(a, b)| (a - b) * (a - b))
+                            .sum::<f32>(),
+                        _ => r.iter().zip(query).map(|(a, b)| a * b).sum(),
+                    };
+                    (score, i)
+                })
+                .collect();
+            truth.sort_by(|a, b| b.0.total_cmp(&a.0));
+            for (rank, &(score, row)) in truth.iter().enumerate() {
+                let (est, bound) = rec.estimate(&rq, &q, row);
+                // the slack of fp32 sums
+                let miss = u64::from(score > est + bound + 1e-6 * (1.0 + score.abs()));
+                all += 1;
+                all_miss += miss;
+                if rank < 10 {
+                    top += 1;
+                    top_miss += miss;
+                }
+            }
+        }
+        println!(
+            "{name}\t{dim}\t{metric:?}\t{n}\t{:.3}\t{:.3}\t{top}",
+            100.0 * all_miss as f64 / all as f64,
+            100.0 * top_miss as f64 / top as f64
+        );
+    }
+
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn bound_misses() {
+        println!("family\tdim\tmetric\trows\tmiss_all_pct\tmiss_top10_pct\ttop10_pairs");
+        let (n, nq) = (4000usize, 200usize);
+        for dim in [768usize, 1536] {
+            for metric in [Metric::Cosine, Metric::L2, Metric::Dot] {
+                let mut x = 11u64;
+                let mut make = |count: usize, f: &dyn Fn(&mut u64, usize, usize) -> f32| {
+                    let mut v = Vec::with_capacity(count * dim);
+                    for i in 0..count {
+                        for j in 0..dim {
+                            v.push(f(&mut x, i, j));
+                        }
+                    }
+                    v
+                };
+                let normal = |x: &mut u64, _: usize, _: usize| gauss(x);
+                measure("gaussian", dim, metric, make(n, &normal), make(nq, &normal));
+                // one large component a row, at one of 8 places, on a large component that all rows share
+                let spike = |x: &mut u64, i: usize, j: usize| {
+                    let shared = if j == 0 { 4.0 } else { 0.0 };
+                    let own = if j == 1 + i % 8 {
+                        1.0 + uniform(x)
+                    } else {
+                        0.0
+                    };
+                    shared + own + 0.004 * gauss(x)
+                };
+                measure(
+                    "one large component",
+                    dim,
+                    metric,
+                    make(n, &spike),
+                    make(nq, &spike),
+                );
+                // the small components of a row are all equal, as rounding errors that share a sign are
+                let level: Vec<f32> = (0..n + nq).map(|i| (i % 97) as f32 / 97.0 - 0.5).collect();
+                let flat = |x: &mut u64, i: usize, j: usize| {
+                    if j == 0 {
+                        1.0
+                    } else {
+                        0.01 * level[i] + 0.00002 * gauss(x)
+                    }
+                };
+                measure("shared sign", dim, metric, make(n, &flat), make(nq, &flat));
+            }
+        }
+        // the rows of `a_row_whose_rounding_errors_share_a_sign_is_found` (tail.rs, branch tail-sq8-722) as the codes of their 8-bit
+        // codes see them: fillers, the row C with 100 small components a step high, and the best row, flat or alternating
+        let dim = 768;
+        let step = 1.0f32 / 127.0;
+        let large = |rest: &dyn Fn(usize) -> f32| -> Vec<f32> {
+            (0..dim)
+                .map(|j| if j == 0 { 1.0 } else { rest(j) })
+                .collect()
+        };
+        let c = large(&|j| if j <= 100 { step } else { 0.0 });
+        let filler = large(&|_| 0.0);
+        let flat = large(&|_| 0.4 * step);
+        let wavy = large(&|j| if j % 2 == 0 { 0.4 } else { -0.4 } * step);
+        let cases = [
+            ("tail case 0", vec![1.0f32; dim], &flat),
+            (
+                "tail case 1",
+                (0..dim).map(|j| 1.0 + 0.5 * (j % 3) as f32).collect(),
+                &flat,
+            ),
+            (
+                "tail case 2",
+                large(&|j| if j % 2 == 0 { 2.0 } else { 0.0 }),
+                &wavy,
+            ),
+        ];
+        for (name, q, a) in &cases {
+            for metric in [Metric::Cosine, Metric::L2, Metric::Dot] {
+                let rows: Vec<f32> = (0..40)
+                    .flat_map(|id| match id {
+                        7 => c.clone(),
+                        23 => (*a).clone(),
+                        _ => filler.clone(),
+                    })
+                    .collect();
+                measure(name, dim, metric, rows, q.clone());
+            }
+        }
+        if let Ok(spec) = std::env::var("TV803_REAL") {
+            for spec in spec.split(',') {
+                let p: Vec<&str> = spec.split(':').collect();
+                let (skip, dim): (usize, usize) = (p[2].parse().unwrap(), p[3].parse().unwrap());
+                use std::io::{Read, Seek, SeekFrom};
+                let mut f = std::fs::File::open(p[1]).unwrap();
+                f.seek(SeekFrom::Start(skip as u64)).unwrap();
+                let mut b = vec![0u8; 20_200 * dim * 4];
+                f.read_exact(&mut b).unwrap();
+                let mut v: Vec<f32> = b
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|&x| f32::from_le_bytes(x))
+                    .collect();
+                let queries = v.split_off(20_000 * dim);
+                add_time(p[0], dim, &v);
+                measure(p[0], dim, Metric::Cosine, v, queries);
+            }
+        }
+    }
+
+    /// what an add pays for the 1-bit code of a row (made when the row enters a segment), against building the segment, one thread each
+    fn add_time(name: &str, dim: usize, v: &[f32]) {
+        let mut rows = v.to_vec();
+        unit(&mut rows, dim);
+        let n = rows.len() / dim;
+        let mut map: std::collections::BTreeMap<String, String> = crate::Config::defaults()
+            .to_map()
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        for (k, value) in [
+            ("graph.sq8", "true"),
+            ("graph.sq8Only", "true"),
+            ("graph.sq8Centered", "true"),
+            ("tailLimit", "1000000"),
+            ("buildThreads", "1"),
+        ] {
+            map.insert(k.to_string(), value.to_string());
+        }
+        let index =
+            crate::TieredIndex::create(dim, Metric::Cosine, crate::Config::from_map(map).unwrap())
+                .unwrap();
+        let t = std::time::Instant::now();
+        index
+            .rebuild_from(
+                rows.chunks_exact(dim)
+                    .enumerate()
+                    .map(|(i, v)| crate::IdVector {
+                        id: i as i64,
+                        v: v.to_vec(),
+                    }),
+            )
+            .unwrap();
+        let build = t.elapsed().as_secs_f64() * 1e6 / n as f64;
+        let mut codes_us = Vec::new();
+        let mut bytes = 0;
+        for _ in 0..3 {
+            let t = std::time::Instant::now();
+            let (rq, codes) = Rabitq::encode_rows(&rows, dim, 1, Metric::Cosine, 1).unwrap();
+            let rec = Records::new(&rq, &codes);
+            codes_us.push(t.elapsed().as_secs_f64() * 1e6 / n as f64);
+            bytes = rec.data.len() / n;
+        }
+        codes_us.sort_by(f64::total_cmp);
+        println!(
+            "add\t{name}\t{dim}\trows {n}\tbuild_us_per_row {build:.1}\tcode_us_per_row {:.2} ({:.2} to {:.2})\trecord_bytes {bytes}",
+            codes_us[1], codes_us[0], codes_us[2]
+        );
+    }
+}
+
+/// PROTOTYPE (#803): the records give the estimate and the bound of the codes and factors kept apart
+#[cfg(test)]
+mod records_test {
+    use super::*;
+
+    #[test]
+    fn records_estimate_as_the_codes_do() {
+        for dim in [64usize, 192, 256, 300, 768, 1536] {
+            for metric in [Metric::L2, Metric::Cosine, Metric::Dot] {
+                let mut x = 9u64;
+                let v: Vec<f32> = (0..dim * 40)
+                    .map(|_| (next(&mut x) >> 40) as f32 / (1u64 << 24) as f32 - 0.4)
+                    .collect();
+                let (rq, codes) = Rabitq::encode_rows(&v, dim, 1, metric, 1).unwrap();
+                let rec = Records::new(&rq, &codes);
+                let q = RabitqQuery::new(&rq, &v[dim..2 * dim]);
+                for base in (0..40u32).step_by(4) {
+                    let four = rec.estimate4(&rq, &q, [base, base + 1, base + 2, base + 3]);
+                    for (i, &got) in four.iter().enumerate() {
+                        let row = base as usize + i;
+                        let want = codes.estimate(&rq, &q, row);
+                        let near = |a: f32, b: f32| (a - b).abs() <= 1e-4 * (1.0 + b.abs());
+                        assert!(
+                            near(got.0, want.0) && near(got.1, want.1),
+                            "{dim} {metric:?}"
+                        );
+                        assert_eq!(got, rec.estimate(&rq, &q, row));
+                    }
+                }
+            }
+        }
     }
 }
 

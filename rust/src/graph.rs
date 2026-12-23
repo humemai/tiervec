@@ -258,12 +258,65 @@ impl Heap {
     }
 }
 
+/// PROTOTYPE (#803): the `cap` best estimates seen, nearest first, each with a mark for "expanded": the candidates and the stop rule in one,
+/// as the search buffer of RaBitQ-Library's HNSW is (Apache-2.0, `hnsw_search_impl.hpp` read; nothing copied).
+#[derive(Default)]
+struct Linear {
+    items: Vec<(f32, u32)>,
+    cap: usize,
+    cursor: usize,
+}
+
+const DONE: u32 = 1 << 31;
+
+impl Linear {
+    fn clear(&mut self, cap: usize) {
+        self.items.clear();
+        self.items.reserve(cap + 1);
+        (self.cap, self.cursor) = (cap, 0);
+    }
+
+    #[inline]
+    fn insert(&mut self, key: f32, row: u32) {
+        if self.items.len() >= self.cap && self.items.last().is_some_and(|l| key >= l.0) {
+            return;
+        }
+        let at = self.items.partition_point(|x| x.0 <= key);
+        if self.items.len() >= self.cap {
+            self.items.pop();
+        }
+        self.items.insert(at, (key, row));
+        self.cursor = self.cursor.min(at);
+    }
+
+    /// the nearest row that is not expanded, which is marked as expanded
+    fn pop(&mut self) -> Option<u32> {
+        let row = self.peek()?;
+        self.items[self.cursor].1 |= DONE;
+        Some(row)
+    }
+
+    fn peek(&mut self) -> Option<u32> {
+        while let Some(x) = self.items.get(self.cursor) {
+            if x.1 & DONE == 0 {
+                return Some(x.1);
+            }
+            self.cursor += 1;
+        }
+        None
+    }
+}
+
 /// The working memory of searches: reuse one for one search after another. It belongs to one thread at a time.
 #[derive(Default)]
 pub struct Scratch {
     /// the walk that saw a row last
     stamp: Vec<u32>,
     walk: u32,
+    /// PROTOTYPE (#803)
+    linear: Linear,
+    need: Vec<u32>,
+    found: Vec<(f32, f32)>,
     candidates: Heap,
     results: Heap,
     query: Vec<f32>,
@@ -381,6 +434,12 @@ pub mod proto {
     use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
     pub(super) static R: AtomicUsize = AtomicUsize::new(0);
     pub(super) static SCALE: AtomicU32 = AtomicU32::new(0x3f80_0000);
+    /// the parts of the 1-bit walk: 0 as first measured, 1 one record a row, 2 and scored four at a time, 3 and one sorted pool,
+    /// 4 and the query prepared with AVX2
+    pub(super) static V: AtomicUsize = AtomicUsize::new(0);
+    pub fn variant(v: usize) {
+        V.store(v, Relaxed);
+    }
     pub(super) static EST: AtomicU64 = AtomicU64::new(0);
     pub(super) static D8: AtomicU64 = AtomicU64::new(0);
     pub fn set(r: usize, scale: f32) {
@@ -771,6 +830,141 @@ impl Search<'_> {
                 break;
             }
         }
+        proto::EST.fetch_add(ests, Relaxed);
+        proto::D8.fetch_add(d8, Relaxed);
+        s.drain_results();
+        (visited + 1, false)
+    }
+
+    /// PROTOTYPE (#803): `beam_onebit` with the parts of `proto::V`
+    fn beam_records(
+        &self,
+        s: &mut Scratch,
+        entry: usize,
+        entry_distance: f32,
+        ef: usize,
+        r: usize,
+        v: usize,
+    ) -> (usize, bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let one = self.onebit();
+        let rec = self
+            .seg
+            .records
+            .get_or_init(|| crate::rabitq::Records::new(&one.rq, &one.codes));
+        let q = if v >= 4 {
+            RabitqQuery::new_wide(&one.rq, &s.query)
+        } else {
+            RabitqQuery::new(&one.rq, &s.query)
+        };
+        let scale = f32::from_bits(proto::SCALE.load(Relaxed));
+        let cosine = self.seg.info.metric == Metric::Cosine;
+        let distance =
+            |(score, bound): (f32, f32)| (if cosine { 1.0 - score } else { -score }, bound * scale);
+        let ask = self.ahead != Ahead::No;
+        let sorted = v >= 3;
+        s.candidates.clear();
+        s.results.clear();
+        let mut pool = Heap::default(); // keys negated: the top is the worst estimate
+        let mut linear = std::mem::take(&mut s.linear);
+        linear.clear(ef);
+        let mut need = std::mem::take(&mut s.need);
+        let mut found = std::mem::take(&mut s.found);
+        let (mut visited, mut ests, mut d8) = (0usize, 0u64, 0u64);
+        s.stamp[entry] = s.walk;
+        let first = distance(rec.estimate(&one.rq, &q, entry)).0;
+        if sorted {
+            linear.insert(first, entry as u32);
+        } else {
+            s.candidates.push(first, entry as u32);
+            pool.push(-first, entry as u32);
+        }
+        if self.passes(entry) {
+            s.results.push(-entry_distance, entry as u32);
+        }
+        loop {
+            let c = if sorted {
+                let Some(c) = linear.pop() else { break };
+                c as usize
+            } else {
+                let Some((est, c)) = s.candidates.top() else {
+                    break;
+                };
+                s.candidates.pop();
+                if pool.len() >= ef && pool.top().is_some_and(|(key, _)| est > -key) {
+                    break;
+                }
+                c as usize
+            };
+            let (from, to) = (self.seg.off0[c] as usize, self.seg.off0[c + 1] as usize);
+            let list = self.seg.edges0.get(from..to).unwrap_or_default();
+            let (mut pick, mut dist) = (std::mem::take(&mut s.pick), std::mem::take(&mut s.dist));
+            let stopped = self.gather(s, list, &mut pick);
+            visited += pick.len();
+            if ask {
+                for &x in &pick {
+                    rec.prefetch(x as usize);
+                }
+            }
+            found.clear();
+            if v >= 2 {
+                let (quads, rest) = pick.as_chunks::<4>();
+                for &g in quads {
+                    found.extend(rec.estimate4(&one.rq, &q, g).map(distance));
+                }
+                for &x in rest {
+                    found.push(distance(rec.estimate(&one.rq, &q, x as usize)));
+                }
+            } else {
+                found.extend(
+                    pick.iter()
+                        .map(|&x| distance(rec.estimate(&one.rq, &q, x as usize))),
+                );
+            }
+            ests += pick.len() as u64;
+            need.clear();
+            for (&x, &(e, bound)) in pick.iter().zip(&found) {
+                let open = s.results.len() < r;
+                if self.passes(x as usize)
+                    && (open || s.results.top().is_some_and(|(key, _)| e - bound < -key))
+                {
+                    need.push(x);
+                }
+                if sorted {
+                    linear.insert(e, x);
+                } else if pool.len() < ef || pool.top().is_some_and(|(key, _)| e < -key) {
+                    s.candidates.push(e, x);
+                    pool.push(-e, x);
+                    if pool.len() > ef {
+                        pool.pop();
+                    }
+                }
+            }
+            // the neighbor list of the row that is expanded next, as the library does
+            if ask
+                && sorted
+                && let Some(next) = linear.peek()
+            {
+                prefetch::range(&self.seg.edges0, self.seg.off0[next as usize] as usize, 32);
+            }
+            d8 += need.len() as u64;
+            if !need.is_empty() {
+                self.score_rows(&s.query, &need, &mut dist);
+                for (&x, &d) in need.iter().zip(&dist) {
+                    if s.results.len() < r || s.results.top().is_some_and(|(key, _)| d < -key) {
+                        s.results.push(-d, x);
+                        if s.results.len() > r {
+                            s.results.pop();
+                        }
+                    }
+                }
+            }
+            (s.pick, s.dist) = (pick, dist);
+            if stopped {
+                break;
+            }
+        }
+        (s.linear, s.need, s.found) = (linear, need, found);
         proto::EST.fetch_add(ests, Relaxed);
         proto::D8.fetch_add(d8, Relaxed);
         s.drain_results();
@@ -1447,7 +1641,11 @@ fn search_with(
     } else {
         match proto::R.load(std::sync::atomic::Ordering::Relaxed) {
             r if r > 0 && r < 2_000_000 && search.q8 && !filtered => {
-                search.beam_onebit(s, current, current_distance, ef, r.min(ef).max(k))
+                let r = r.min(ef).max(k);
+                match proto::V.load(std::sync::atomic::Ordering::Relaxed) {
+                    0 => search.beam_onebit(s, current, current_distance, ef, r),
+                    v => search.beam_records(s, current, current_distance, ef, r, v),
+                }
             }
             _ => search.beam(s, current, current_distance, ef, budget),
         }

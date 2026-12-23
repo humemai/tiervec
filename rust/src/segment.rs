@@ -717,6 +717,8 @@ pub struct Segment {
     pub(crate) rabitq: Option<RabitqSeg>,
     /// PROTOTYPE (#803): 1-bit codes of the decoded rows, made by the first search that asks
     pub(crate) proto: std::sync::OnceLock<RabitqSeg>,
+    /// PROTOTYPE (#803): the same codes as one record a row
+    pub(crate) records: std::sync::OnceLock<crate::rabitq::Records>,
     /// the bytes of the SQ8 sections that an open dropped from the file's segment in place: the file still holds them, the segment does not
     pub(crate) dropped_code_bytes: u64,
 }
@@ -1076,6 +1078,7 @@ impl Segment {
             sq8,
             rabitq,
             proto: Default::default(),
+            records: Default::default(),
             dropped_code_bytes: 0,
         })
     }

@@ -71,7 +71,7 @@ fn main() {
     cfg.graph.seed = seed.parse().unwrap();
     cfg.graph.sq8 = codes != "fp32";
     cfg.graph.sq8_only = codes == "off" || codes == "centred";
-    cfg.graph.sq8_centered = codes.starts_with("centred");
+    cfg.graph.sq8_centered = Some(codes.starts_with("centred"));
     let index = TieredIndex::create(dim, metric, cfg).unwrap();
 
     let mut at = 0;

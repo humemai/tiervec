@@ -340,7 +340,7 @@ fn script() -> Lines {
     same.tail_limit = 1;
     same.small_limit = 1;
     same.max_segments = 5;
-    same.tail_quant = Quant::Sq8;
+    same.tail_quant = Some(Quant::Sq8);
     p.line(
         "fingerprint same",
         (d.fingerprint(8, Metric::L2).unwrap() == same.fingerprint(8, Metric::L2).unwrap())
@@ -379,7 +379,7 @@ fn script() -> Lines {
     );
     p.line(
         "create tailQuant BINARY",
-        created(changed(|c| c.tail_quant = Quant::Binary)),
+        created(changed(|c| c.tail_quant = Some(Quant::Binary))),
     );
     p.line(
         "create outsideDraws 65",

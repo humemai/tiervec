@@ -233,7 +233,7 @@ bool train(bk_index* h, std::vector<float>&& rows, size_t n, std::string* why) {
     *why = std::string(st.message());
     return false;
   }
-  h->scann->SetNumThreads((int)h->threads);
+  h->scann->SetNumThreads((int)h->threads - 1);  // the caller is the last of the `threads`: a retrain uses this pool
   return fetch_mutator(h, why);
 }
 
@@ -339,7 +339,7 @@ int bk_load(const char* path, uint32_t dim, int metric, const char* params_json,
     h->scann = std::make_unique<ScannInterface>();
     const auto st = h->scann->Initialize(std::move(artifacts.value()));
     if (!st.ok()) return fail(nullptr, BK_E_IO, "scann load: " + std::string(st.message()));
-    h->scann->SetNumThreads((int)h->threads);
+    h->scann->SetNumThreads((int)h->threads - 1);  // the caller is the last of the `threads`: a retrain uses this pool
     std::string why;
     if (h->scann->n_points() != n || !fetch_mutator(h.get(), &why)) return fail(nullptr, BK_E_IO, "scann load: the files disagree " + why);
   }
@@ -485,7 +485,8 @@ int bk_stats(bk_index* h, char* buf, size_t cap, size_t* needed) {
     if (c->has_exact_reordering()) pre = (size_t)c->exact_reordering().approx_num_neighbors();
   }
   const uint64_t n = h->ext.size();
-  const uint64_t full = h->prm.reorder == "int8" ? h->dim : h->prm.reorder == "bfloat16" ? 2ull * h->dim : 4ull * h->dim;
+  // without partitions autopilot is on exact brute force, on float32 rows whatever `reorder` says
+  const uint64_t full = partitions == 0 ? 4ull * h->dim : h->prm.reorder == "int8" ? h->dim : h->prm.reorder == "bfloat16" ? 2ull * h->dim : 4ull * h->dim;
   // an estimate: the reordering vectors and the 4-bit codes of the rows (autopilot keeps float32 rows also for int8 training inputs)
   const std::string s = "{\"code_bits\":4,\"live\":" + std::to_string(n) + ",\"partitions\":" + std::to_string(partitions) +
                         ",\"reorder\":\"" + h->prm.reorder + "\",\"reorder_candidates\":" + std::to_string(pre) +

@@ -143,6 +143,7 @@ struct bk_index {
   std::vector<LogOp> log;    // under mu: the writes made during a rebuild
   uint64_t rebuilds = 0, rows_rebuilt = 0;
   std::string err;
+  std::mutex err_mu;  // bk_maintain fails on its own thread
 };
 
 namespace {
@@ -150,7 +151,12 @@ namespace {
 using Lock = std::unique_lock<std::shared_mutex>;
 
 int fail(bk_index* h, int code, const std::string& msg) {
-  if (h) h->err = msg; else tls_error = msg;
+  if (h) {
+    std::lock_guard<std::mutex> lk(h->err_mu);
+    h->err = msg;
+  } else {
+    tls_error = msg;
+  }
   return code;
 }
 
@@ -328,6 +334,10 @@ int bk_load(const char* path, uint32_t dim, int metric, const char* params_json,
       return fail(nullptr, BK_E_IO, std::string("rabitqlib load: ") + e.what());
     }
     if (g.ix->num_stored_points() != n || g.ix->dim() != h->pdim) return fail(nullptr, BK_E_IO, "index.bin and meta.bin disagree");
+    // the file's settings win over params: stats and a later rebuild use them
+    h->prm.nbits = g.ix->nbits();
+    h->prm.M = g.ix->M();
+    h->prm.ef_construction = g.ix->ef_construction();
   }
   h->built = built != 0;
   *out = h.release();
@@ -406,7 +416,7 @@ int bk_search(bk_index* h, const float* query, uint32_t k, double effort, uint64
   std::vector<rabitqlib::Id> ids(k);
   std::vector<float> dist(k);
   rabitqlib::GraphSearchOptions o;
-  o.ef_search = (size_t)std::min(effort, 4294967295.0);
+  o.ef_search = (size_t)std::max(1.0, std::min(effort, 4294967295.0));  // the library refuses 0
   o.num_threads = 1;
   g.ix->search(q, 1, k, ids.data(), dist.data(), o);
   uint32_t n = 0;

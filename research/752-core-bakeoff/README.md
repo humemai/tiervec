@@ -451,15 +451,16 @@ One run of each at 100,000 vectors (20,000 operations; `aging` at 10,000 rows an
 
 | Setting | Mix | Effort chosen | Recall min | Search p99 with wait (ms) | Slowest op with its wait (ms) | Deleted ids returned | Probes not found | Meets limits | Load (s) | Peak anonymous memory in the stream (MB) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |
-| float32 reorder | write | 96 | 0.963 | 33.5 | 169 | 0 | 0 of 711 | yes | 13 | 1298 |
-| float32 reorder | read | 96 | 0.969 | 3.8 | 58 | 0 | 0 of 184 | yes | 18 | 1303 |
-| int8 reorder | write | 512 | 0.961 | 35.1 | 134 | 0 | 0 of 711 | yes | 15 | 1080 |
-| bfloat16 reorder | write | 192 | 0.965 | 37.0 | 148 | 0 | 0 of 711 | yes | 16 | 1157 |
-| float32 reorder | aging | 24 | 0.932 | 78.3 | 252 | 0 | 0 of 825 | no | 1 | 177 |
+| float32 reorder | write | 96 | 0.962 | 23.2 | 127 | 0 | 0 of 711 | yes | 15 | 1314 |
+| float32 reorder | read | 96 | 0.970 | 3.7 | 97 | 0 | 0 of 184 | yes | 15 | 1302 |
+| int8 reorder | write | 512 | 0.961 | 96.1 | 577 | 0 | 0 of 711 | yes | 29 | 1081 |
+| bfloat16 reorder | write | 192 | 0.965 | 29.0 | 164 | 0 | 0 of 711 | yes | 15 | 1149 |
+| float32 reorder | aging | 24 | 0.930 | 93.1 | 343 | 0 | 0 of 825 | no | 2 | 156 |
 
-- **The `aging` line misses the recall limit.** The effort is chosen once, after the load. Recall fell as the stream went on, to 0.932; at the end the aged index scored 0.932 and a fresh index over the same rows 0.937 at that effort, so most of the fall is harder data at the chosen effort, not age.
-- **Saving costs memory.** The driver saves after the load and at the end. The float32 `write` run has a stream peak of 1298 MB of anonymous memory; the same run with `--no-save` has 397 MB. At 1,000,000 vectors the save is likely the largest memory use of the run.
+- **The `aging` line misses the recall limit.** The effort is chosen once, after the load. Recall fell as the stream went on, to 0.930; at the end the aged index scored 0.930 and a fresh index over the same rows 0.937 at that effort, so most of the fall is harder data at the chosen effort, not age.
+- **Saving costs memory.** The driver saves after the load and at the end. The float32 `write` run has a stream peak of 1314 MB of anonymous memory; the same run with `--no-save` has 397 MB. At 1,000,000 vectors the save is likely the largest memory use of the run.
 - `int8` reordering needed almost every partition to reach the tuning target.
+- Latencies depend on what else the laptop ran: the float32 `write` run of the same build had a search p99 of 23 ms once and 148 ms, over the limit, another time.
 
 ## The RaBitQ-Library adapter (`adapters/rabitq`)
 
@@ -477,13 +478,14 @@ One run of each at 100,000 vectors (20,000 operations; `aging` at 10,000 rows an
 
 | Setting | Mix | Effort chosen | Recall min | Search p99 with wait (ms) | Slowest op with its wait (ms) | Deleted ids returned | Probes not found | Meets limits | Load (s) | Peak anonymous memory in the stream (MB) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |
-| 8 bit | write | 160 | 0.980 | 6.9 | 48 | 0 | 2 of 711 | yes | 47 | 143 |
-| 8 bit | read | 120 | 0.966 | 4.3 | 16 | 0 | 1 of 184 | yes | 35 | 134 |
-| 4 bit | write | 4000 | 0.940 | 36.3 | 51 | 0 | 0 of 711 | no | 29 | 102 |
-| 8 bit | aging | 100 | 0.969 | 7.6 | 61 | 0 | 0 of 825 | yes | 2 | 153 |
+| 8 bit | write | 120 | 0.963 | 11.6 | 54 | 0 | 2 of 711 | yes | 63 | 143 |
+| 8 bit | read | 160 | 0.980 | 5.2 | 40 | 0 | 2 of 184 | yes | 62 | 134 |
+| 4 bit | write | 4000 | 0.941 | 21.7 | 55 | 0 | 0 of 711 | no | 29 | 102 |
+| 8 bit | aging | 80 | 0.959 | 5.7 | 97 | 0 | 0 of 825 | yes | 2 | 172 |
 
 - 4-bit codes did not reach 0.95 even at the highest effort of the grid.
-- The `aging` run rebuilt 14 times under the stream; aged minus fresh recall at the end was +0.0020. The `write` check stopped below 10 percent marked rows and did not rebuild.
+- The `aging` run rebuilt 14 times under the stream; aged minus fresh recall at the end was -0.0026. The `write` check stopped below 10 percent marked rows and did not rebuild.
+- The `aging` result is close to the limit: an earlier run of the same build had a lowest recall of 0.949 (and a search p99 of 264 ms on a busier laptop), so it did not meet the limits that time.
 - A rebuild runs on one thread, as for the FAISS graphs, so at 1,000,000 rows one rebuild may last most of the stream.
 
 

@@ -66,16 +66,18 @@ The earlier 1,000,000-row runs cannot decide between libraries: tiervec could sp
 | s4, s5 | 64, 256 centroids. | [hnsw.md](https://github.com/VectorDB-NTU/RaBitQ-Library/blob/68724b362c34fa9e27bab00708735a5195024845/docs/docs/index/hnsw.md#L73-L75) |
 | s6 | the adapter rebuilds at 20 percent marked rows (its default is 10). | the library never frees a removed row: [adapter](adapters/rabitq/adapter.cpp) |
 
-The exact params are in [`settings.tsv`](kits/fair-752-tune-100k-20261224/settings.tsv).
+The exact params are in [`settings.tsv`](kits/fair-752-tune-100k-20261224b/settings.tsv).
 
-**Tuning** (`fair-752-tune-100k-20261224`): the 36 settings at 100,000 vectors and 60,000 operations of the write stream, seed 2, so that the final's stream (seed 1) is not the one that was tuned on. [`results/pick.py`](results/pick.py) then picks one setting of each library by one rule:
+**Tuning** (`fair-752-tune-100k-20261224b`): the 36 settings at 100,000 vectors and 60,000 operations of the write stream, seed 2, so that the final's stream (seed 1) is not the one that was tuned on. [`results/pick.py`](results/pick.py) then picks one setting of each library by one rule:
 
 1. eligible: the run was not stopped, met the limits (recall@10 at least 0.95 at every checkpoint, search p99 at most 100 ms, slowest operation at most 1 s), reached the tuning target, and returned no deleted row;
 2. among the eligible, the lowest CPU time per 1,000 operations;
 3. of those within 5 percent of the lowest, the lowest peak anonymous memory;
 4. of equals, the one listed first.
 
-A library with no eligible setting still enters the final, with the setting that returned no deleted row, was not stopped, and has the highest lowest recall. Its rows say that it misses. If no run of a library gave such a result, its first setting enters.
+A library with no eligible setting still enters the final. Of its runs that were not stopped and returned no deleted row, and of those that met the limits when some did, the ones whose lowest recall is within 0.005 of the highest are compared by the points 2 to 4. Its rows say that it misses. If no run of a library gave such a result, its first setting enters.
+
+**When no effort reaches the target of 0.97,** the run takes the least effort whose recall is within 0.002 of the best of its grid. I changed this after a check at 20,000 vectors and before any run of the tuning. The codes of some libraries cannot reach 0.97 without a recheck, and the first form of the rule, the effort with the best recall, made them pay for it: vsag got an effort of 2,000 for a recall of 0.9595, where 240 gives 0.9576.
 
 **Final** (`fair-752-1m-20261224`): the picked settings at 1,000,000 vectors and 600,000 operations, seed 1, three rounds. The kit refuses another order:
 
@@ -122,7 +124,7 @@ The DiskANN3 rows of the earlier rounds had degree 32 with the library's default
 5. **The same maintenance contract.** An adapter that needs consolidation says so (`maintain`), and says whether it may run beside searches and writes (`maintain_concurrent`). Then the driver runs `bk_maintain` on a second thread (as the `tvt` arm of #723 does); otherwise it calls it after each write, on the driver thread, and the time counts in that write's latency.
 6. **Size on disk** is the bytes under the path of `bk_save`, after the load and at the end. Where an adapter can tell, the part of it that is full-precision vectors is beside it (`size_after_load_full_vector_bytes`, `size_end_full_vector_bytes`).
 7. **Bytes written** are `write_bytes` and `cancelled_write_bytes` of `/proc/self/io`, for the load, for the save and effort sweep, for the stream, and for the last save (`disk_io`). The driver writes no file inside these windows.
-8. **The effort says when it says little.** `effort_at_grid_top` and `target_met` are in the line, and the tables mark both. When the target was missed, the latencies are those of the effort with the best recall in the tuning, not of the target recall. `--effort-grid "10,20,40"` gives every adapter the same grid.
+8. **The effort says when it says little.** `effort_at_grid_top` and `target_met` are in the line, and the tables mark both. When the target was missed, the latencies are those of the least effort whose recall is within 0.002 of the best in the tuning, not of the target recall (before the fair round: of the best itself). `--effort-grid "10,20,40"` gives every adapter the same grid.
 
 ## Build and run
 

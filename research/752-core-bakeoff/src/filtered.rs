@@ -546,7 +546,7 @@ pub fn filtered_cmd(a: &Args) -> Res<()> {
         "arm": label, "kind": "filtered", "adapter": caps.raw, "params": pj, "metric": metric_name,
         "filter": if native { "the library's own" } else { "driver post-filter" }, "layout": spread.name(),
         "mix": mix, "rate": rate, "n": n, "ops": ops, "seed": seed, "rep": rep, "threads": threads,
-        "effort_rule": if fixed_effort.is_some() { "fixed" } else { "per size: least effort with tune recall@10 >= target" },
+        "effort_rule": if fixed_effort.is_some() { "fixed" } else { "per size: least effort with tune recall@10 >= target, else within 0.002 of the best" },
         "target": target, "tune_queries": tune_n, "load_s": load_s, "stream_s": stream_s, "ops_done": done, "aborted_at_op": aborted,
         "live_end": rows.total, "sizes": lines,
         "violations_other_user_returned": v.other_user, "violations_deleted_returned": v.deleted, "violations_repeated": v.repeated,

@@ -105,6 +105,10 @@ def test_a_library_without_an_eligible_setting_enters_with_its_best_recall():
     runs.append(("c", result(1, 1, recall=0.94, met=False)))
     setting, why = pick.pick(runs)
     assert setting == "c" and why.startswith("NONE ELIGIBLE")
+    # near the highest recall the cheaper one enters, and one that meets the limits goes before one that does not
+    same = [("dear", result(9, 1, recall=0.952, target=False)), ("cheap", result(2, 1, recall=0.950, target=False))]
+    assert pick.pick(same)[0] == "cheap"
+    assert pick.pick(same + [("misses", result(1, 1, recall=0.949, target=False, met=False))])[0] == "cheap"
 
 
 def test_a_run_of_another_size_gets_its_own_section():
@@ -136,7 +140,7 @@ def test_links_of_diskann3_are_its_hard_limit():
 
 def test_the_two_kits_share_the_script_and_the_settings():
     kits = Path(__file__).resolve().parents[1] / "kits"
-    tune, final = kits / "fair-752-tune-100k-20261224", kits / "fair-752-1m-20261224"
+    tune, final = kits / "fair-752-tune-100k-20261224b", kits / "fair-752-1m-20261224"
     for name in ("run_ab.sh", "settings.tsv"):
         assert (tune / name).read_bytes() == (final / name).read_bytes(), name
     rows = [line.split("\t") for line in (tune / "settings.tsv").read_text().splitlines()]

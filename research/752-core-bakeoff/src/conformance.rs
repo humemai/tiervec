@@ -904,8 +904,8 @@ fn t_filtered(r: &Run) -> T {
 }
 
 /// One thread writes while another searches, under the lock that `beside` would hold (none for an adapter that claims
-/// "search_beside_write"). The searcher does not pause, except for a moment under the lock, to let the writer in. A row must be found by a
-/// search that starts after its add returned, and a row must not come back to a search that starts after its delete returned. The searcher
+/// "search_beside_write"). Where there is that lock, the searcher waits a moment after it gave it up, so that the writer gets it. A row must be
+/// found by a search that starts after its add returned, and a row must not come back to a search that starts after its delete returned. The searcher
 /// asks for the deleted rows' own vectors, so a row that lingers is the nearest hit.
 fn t_beside(r: &Run) -> T {
     const WRITES: usize = 400;
@@ -948,9 +948,10 @@ fn t_beside(r: &Run) -> T {
                         "a search that started after the delete of {id} returned it"
                     ));
                 }
+                drop(gone);
                 i += 1;
                 if gate.gated {
-                    // the lock is not fair: a searcher that asks again at once gets it before the waiting writer has woken up
+                    // no lock is held here; they are not fair: a searcher that asks again at once gets one before the waiting writer has woken up
                     std::thread::sleep(std::time::Duration::from_micros(200));
                 }
             }

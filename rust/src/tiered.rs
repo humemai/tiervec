@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use crate::build::{GraphBuilder, Pace, Packed, packed_params};
 use crate::config::{Config, GraphParams, VectorStorage};
-use crate::effort::measured_segment;
+use crate::effort::{Carried, measured_segment};
 use crate::error::Error;
 use crate::fs::{Fs, StdFs};
 use crate::graph::{Hit, Scratch, SearchParams};
@@ -1450,6 +1450,7 @@ impl TieredIndex {
                 false,
                 self.order,
                 threads,
+                None,
             )?;
             let Some(spill) = &spill else {
                 out.push((segment, None));
@@ -1484,6 +1485,8 @@ impl TieredIndex {
             }
             None => GraphBuilder::from_segment(self.dim, self.metric, self.kernel, &params, seg)?,
         };
+        let removed = seen.iter().map(|b| b.count_ones() as usize).sum();
+        let carried = Carried::over(seg.info(), removed, others.len());
         let mut vers: std::collections::HashMap<i64, i64> = std::collections::HashMap::new();
         for row in 0..largest.rows() {
             if seen[row >> 6] >> (row & 63) & 1 != 0 {
@@ -1532,6 +1535,7 @@ impl TieredIndex {
             false,
             self.order,
             threads,
+            Some(carried),
         )?;
         let Some(spill) = &spill else {
             return Ok((segment, None));
@@ -1725,6 +1729,96 @@ mod tests {
         .unwrap();
         copy.info.measured_effort = 0;
         assert_eq!(crate::effort::chosen_for(&copy, 2) as u32, seen[0].1);
+    }
+
+    /// issue #810: a merge that copies a graph keeps its effort over a small change and counts the changed rows, the count survives a
+    /// checkpoint and an open, and past the share the segment is measured again
+    #[test]
+    #[cfg_attr(miri, ignore = "builds graphs")]
+    fn an_insert_merge_keeps_the_effort_until_enough_rows_changed() {
+        let dim = 8usize;
+        let mut c = cfg();
+        c.graph.sq8 = true;
+        c.build_threads = 2;
+        c.tail_limit = 200_000;
+        c.vector_storage = VectorStorage::Heap;
+        c.merge_mode = crate::config::MergeMode::Insert;
+        let t = TieredIndex::create_with(dim, Metric::L2, c.clone(), SumOrder::Scalar).unwrap();
+        let v = |id: i64| -> Vec<f32> {
+            let mut state = id as u64 + 5;
+            (0..dim)
+                .map(|_| {
+                    state = state
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    (state >> 40) as f32 / (1u64 << 24) as f32
+                })
+                .collect()
+        };
+        let add = |t: &TieredIndex, ids: std::ops::Range<i64>| {
+            for id in ids {
+                t.add(id, &v(id)).unwrap();
+            }
+            assert!(t.seal_now().unwrap());
+        };
+        // rows, effort, and changed rows of the one segment
+        let one = |t: &TieredIndex| {
+            let w = lock(&t.write);
+            assert_eq!(w.segs.len(), 1);
+            let i = w.segs[0].segment.info();
+            (i.n, i.measured_effort, i.changed_since_measured)
+        };
+        add(&t, 0..60_000);
+        let (_, effort, changed) = one(&t);
+        assert!(crate::effort::EFFORTS.contains(&(effort as usize)));
+        assert_eq!(changed, 0);
+
+        for id in 0..500 {
+            assert!(t.delete(id).unwrap());
+        }
+        add(&t, 60_000..62_000);
+        assert!(t.merge_now().unwrap());
+        assert_eq!(one(&t), (61_500, effort, 2_500));
+
+        let dir = std::env::temp_dir().join(format!("tv810-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        t.checkpoint(&dir).unwrap();
+        t.close();
+        let t = TieredIndex::open_with(&dir, c, SumOrder::Scalar).unwrap();
+        assert_eq!(one(&t), (61_500, effort, 2_500));
+        add(&t, 62_000..63_000);
+        assert!(t.merge_now().unwrap());
+        assert_eq!(one(&t), (62_500, effort, 3_500));
+
+        // the rows that take the changed share of the segment past `REMEASURE_SHARE`: 62,500 rows now, of which 3,500 changed
+        let more = ((crate::effort::REMEASURE_SHARE * 62_500.0 - 3_500.0)
+            / (1.0 - crate::effort::REMEASURE_SHARE)) as i64
+            + 1_000;
+        add(&t, 63_000..63_000 + more);
+        assert!(t.merge_now().unwrap());
+        let (rows, again, changed) = one(&t);
+        assert_eq!((rows, changed), (62_500 + more as usize, 0));
+        assert!(crate::effort::EFFORTS.contains(&(again as usize)));
+        let mut scratch = Scratch::new();
+        let mut found = 0;
+        for q in 0..100 {
+            let q: Vec<f32> = v(1_000 + q * 601).iter().map(|x| x + 0.01).collect();
+            let mut near: Vec<(f32, i64)> = (500..63_000 + more)
+                .map(|id| {
+                    let d = v(id).iter().zip(&q).map(|(a, b)| (a - b) * (a - b)).sum();
+                    (d, id)
+                })
+                .collect();
+            near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            let hits = t.search(&q, &t.default_params(10), &mut scratch).unwrap();
+            found += hits
+                .iter()
+                .filter(|h| near[..10].iter().any(|n| n.1 == h.id))
+                .count();
+        }
+        assert!(found >= 950, "{found} of 1,000");
+        t.close();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// issue #542: with the outside slot on a layer 0 row holds `2 * M + 1` links, and the segment row cap counts that one

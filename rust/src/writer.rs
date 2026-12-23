@@ -17,9 +17,9 @@ use crate::mapped::{HalfWords, Vectors};
 use crate::rows::Rows;
 use crate::segment::{
     BYID, ENDIAN_PROBE, ENTRY_LEN, HEADER_BLOCK, HEADER_LEN, IDS, L0_EDGES, L0_OFF, LEVEL,
-    LOCATOR_LEN, LOCATOR_MAGIC, MAGIC, MAJOR, MAJOR_CODES_ONLY, META_LEN, Metric, RABITQ_CENTROID,
-    RABITQ_CODES, RABITQ_FACTORS, RabitqSeg, SQ8_CODES, SQ8_PARAMS, Segment, SegmentInfo, Sq8,
-    UP_EDGES, UP_IDX, UP_OFF, VEC, VEC16, VERS,
+    LOCATOR_LEN, LOCATOR_MAGIC, MAGIC, MAJOR, MAJOR_CODES_ONLY, META_LEN, META_LEN_CHANGED, Metric,
+    RABITQ_CENTROID, RABITQ_CODES, RABITQ_FACTORS, RabitqSeg, SQ8_CODES, SQ8_PARAMS, Segment,
+    SegmentInfo, Sq8, UP_EDGES, UP_IDX, UP_OFF, VEC, VEC16, VERS,
 };
 use crate::sq8mean::{MeanSum, quantize_about};
 
@@ -28,7 +28,7 @@ const ALIGN: u64 = 4096;
 /// The most bytes that one segment file adds to its arrays: the header block, the padding before each of the 12 sections (below `ALIGN`
 /// each), and the footer (its metadata, one entry per section) with the locator. A build that writes `n` files adds `n` of these.
 pub(crate) const MAX_FILE_OVERHEAD: u64 =
-    HEADER_BLOCK + 12 * ALIGN + META_LEN + 12 * ENTRY_LEN + LOCATOR_LEN;
+    HEADER_BLOCK + 12 * ALIGN + META_LEN_CHANGED + 12 * ENTRY_LEN + LOCATOR_LEN;
 const REQUIRED: u16 = 1;
 
 /// the full-precision vectors that a file is written from
@@ -63,6 +63,8 @@ pub(crate) struct Parts<'a> {
     pub(crate) external: bool,
     /// the measured effort of the footer (offset 60), 0 for none (`effort.rs`)
     pub(crate) effort: u32,
+    /// the rows changed since the effort was measured (offset 64), 0 for none
+    pub(crate) changed: u32,
 }
 
 pub(crate) fn metric_code(m: Metric) -> u8 {
@@ -368,8 +370,16 @@ pub(crate) fn emit<E>(p: &Parts<'_>, sink: impl FnMut(&[u8]) -> Result<(), E>) -
         | (p.rabitq.map_or(0, |r| r.rq.bits() as u32) << 4);
     footer.extend_from_slice(&flags.to_le_bytes());
     footer.extend_from_slice(&(img.sections.len() as u32).to_le_bytes());
-    footer.extend_from_slice(&(META_LEN as u32).to_le_bytes());
+    let meta = if p.changed == 0 {
+        META_LEN
+    } else {
+        META_LEN_CHANGED
+    };
+    footer.extend_from_slice(&(meta as u32).to_le_bytes());
     footer.extend_from_slice(&p.effort.to_le_bytes());
+    if p.changed != 0 {
+        footer.extend_from_slice(&u64::from(p.changed).to_le_bytes());
+    }
     for &(id, flags, width, count, offset, length, crc) in &img.sections {
         footer.extend_from_slice(&id.to_le_bytes());
         footer.extend_from_slice(&flags.to_le_bytes());
@@ -466,6 +476,7 @@ pub(crate) fn built_image_with(
         max_level: built.max_level,
         external,
         effort: 0,
+        changed: 0,
     })
 }
 
@@ -600,6 +611,7 @@ impl Segment {
                 max_level,
                 external,
                 effort: 0,
+                changed: 0,
             },
             |_| Ok::<(), std::convert::Infallible>(()),
         );
@@ -728,6 +740,7 @@ impl Segment {
             max_level: i.max_level,
             external: i.external,
             effort: i.measured_effort,
+            changed: i.changed_since_measured,
         }
     }
 

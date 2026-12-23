@@ -17,7 +17,7 @@ use crate::graph::{Hidden, Scratch, candidates_leaving_out, search_leaving_out};
 use crate::kernel::{Kernel, SumOrder};
 use crate::mapped::HalfWords;
 use crate::rows::Rows as Chunked;
-use crate::segment::{Metric, Segment, f16_to_f32};
+use crate::segment::{Metric, Segment, SegmentInfo, f16_to_f32};
 use crate::source::VectorSource;
 #[cfg(test)]
 use crate::writer::built_image_with;
@@ -25,6 +25,12 @@ use std::path::Path;
 
 /// A segment with fewer rows keeps the default: the measurement is not worth its cost, and at 100,000 rows 80 was enough on every set tried.
 pub const MEASURE_MIN_ROWS: usize = 50_000;
+/// A merge that copies a graph keeps its measured effort while the rows added and removed since the measurement are at most this share of the
+/// rows of the new segment (issue #810). Over merges of 200,000 and 100,000 rows of two real data sets, with up to half the rows added, every
+/// row replaced, and rows of other topics arriving, the recall at the carried effort stayed at 0.977 or more, while a fresh measurement moved
+/// between 80 and 320 without direction (`results/effort-810`). No share failed there; half is the most growth that was tested, since a
+/// segment then at most doubles between two measurements, and a larger segment can need a larger effort.
+pub const REMEASURE_SHARE: f64 = 0.5;
 /// The beams that are tried, in order. A segment that none of them satisfies takes the last.
 pub const EFFORTS: [usize; 7] = [80, 120, 160, 240, 320, 480, 640];
 /// The recall@10 that a beam must reach on the sample: the aim is 0.95, and the margin is for the difference between a left-out row and a
@@ -43,6 +49,35 @@ pub const MIN_SAMPLE: usize = SAMPLE / 2;
 /// size up to half of the rows changing, and reaches `MIN_SAMPLE` up to three quarters.
 const RESERVE: usize = SAMPLE;
 const K: usize = 10;
+
+/// What a build that copies the graph of a segment takes over from that segment's measurement (issue #810). The graph-copying merges of the
+/// tier and of the SQLite adapter make it (`Carried::over`), and both builds below read it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Carried {
+    effort: u32,
+    /// the rows added and removed since `effort` was measured, with those of this merge
+    changed: u64,
+}
+
+impl Carried {
+    /// the measurement of `base`, whose graph a merge copies: it removes `removed` of its rows and inserts `added`
+    pub(crate) fn over(base: &SegmentInfo, removed: usize, added: usize) -> Carried {
+        Carried {
+            effort: base.measured_effort,
+            changed: u64::from(base.changed_since_measured) + removed as u64 + added as u64,
+        }
+    }
+
+    /// whether a segment of `rows` rows keeps the number: there is one, and no more than `REMEASURE_SHARE` of the rows changed since it
+    fn holds(&self, rows: usize) -> bool {
+        self.effort > 0 && self.changed as f64 <= REMEASURE_SHARE * rows as f64
+    }
+
+    fn put(&self, seg: &mut Segment) {
+        seg.info.measured_effort = self.effort;
+        seg.info.changed_since_measured = u32::try_from(self.changed).unwrap_or(u32::MAX);
+    }
+}
 
 /// the rows of a segment as fp32, for the exact scan
 trait Rows: Sync {
@@ -535,8 +570,11 @@ pub(crate) fn measured_segment(
     external: bool,
     order: SumOrder,
     threads: usize,
+    carried: Option<Carried>,
 ) -> Result<Segment, Error> {
     let wanted = wanted(&built, &params);
+    let carried = carried.filter(|c| wanted && c.holds(built.ids.len()));
+    let wanted = wanted && carried.is_none();
     let kept = (wanted && external).then(|| {
         if built.vectors.is_empty() {
             Kept::Half(std::mem::replace(
@@ -558,6 +596,9 @@ pub(crate) fn measured_segment(
         };
         seg.info.measured_effort = chosen as u32;
     }
+    if let Some(carried) = carried {
+        carried.put(&mut seg);
+    }
     Ok(seg)
 }
 
@@ -574,9 +615,11 @@ pub(crate) fn measured_image(
     order: SumOrder,
     threads: usize,
 ) -> Vec<u8> {
-    measured_segment(built, dim, metric, params, vers, external, order, threads)
-        .expect("a segment")
-        .to_image()
+    measured_segment(
+        built, dim, metric, params, vers, external, order, threads, None,
+    )
+    .expect("a segment")
+    .to_image()
 }
 
 /// Reads row `position` of a build on codes from the host, in graph form (normalized for cosine as the build does), into the buffer; false
@@ -666,10 +709,15 @@ pub(crate) fn measured_segment_on_codes(
     threads: usize,
     read: Option<ReadRow<'_>>,
     inherited: u32,
+    carried: Option<Carried>,
 ) -> Result<Segment, Error> {
     let is_wanted = wanted(&built, &params);
+    let carried = carried.filter(|c| is_wanted && c.holds(built.ids.len()));
     let exact = match read {
-        Some(read) if is_wanted => exact_of(&built, dim, metric, &params, order, threads, read),
+        // a number that is kept costs no second read of the rows
+        Some(read) if is_wanted && carried.is_none() => {
+            exact_of(&built, dim, metric, &params, order, threads, read)
+        }
         _ => None,
     };
     let mut seg = Segment::from_built(built, dim, metric, params, vers, true, order)?;
@@ -677,8 +725,15 @@ pub(crate) fn measured_segment_on_codes(
         Some(exact) => {
             seg.info.measured_effort = measure_codes(&seg, exact, threads, false).chosen as u32;
         }
-        None if is_wanted && inherited > 0 => seg.info.measured_effort = inherited,
+        // not measured on its own rows: the next merge that copies this graph measures
+        None if is_wanted && carried.is_none() && inherited > 0 => {
+            seg.info.measured_effort = inherited;
+            seg.info.changed_since_measured = u32::MAX;
+        }
         None => {}
+    }
+    if let Some(carried) = carried {
+        carried.put(&mut seg);
     }
     Ok(seg)
 }
@@ -698,7 +753,7 @@ pub(crate) fn measured_image_on_codes(
     inherited: u32,
 ) -> Vec<u8> {
     measured_segment_on_codes(
-        built, dim, metric, params, vers, order, threads, read, inherited,
+        built, dim, metric, params, vers, order, threads, read, inherited, None,
     )
     .expect("a segment")
     .to_image()

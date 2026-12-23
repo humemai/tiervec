@@ -19,7 +19,8 @@ const FACTORS: usize = 12;
 pub(crate) struct OneBit {
     pub(crate) rq: Rabitq,
     pub(crate) rows: Rows<u8>,
-    /// whether the AVX2 kernel of four codes runs, decided when the records are made
+    /// whether the AVX2 kernel of four codes runs, decided when the records are made; only x86-64 has that kernel
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
     wide: bool,
 }
 

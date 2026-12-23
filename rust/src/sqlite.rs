@@ -14,8 +14,8 @@
 //! | `<name>_tv_manifest` | one row: the fingerprint of the definition, `version` (changes at each publish), `next_seg`, a random `instance` (a plan of an index that was dropped and made again is refused), a random `stamp` that every change of what a search reads replaces (see "What a search keeps"), and in host-column mode the host table and column and the `watermark` |
 //! | `<name>_tv_seg` | one row per immutable segment: its id, a random `uid` (an id repeats after a rollback, a `uid` does not), and its row count |
 //! | `<name>_tv_img` | the image of each segment, in parts: `(seg, part, bytes)`, `part` counting from 0. The image is the concatenation of the parts in order, each at most `PART_BYTES` and at most half of the connection's `SQLITE_LIMIT_LENGTH` (1 GB by default), so any image size fits on a stock SQLite. A segment and its parts are written and deleted in one transaction |
-//! | `<name>_tv_del` | `(seg, id, ver)`: a copy of `id` in segment `seg` that a later delete or update hides (`seg = 0`: in every segment, host-column mode; `seg = -1`: a host row whose vector read as NULL when the mark was written, a hint: a masked read is NULL too, so a search confirms the marked rows against the column before it leaves them out) |
-//! | `<name>_tv_vec` | own-vector mode only: `(id, v, seg, ver)`: the live vector of each id, `ver` random at each write (a counter would repeat after a rollback), `seg` 0 while it is in the tail (searched exactly), else the segment that holds it |
+//! | `<name>_tv_del` | `(seg, id, ver)`: a copy of `id` in segment `seg` that a later delete or update hides (`seg = 0`: in every segment, host-column mode; `seg = -1`: a host row whose vector read as NULL when the mark was written, a hint: a masked read is NULL too, so a search confirms the marked rows against the column before it leaves them out; `seg = -4`, host-column mode: not a mark, the random token in `ver` of one tail row, see "What a search keeps") |
+//! | `<name>_tv_vec` | own-vector mode only: `(id, v, seg, ver)`: the live vector of each id, `ver` random at each write (a counter would repeat after a rollback), `seg` 0 while it is in the tail (searched exactly), else the segment that holds it. Indexed on `(seg, id, ver)` (an index made before issue #825: on `seg`) |
 //!
 //! # Host-column mode (issue #577, store-once)
 //!
@@ -32,13 +32,23 @@
 //!
 //! # What a search keeps
 //!
-//! A handle keeps what the last search read: the tail as a flat index and the rows of each segment that a mark hides, at most `tail_limit` rows, with
+//! A handle keeps what the last search read: the tail rows, at most `tail_limit` of them, and the rows of each segment that a mark hides, with
 //! the tag of the snapshot they were read in (the manifest's `instance` and `stamp` and the schema cookie). A search reads the tag first, in its own
 //! snapshot, and takes what was kept only when the tag is equal. The `stamp` is replaced by a random number in the transaction of every change that a
 //! search could see: a write to the host table (the triggers), `add` and `delete`, a seal and a merge. A rollback, also to a savepoint, takes the new stamp
 //! back with the change, and the old one cannot come back with other contents. So a search sees the changes of its own open transaction, nothing of a rolled
 //! back one, the commits of other connections and processes, and an older snapshot sees its own state; with another tag than the kept one it reads again.
 //! The connections that share a handle must read the same columns (see below). An index made before the stamp keeps nothing.
+//!
+//! Another tag does not mean that the tail is read again (issue #825). Every tail row has a random token that every change of the row
+//! replaces, in the same transaction: an own-vector index has it in `ver` of the row; over a host column it is the row `seg = -4` of
+//! `<name>_tv_del`, which the triggers write at each insert and update and remove at a delete (`create_over` writes one for each row that the
+//! table already has, and a seal removes those of the rows that left the tail). A search reads the `(id, token)` pairs of its snapshot and the
+//! vectors of the ids whose token is not the kept one, and patches the kept list, in which a changed row takes a new slot, so an older
+//! snapshot goes on reading the old one. Equal id and token mean equal contents, whatever the order of the snapshots. A row without a
+//! token (masked, say) is read every time. An index over a host column whose triggers write no token (made before issue #825) reads every
+//! tail vector, as it did. A host that writes a vector past its triggers (`sqlite3_blob_write`) was never seen until another write, and now
+//! only when the row itself is written.
 //!
 //! # Columns that a connection must read
 //!
@@ -49,7 +59,7 @@
 //! | call | columns that must be readable |
 //! |---|---|
 //! | `open` (and so every search-only connection) | `<name>_tv_manifest.instance`, checked; and the manifest columns `fingerprint`, `dim`, `metric`, `host_table`, `host_col`, `host_id` |
-//! | `search` | `<name>_tv_seg` (`id`, `uid`), `<name>_tv_img` (`seg`, `part`, `bytes`), `<name>_tv_del` (`seg`, `id`), the tail: `<name>_tv_vec` (`id`, `v`, `seg`) or, over a host column, the manifest `watermark` and the host table's id and vector columns |
+//! | `search` | `<name>_tv_seg` (`id`, `uid`), `<name>_tv_img` (`seg`, `part`, `bytes`), `<name>_tv_del` (`seg`, `id`), the tail: `<name>_tv_vec` (`id`, `v`, `seg`, `ver`) or, over a host column, the manifest `watermark`, `<name>_tv_del.ver` and the host table's id and vector columns |
 //! | a host `INSERT` or `UPDATE` (index over a host column) | the host vector column: the triggers `<name>_tv_nul` and `<name>_tv_upd` test it for NULL to keep the `seg = -1` hint, so a writing connection that denies its read fails the write |
 //! | `prepare_merge`, `publish_merge` | `<name>_tv_del.seg` and, in own-vector mode, `<name>_tv_vec.seg`, or over a host column the key column of the host table (all checked, at the plan and again at the publish); over a host column, the host vector column (a live row that reads as NULL with no mark refuses the plan) |
 //!
@@ -120,6 +130,7 @@ use crate::build::{GraphBuilder, Pace, graph_form_in_place};
 use crate::config::BuildPrecision;
 use crate::config::Config;
 use crate::config::MergeMode;
+use crate::config::Quant;
 use crate::context::Freshness;
 use crate::effort::{measured_segment, measured_segment_on_codes};
 use crate::error::Error;
@@ -131,8 +142,9 @@ use crate::quantkernel::QuantKernel;
 use crate::segment::{Metric, Segment, f32_to_f16};
 use crate::source::VectorSource;
 use crate::sq8mean::{MeanSum, quantize_about};
+use crate::tail::{Scan, TailRef, TailWriter};
 use crate::tiered::merge::{Reuse, Shape, largest_of, pick, same_graph};
-use crate::view::normalize;
+use crate::view::{normalize, stored_form};
 
 /// The time of the parts of a search, for the test of tiervec#735 (feature `search-profile`; no host enables it). Each search adds its parts
 /// to a record; `report` prints, for the searches at or below the median and for the slowest 1%, the mean of each part.
@@ -829,6 +841,94 @@ fn hash_of(bytes: &[u8]) -> u64 {
     h.finish()
 }
 
+/// The tail that a handle keeps between searches, so that a search after a write reads the vectors of the rows that changed and no others
+/// (issue #825). `rows` is `None` when the triggers of the host table write no tokens (an index made before them).
+struct KeptTail {
+    instance: i64,
+    schema: i64,
+    rows: Option<TailRows>,
+}
+
+/// The tail rows in the list that the in-memory tier uses, which the snapshots of the handle share: a row that changes takes a new slot, and
+/// a search that holds an older snapshot goes on reading the old one.
+struct TailRows {
+    writer: TailWriter,
+    /// every id of the tail with the token that its row had when it was read; `None`: no token, so the next search reads it again. An id
+    /// whose vector reads as NULL has an entry here and no row in `writer`
+    tokens: HashMap<i64, Option<i64>>,
+    /// the version of the list: the snapshot taken after a change sees the rows as of it
+    ver: u64,
+}
+
+/// the tail ids of a snapshot, each with its token
+type Listed = Vec<(i64, Option<i64>)>;
+
+/// the vectors that a search read for the ids of the tail that changed: where the stored vector of each id starts in the array of floats,
+/// `None` for one that reads as NULL
+type Fetched = (HashMap<i64, Option<usize>>, Vec<f32>);
+
+/// what a search scans of the tail: the list as of a version
+type TailView = (TailRef, u64);
+
+impl TailRows {
+    fn view(&self) -> Option<TailView> {
+        (self.writer.live() > 0).then(|| (self.writer.snapshot(), self.ver))
+    }
+
+    /// whether the kept row of `id` is the one that has this token
+    fn same(&self, id: i64, token: Option<i64>) -> bool {
+        token.is_some() && self.tokens.get(&id) == Some(&token)
+    }
+
+    /// Makes the list the one of `listed`: the ids that are gone are taken out, and each id with another token takes what `fetched` read of
+    /// it (the offset of its stored vector in `arena`, `None` for a vector that reads as NULL). False, and nothing changed, when an id that
+    /// needs its vector was not fetched.
+    fn apply(
+        &mut self,
+        listed: &Listed,
+        fetched: &HashMap<i64, Option<usize>>,
+        arena: &[f32],
+        dim: usize,
+    ) -> bool {
+        if listed
+            .iter()
+            .any(|&(id, token)| !self.same(id, token) && !fetched.contains_key(&id))
+        {
+            return false;
+        }
+        self.ver += 1;
+        let tokens: HashMap<i64, Option<i64>> = listed.iter().copied().collect();
+        for id in self.tokens.keys() {
+            if !tokens.contains_key(id) {
+                self.writer.remove(*id, self.ver);
+            }
+        }
+        for &(id, token) in listed {
+            if self.same(id, token) {
+                continue;
+            }
+            match fetched[&id] {
+                Some(at) => {
+                    let row = &arena[at..at + dim];
+                    if !self.writer.holds(id, row) {
+                        self.writer.put(id, row, self.ver);
+                    }
+                }
+                None => {
+                    self.writer.remove(id, self.ver);
+                }
+            }
+        }
+        self.tokens = tokens;
+        // the retired slots are bounded: beyond a quarter of the live rows the list is made again from those
+        let live = self.writer.live();
+        if self.writer.slots() - live > (live / 4).max(64) {
+            self.writer = self.writer.compacted();
+        }
+        true
+    }
+}
+
 /// the segments of a snapshot with their ids, newest first
 type Loaded = Vec<(i64, Arc<Segment>)>;
 
@@ -859,6 +959,10 @@ pub struct SqliteIndex {
     kept: Mutex<Option<(Tag, Arc<Snapshot>)>>,
     /// how many searches read a snapshot instead of taking the kept one (for the tests)
     snapshot_reads: AtomicU64,
+    /// see `KeptTail`
+    kept_tail: Mutex<Option<KeptTail>>,
+    /// how many vectors of tail rows the searches of this handle have read from the database (for the tests)
+    tail_vectors_read: AtomicU64,
     /// host-column mode: the hidden rows of each segment that the marks with `seg > 0` give, with the key they were read under (see
     /// `MarksKey`); a search that has to read the snapshot again reads only the marks with `seg = 0` and applies them to a copy
     kept_marks: Mutex<Option<(MarksKey, Arc<MarkBits>)>>,
@@ -893,6 +997,11 @@ struct MarksKey {
 /// the `seg` of the row of `<name>_tv_del` that holds the token of the marks in its `ver` (no segment has a negative id; `-1` is the hint
 /// of a vector that read as NULL). A release that does not know the row never reads it: its queries name `seg = 0`, `seg = -1` or a segment
 const MARKS_TOKEN: i64 = -2;
+
+/// The `seg` of the rows of `<name>_tv_del` that hold, in `ver`, the random token of one row of the tail of an index over a host column
+/// (issue #825): every row above the watermark and every changed row has one, written by the triggers with each insert and update of the
+/// row. A seal drops those of the rows that left the tail. A release that does not know these rows never reads or deletes them.
+const TAIL_TOKENS: i64 = -4;
 
 /// What names the state of the index in a snapshot: its `instance` (a drop and create makes another), the schema cookie of the database,
 /// and its `stamp`, a random number
@@ -939,6 +1048,7 @@ fn trigger_sql(
     column: &str,
     key: &str,
     stamped: bool,
+    tokens: bool,
 ) -> Result<String> {
     let [quoted_table, quoted_column, quoted_key] = [table, column, key].map(table_names_one);
     let (quoted_table, quoted_column, quoted_key) = (quoted_table?, quoted_column?, quoted_key?);
@@ -957,6 +1067,26 @@ fn trigger_sql(
         )
     };
     let (new_id, old_id) = (format!("new.{quoted_key}"), format!("old.{quoted_key}"));
+    // the token of a row, which a search compares with the one of the vector that it kept (`TAIL_TOKENS`); an index made before the
+    // tokens has the triggers without them
+    let token = |id: &str| {
+        if tokens {
+            format!(
+                " INSERT INTO {d_local} (seg, id, ver) VALUES ({TAIL_TOKENS}, {id}, random()) ON CONFLICT (seg, id) DO UPDATE SET ver = excluded.ver;"
+            )
+        } else {
+            String::new()
+        }
+    };
+    let untoken = |id: &str, moved: &str| {
+        if tokens {
+            format!(" DELETE FROM {d_local} WHERE seg = {TAIL_TOKENS} AND id = {id}{moved};")
+        } else {
+            String::new()
+        }
+    };
+    let (token_new, untoken_old) = (token(&new_id), untoken(&old_id, ""));
+    let untoken_moved = untoken(&old_id, &format!(" AND {old_id} IS NOT {new_id}"));
     let (unnote_old, unnote_new, note_new) = (unnote(&old_id), unnote(&new_id), note(&new_id));
     // every change of the host table gets a new `stamp` in the manifest, in the same transaction (see `Tag`); an index made before the
     // stamp has the triggers without it
@@ -973,16 +1103,16 @@ fn trigger_sql(
         ),
         "upd" => format!(
             "CREATE TRIGGER \"{name}_tv_upd\" AFTER UPDATE ON {quoted_table}
-                   WHEN old.{quoted_key} IS NOT new.{quoted_key} OR old.{quoted_column} IS NOT new.{quoted_column} BEGIN {} {} {unnote_old} {unnote_new} {note_new}{bump} END;",
+                   WHEN old.{quoted_key} IS NOT new.{quoted_key} OR old.{quoted_column} IS NOT new.{quoted_column} BEGIN {} {} {unnote_old} {unnote_new} {note_new}{untoken_moved}{token_new}{bump} END;",
             mark(&old_id),
             mark(&new_id)
         ),
         "del" => format!(
-            "CREATE TRIGGER \"{name}_tv_del\" AFTER DELETE ON {quoted_table} BEGIN {} {unnote_old}{bump} END;",
+            "CREATE TRIGGER \"{name}_tv_del\" AFTER DELETE ON {quoted_table} BEGIN {} {unnote_old}{untoken_old}{bump} END;",
             mark(&old_id)
         ),
         _ => format!(
-            "CREATE TRIGGER \"{name}_tv_nul\" AFTER INSERT ON {quoted_table} BEGIN {unnote_new} {note_new}{bump} END;"
+            "CREATE TRIGGER \"{name}_tv_nul\" AFTER INSERT ON {quoted_table} BEGIN {unnote_new} {note_new}{token_new}{bump} END;"
         ),
     };
     // SQLite stores the statement without its closing `;`
@@ -1067,6 +1197,8 @@ impl SqliteIndex {
             cache: Mutex::new(HashMap::new()),
             kept: Mutex::new(None),
             snapshot_reads: AtomicU64::new(0),
+            kept_tail: Mutex::new(None),
+            tail_vectors_read: AtomicU64::new(0),
             kept_marks: Mutex::new(None),
             marks_read: AtomicU64::new(0),
             live_stages: LiveStages::default(),
@@ -1266,7 +1398,7 @@ impl SqliteIndex {
                  CREATE TABLE {i} (seg INTEGER NOT NULL, part INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (seg, part));
                  CREATE TABLE {d} (seg INTEGER NOT NULL, id INTEGER NOT NULL, ver INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (seg, id)) WITHOUT ROWID;
                  CREATE TABLE {v} (id INTEGER PRIMARY KEY, v BLOB NOT NULL, seg INTEGER NOT NULL, ver INTEGER NOT NULL);
-                 CREATE INDEX {vi} ON {vl} (seg);",
+                 CREATE INDEX {vi} ON {vl} (seg, id, ver);",
                 m = ix.t_manifest,
                 s = ix.t_seg,
                 i = ix.t_img,
@@ -1447,6 +1579,14 @@ impl SqliteIndex {
                 ),
                 [i64::MIN],
             )?;
+            // every row that the table already has is a tail row, and gets the token that the triggers give a row from now on
+            conn.execute(
+                &format!(
+                    "INSERT INTO {} (seg, id, ver) SELECT {TAIL_TOKENS}, {quoted_key}, random() FROM \"main\".{quoted_table} WHERE {quoted_column} IS NOT NULL",
+                    ix.t_del
+                ),
+                [],
+            )?;
             // the host rows with no vector are noted with `seg = -1`, so that the tail probe of a search can leave them out without naming the column
             conn.execute(
                 &format!(
@@ -1456,7 +1596,7 @@ impl SqliteIndex {
                 [],
             )?;
             for suffix in TRIGGER_SUFFIXES {
-                let sql = trigger_sql(name, suffix, table, column, &key, true)?;
+                let sql = trigger_sql(name, suffix, table, column, &key, true, true)?;
                 // the stored text drops the schema: the same text is what `drop_index` compares with
                 conn.execute_batch(&sql.replacen(
                     "CREATE TRIGGER ",
@@ -1706,10 +1846,14 @@ impl SqliteIndex {
                 if let Some((t, c, k)) = host {
                     for suffix in TRIGGER_SUFFIXES {
                         let trigger = format!("{made_as}_tv_{suffix}");
-                        let want = trigger_sql(&made_as, suffix, &t, &c, &k, stamped)?;
+                        let want = trigger_sql(&made_as, suffix, &t, &c, &k, stamped, true)?;
+                        // an index made before the tokens of the tail rows
+                        let older = trigger_sql(&made_as, suffix, &t, &c, &k, stamped, false)?;
                         match trigger_row(conn, &trigger)? {
                             None => {}
-                            Some((_, Some(sql))) if sql == want => ours.push(trigger),
+                            Some((_, Some(sql))) if sql == want || sql == older => {
+                                ours.push(trigger)
+                            }
                             Some((on, sql)) => {
                                 let why = if sql.is_some() {
                                     "is not the text this index created (a renamed table or column, or another trigger)"
@@ -2321,6 +2465,7 @@ impl SqliteIndex {
                     &format!("UPDATE {} SET watermark = ?1 WHERE k = 1", self.t_manifest),
                     [plan.new_watermark],
                 )?;
+                self.drop_tokens(conn, plan.new_watermark)?;
                 kill_point!("seal.end");
                 return Ok(moved == 1);
             }
@@ -2406,6 +2551,28 @@ impl SqliteIndex {
                 self.t_del
             ),
             [id],
+        )?;
+        // the mark puts the row in the tail, and a tail row has a token. A token that is there stands: a trigger wrote it with what the row
+        // holds now
+        conn.execute(
+            &format!(
+                "INSERT OR IGNORE INTO {} (seg, id, ver) VALUES ({TAIL_TOKENS}, ?1, random())",
+                self.t_del
+            ),
+            [id],
+        )?;
+        Ok(())
+    }
+
+    /// Host-column mode, at a publish, after the marks and with the new watermark: the tokens of the rows that are no longer in the tail go
+    fn drop_tokens(&self, conn: &Connection, watermark: i64) -> Result<()> {
+        conn.execute(
+            &format!(
+                "DELETE FROM {d} AS tv_token WHERE tv_token.seg = {TAIL_TOKENS} AND tv_token.id <= ?1
+                   AND NOT EXISTS (SELECT 1 FROM {d} AS tv_mark WHERE tv_mark.seg = 0 AND tv_mark.id = tv_token.id)",
+                d = self.t_del
+            ),
+            [watermark],
         )?;
         Ok(())
     }
@@ -3232,8 +3399,8 @@ impl SqliteIndex {
 
 /// what a search reads of one snapshot: the tail rows, the segments, and the rows of each segment that a mark hides
 struct Snapshot {
-    /// the tail as a flat index, the rows scanned exactly; `None` when it is empty
-    tail: Option<FlatIndex>,
+    /// the tail, the rows scanned exactly; `None` when it is empty
+    tail: Option<TailView>,
     /// the rows of the tail
     tail_rows: usize,
     segments: Loaded,
@@ -3260,6 +3427,216 @@ impl SqliteIndex {
     #[doc(hidden)]
     pub fn marks_read(&self) -> u64 {
         self.marks_read.load(Ordering::Relaxed)
+    }
+
+    /// how many vectors of tail rows the searches of this handle have read from the database: a test of the cost of a search after a
+    /// write reads it
+    #[doc(hidden)]
+    pub fn tail_vectors_read(&self) -> u64 {
+        self.tail_vectors_read.load(Ordering::Relaxed)
+    }
+
+    /// Whether every change of a tail row gives it a new token: an index over its own vectors has had one in `ver` of the row all along;
+    /// over a host column the triggers have to write it, and those of an index made before the tokens do not. A connection that may not read
+    /// the triggers reads every vector, as it did before.
+    fn tail_has_tokens(&self, conn: &Connection) -> bool {
+        if self.host.is_none() {
+            return true;
+        }
+        let name = local(&self.t_manifest)
+            .trim_matches('"')
+            .trim_end_matches("_tv_manifest");
+        let [nul, upd, del] = ["nul", "upd", "del"].map(|s| format!("{name}_tv_{s}"));
+        // names are letters, digits and underscores, so `-4` in the text of a trigger is the token statement
+        conn.query_row(
+            &format!(
+                "SELECT count(*) FROM main.sqlite_master WHERE type = 'trigger' AND name COLLATE NOCASE IN (?1, ?2, ?3)
+                   AND instr(sql, '{TAIL_TOKENS}') > 0"
+            ),
+            [nul, upd, del],
+            |r| r.get::<_, i64>(0),
+        )
+        .is_ok_and(|n| n == 3)
+    }
+
+    /// The ids of the tail with their tokens, without the vectors: in own-vector mode the rows with `seg = 0`, over a host column the
+    /// tokens of the rows above the watermark and of the marked ones. `None` when the connection may not read the tokens: it reads every
+    /// vector, as it did before.
+    fn tail_tokens(&self, conn: &Connection) -> Result<Option<Listed>> {
+        let sql = match &self.host {
+            Some(_) => format!(
+                "SELECT tv_token.id, tv_token.ver FROM {d} AS tv_token WHERE tv_token.seg = {TAIL_TOKENS}
+                   AND (tv_token.id > (SELECT watermark FROM {m} WHERE k = 1)
+                        OR EXISTS (SELECT 1 FROM {d} AS tv_mark WHERE tv_mark.seg = 0 AND tv_mark.id = tv_token.id))",
+                d = self.t_del,
+                m = self.t_manifest
+            ),
+            None => format!("SELECT id, ver FROM {} WHERE seg = 0", self.t_vec),
+        };
+        let listed = conn.prepare(&sql).and_then(|mut st| {
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<std::result::Result<Listed, _>>()
+        });
+        match listed {
+            Ok(listed) => Ok(Some(listed)),
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::AuthorizationForStatementDenied =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The tail of the connection's snapshot, every vector read from the database. `listed` are its ids and tokens, for a list that is kept.
+    fn read_whole_tail(
+        &self,
+        conn: &Connection,
+        params: &SearchParams<'_>,
+        scratch: &mut Scratch,
+        listed: Option<&Listed>,
+    ) -> Result<TailRows> {
+        let (id, v, from) = self.tail_part();
+        let mut st = conn.prepare(&format!("SELECT {id}, {v} {from}"))?;
+        let mut it = st.query([])?;
+        let mut writer = TailWriter::new(self.dim, self.metric, Quant::None, self.kernel);
+        let listed: HashMap<i64, Option<i64>> =
+            listed.map_or_else(HashMap::new, |l| l.iter().copied().collect());
+        let mut tokens = HashMap::with_capacity(listed.len());
+        let mut v = vec![0.0f32; self.dim];
+        while let Some(r) = it.next()? {
+            if scratch.poll_before(params.context, 1) {
+                return Err(cancelled(Vec::new(), params).into());
+            }
+            let id: i64 = r.get(0)?;
+            let blob = r.get_ref(1)?.as_blob().map_err(rusqlite::Error::from)?;
+            vector_into(blob, self.host_precision(), &mut v)?;
+            normalize(&self.kernel, self.metric, &mut v);
+            writer.put(id, &v, 1);
+            tokens.insert(id, listed.get(&id).copied().flatten());
+            self.tail_vectors_read.fetch_add(1, Ordering::Relaxed);
+        }
+        // an id that the scan left out has no vector: it keeps its token, and is not read again until that changes
+        for (id, token) in listed {
+            tokens.entry(id).or_insert(token);
+        }
+        Ok(TailRows {
+            writer,
+            tokens,
+            ver: 1,
+        })
+    }
+
+    /// What a search scans of the tail of the connection's snapshot. With a `tag`, the handle keeps the rows and reads the vectors of those
+    /// whose token is new (issue #825); the lock of what is kept is never held across a read of the database, and a list of more than
+    /// `tail_limit` rows is not kept.
+    fn tail_view(
+        &self,
+        conn: &Connection,
+        params: &SearchParams<'_>,
+        scratch: &mut Scratch,
+        tag: Option<Tag>,
+    ) -> Result<Option<TailView>> {
+        let Some(tag) = tag else {
+            return Ok(self.read_whole_tail(conn, params, scratch, None)?.view());
+        };
+        let here = |k: &&mut KeptTail| k.instance == tag.instance && k.schema == tag.schema;
+        let lock = || self.kept_tail.lock().unwrap_or_else(|p| p.into_inner());
+        let capable = lock().as_mut().filter(here).map(|k| k.rows.is_some());
+        let capable = capable.unwrap_or_else(|| {
+            let capable = self.tail_has_tokens(conn);
+            if !capable {
+                *lock() = Some(KeptTail {
+                    instance: tag.instance,
+                    schema: tag.schema,
+                    rows: None,
+                });
+            }
+            capable
+        });
+        if !capable {
+            return Ok(self.read_whole_tail(conn, params, scratch, None)?.view());
+        }
+        let Some(listed) = self.tail_tokens(conn)? else {
+            return Ok(self.read_whole_tail(conn, params, scratch, None)?.view());
+        };
+        let limit = self.cfg.tail_limit as usize;
+        if listed.len() > limit {
+            return Ok(self.read_whole_tail(conn, params, scratch, None)?.view());
+        }
+        let need: Option<Vec<i64>> = lock()
+            .as_mut()
+            .filter(here)
+            .and_then(|k| k.rows.as_ref())
+            .map(|rows| {
+                listed
+                    .iter()
+                    .filter(|&&(id, token)| !rows.same(id, token))
+                    .map(|&(id, _)| id)
+                    .collect()
+            });
+        // point reads for a few rows; one scan when most of the list has to be read anyway
+        if let Some(need) = need.filter(|n| n.len() * 2 <= listed.len()) {
+            let (fetched, arena) = self.read_tail_rows(conn, params, scratch, &need)?;
+            if let Some(rows) = lock().as_mut().filter(here).and_then(|k| k.rows.as_mut())
+                && rows.apply(&listed, &fetched, &arena, self.dim)
+            {
+                return Ok(rows.view());
+            }
+        }
+        let rows = self.read_whole_tail(conn, params, scratch, Some(&listed))?;
+        let view = rows.view();
+        if rows.writer.live() <= limit {
+            *lock() = Some(KeptTail {
+                instance: tag.instance,
+                schema: tag.schema,
+                rows: Some(rows),
+            });
+        }
+        Ok(view)
+    }
+
+    /// the stored vectors of the tail rows `ids`, one read each
+    fn read_tail_rows(
+        &self,
+        conn: &Connection,
+        params: &SearchParams<'_>,
+        scratch: &mut Scratch,
+        ids: &[i64],
+    ) -> Result<Fetched> {
+        let mut fetched = HashMap::with_capacity(ids.len());
+        let mut arena = Vec::with_capacity(ids.len() * self.dim);
+        if ids.is_empty() {
+            return Ok((fetched, arena));
+        }
+        let sql = match &self.host {
+            Some(Host {
+                table: t,
+                col: c,
+                id: k,
+                ..
+            }) => format!("SELECT {c} FROM {t} WHERE {k} = ?1 AND {c} IS NOT NULL"),
+            None => format!("SELECT v FROM {} WHERE id = ?1 AND seg = 0", self.t_vec),
+        };
+        let mut st = conn.prepare(&sql)?;
+        let mut v = vec![0.0f32; self.dim];
+        for &id in ids {
+            if scratch.poll_before(params.context, 1) {
+                return Err(cancelled(Vec::new(), params).into());
+            }
+            let mut it = st.query([id])?;
+            let Some(r) = it.next()? else {
+                fetched.insert(id, None);
+                continue;
+            };
+            let blob = r.get_ref(0)?.as_blob().map_err(rusqlite::Error::from)?;
+            vector_into(blob, self.host_precision(), &mut v)?;
+            normalize(&self.kernel, self.metric, &mut v);
+            fetched.insert(id, Some(arena.len()));
+            arena.extend_from_slice(&v);
+            self.tail_vectors_read.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok((fetched, arena))
     }
 
     /// the tag of the snapshot of the connection (read first, in the savepoint of the search)
@@ -3296,13 +3673,13 @@ impl SqliteIndex {
     ) -> Result<Arc<Snapshot>> {
         if !self.stamped || params.freshness != Freshness::Fresh {
             self.snapshot_reads.fetch_add(1, Ordering::Relaxed);
-            return Ok(Arc::new(self.read_snapshot(conn, params, scratch)?));
+            return Ok(Arc::new(self.read_snapshot(conn, params, scratch, None)?));
         }
         // a host whose authorizer denies the pragma (or anything else the tag reads) gets the answer of an index without a kept snapshot: read,
         // keep nothing. A real database error comes back from the read.
         let Ok(tag) = self.tag(conn) else {
             self.snapshot_reads.fetch_add(1, Ordering::Relaxed);
-            return Ok(Arc::new(self.read_snapshot(conn, params, scratch)?));
+            return Ok(Arc::new(self.read_snapshot(conn, params, scratch, None)?));
         };
         if let Some((kept, snap)) = self.kept.lock().unwrap_or_else(|p| p.into_inner()).as_ref()
             && *kept == tag
@@ -3310,7 +3687,7 @@ impl SqliteIndex {
             return Ok(Arc::clone(snap));
         }
         self.snapshot_reads.fetch_add(1, Ordering::Relaxed);
-        let snap = Arc::new(self.read_snapshot(conn, params, scratch)?);
+        let snap = Arc::new(self.read_snapshot(conn, params, scratch, Some(tag))?);
         if snap.tail_rows <= self.cfg.tail_limit as usize {
             *self.kept.lock().unwrap_or_else(|p| p.into_inner()) = Some((tag, Arc::clone(&snap)));
         }
@@ -3322,10 +3699,11 @@ impl SqliteIndex {
         conn: &Connection,
         params: &SearchParams<'_>,
         scratch: &mut Scratch,
+        tag: Option<Tag>,
     ) -> Result<Snapshot> {
         #[cfg(feature = "search-profile")]
         profile::mark_begin();
-        let mut tail: Option<FlatIndex> = None;
+        let mut tail: Option<TailView> = None;
         let mut tail_rows = 0;
         // the tail first, as the view of a tier does
         // codes only over a host column: a search that finds no tail row reads nothing of the host column (the probe names no column), unless a
@@ -3377,25 +3755,11 @@ impl SqliteIndex {
             }
         );
         if params.freshness == Freshness::Fresh && tail_possible {
-            #[cfg(feature = "search-profile")]
-            let t = std::time::Instant::now();
-            let (id, v, from) = self.tail_part();
-            let mut st = conn.prepare(&format!("SELECT {id}, {v} {from}"))?;
-            let mut it = st.query([])?;
-            let flat = FlatIndex::new(self.dim, self.metric)?;
-            let mut v = vec![0.0f32; self.dim];
-            while let Some(r) = it.next()? {
-                if scratch.poll_before(params.context, 1) {
-                    return Err(cancelled(Vec::new(), params).into());
-                }
-                let blob = r.get_ref(1)?.as_blob().map_err(rusqlite::Error::from)?;
-                vector_into(blob, self.host_precision(), &mut v)?;
-                flat.add(r.get(0)?, &v)?;
-                tail_rows += 1;
-            }
-            tail = (tail_rows > 0).then_some(flat);
-            #[cfg(feature = "search-profile")]
-            profile::add(2, t.elapsed().as_nanos() as u64);
+            tail = prof!(2, self.tail_view(conn, params, scratch, tag))?;
+            tail_rows = tail.as_ref().map_or(0, |(t, _)| t.rows());
+        } else if params.freshness == Freshness::Fresh && tag.is_some() {
+            // no tail row: what was kept of one is let go of
+            *self.kept_tail.lock().unwrap_or_else(|p| p.into_inner()) = None;
         }
         let ctx = params.context;
         let Some(segments) = prof!(3, self.segments(conn, &mut || scratch.poll_now(ctx)))? else {
@@ -3434,17 +3798,21 @@ impl SqliteIndex {
         host_rows: Option<&HostRows<'_>>,
     ) -> Result<Vec<Vec<Hit>>> {
         let mut lists = Vec::new();
-        if let Some(tail) = &snap.tail {
-            let ctx = params.context;
-            match prof!(
-                6,
-                tail.search_polled(query, params.k, params.filter, &mut || {
-                    scratch.poll_before(ctx, 1)
-                })
-            )? {
-                Some(hits) => lists.push(hits),
-                None => return Err(cancelled(lists, params).into()),
+        if let Some((tail, at)) = &snap.tail {
+            let stored = stored_form(&self.kernel, self.metric, query);
+            let scan = Scan {
+                dim: self.dim,
+                metric: self.metric,
+                kernel: &self.kernel,
+                filter: params.filter,
+                at: *at,
+                context: params.context,
+            };
+            let hits = prof!(6, tail.search(&scan, &stored, params.k, scratch));
+            if scratch.poll_stopped() {
+                return Err(cancelled(lists, params).into());
             }
+            lists.push(hits);
         }
         // a read that ended after the context did must not end in an empty success when every segment is hidden
         if scratch.poll_now(params.context) {

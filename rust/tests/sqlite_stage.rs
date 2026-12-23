@@ -156,7 +156,11 @@ fn the_publish_of_a_staged_image_writes_a_bounded_number_of_pages() {
         (wal as i64) * 8 < image,
         "the publish wrote {wal} bytes of WAL for an image of {image} bytes"
     );
-    assert!(wal < 64 * 1024, "the publish wrote {wal} bytes of WAL");
+    // beside the metadata it deletes the token of each row that left the tail (issue #825), some 20 bytes a row
+    assert!(
+        wal < 64 * 1024 + 32 * rows as u64,
+        "the publish wrote {wal} bytes of WAL"
+    );
     assert_eq!(unnamed(&c), 0);
     assert_eq!(ix.segment_count(&c).unwrap(), 1);
     // a reopened handle reads the staged parts back as one image

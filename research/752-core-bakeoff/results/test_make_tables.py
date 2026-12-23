@@ -2,6 +2,7 @@
 
 import json
 import sys
+import tempfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -155,6 +156,88 @@ def test_the_two_kits_share_the_script_and_the_settings():
         mine = [r[2] for r in rows if r[1] == library]
         assert len(mine) == len(set(mine)) == 6, library
         assert all(m.stored_form(library, json.loads(p)) == "8-bit codes only" for p in mine), library
+
+
+def test_searches_beside_writes_and_with_a_filter_have_a_row_per_library():
+    side = m.load_side()
+    text = m.render([], side)
+    beside, filtered = text.split("## Searches beside writes")[1].split("## Searches limited to one user's rows")
+    libraries = {m.adapter_of(r["adapter"]["name"]) for r in side}
+    assert libraries
+    random, topic = filtered.split("### Users' rows close together")
+    for part in (beside, random, topic):
+        rows = [line for line in part.splitlines() if line.startswith("| ")]
+        assert len(rows) == 1 + len(libraries)
+        assert len({line.count(" | ") for line in rows}) == 1
+    assert "0.1%: effort | 0.1%: lowest recall | 0.1%: p50 / p99 ms | 1%: effort" in random
+
+
+def test_a_call_that_waited_shows_its_own_time_too():
+    line = next(r for r in m.load_side() if r["kind"] == "filtered")
+    line = json.loads(json.dumps(line))
+    line["sizes"][0]["search"] |= {"sched_p50_us": 9_000_000, "sched_p99_us": 9_000_000, "work_p50_us": 2000, "work_p99_us": 3000}
+    text = "\n".join(m.filtered_section([line]))
+    assert "9,000" not in text and "9000.0 / 9000.0 (no wait 2.00 / 3.00)" in text
+    assert "p99 from the due moment over the limit" in text
+
+
+def refused(call):
+    try:
+        call()
+    except (SystemExit, ValueError) as e:
+        return str(e)
+    raise AssertionError("not refused")
+
+
+def side_run(tmp, name, line, label="label x sha y quota 4 cpus 0-7"):
+    folder = Path(tmp) / "kit" / "results" / name
+    folder.mkdir(parents=True)
+    (folder / "env.txt").write_text(f"date\nhost\n{label}\ncpu.max 400000 100000\n7.50 9.00 11.00 4/481 59125\n")
+    if line:
+        (folder / "result.jsonl").write_text(json.dumps(line) + "\n")
+    return folder
+
+
+def test_a_side_run_takes_quota_and_load_from_env_and_needs_a_result_line():
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = side_run(tmp, "a-topic", {"kind": "filtered"})
+        line = import_run.build_side(folder)
+        assert (line["cores"], line["env_loadavg"]) == (4, 7.5)
+        assert import_run.build_side(folder, 2)["cores"] == 2
+        assert "--cores" in refused(lambda: import_run.build_side(side_run(tmp, "b-random", {"kind": "filtered"}, "label x cpus 0-7")))
+        assert "nothing to import" in refused(lambda: import_run.build_side(side_run(tmp, "c-beside", None)))
+
+
+def test_a_second_line_of_a_library_and_layout_is_refused_and_leaves_nothing():
+    line = next(r for r in m.load_side() if r["kind"] == "filtered")
+    with tempfile.TemporaryDirectory() as tmp:
+        first = Path(tmp) / "k1" / "a-topic.jsonl"
+        import_run.add_side(line, first)
+        import_run.add_side(line, first)
+        second = Path(tmp) / "k2" / "b-topic.jsonl"
+        assert "one run each" in refused(lambda: import_run.add_side(line | {"arm": "other"}, second))
+        assert not second.parent.exists()
+
+
+def test_a_deleted_row_beside_writes_is_no_yes_and_has_a_note():
+    line = next(r for r in m.load_side() if r["kind"] == "beside")
+    text = "\n".join(m.beside_section([line | {"violations_deleted_returned": 2, "meets_limits": True}]))
+    assert "| no |" in text and "2 deleted rows returned" in text
+
+
+def test_a_line_that_misses_says_why_in_a_note():
+    line = next(r for r in m.load_side() if r["kind"] == "filtered" and r["arm"] == "tiervec")
+    line = json.loads(json.dumps(line))
+    assert "- tiervec" not in "\n".join(m.filtered_section([line]))
+    line["meets_limits"] = False
+    assert "does not meet the limits." in "\n".join(m.filtered_section([line]))
+    line |= {"aborted_at_op": 500, "probe_not_found": 1, "maintain": {"error": "no space"}}
+    text = "\n".join(m.filtered_section([line]))
+    assert "stopped at operation 500" in text and "maintenance failed: no space" in text and "1 of " in text
+    short = json.loads(json.dumps(line))
+    short["adapter"]["name"] = "qdrant-edge"
+    short["sizes"].pop()
+    assert "shares" in refused(lambda: m.filtered_section([line, short]))
 
 
 if __name__ == "__main__":

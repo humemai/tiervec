@@ -145,7 +145,7 @@ def beside_row(r):
         f"{r['overlap']['search']:.2f} / {r['overlap']['write']:.2f}",
         f"{r['violations_deleted_returned']} / {r['probe_not_found']} of {r['probe_checked']}",
         str(r["aborted_at_op"] or "-"),
-        "yes" if r["meets_limits"] else "no",
+        "yes" if r["meets_limits"] and not r["violations_deleted_returned"] else "no",
     ]
 
 

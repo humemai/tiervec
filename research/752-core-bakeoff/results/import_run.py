@@ -66,8 +66,7 @@ def build(folder, reason=None, version=None, cores=None, note=None, replaced_by=
     lines = path.read_text().strip().splitlines() if path.exists() else []
     result = json.loads(lines[-1]) if lines else None
     if result:
-        adapter = result["adapter"]["name"].lower()
-        adapter = next(a for a in make_tables.NAMES if adapter.startswith(a))
+        adapter = make_tables.adapter_of(result["adapter"]["name"])
         params = result["params"]
         lib = {"version": result["adapter"]["version"], "commit": result["adapter"]["commit"]}
         threads = result["threads"]
@@ -100,6 +99,40 @@ def build(folder, reason=None, version=None, cores=None, note=None, replaced_by=
     return run
 
 
+def build_side(folder, cores=None):
+    """The result line of a `beside` or `filtered` run as it is (paths made neutral), with the run's CPU quota and the
+    host's 1-minute load average at its start from env.txt; None for any other run. The folder's suffix tells which it is."""
+    folder = Path(folder).resolve()
+    if not folder.name.endswith(("-beside", "-random", "-topic")):
+        return None
+    path = folder / "result.jsonl"
+    lines = path.read_text().strip().splitlines() if path.exists() else []
+    result = json.loads(lines[-1]) if lines else {}
+    if result.get("kind") not in ("beside", "filtered"):
+        raise SystemExit(f"{folder.name}: no beside or filtered result line, so there is nothing to import")
+    env = (folder / "env.txt").read_text().splitlines()
+    at = max(i for i, line in enumerate(env) if line.startswith("label "))
+    quota = re.search(r" quota (\d+)(?:\.0)? ", env[at])
+    if cores is None:
+        if not quota:
+            raise SystemExit(f"{folder.name}: the label line of env.txt has no CPU quota: give it with --cores")
+        cores = int(quota.group(1))
+    load = next(m for line in env[at:] if (m := re.fullmatch(r"(\d+\.\d+) \d+\.\d+ \d+\.\d+ \d+/\d+ \d+", line)))
+    return neutral(result) | {"cores": cores, "env_loadavg": float(load.group(1))}
+
+
+def add_side(line, out):
+    """Writes a `beside` or `filtered` line, after the page was rendered with it: a line that the page refuses leaves nothing."""
+    results = out.parent.parent
+    lines = [json.loads(f.read_text()) for f in sorted(results.glob("*/*.jsonl")) if f != out]
+    try:
+        make_tables.render(make_tables.load(results), lines + [line])
+    except ValueError as e:
+        raise SystemExit(f"{out.parent.name}/{out.name} is not written: {e}") from e
+    out.parent.mkdir(exist_ok=True)
+    out.write_text(json.dumps(line, separators=(",", ":")) + "\n")
+
+
 def dump(run):
     """One line per key, and one per key of the result line."""
     compact = lambda v: json.dumps(v, separators=(",", ":"))  # noqa: E731
@@ -122,6 +155,15 @@ def main():
     ap.add_argument("--note", help="one sentence that the table shows with the status")
     ap.add_argument("--replaced-by", help="<kit>/<run> of the repeat that replaces this run")
     a = ap.parse_args()
+    line = build_side(a.folder, a.cores)
+    if line:
+        if a.reason or a.note or a.replaced_by:
+            raise SystemExit("a beside or filtered run takes no --reason, --note, or --replaced-by")
+        folder = Path(a.folder).resolve()
+        out = HERE / folder.parents[1].name / f"{folder.name}.jsonl"
+        add_side(line, out)
+        print(f"wrote {out}")
+        return make_tables.main([])
     run = build(a.folder, a.reason, a.version, a.cores, a.note, a.replaced_by)
     out = HERE / run["kit"] / f"{run['run']}.json"
     out.parent.mkdir(exist_ok=True)

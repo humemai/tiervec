@@ -85,29 +85,26 @@ fn quant_ordinal(q: Quant) -> i32 {
     }
 }
 
-/// `Math.round(float)`: the floor of `x + 1/2`, computed without the rounding of the sum
-fn java_round(x: f32) -> i32 {
-    let fl = x.floor();
-    (if x - fl >= 0.5 { fl + 1.0 } else { fl }) as i32
+/// The code of a scaled component: `Math.round` of Java (the nearest integer, a half goes up, a NaN is 0), kept within -127 and 127. Without
+/// `f32::floor`, which is a call into libm on a target without SSE4.1 and keeps a loop from using vector instructions.
+fn sq8_code(x: f32) -> i8 {
+    // the clamp keeps a NaN, and keeps the sums below from overflowing
+    let x = x.clamp(-128.0, 128.0);
+    let toward_zero = x as i32;
+    let floor = toward_zero - i32::from(toward_zero as f32 > x);
+    (floor + i32::from(x - floor as f32 >= 0.5)).clamp(-127, 127) as i8
 }
 
-/// `Math.max(float, float)`: a NaN wins
-fn java_max(a: f32, b: f32) -> f32 {
-    if a.is_nan() || b.is_nan() {
-        f32::NAN
-    } else if a > b {
-        a
-    } else {
-        b
-    }
-}
-
-/// the SQ8 codes of `src`: code `i` goes to `out[i * stride]`; the scale is returned
+/// SQ8 encodes `src` into `out` (one code per `stride` bytes) and returns the scale, as `Kernels.encodeSq8` does: symmetric, the largest
+/// absolute value of the vector maps to 127.
 pub(crate) fn encode_sq8(src: &[f32], out: &mut [i8], stride: usize) -> f32 {
-    let mut m = 0.0f32;
-    for &x in src {
-        m = java_max(m, x.abs());
-    }
+    // the largest magnitude, taken on the bits, which vector instructions can do: without the sign, the order of the bits is the order of
+    // the floats, and every NaN lies above infinity (`Math.max` of Java: a NaN wins)
+    let bits = src
+        .iter()
+        .fold(0i32, |m, x| m.max((x.to_bits() & 0x7fff_ffff) as i32));
+    let m = f32::from_bits(bits as u32);
+    let m = if m.is_nan() { f32::NAN } else { m };
     if m == 0.0 {
         for i in 0..src.len() {
             out[i * stride] = 0;
@@ -115,9 +112,14 @@ pub(crate) fn encode_sq8(src: &[f32], out: &mut [i8], stride: usize) -> f32 {
         return 0.0;
     }
     let inv = 127.0f32 / m;
-    for (i, &x) in src.iter().enumerate() {
-        let v = java_round(x * inv);
-        out[i * stride] = if v > 127 { 127 } else { v.max(-127) } as i8;
+    if stride == 1 {
+        for (code, &x) in out[..src.len()].iter_mut().zip(src) {
+            *code = sq8_code(x * inv);
+        }
+    } else {
+        for (i, &x) in src.iter().enumerate() {
+            out[i * stride] = sq8_code(x * inv);
+        }
     }
     m / 127.0f32
 }
@@ -1126,12 +1128,35 @@ mod tests {
     }
 
     #[test]
-    fn round_is_half_up() {
-        assert_eq!(java_round(0.5), 1);
-        assert_eq!(java_round(-0.5), 0);
-        assert_eq!(java_round(-1.5), -1);
-        assert_eq!(java_round(0.499_999_97), 0);
-        assert_eq!(java_round(2.4), 2);
+    fn a_code_is_the_clamped_java_round() {
+        // `Math.round` of Java, then the clamp, written with `floor`
+        let by_floor = |x: f32| {
+            let floor = x.floor();
+            let up = if x - floor >= 0.5 { floor + 1.0 } else { floor };
+            (up as i32).clamp(-127, 127) as i8
+        };
+        for (x, code) in [(0.5, 1), (-0.5, 0), (-1.5, -1), (0.499_999_97, 0), (2.4, 2)] {
+            assert_eq!(sq8_code(x), code, "{x}");
+        }
+        // every half step in range, its two neighbours, and a stride over all bit patterns (infinities and NaNs among them)
+        let halves = (-260..=260).map(|i| i as f32 * 0.5);
+        let near = halves.flat_map(|x| [x.next_down(), x, x.next_up()]);
+        let all = (0..=u32::MAX).step_by(4099).map(f32::from_bits);
+        for x in near.chain(all) {
+            assert_eq!(sq8_code(x), by_floor(x), "{x} ({:#x})", x.to_bits());
+        }
+    }
+
+    #[test]
+    fn the_scale_is_the_largest_magnitude_and_a_nan_wins() {
+        let mut out = [9i8; 3];
+        assert_eq!(encode_sq8(&[1.0, -127.0, 0.0], &mut out, 1), 1.0);
+        assert_eq!(out, [1, -127, 0]);
+        assert_eq!(encode_sq8(&[-0.0, 0.0, -0.0], &mut out, 1), 0.0);
+        assert_eq!(out, [0; 3]);
+        out = [9; 3];
+        assert!(encode_sq8(&[1.0, -f32::NAN, 2.0], &mut out, 1).is_nan());
+        assert_eq!(out, [0; 3]);
     }
 
     #[test]

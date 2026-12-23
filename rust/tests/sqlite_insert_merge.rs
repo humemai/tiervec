@@ -1,5 +1,5 @@
-//! Insert merges of the SQLite adapter (`MergeMode::Insert`): the graph of the largest segment is copied and the other rows are
-//! inserted into it. What is checked: the path is taken, the answers are exact at a wide beam, no deleted or replaced row is returned, also
+//! Insert merges of the SQLite adapter (`MergeMode::Insert`): the graph of the largest segment that the merge takes is copied and the
+//! other rows are inserted into it. What is checked: the path is taken, the answers are exact at a wide beam, no deleted or replaced row is returned, also
 //! for writes between the plan and the publish, a plan that is never published changes nothing, and the limit on churn.
 #![cfg(feature = "sqlite")]
 

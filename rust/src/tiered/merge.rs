@@ -326,7 +326,8 @@ impl TieredIndex {
                 })
                 .sum();
             // MergeMode.INSERT: the graph of the base, the largest segment that the merge takes, is copied and the rows of the others are
-            // inserted, when `Reuse` allows it. The tier counts no churn, so it sets no limit on it
+            // inserted, when `Reuse` allows it. The tier counts no churn, so it sets no limit on it. A merge of one segment builds anew: with
+            // `merge_now` a host gets a graph that is made from all rows
             let base = largest_of(&shapes, idx.iter().copied());
             let mut insert = idx.iter().position(|&i| i == base).filter(|&at| {
                 let reuse = Reuse {
@@ -338,6 +339,7 @@ impl TieredIndex {
                     base_churn: 0,
                 };
                 w.cfg.merge_mode == MergeMode::Insert
+                    && idx.len() > 1
                     && reuse.churn(w.cfg.dead_fraction, f64::INFINITY).is_some()
             });
             // whether the merge takes the largest segment of the tier
@@ -737,6 +739,35 @@ mod tests {
             Some(base),
             "the base of the merge was rebuilt"
         );
+    }
+
+    /// A forced merge of one segment builds its graph from all rows, also in `Insert` mode: seen by the mean of the codes, which is that of the
+    /// rows that are left, and in an insert merge would be that of the segment before.
+    #[test]
+    #[cfg_attr(miri, ignore = "builds graphs")]
+    fn insert_mode_rebuilds_a_forced_merge_of_one_segment() {
+        let mut c = Config::defaults();
+        c.build_threads = 1;
+        c.merge_mode = MergeMode::Insert;
+        c.graph.sq8 = true;
+        c.graph.sq8_centered = Some(true);
+        let t = TieredIndex::create_with(4, Metric::L2, c, SumOrder::Scalar).unwrap();
+        for id in 0..300i64 {
+            t.add(id, &[id as f32, 1.0, 0.0, (id % 3) as f32]).unwrap();
+        }
+        t.seal_now().unwrap();
+        let mean = || {
+            let view = t.view().unwrap();
+            let seg = view.segments()[0];
+            seg.sq8.as_ref().unwrap().mean.clone()
+        };
+        let before = mean();
+        for id in 0..10 {
+            assert!(t.delete(id).unwrap());
+        }
+        assert!(t.merge_now().unwrap());
+        assert_eq!((t.segment_count(), t.len()), (1, 290));
+        assert!(mean()[0] > before[0] + 1.0, "the graph was copied");
     }
 
     /// every stored row of the tier by id: the bits of its elements (the fp16 copy widens exactly, so equal floats are equal half words)

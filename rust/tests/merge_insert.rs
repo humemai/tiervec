@@ -257,4 +257,12 @@ fn many_small_merges_stay_within_the_bound_of_rebuilds() {
         0,
         "a merge took the large segment"
     );
+    let (copied, built) = (
+        insert.stats().merged_vectors,
+        rebuild.stats().merged_vectors,
+    );
+    assert!(
+        copied * 2 < built,
+        "the graphs were not kept: {copied} rows inserted, {built} by rebuilds"
+    );
 }

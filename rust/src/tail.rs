@@ -54,6 +54,20 @@ pub(crate) const RERANK: usize = 5;
 /// step (`scale`) in each dimension, so the error of `q.x` over many dimensions has a standard deviation near `scale * |q| / sqrt(12)`.
 const CODE_SIGMAS: f32 = 4.0;
 
+/// A coded scan that keeps more than half of the slots that it has passed, once it keeps this many, gives the codes up and scans fp32: when
+/// nearly every row has to be scored in fp32 anyway, reading the codes first cost 1.5 to 1.6 times the fp32 scan.
+const GIVE_UP_FROM: usize = 256;
+
+/// how `TailRef::scan` ended
+#[derive(PartialEq)]
+enum Scanned {
+    Done,
+    /// the context said stop
+    Stopped,
+    /// the codes cannot tell the rows apart (`GIVE_UP_FROM`): the caller scans fp32
+    Undecided,
+}
+
 /// A tail that chose its codes itself scans them from this many values (rows times dimensions) on: 4 MiB of fp32. Measured with 10 hits,
 /// codes against fp32 were the faster from about 800 rows of 768 dimensions and about level from 5,000 rows of 128 (issue #722).
 pub(crate) const AUTO_CODED_VALUES: usize = 1 << 20;
@@ -468,56 +482,68 @@ impl TailRef {
             return Vec::new();
         }
         let want = k.min(self.slots);
+        // codes first, where they pay and can tell the rows apart; else the fp32 scan below
         if self.coded(k) {
             // every row gets an interval that its score lies in (`CODE_SIGMAS`); `floor` keeps the k best lower ends
             let mut floor = TopK::new(want);
             let mut kept: Vec<Candidate> = Vec::new();
-            if self.scan(scan, query, &mut floor, Some(&mut kept), poll) {
-                return Vec::new(); // the caller sees the stop in the scratch
+            match self.scan(scan, query, &mut floor, Some(&mut kept), poll) {
+                Scanned::Done => return self.rescore(scan, query, floor, kept, poll),
+                Scanned::Stopped => return Vec::new(), // the caller sees the stop in the scratch
+                Scanned::Undecided => {}
             }
-            // a row whose upper end is below k lower ends is not among the k best; every other one is scored in fp32
-            let least = floor.least().unwrap_or(f32::NEG_INFINITY);
-            kept.retain(|&(upper, ..)| upper >= least);
-            let mut top = TopK::new(want);
-            let mut bufs: [Vec<f32>; 4] = Default::default();
-            let at = |slot: usize| {
-                let (c, start) = locate(slot, self.max);
-                (&self.chunks[c], slot - start)
-            };
-            for group in kept.chunks(4) {
-                if poll.poll_before(scan.context, group.len()) {
-                    return Vec::new();
-                }
-                if let [a, b, c, d] = group {
-                    let [w, x, y, z] = &mut bufs;
-                    let rows = [(a, w), (b, x), (c, y), (d, z)].map(|(&(_, slot, _), buf)| {
-                        let (chunk, off) = at(slot);
-                        chunk.row(off, scan.dim, buf)
-                    });
-                    for (&(_, slot, id), score) in group.iter().zip(scan.exact4(query, rows)) {
-                        top.offer(score, id, slot);
-                    }
-                } else {
-                    for &(_, slot, id) in group {
-                        let (chunk, off) = at(slot);
-                        let row = chunk.row(off, scan.dim, &mut bufs[0]);
-                        top.offer(scan.exact(query, row), id, slot);
-                    }
-                }
-            }
-            top.drain_sorted()
-        } else {
-            let mut top = TopK::new(want);
-            if self.scan(scan, query, &mut top, None, poll) {
+        }
+        let mut top = TopK::new(want);
+        if self.scan(scan, query, &mut top, None, poll) == Scanned::Stopped {
+            return Vec::new();
+        }
+        top.drain_sorted()
+    }
+
+    /// the end of a coded scan: the fp32 top k of the slots of `kept` that `floor` still leaves among the best
+    fn rescore(
+        &self,
+        scan: &Scan<'_>,
+        query: &[f32],
+        floor: TopK,
+        mut kept: Vec<Candidate>,
+        poll: &mut crate::graph::Scratch,
+    ) -> Vec<Hit> {
+        // a row whose upper end is below k lower ends is not among the k best; every other one is scored in fp32
+        let least = floor.least().unwrap_or(f32::NEG_INFINITY);
+        kept.retain(|&(upper, ..)| upper >= least);
+        let mut top = TopK::new(floor.cap);
+        let mut bufs: [Vec<f32>; 4] = Default::default();
+        let at = |slot: usize| {
+            let (c, start) = locate(slot, self.max);
+            (&self.chunks[c], slot - start)
+        };
+        for group in kept.chunks(4) {
+            if poll.poll_before(scan.context, group.len()) {
                 return Vec::new();
             }
-            top.drain_sorted()
+            if let [a, b, c, d] = group {
+                let [w, x, y, z] = &mut bufs;
+                let rows = [(a, w), (b, x), (c, y), (d, z)].map(|(&(_, slot, _), buf)| {
+                    let (chunk, off) = at(slot);
+                    chunk.row(off, scan.dim, buf)
+                });
+                for (&(_, slot, id), score) in group.iter().zip(scan.exact4(query, rows)) {
+                    top.offer(score, id, slot);
+                }
+            } else {
+                for &(_, slot, id) in group {
+                    let (chunk, off) = at(slot);
+                    let row = chunk.row(off, scan.dim, &mut bufs[0]);
+                    top.offer(scan.exact(query, row), id, slot);
+                }
+            }
         }
+        top.drain_sorted()
     }
 
     /// Offers every slot that this version can see and the filter allows to `top`, scored in fp32. With `kept` it scores on the codes: `top`
-    /// gets the lower end of each slot's interval, and `kept` every slot whose upper end reached the k-th of them when it came. True when the
-    /// context said stop.
+    /// gets the lower end of each slot's interval, and `kept` every slot whose upper end reached the k-th of them when it came.
     fn scan(
         &self,
         scan: &Scan<'_>,
@@ -525,7 +551,7 @@ impl TailRef {
         top: &mut TopK,
         mut kept: Option<&mut Vec<Candidate>>,
         poll: &mut crate::graph::Scratch,
-    ) -> bool {
+    ) -> Scanned {
         let Scan {
             kernel,
             filter,
@@ -576,7 +602,14 @@ impl TailRef {
                         })
                         .count();
                     if poll.poll_before(context, visible) {
-                        return true;
+                        return Scanned::Stopped;
+                    }
+                    let passed = chunk.start + off;
+                    if kept
+                        .as_deref()
+                        .is_some_and(|k| k.len() >= GIVE_UP_FROM && 2 * k.len() > passed)
+                    {
+                        return Scanned::Undecided;
                     }
                 }
                 let retired = chunk.retired[off].load(Ordering::Acquire);
@@ -614,7 +647,7 @@ impl TailRef {
                 None => scan.offer_waiting(query, chunk, &mut waiting, &mut rows, top),
             }
         }
-        false
+        Scanned::Done
     }
 }
 
@@ -1028,19 +1061,23 @@ mod tests {
     fn a_coded_tail_answers_as_fp32_for_rows_that_differ_by_little() {
         let (rows, queries): (i64, i64) = if cfg!(miri) { (60, 1) } else { (2_000, 20) };
         let dim = 32;
-        let near = |id: i64| -> Vec<f32> {
-            let centre = row(id % 4, dim);
+        let near = |id: i64, centres: i64| -> Vec<f32> {
+            let centre = row(id % centres, dim);
             let small = row(100 + id, dim);
             (0..dim)
                 .map(|j| 4.0 + centre[j] + 0.002 * small[j])
                 .collect()
         };
-        for metric in [Metric::L2, Metric::Cosine, Metric::Dot] {
+        // four groups, where the codes leave a quarter of the rows to fp32, and one group, where they give up
+        for (centres, metric) in [4, 1]
+            .into_iter()
+            .flat_map(|c| [Metric::L2, Metric::Cosine, Metric::Dot].map(|m| (c, m)))
+        {
             let kernel = Kernel::of(SumOrder::jvm_default());
             let [coded, plain] = [Quant::Sq8, Quant::None].map(|quant| {
                 let mut w = TailWriter::new(dim, metric, quant, kernel);
                 for id in 0..rows {
-                    let v = crate::view::stored_form(&kernel, metric, &near(id));
+                    let v = crate::view::stored_form(&kernel, metric, &near(id, centres));
                     w.put(id, &v, id as u64 + 1);
                 }
                 w.snapshot()
@@ -1049,12 +1086,12 @@ mod tests {
             let scan = scan_of(&kernel, metric, dim, rows as u64);
             let mut s = crate::graph::Scratch::new();
             for qi in 0..queries {
-                let q = crate::view::stored_form(&kernel, metric, &near(10_000 + qi));
+                let q = crate::view::stored_form(&kernel, metric, &near(10_000 + qi, centres));
                 for k in [1, 5] {
                     assert_eq!(
                         coded.search(&scan, &q, k, &mut s),
                         plain.search(&scan, &q, k, &mut s),
-                        "{metric:?} query {qi} k {k}"
+                        "{centres} {metric:?} query {qi} k {k}"
                     );
                 }
             }

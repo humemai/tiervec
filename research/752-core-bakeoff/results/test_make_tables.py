@@ -107,6 +107,22 @@ def test_a_library_without_an_eligible_setting_enters_with_its_best_recall():
     assert setting == "c" and why.startswith("NONE ELIGIBLE")
 
 
+def test_a_run_of_another_size_gets_its_own_section():
+    runs = [r for r in m.load() if r["test"] == "write" and r["result"]][:1]
+    small = json.loads(json.dumps(runs[0]))
+    small["result"]["n"] = 100_000
+    text = m.render(runs + [small])
+    main, rest = text.split("## Write mix at 100,000 vectors")
+    assert main.count("\n| ") == rest.count("\n| ") and "## Write mix at 1,000,000 vectors" in main
+    assert "They do not compare the libraries." in rest and "They do not compare the libraries." not in main
+
+
+def test_links_of_diskann3_are_its_hard_limit():
+    assert m.links("diskann3", {"R": 32}) == "32"
+    assert m.links("diskann3", {"R": 32, "max_degree": 40}) == "40"
+    assert m.links("svs", {"R": 48}) == "48"
+
+
 def test_the_two_kits_share_the_script_and_the_settings():
     kits = Path(__file__).resolve().parents[1] / "kits"
     tune, final = kits / "fair-752-tune-100k-20261224", kits / "fair-752-1m-20261224"

@@ -122,7 +122,7 @@ The DiskANN3 rows of the earlier rounds had degree 32 with the library's default
 5. **The same maintenance contract.** An adapter that needs consolidation says so (`maintain`), and says whether it may run beside searches and writes (`maintain_concurrent`). Then the driver runs `bk_maintain` on a second thread (as the `tvt` arm of #723 does); otherwise it calls it after each write, on the driver thread, and the time counts in that write's latency.
 6. **Size on disk** is the bytes under the path of `bk_save`, after the load and at the end. Where an adapter can tell, the part of it that is full-precision vectors is beside it (`size_after_load_full_vector_bytes`, `size_end_full_vector_bytes`).
 7. **Bytes written** are `write_bytes` and `cancelled_write_bytes` of `/proc/self/io`, for the load, for the save and effort sweep, for the stream, and for the last save (`disk_io`). The driver writes no file inside these windows.
-8. **The effort says when it says little.** `effort_at_grid_top` and `target_met` are in the line, and the tables mark such a row: its latencies are those of the highest effort, not of the target recall. `--effort-grid "10,20,40"` gives every adapter the same grid.
+8. **The effort says when it says little.** `effort_at_grid_top` and `target_met` are in the line, and the tables mark both. When the target was missed, the latencies are those of the effort with the best recall in the tuning, not of the target recall. `--effort-grid "10,20,40"` gives every adapter the same grid.
 
 ## Build and run
 

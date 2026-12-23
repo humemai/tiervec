@@ -30,7 +30,8 @@ FORMS = [
     "PQ codes, 32-bit recheck",
     "2-bit ASH codes, 32-bit recheck",
 ]
-TESTS = {"write": "Write mix at 1,000,000 vectors", "aging": "Aging at 100,000 vectors"}
+TITLES = {"write": "Write mix", "aging": "Aging"}
+MAIN_N = {"write": 1_000_000, "aging": 100_000}  # the size of each test; a run of another size gets a section of its own
 NAMES = {
     "diskann3": "DiskANN3",
     "faiss": "FAISS",
@@ -135,7 +136,9 @@ def links(adapter, p):
         return str(2 * p.get("m", 16))
     if adapter == "rabitq":
         return str(2 * p.get("M", 16))
-    if adapter in ("diskann3", "svs"):
+    if adapter == "diskann3":
+        return str(p.get("max_degree") or p.get("R", 64))
+    if adapter == "svs":
         return str(p.get("R", 64))
     if adapter == "vsag":
         return str(p.get("max_degree", 32))
@@ -331,12 +334,17 @@ How to read the tables:
 - Latencies are work times. "due" adds the figure counted from the moment the operation was due, when it is much higher. The limits and the slowest operation are judged from the due moment.
 - **Links** is the number of links per row on the base layer of the graph. Rows with different numbers are not on equal terms.
 - CPU time is for the whole process during the stream, so it includes merges, rebuilds, and the checks of the test program.
-- **Effort** is the search effort that the test program chose: the least of its grid that reached recall 0.97 on queries that are not scored. "top of the grid" and "tuning target missed" mean that the latencies of the row are those of the highest effort, not of the target.
+- **Effort** is the search effort that the test program chose: the least of its grid that reached recall 0.97 on queries that are not scored. "tuning target missed" means that no effort reached it: the latencies of the row are those of the effort with the best recall in the tuning, not of the target. "top of the grid" means that the chosen effort is the highest that was tried.
 - **Disk** is the size of a save at the end. "of it full vectors" is the part that is 16 or 32 bit vectors, where the adapter can tell; the rest is codes, graph, and ids.
 - **Written** is what the process wrote to disk (`/proc/self/io`), for the build, for the save and the choice of the effort, and for the stream. A page counts when it is changed; "cancelled" bytes were removed again before they reached the disk. The test program writes no file in these windows.
 - **Build** is the first load of all rows into an empty index. Every run builds with 3 threads, also on 2 cores.
 - "-" means not measured or not there. A stopped run has figures only for the part that it ran.
 """
+
+
+def size(r):
+    """The rows of the first load; a stopped run without a result line has the size of its test."""
+    return (r.get("result") or {}).get("n") or MAIN_N[r["test"]]
 
 
 def render(runs):
@@ -345,11 +353,12 @@ def render(runs):
     out.append(f"Deleted rows that a search returned, over all runs: {returned:,}.\n")
     for r in runs:
         status(r)
-    for test, title in TESTS.items():
-        here = [r for r in runs if r["test"] == test]
-        if not here:
-            continue
-        out.append(f"\n## {title}\n")
+    sections = {(r["test"], size(r)) for r in runs}
+    for test, n in sorted(sections, key=lambda s: (list(TITLES).index(s[0]), s[1] != MAIN_N[s[0]], s[1])):
+        here = [r for r in runs if (r["test"], size(r)) == (test, n)]
+        out.append(f"\n## {TITLES[test]} at {n:,} vectors\n")
+        if n != MAIN_N[test]:
+            out.append("These runs choose the settings of each library for the larger test. They do not compare the libraries.\n")
         if test == "write":
             out.append("The lowest recall is over 100 queries at each checkpoint.\n")
         else:

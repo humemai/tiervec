@@ -46,7 +46,7 @@ def build(folder, reason=None, version=None, cores=None, note=None, replaced_by=
     env = (folder / "env.txt").read_text().splitlines()
     label = next(line for line in env if line.startswith("label "))
     cpus = label.split(" cpus ")[1].strip()
-    quota = re.search(r" quota (\d+) ", label)
+    quota = re.search(r" quota (\d+)(?:\.0)? ", label)
     if quota and cores is None:
         cores = int(quota.group(1))
     allowed = []

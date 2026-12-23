@@ -15,7 +15,7 @@ How to read the tables:
 - Latencies are work times. "due" adds the figure counted from the moment the operation was due, when it is much higher. The limits and the slowest operation are judged from the due moment.
 - **Links** is the number of links per row on the base layer of the graph. Rows with different numbers are not on equal terms.
 - CPU time is for the whole process during the stream, so it includes merges, rebuilds, and the checks of the test program.
-- **Effort** is the search effort that the test program chose: the least of its grid that reached recall 0.97 on queries that are not scored. "top of the grid" and "tuning target missed" mean that the latencies of the row are those of the highest effort, not of the target.
+- **Effort** is the search effort that the test program chose: the least of its grid that reached recall 0.97 on queries that are not scored. "tuning target missed" means that no effort reached it: the latencies of the row are those of the effort with the best recall in the tuning, not of the target. "top of the grid" means that the chosen effort is the highest that was tried.
 - **Disk** is the size of a save at the end. "of it full vectors" is the part that is 16 or 32 bit vectors, where the adapter can tell; the rest is codes, graph, and ids.
 - **Written** is what the process wrote to disk (`/proc/self/io`), for the build, for the save and the choice of the effort, and for the stream. A page counts when it is changed; "cancelled" bytes were removed again before they reached the disk. The test program writes no file in these windows.
 - **Build** is the first load of all rows into an empty index. Every run builds with 3 threads, also on 2 cores.

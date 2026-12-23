@@ -25,6 +25,7 @@ fail() { refuse "$1" "${2:-3}"; }
 for v in TIERVEC_SHA WORK POOL QUERIES; do [ "${!v}" != SET_ME ] || refuse "$v is not set in config.env"; done
 [ "$KIND" != final ] || [ "$TUNE_KIT" != SET_ME ] || refuse "TUNE_KIT is not set in config.env"
 mkdir -p "$WORK/tmp"
+case "$(stat -f -c %T "$WORK")" in tmpfs | ramfs) refuse "WORK is in memory ($WORK): its files would count as memory of the runs" ;; esac
 export TMPDIR="$WORK/tmp" CARGO_BUILD_JOBS=4 JOBS=4
 THIRD="$WORK/third"
 export FAISS_ROOT="$THIRD/faiss" VSAG_ROOT="$THIRD/vsag" RABITQ_ROOT="$THIRD/rabitq"
@@ -49,10 +50,11 @@ other_cores() { # snapshot before, snapshot after
     awk -v a="$1" -v b="$2" -v hz="$(getconf CLK_TCK)" 'BEGIN{split(a,x," "); split(b,y," "); t=y[1]-x[1]; if(t<=0)t=1; o=((y[2]-x[2])/hz-(y[3]-x[3])/1e6)/t; printf "%.2f\n", o<0?0:o}'
 }
 over() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a>b)}'; }
-watch_load() { # one line a minute: seconds, other cores, loadavg
-    local a b s; a="$(snap)"; s=0
-    trap 'kill "${nap:-}" 2> /dev/null; exit 0' TERM
-    while :; do sleep 60 & nap=$!; wait "$nap"; b="$(snap)"; s=$((s + 60)); echo -e "$s\t$(other_cores "$a" "$b")\t$(cut -d' ' -f1-3 /proc/loadavg)"; a="$b"; done
+watch_load() { # one line a minute, and one for the rest at the end when it is 20 seconds or more: seconds, other cores, loadavg
+    local a b s start; a="$(snap)"; start="${a%%.*}"
+    window() { b="$(snap)"; s=$((${b%%.*} - start)); echo -e "$s\t$(other_cores "$a" "$b")\t$(cut -d' ' -f1-3 /proc/loadavg)"; a="$b"; }
+    trap 'kill "${nap:-}" 2> /dev/null || true; b="$(snap)"; [ $((${b%%.*} - ${a%%.*})) -lt 20 ] || window; exit 0' TERM
+    while :; do sleep 60 & nap=$!; wait "$nap"; window; done
 }
 
 if [ "$OUT" = build ]; then
@@ -85,11 +87,11 @@ one() { # table name n ops truth out extra... : one run of the row `name` of a s
 }
 
 timed() { # table name : the quiet rule around one counted run
-    local table="$1" s="$2" a b before mean spike mon rc=0
+    local table="$1" s="$2" a b q before mean spike mon rc=0
     [ ! -f "$R/RAN" ] || refuse "$OUT has a counted run already"
     [ -s "$TRUTH" ] || refuse "no truth file $TRUTH"
     [ "$allowed" = "${HUMEM_HOST_CPUS:-}" ] || refuse "cpus $allowed, given ${HUMEM_HOST_CPUS:-none}" 5
-    [ "${HUMEM_HOST_CPU%.0}" = 4 ] || refuse "the claim must be 4 cpu, is ${HUMEM_HOST_CPU:-none}" 5
+    q="${HUMEM_HOST_CPU:-}"; [ "${q%.0}" = 4 ] || refuse "the claim must be 4 cpu, is ${HUMEM_HOST_CPU:-none}" 5
     exec 9> "$WORK/timed.lock"; [ "$KIND" != final ] || flock -n 9 || refuse "another run of this kit is going"
     a="$(snap)"; sleep "$QUIET_SECONDS"; before="$(other_cores "$a" "$(snap)")"
     echo "other cores before $before, loadavg $(cat /proc/loadavg)" >> "$R/env.txt"

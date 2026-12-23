@@ -4,8 +4,8 @@ One table for the streams `write` and `read`, and a second one for the `aging` w
 and a minute later, the lowest, the slope, the burst, and memory and size at the start and at the end). Lines of `bakeoff beside` have a
 table of their own, and lines of `bakeoff filtered` another, with one row for each size of user.
 Every figure comes from the file; nothing is typed. Latency is from the scheduled start of each operation (a late operation counts its wait).
-A field that an older line does not have is shown as "not measured". The effort says when it is the top of its grid and when the tuning did not
-reach its target: the latencies of such a row are those of the highest effort, not of the target recall.
+A field that an older line does not have is shown as "not measured". The effort says when it is the top of its grid, and when the tuning did not
+reach its target: the latencies of such a row are those of the effort with the best recall in the tuning, not of the target recall.
 """
 import json
 import sys

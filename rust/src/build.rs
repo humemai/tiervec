@@ -798,6 +798,17 @@ impl GraphBuilder {
         true
     }
 
+    /// For a merge by insertion, on a builder that a segment was just copied into: deletes the rows that `hidden` marks and lets the map of
+    /// ids go. That map holds an entry for every row, and the merge finds its ids in the segment. The builder takes no `delete` after this.
+    pub(crate) fn delete_rows(&mut self, hidden: &[u64]) {
+        self.id_map = None;
+        for o in 0..self.ids.len() {
+            if hidden[o >> 6] >> (o & 63) & 1 != 0 {
+                self.tombstone(o as u32);
+            }
+        }
+    }
+
     fn tombstone(&mut self, o: u32) {
         if !self.dead[o as usize] {
             self.dead[o as usize] = true;

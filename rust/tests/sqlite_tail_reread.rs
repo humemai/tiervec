@@ -7,6 +7,7 @@
 
 use std::path::PathBuf;
 
+use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::{Connection, params};
 use tiervec::{Config, Hit, Metric, Scratch, SearchParams, SqliteIndex};
 
@@ -256,7 +257,8 @@ fn a_seal_and_a_merge_in_between_keep_the_answers() {
         ix.put(&c, 1000, 100_004);
         ix.agree(&c, "planned");
         assert!(ix.ix.publish(&c, &plan).unwrap());
-        assert_eq!(ix.reads(&c), 0, "own {own}: both rows were read before");
+        // over a host column the publish marks row 1000, which changed after the plan, and a mark comes with a new token
+        assert_eq!(ix.reads(&c), u64::from(!own), "own {own}");
         ix.agree(&c, "published");
         assert!(ix.finds(&c, 1001, 100_001));
         assert!(ix.finds(&c, 1000, 100_004));
@@ -446,4 +448,85 @@ fn the_rows_of_an_existing_table_have_tokens() {
     assert!(ix.finds(&c, 3, 100_001));
     assert!(ix.finds(&c, 29, 29));
     ix.agree(&c, "existing rows");
+}
+
+/// `create_over` under an authorizer that makes the vector column read as NULL still gives every row a token, so no row is lost once a
+/// search patches the kept list.
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn rows_that_were_masked_at_the_creation_stay_in_the_answers() {
+    let mut c = Connection::open_in_memory().unwrap();
+    c.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)")
+        .unwrap();
+    for i in 0..30 {
+        c.execute(
+            "INSERT INTO h (id, v) VALUES (?1, ?2)",
+            params![i, blob(&vector(i as u64))],
+        )
+        .unwrap();
+    }
+    c.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Read {
+            table_name: "h",
+            column_name: "v",
+        } => Authorization::Ignore,
+        _ => Authorization::Allow,
+    }))
+    .unwrap();
+    let made = SqliteIndex::create_over(&c, "ix", "h", "v", DIM, Metric::Cosine, config(false));
+    c.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+        .unwrap();
+    let ix = Ix {
+        ix: made.unwrap(),
+        own: false,
+    };
+    ix.agree(&c, "made");
+    ix.delete(&c, 4);
+    for id in (0..30).filter(|&id| id != 4) {
+        assert!(ix.finds(&c, id, id as u64), "row {id}");
+    }
+    ix.agree(&c, "one row deleted");
+}
+
+/// A vector that was written past the triggers after the plan read it: the publish finds the other bytes, and the next search reads them.
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_publish_that_finds_other_bytes_makes_the_search_read_them() {
+    let c = Connection::open_in_memory().unwrap();
+    let ix = loaded(&c, false, 50);
+    ix.agree(&c, "loaded");
+    let plan = ix.ix.prepare_seal(&c).unwrap().unwrap();
+    // the triggers do not run, as with `sqlite3_blob_write`
+    c.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER,
+        false,
+    )
+    .unwrap();
+    ix.put(&c, 210, 100_001);
+    c.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER,
+        true,
+    )
+    .unwrap();
+    assert!(ix.ix.publish(&c, &plan).unwrap());
+    assert!(ix.finds(&c, 210, 100_001));
+    ix.agree(&c, "published");
+}
+
+/// Rows without a vector do not count towards the limit of what a handle keeps.
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn many_rows_without_a_vector_do_not_stop_the_tail_from_being_kept() {
+    let c = Connection::open_in_memory().unwrap();
+    let ix = loaded(&c, false, 50);
+    c.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1000 UNION ALL SELECT i + 1 FROM n WHERE i < 5999)
+         INSERT INTO h (id, v) SELECT i, NULL FROM n",
+    )
+    .unwrap();
+    ix.search(&c, 1);
+    ix.put(&c, 1000, 100_001);
+    assert_eq!(ix.reads(&c), 1);
+    assert!(ix.finds(&c, 1000, 100_001));
+    ix.agree(&c, "NULL rows");
 }

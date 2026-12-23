@@ -45,10 +45,10 @@
 //! `<name>_tv_del`, which the triggers write at each insert and update and remove at a delete (`create_over` writes one for each row that the
 //! table already has, and a seal removes those of the rows that left the tail). A search reads the `(id, token)` pairs of its snapshot and the
 //! vectors of the ids whose token is not the kept one, and patches the kept list, in which a changed row takes a new slot, so an older
-//! snapshot goes on reading the old one. Equal id and token mean equal contents, whatever the order of the snapshots. A row without a
-//! token (masked, say) is read every time. An index over a host column whose triggers write no token (made before issue #825) reads every
-//! tail vector, as it did. A host that writes a vector past its triggers (`sqlite3_blob_write`) was never seen until another write, and now
-//! only when the row itself is written.
+//! snapshot goes on reading the old one. Equal id and token mean equal contents, whatever the order of the snapshots. An index
+//! over a host column whose triggers write no token (made before issue #825) reads every tail vector, as it did. A host must not write past
+//! the triggers: a vector written with `sqlite3_blob_write` is seen when the row is next written or a seal finds the other bytes, and a row
+//! inserted with the triggers turned off can be missing from the answers.
 //!
 //! # Columns that a connection must read
 //!
@@ -1580,10 +1580,11 @@ impl SqliteIndex {
                 ),
                 [i64::MIN],
             )?;
-            // every row that the table already has is a tail row, and gets the token that the triggers give a row from now on
+            // every row that the table already has is a tail row, and gets the token that the triggers give a row from now on; so does a row
+            // that reads as NULL, because the read can be a masked one
             conn.execute(
                 &format!(
-                    "INSERT INTO {} (seg, id, ver) SELECT {TAIL_TOKENS}, {quoted_key}, random() FROM \"main\".{quoted_table} WHERE {quoted_column} IS NOT NULL",
+                    "INSERT INTO {} (seg, id, ver) SELECT {TAIL_TOKENS}, {quoted_key}, random() FROM \"main\".{quoted_table}",
                     ix.t_del
                 ),
                 [],
@@ -2556,11 +2557,10 @@ impl SqliteIndex {
             ),
             [id],
         )?;
-        // the mark puts the row in the tail, and a tail row has a token. A token that is there stands: a trigger wrote it with what the row
-        // holds now
+        // the mark puts the row in the tail, and a tail row has a token. It is a new one: a change that passed the triggers left the old one
         conn.execute(
             &format!(
-                "INSERT OR IGNORE INTO {} (seg, id, ver) VALUES ({TAIL_TOKENS}, ?1, random())",
+                "INSERT INTO {} (seg, id, ver) VALUES ({TAIL_TOKENS}, ?1, random()) ON CONFLICT (seg, id) DO UPDATE SET ver = excluded.ver",
                 self.t_del
             ),
             [id],
@@ -3447,9 +3447,10 @@ impl SqliteIndex {
         if self.host.is_none() {
             return true;
         }
-        let name = local(&self.t_manifest)
-            .trim_matches('"')
-            .trim_end_matches("_tv_manifest");
+        let manifest = local(&self.t_manifest).trim_matches('"');
+        let Some(name) = manifest.strip_suffix("_tv_manifest") else {
+            return false;
+        };
         let [nul, upd, del] = ["nul", "upd", "del"].map(|s| format!("{name}_tv_{s}"));
         // names are letters, digits and underscores, so `-4` in the text of a trigger is the token statement
         conn.query_row(
@@ -3564,10 +3565,8 @@ impl SqliteIndex {
         let Some(listed) = self.tail_tokens(conn)? else {
             return Ok(self.read_whole_tail(conn, params, scratch, None)?.view());
         };
+        // the limit is on the rows with a vector: `listed` also names those without one, which cost an id and a token each
         let limit = self.cfg.tail_limit as usize;
-        if listed.len() > limit {
-            return Ok(self.read_whole_tail(conn, params, scratch, None)?.view());
-        }
         let need: Option<Vec<i64>> = lock()
             .as_mut()
             .filter(here)
@@ -3582,10 +3581,15 @@ impl SqliteIndex {
         // point reads for a few rows; one scan when most of the list has to be read anyway
         if let Some(need) = need.filter(|n| n.len() * 2 <= listed.len()) {
             let (fetched, arena) = self.read_tail_rows(conn, params, scratch, &need)?;
-            if let Some(rows) = lock().as_mut().filter(here).and_then(|k| k.rows.as_mut())
+            let mut kept = lock();
+            if let Some(rows) = kept.as_mut().filter(here).and_then(|k| k.rows.as_mut())
                 && rows.apply(&listed, &fetched, &arena, self.dim)
             {
-                return Ok(rows.view());
+                let view = rows.view();
+                if rows.writer.live() > limit {
+                    *kept = None;
+                }
+                return Ok(view);
             }
         }
         let rows = self.read_whole_tail(conn, params, scratch, Some(&listed))?;

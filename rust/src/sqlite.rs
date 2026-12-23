@@ -131,7 +131,7 @@ use crate::quantkernel::QuantKernel;
 use crate::segment::{Metric, Segment, f32_to_f16};
 use crate::source::VectorSource;
 use crate::sq8mean::{MeanSum, quantize_about};
-use crate::tiered::merge::{Shape, pick};
+use crate::tiered::merge::{Reuse, Shape, largest_of, pick, same_graph};
 use crate::view::normalize;
 
 /// The time of the parts of a search, for the test of tiervec#735 (feature `search-profile`; no host enables it). Each search adds its parts
@@ -4204,9 +4204,9 @@ impl SqliteIndex {
         }))
     }
 
-    /// The segment whose graph the merge of the inputs `idx` copies, `None` when it builds from all rows. It copies when the mode asks for
-    /// it, the inputs include the largest segment, the share of it that is hidden is at most `dead_fraction`, its graph has the settings of
-    /// the index, the result fits one segment, and the churn stays within the limit of the handle.
+    /// The segment whose graph the merge of the inputs `idx` copies, `None` when it builds from all rows. The base is the input with the most
+    /// live rows. It is copied when the mode asks for it, `Reuse` allows it (with the churn limit of the handle), and its rows are stored in a
+    /// form that a graph can be grown from.
     fn plan_insert(
         &self,
         conn: &Connection,
@@ -4216,41 +4216,22 @@ impl SqliteIndex {
         hidden: &[(Vec<u64>, usize)],
         rows: &[(i64, i64)],
     ) -> Result<Option<InsertBase>> {
-        if self.cfg.merge_mode != MergeMode::Insert
-            || rows.is_empty()
-            || rows.len() > self.row_cap()
-        {
+        if self.cfg.merge_mode != MergeMode::Insert {
             return Ok(None);
         }
-        // the largest has the most live rows; ties go to the oldest (as `pick`)
-        let big = (0..shapes.len()).fold(0, |b, i| {
-            if shapes[i].live() > shapes[b].live() {
-                i
-            } else {
-                b
-            }
-        });
-        if !idx.contains(&big)
-            || shapes[big].dead as f64 > self.cfg.dead_fraction * shapes[big].n as f64
-        {
-            return Ok(None);
-        }
-        let (seg, segment) = &segments[big];
+        let base = largest_of(shapes, idx.iter().copied());
+        let (seg, segment) = &segments[base];
         let info = segment.info();
-        let graph = self.cfg.graph;
-        let same_graph = info.m == graph.m
-            && info.ef_construction == graph.ef_construction
-            && info.alpha == graph.alpha;
         // codes-only rows over a host column are built on `Sq8Sym`; a segment of an index with its own vectors holds them
         let layout = if self.host.is_some() {
             self.codes_on_read() && info.external && segment.sq8.is_some()
         } else {
             !info.external && !info.sq8_only
         };
-        if !same_graph || !layout {
+        if !layout {
             return Ok(None);
         }
-        let bits = &hidden[big].0;
+        let bits = &hidden[base].0;
         let mut kept: Vec<i64> = segment
             .ids
             .iter()
@@ -4275,10 +4256,17 @@ impl SqliteIndex {
             // an id visible in two inputs: the build from all rows handles it as before
             return Ok(None);
         }
-        let churn = self.churn_of(conn, *seg)? + (shapes[big].dead + added.len()) as u64;
-        if churn as f64 > self.insert_limit * rows.len() as f64 {
+        let reuse = Reuse {
+            rows: rows.len(),
+            cap: self.row_cap(),
+            base_rows: shapes[base].n,
+            base_hidden: shapes[base].dead,
+            same_graph: same_graph(segment, &self.cfg.graph),
+            base_churn: self.churn_of(conn, *seg)?,
+        };
+        let Some(churn) = reuse.churn(self.cfg.dead_fraction, self.insert_limit) else {
             return Ok(None);
-        }
+        };
         Ok(Some(InsertBase {
             segment: Arc::clone(segment),
             hidden: bits.clone(),

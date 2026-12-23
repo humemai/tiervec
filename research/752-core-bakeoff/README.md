@@ -405,13 +405,16 @@ Not fitting: no update call; no incremental or budgeted cleanup; the vectors are
 | Index | `hgraph`, built by `Build` (graph type `nsw`, `alpha` default), `max_degree` 32 (the out-degree of the base layer; the layers above get half), `ef_construction` 200 |
 | Codes (`base`) | `sq8` (default) or `sq4`, trained per dimension on the rows of the build |
 | Exact copy (`rerank`) | `fp16` (default), `fp32`, or `none`. With a copy the graph is built on it, without one on the codes |
-| Delete | `FORCE_REMOVE`, one id per call, with `support_force_remove` and `use_reverse_edges`: the neighbours are pruned again, the last row moves into the hole, and the storage shrinks. Nothing is marked, so a load cannot bring an id back |
+| Delete | `FORCE_REMOVE` with `support_force_remove` and `use_reverse_edges`: the neighbours are pruned again, the last row moves into the hole, and the storage shrinks. One id per call by default; `remove_batch` N groups them (below) |
 | Update | none in the adapter (the driver removes and adds); vsag's `UpdateVector` does not do the delete repair |
 | Threads | vsag lets searches run beside adds, and a force remove takes an exclusive lock; the driver calls from one thread, so nothing overlaps and `maintain` is false |
 | Effort | `ef_search` |
 
 Seen in the source and in the checks:
 
+- A `FORCE_REMOVE` call ends with a shrink to the exact row count, so the next add resizes: new neighbour locks and visited lists for every row, about 13 ms at 1,000,000 rows. `{"remove_batch":N}` with N above 1 pays this once per N deletes. A delete then only marks the row (`MARK_REMOVE`: searches walk through it and never return it), and every N-th delete removes the N marked rows in one call, which holds the exclusive lock for N times the work.
+- vsag accepts a marked label in `FORCE_REMOVE` and accepts it again in `Add`, but the second row takes the label over, and a later `FORCE_REMOVE` of the label would take the new row. So an id that is added while its old row waits (every update) gets a fresh internal label that searches translate back; ids must be below 2^62 then. vsag does not save its marks, so `bk_save` first removes the pending rows and writes the fresh labels to `labels.txt`. The stats count `remove_batches`, `removes_pending` and `relabelled_adds`; `bytes_held` is vsag's own count and leaves out the adapter's label maps.
+- At 100,000 rows of the real data (write mix, 20,000 operations, `sq8` with `fp16`, one run each on a loaded laptop, so the times are hints), `remove_batch` 16 took the update p50 from 3.95 to 1.60 ms (an add alone: 1.57 ms), and the search p99 rose from 4.3 to 18.6 ms because a batch holds the lock. The search p99 was 62 ms at 64, and 194 ms at 256, which misses the limits. For 1,000,000 rows the choice is 16 (not yet run at that size): `{"base":"sq8","rerank":"fp16","remove_batch":16}`, or `"rerank":"none"` for codes only.
 - Use `sq8` and `sq4`, not `sq8_uniform` and `sq4_uniform`: without an exact copy and with cosine, the uniform forms reached a recall of 0.388 and 0.013 at 20,000 vectors (below).
 - `bakeoff conformance` passes 14 of 14 for `sq8` with `fp16`, `sq8` without a copy, and `sq4` with `fp16`. `sq4` without a copy passes 10: its recall on the 32-dimensional test rows is 0.73 to 0.79, below the 0.95 that the test asks.
 
@@ -561,7 +564,7 @@ Tier 1 is run; tier 2 is read in code and papers only (no full runs). "Fit" is a
 | RaBitQ-Library HNSW | C++ with CMake and OpenMP; `adapters/rabitq` (done) | Apache-2.0 | 1 to 9 bit codes, no stored floats; `remove` only marks (rebuild in `bk_maintain`), no update; a read/write lock in the adapter |
 | Intel SVS | C++20 header-only; `adapters/svs` (done, 14 of 14), v0.5.1 pinned, built by `make` without cmake, AVX2 or AVX-512 kernels chosen at run time | Apache-2.0 | `ConcurrentDynamicVamana` (consolidate beside searches) or the plain `DynamicVamana`; delete marks the slot, `consolidate` frees it; no update; open forms float32, float16, scalar 8 bit (plain index only); LVQ and LeanVec exist in current releases only in Intel's binary-only library, so they are not a candidate and were not compared |
 | NGT | C++ with CMake; `adapters/ngt` (done, ANNG), v2.9.3 | Apache-2.0 | ANNG takes add and remove; the quantized graph (QG) is built once and does not take updates |
-| vsag | C++ with CMake; `adapters/vsag` (done, HGraph), v1.1.0; added to tier 1 for its delete that repairs the graph | Apache-2.0 | `FORCE_REMOVE` from the C++ API; scalar codes with or without an fp16 copy |
+| vsag | C++ with CMake; `adapters/vsag` (done, HGraph), v1.1.0; added to tier 1 for its delete that repairs the graph | Apache-2.0 | `FORCE_REMOVE` from the C++ API (grouped with `remove_batch`); scalar codes with or without an fp16 copy |
 | Qdrant's index | Rust, the crate `qdrant-edge` 0.10.0 (the server's segment code in process); `adapters/qdrant` (done, 14 of 14), cdylib | Apache-2.0 | HNSW with int8 codes; native delete (a mark, space back at `vacuum`) and upsert; new rows in an unindexed segment until `optimize` |
 | Lance | Rust, the crate `lance` 15.0.0 over a dataset directory; `adapters/lance` (done, 14 of 14), cdylib with its own runtime | Apache-2.0 | IVF-HNSW-SQ; one dataset version per write, deletion files, `optimize_indices` and compaction in `bk_maintain` |
 

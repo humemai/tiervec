@@ -44,7 +44,7 @@ impl Spread {
         match s {
             "random" => Ok(Spread::Random),
             "topic" => Ok(Spread::Topic),
-            _ => Err("--filter is random or topic".into()),
+            _ => Err("--layout is random or topic".into()),
         }
     }
     pub fn name(&self) -> &'static str {
@@ -169,11 +169,11 @@ pub struct FilterSpec<'a> {
 
 const MAGIC: &[u8; 4] = b"BKF1";
 
-/// `gen --filter`: the owners, and the exact filtered answers after the load and after each tenth of the stream.
+/// `gen --layout`: the owners, and the exact filtered answers after the load and after each tenth of the stream.
 pub fn write_truth_filter(spec: &FilterSpec, out_path: &str) -> Res<()> {
     check_ops(spec.ops)?;
     if !["read", "write", "even"].contains(&spec.mix) {
-        return Err("--filter: the mix is read, write or even".into());
+        return Err("--layout: the mix is read, write or even".into());
     }
     let bin = Bin::open(spec.pool)?;
     let qs = read_queries(spec.queries, NCK)?;
@@ -233,7 +233,7 @@ pub fn read_truth_filter(path: &str, spec: &FilterSpec) -> Res<(Vec<u32>, Vec<An
     let want = [MAGIC.as_slice(), &header(spec)].concat();
     let Some(rest) = b.strip_prefix(want.as_slice()) else {
         return Err(format!(
-            "{path}: not the filter truth of this stream (n, ops, seed, mix, metric and --filter of `gen` must be the same)"
+            "{path}: not the filter truth of this stream (n, ops, seed, mix, metric and --layout of `gen` must be the same)"
         )
         .into());
     };

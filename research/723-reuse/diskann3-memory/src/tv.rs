@@ -3,7 +3,7 @@
 //! segments, centred, `mergeMode` INSERT, `graph.M` 16 (32 links in layer 0), `buildThreads` 3. Without `-recheck` the codes are all that a
 //! sealed row is scored on (`graph.sq8Only`): the settings `tv-c-segments` and `tv-c-onegraph-t5000` of the bake-off
 //! (research/752-core-bakeoff). With `-recheck`, `graph.sq8Only` is off: a search rescores its candidates from `base`, as the arm `dkm` does
-//! (as many rows as the effort, where `dkm` rescores at most 40), and the segments still hold no copy of the vectors. Writes are plain SQL on `base`; the triggers of the adapter note them. Maintenance runs on two threads, each
+//! (`dkm` reads those of its candidates that can be among the `k` nearest), and the segments still hold no copy of the vectors. Writes are plain SQL on `base`; the triggers of the adapter note them. Maintenance runs on two threads, each
 //! with its own connection, as the module comment of `rust/src/sqlite.rs` says a host does: one seals and settles, one merges.
 //! The connections have the database settings of the arm `dkm`: the writer as its writer, the maintenance ones as its index's own
 //! connection (WAL, synchronous NORMAL, SQLite's default page cache).
@@ -147,6 +147,9 @@ pub struct TvArm {
     stop: Arc<AtomicBool>,
     workers: Vec<JoinHandle<()>>,
     n: Arc<Counts>,
+    /// searches of the stream, and the host rows that they read for their recheck
+    searches: u64,
+    rows_read: u64,
 }
 
 impl TvArm {
@@ -161,6 +164,8 @@ impl TvArm {
             stop: Arc::default(),
             workers: Vec::new(),
             n: Arc::default(),
+            searches: 0,
+            rows_read: 0,
         })
     }
     fn ix(&self) -> Res<&Arc<SqliteIndex>> {
@@ -231,6 +236,7 @@ impl Arm for TvArm {
         Ok(())
     }
     fn start_background(&mut self) -> Res<()> {
+        (self.searches, self.rows_read) = (0, 0);
         let tail_limit = config(self.kind).tail_limit as usize;
         for merger in [false, true] {
             let ix = self.ix()?.clone();
@@ -266,7 +272,7 @@ impl Arm for TvArm {
         Ok(())
     }
     fn settings(&self) -> Vec<f64> {
-        vec![20.0, 30.0, 40.0, 60.0, 80.0, 120.0, 200.0, 320.0]
+        arms::EFFORTS.to_vec()
     }
     fn set(&mut self, s: f64) {
         self.ef = s as usize;
@@ -275,6 +281,8 @@ impl Arm for TvArm {
         let ix = self.ix.as_ref().ok_or("the index is not open")?;
         let p = SearchParams::new(K, self.ef).compact_ef(self.ef);
         let h = ix.search(&self.c, q, &p, &mut self.sc)?;
+        self.searches += 1;
+        self.rows_read += self.sc.fp32_reads();
         Ok(h.iter().map(|h| h.id as u32).collect())
     }
     fn add(&mut self, id: u32, v: &[f32]) -> Res<()> {
@@ -330,8 +338,14 @@ impl Arm for TvArm {
             .lock()
             .unwrap()
             .replace(|c: char| c == '"' || c == '\\' || c.is_control(), "'");
+        // codes only: a sealed row is never read from the host, and the counter counts decoded codes
+        let rows_per_search = if cfg.graph.sq8_only {
+            "null".to_string()
+        } else {
+            format!("{:.2}", self.rows_read as f64 / self.searches.max(1) as f64)
+        };
         format!(
-            "{{\"setting\":\"{}\",\"sq8_only\":{},\"build_threads\":{},\"tail_limit\":{},\"max_segments\":{},\"seals\":{},\"merges\":{},\"settles\":{},\"refused\":{},\"seal_ms_max\":{:.0},\"merge_ms_max\":{:.0},\"errors\":{},\"dead_threads\":{stopped},\"last_error\":\"{clean}\",\"shape\":{}}}",
+            "{{\"rows_per_search\":{rows_per_search},\"setting\":\"{}\",\"sq8_only\":{},\"build_threads\":{},\"tail_limit\":{},\"max_segments\":{},\"seals\":{},\"merges\":{},\"settles\":{},\"refused\":{},\"seal_ms_max\":{:.0},\"merge_ms_max\":{:.0},\"errors\":{},\"dead_threads\":{stopped},\"last_error\":\"{clean}\",\"shape\":{}}}",
             self.kind,
             cfg.graph.sq8_only,
             cfg.build_threads,

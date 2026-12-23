@@ -79,7 +79,7 @@ The number form passed the cosine tests with N = 100 ([`results/test-cos-upto100
 
 ## tiervec's own adapter on the same stream
 
-The arms `tv-segments` and `tv-onegraph-t5000` ([`src/tv.rs`](src/tv.rs)) run tiervec's `SqliteIndex` over the same `base` table: 8-bit codes, centred, `mergeMode` INSERT, 32 links, `buildThreads` 3, with the default segments or with one graph (`maxSegments` 1, `tailLimit` 5000). Each has two forms: codes only (`graph.sq8Only`), and `-recheck`, where a search rescores from `base`. Only the `-recheck` arms score sealed rows as `dkm` does. The kit is [`kit-sqlmem/`](kit-sqlmem); it has not run on a benchmark host. The stream, the truth files, the effort rule and the SQLite settings are those of the arm `dkm`. What cannot be made equal:
+The arms `tv-segments` and `tv-onegraph-t5000` ([`src/tv.rs`](src/tv.rs)) run tiervec's `SqliteIndex` over the same `base` table: 8-bit codes, centred, `mergeMode` INSERT, 32 links, `buildThreads` 3, with the default segments or with one graph (`maxSegments` 1, `tailLimit` 5000). Each has two forms: codes only (`graph.sq8Only`), and `-recheck`, where a search rescores from `base`. The `-recheck` arms and `dkm` are one group (8-bit codes, exact recheck from the host table); codes only is another. The kit [`kit-sqlmem/`](kit-sqlmem) runs `dkm` and the four from one commit and one program, three times each, and prints one table; it has not run on a benchmark host. All arms get the same stream, limits, quota, grid of efforts, and rule that picks the effort: the least whose recall@10 on the 100 tuning queries is at least 0.97, else the least within 0.002 of the best (the rule of the fair round in [`../../752-core-bakeoff`](../../752-core-bakeoff)). What cannot be made equal:
 
 | | `dkm` (DiskANN3) | `tv-*` (tiervec) |
 |---|---|---|
@@ -91,16 +91,16 @@ The arms `tv-segments` and `tv-onegraph-t5000` ([`src/tv.rs`](src/tv.rs)) run ti
 
 ## Rows read from the host
 
-A search used to read the 40 nearest graph candidates from `base`. It now reads them as tiervec's SQLite adapter does ([#723](https://github.com/humemai/tiervec/issues/723)): in the order of the least distance each can have, until that is above the `k`-th exact distance read so far, over the whole candidate list. The estimate is the distance from the query itself to the decoded code, and the bound is 4 standard deviations of its error below it, `2 sqrt(D) delta / sqrt(12)` in squared L2 (`delta`: the one step of DiskANN3's scalar quantizer), halved for cosine as the distance is. `DKM_RERANK=40` alone runs the old behaviour; `DKM_SIGMAS` sets the 4. In the runs below the recall was that of reading the whole list at every effort. Of 32,000 candidates per metric at effort 320, the estimate lay more than 4 deviations above the exact distance for 5 (cosine) and 0 (L2). Under cosine the quantizer's clamping puts many estimates far below the exact distance, which costs reads and loses nothing. The [results](#results) of the kit above are from before this change.
+A search used to read the 40 nearest graph candidates from `base`. It now reads them as tiervec's SQLite adapter does ([#723](https://github.com/humemai/tiervec/issues/723)): in the order of the least distance each can have, until that is above the `k`-th exact distance read so far, over the whole candidate list. The estimate is the distance from the query itself to the decoded code, and the bound is that estimate less what the code errors add on average (`dim delta^2 / 12` in squared L2; `delta`: the one step of DiskANN3's scalar quantizer), less 4 standard deviations of the rest (about `2 sqrt(D) delta / sqrt(12)`), halved for cosine as the distance is. Rows that drifted outside the range the quantizer was trained on can get estimates far too high, so the reading stops only while the rows read so far have kept to their deviations (root mean square of the overestimate, in deviations, at most 1.5 over at least 8 rows); the `test` command checks this with a drifted cluster under L2. `DKM_RERANK=40` alone runs the old behaviour; `DKM_SIGMAS` sets the 4. In the runs below the recall was that of reading the whole list at every effort. Of 32,000 candidates per metric at effort 320, the estimate lay more than 4 deviations above the exact distance for 4 (cosine) and 0 (L2). Under cosine the quantizer's clamping puts many estimates far below the exact distance, which costs reads and loses nothing. The [results](#results) of the kit above are from before this change.
 
 100,000 vectors, 768 dimensions, `k` 10, no writes, at effort 60 (the first that reaches 0.95 on the harness's 100 queries). A shared laptop, so only the pairs compare:
 
 |  | cosine, 40 rows | cosine, bound | L2, 40 rows | L2, bound |
 |---|---|---|---|---|
-| Rows of `base` read per search | 40.0 | 10.7 | 40.0 | 11.7 |
-| recall@10, 1,000 queries | 0.9510 | 0.9510 | 0.9608 | 0.9608 |
-| Search p50, µs, three passes | 473, 458, 459 | 449, 409, 416 | 213, 192, 254 | 191, 167, 231 |
-| Search p99, µs, three passes | 891, 1112, 1072 | 848, 780, 690 | 236, 209, 276 | 211, 183, 252 |
+| Rows of `base` read per search | 40.0 | 10.8 | 40.0 | 11.8 |
+| recall@10, 1,000 queries | 0.9504 | 0.9504 | 0.9708 | 0.9708 |
+| Search p50, µs, three passes | 524, 563, 533 | 449, 670, 459 | 199, 199, 183 | 179, 177, 165 |
+| Search p99, µs, three passes | 658, 701, 653 | 566, 955, 584 | 231, 223, 266 | 209, 201, 200 |
 
 Produced by `recheck` (see [`src/recheck.rs`](src/recheck.rs)).
 

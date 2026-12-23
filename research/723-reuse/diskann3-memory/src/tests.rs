@@ -426,6 +426,83 @@ impl T {
         Ok(())
     }
 
+    /// L2, a quantizer trained on 1,000 rows, then a cluster far above the trained maximum in a third of the dimensions: its codes clamp and
+    /// its estimates lie far above the exact distances. The bounded recheck has to find what the full recheck of the same list finds.
+    fn drifted_cluster(&mut self) -> Res<()> {
+        const OLD: usize = 1000;
+        const NEW: usize = 600;
+        let c = self.fresh(OLD)?;
+        let mut o = self.opts();
+        o.apply = Apply::Manual;
+        o.l2 = true;
+        // the graph and the quantizer are built at the open, over the old rows only
+        let ix = self.open(o)?;
+        let shifted = |pi: usize| -> Vec<f32> {
+            let mut v = self.bin.row(pi);
+            v.iter_mut().step_by(3).for_each(|x| *x += 2.0);
+            v
+        };
+        let bytes = |v: &[f32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+        for i in 0..NEW {
+            c.execute(
+                "INSERT INTO base VALUES (?1, ?2)",
+                params![(OLD + i) as i64 + 1, bytes(&shifted(OLD + i))],
+            )?;
+        }
+        Self::settle(&ix)?;
+        let mut all = Vec::new();
+        let mut st = c.prepare("SELECT id, v FROM base")?;
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            let v: Vec<f32> = r
+                .get_ref(1)?
+                .as_blob()?
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|x| f32::from_le_bytes(*x))
+                .collect();
+            all.push((r.get::<_, i64>(0)?, v));
+        }
+        let mut results = Vec::new();
+        for (k, l) in [(1, 80), (10, 40), (10, 200)] {
+            ix.set_effort(l, usize::MAX);
+            let (mut full_hits, mut hits, mut full_reads, mut reads) = (0, 0, 0, 0);
+            for i in 0..100 {
+                let q = shifted(9 * self.n + i);
+                let mut d: Vec<(f32, i64)> = all
+                    .iter()
+                    .map(|(id, v)| (v.iter().zip(&q).map(|(a, b)| (a - b) * (a - b)).sum(), *id))
+                    .collect();
+                d.sort_by(|a, b| a.0.total_cmp(&b.0));
+                for (sigmas, found, read) in [
+                    (0.0, &mut full_hits, &mut full_reads),
+                    (4.0, &mut hits, &mut reads),
+                ] {
+                    ix.set_sigmas(sigmas);
+                    let before = ix.rows_read();
+                    let got = ix.search(&c, &q, k).map_err(|e| e.to_string())?;
+                    *read += ix.rows_read() - before;
+                    *found += d
+                        .iter()
+                        .take(k)
+                        .filter(|x| got.iter().any(|h| h.0 == x.1))
+                        .count();
+                }
+            }
+            let of = (100 * k) as f64;
+            let (full, bounded) = (full_hits as f64 / of, hits as f64 / of);
+            results.push((
+                full - bounded <= 0.002 && full > 0.5,
+                format!("drifted cluster (L2, k {k}, list {l}): recall {bounded:.4} with the bound, {full:.4} with the full recheck, {reads} rows read for {full_reads}"),
+            ));
+        }
+        for (ok, what) in results {
+            self.check(ok, what);
+        }
+        Ok(())
+    }
+
     fn growing_from_empty(&mut self) -> Res<()> {
         let c = self.fresh(0)?;
         let ix = self.manual()?;
@@ -568,6 +645,7 @@ pub fn test_cmd(a: &Args) -> Res<()> {
     t.churn_and_snapshots()?;
     t.restored_backup()?;
     t.bounded_recheck()?;
+    t.drifted_cluster()?;
     t.growing_from_empty()?;
     t.kills(&work, a.num("kills", Some(12)))?;
     println!(

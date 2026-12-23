@@ -27,6 +27,10 @@ pub fn recheck_cmd(a: &Args) -> Res<()> {
     let n: usize = a.num("n", Some(100_000));
     let reps: usize = a.num("reps", Some(3));
     let work = PathBuf::from(a.req("work"));
+    let least = options(bin.d).min_rows;
+    if n < least {
+        return Err(format!("--n {n}: below {least} rows there is no graph").into());
+    }
     std::fs::create_dir_all(&work)?;
     let metric = if is_l2() { "l2" } else { "cos" };
     let db = work.join(format!("recheck-{metric}-{n}.db"));
@@ -37,7 +41,8 @@ pub fn recheck_cmd(a: &Args) -> Res<()> {
         |r| r.get(0),
     )?;
     if have == 0 {
-        c.execute_batch("CREATE TABLE base(id INTEGER PRIMARY KEY, v BLOB NOT NULL); BEGIN")?;
+        // one transaction: a load that is cut short leaves no table, and the next run loads again
+        c.execute_batch("BEGIN; CREATE TABLE base(id INTEGER PRIMARY KEY, v BLOB NOT NULL)")?;
         for i in 0..n {
             c.execute(
                 "INSERT INTO base VALUES (?1, ?2)",

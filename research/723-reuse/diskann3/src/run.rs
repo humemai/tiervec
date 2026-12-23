@@ -6,7 +6,7 @@ use crate::data::{Bin, NCK, Op, Workload, read_queries, read_truth};
 use crate::{Args, Res};
 use bakeoff_stream::pace::Pacer;
 use bakeoff_stream::proc::{cpu_s, status, wchar};
-use bakeoff_stream::score::{Lat, pct, recall};
+use bakeoff_stream::score::{Lat, choose_effort, pct, recall};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Write;
@@ -142,9 +142,7 @@ pub fn stream_cmd(a: &Args) -> Res<()> {
 
     // the static part: recall and latency per setting at checkpoint 0, and the setting for the stream
     let mut sw = String::new();
-    let mut chosen = None;
     let mut recalls: Vec<(f64, f64)> = Vec::new();
-    let (mut best, mut best_r) = (arm.settings()[0], -1.0);
     for s in arm.settings() {
         arm.set(s);
         let (r, mut lat) = sweep(arm.as_mut(), &qs, &truth[0])?;
@@ -156,14 +154,11 @@ pub fn stream_cmd(a: &Args) -> Res<()> {
             pct(&mut lat, 0.99)
         );
         recalls.push((s, r));
-        if r > best_r {
-            (best, best_r) = (s, r);
-        }
-        if chosen.is_none() && r >= target {
-            chosen = Some(s);
-        }
     }
-    let setting = fixed.or(chosen).unwrap_or(best);
+    // the rule of the bake-off's fair round: the least effort that reaches the target, else the least within 0.002 of the best
+    let setting = fixed
+        .or_else(|| choose_effort(&recalls, target).map(|(s, _)| s))
+        .ok_or("the arm has no settings")?;
     if let Some(f) = fixed
         && !recalls.iter().any(|(s, _)| *s == f)
     {

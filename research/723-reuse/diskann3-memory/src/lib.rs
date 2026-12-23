@@ -38,6 +38,14 @@ use snapshot::Anchor;
 
 pub type Res<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+/// The bound of `Options::sigmas` ends a search only while the rows that it has read keep to their deviations: the root mean square of
+/// (expected - exact) / deviation, counted only where the exact distance lies below the expected one, is at most this. The rule and the
+/// two figures are those of tiervec's SQLite adapter, which counts both directions; here the quantizer's clamping puts many estimates of
+/// cosine far below the exact distance, which hides no row and would end no search early.
+const MOST_RMS: f32 = 1.5;
+/// the rows that are read before that mean is trusted
+const LEAST_READS: usize = 8;
+
 #[derive(Clone)]
 pub struct Options {
     pub dim: usize,
@@ -382,8 +390,8 @@ impl Index {
             )
         })
     }
-    /// For tests and measurements: for every graph candidate of `q` at the current effort, how far the estimate from its code lies above
-    /// the exact squared L2 distance, in standard deviations of the error that `Options::sigmas` multiplies.
+    /// For tests and measurements: for every graph candidate of `q` at the current effort, how far the expected distance from its code lies
+    /// above the exact squared L2 distance, in standard deviations of the error that `Options::sigmas` multiplies.
     pub fn bound_errors(&self, c: &Connection, q: &[f32]) -> Res<Vec<f32>> {
         let o = &self.s.o;
         let mut q = q.to_vec();
@@ -401,8 +409,10 @@ impl Index {
                 && let Some(v) = row_vector(o, c, id)?
             {
                 let exact: f32 = dist.evaluate_similarity(q.as_slice(), v.as_slice());
-                let deviation = 2.0 * est.sqrt() * g.step_size() / 12f32.sqrt();
-                out.push((est - exact) / deviation);
+                let (step, dim) = (g.step_size(), o.dim as f32);
+                let center = est - dim * step * step / 12.0;
+                let variance = step * step * (center.max(0.0) / 3.0 + dim * step * step / 180.0);
+                out.push((center - exact) / variance.sqrt());
             }
         }
         Ok(out)
@@ -536,10 +546,17 @@ impl Shared {
     /// Adds to `hits` (which holds the changed rows, already compared exactly) the graph's candidates that can be among the `k` nearest.
     /// With `sigmas` 0 that is every candidate up to `rerank`. Otherwise they are read in the order of the least distance that each can
     /// have, and reading stops when that is above the `k`-th distance found so far (the rule of tiervec's SQLite adapter,
-    /// humemai/tiervec#723). The error of a candidate: the graph's codes have one step `delta`, so each coordinate of a decoded row is
-    /// off by about `delta / sqrt(12)` (standard deviation), and the squared L2 distance `D` from the query to it by
-    /// `2 * sqrt(D) * delta / sqrt(12)`. The query is not quantized here. Cosine is half the squared L2 of unit vectors, for both the
-    /// distance and its error. The bound is statistical; values that the quantizer clamped are not in it.
+    /// humemai/tiervec#723).
+    ///
+    /// The estimate of a candidate is the squared L2 distance `D` from the query (not quantized here) to its decoded code. The graph's codes
+    /// have one step `delta`, so each coordinate of a decoded row is off by at most half of it, taken as evenly spread. `D` is then larger
+    /// than the exact distance by `dim * delta^2 / 12` on average, and off around that by a variance of
+    /// `delta^2 * ((D - dim * delta^2 / 12) / 3 + dim * delta^4 / 180)`. Cosine is half the squared L2 of unit vectors, for the expected
+    /// distance and its deviation. The bound is statistical.
+    ///
+    /// Values that the quantizer clamped are not in it. Rows outside the trained range (data that drifted after the build) can get an
+    /// estimate far above their exact distance, and then the bound would hide near rows. So a search stops only while the rows read so far
+    /// have kept to their deviations (`MOST_RMS`, over `LEAST_READS` rows at least); otherwise it reads on, to the whole list.
     #[allow(clippy::too_many_arguments)]
     fn recheck(
         &self,
@@ -560,15 +577,22 @@ impl Shared {
             .filter(|(id, _)| !tail.contains_key(id) && seen.insert(*id))
             .take(self.rerank.load(Relaxed).max(k));
         let half = if self.o.l2 { 1.0 } else { 0.5 };
-        let spread = sigmas * 2.0 * g.step_size() / 12f32.sqrt();
-        let mut unread: Vec<(f32, i64)> = candidates
+        let step = g.step_size();
+        let dim = self.o.dim as f32;
+        // what the code errors add to a squared L2 distance on average
+        let added = dim * step * step / 12.0;
+        // (the least distance the row can have, its id, the expected exact distance, one deviation of it)
+        let mut unread: Vec<(f32, i64, f32, f32)> = candidates
             .map(|(id, est)| {
-                let lower = if bounded {
-                    half * (est - spread * est.sqrt())
+                if bounded {
+                    let center = est - added;
+                    let variance =
+                        step * step * (center.max(0.0) / 3.0 + dim * step * step / 180.0);
+                    let (center, deviation) = (half * center, half * variance.sqrt());
+                    (center - sigmas * deviation, id, center, deviation)
                 } else {
-                    0.0
-                };
-                (lower, id)
+                    (0.0, id, 0.0, 0.0)
+                }
             })
             .collect();
         // the `k` least distances found so far, ascending
@@ -579,9 +603,14 @@ impl Shared {
             nearest.sort_by(f32::total_cmp);
             nearest.truncate(k);
         }
-        let mut reads = 0u64;
-        for (lower, id) in unread {
-            if bounded && nearest.len() == k && nearest.last().is_some_and(|&far| lower > far) {
+        let (mut reads, mut scored, mut squares) = (0u64, 0usize, 0f32);
+        for (lower, id, center, deviation) in unread {
+            if bounded
+                && nearest.len() == k
+                && nearest.last().is_some_and(|&far| lower > far)
+                && scored >= LEAST_READS
+                && squares <= MOST_RMS * MOST_RMS * scored as f32
+            {
                 break;
             }
             reads += 1;
@@ -591,6 +620,8 @@ impl Shared {
             let exact = d(&v);
             hits.push((id, exact));
             if bounded {
+                squares += ((center - exact).max(0.0) / deviation).powi(2);
+                scored += 1;
                 nearest.insert(nearest.partition_point(|&x| x <= exact), exact);
                 nearest.truncate(k);
             }

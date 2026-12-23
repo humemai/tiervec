@@ -1,7 +1,7 @@
 //! The arm `dkm` behind the interface that the harness of `../diskann3` calls. Same database settings as its arms (WAL, synchronous
 //! NORMAL, 256 MiB page cache or `DK_CACHE_MIB`, one transaction per write, a busy handler that polls every 250 us).
 //! Settings from the environment: `DKM_SIGMAS` (4; see `Options::sigmas`), `DKM_RERANK` (the whole list; set alone, it turns the bound off
-//! and reads the first N candidates, 40 before the bound), `DKM_SNAPSHOT_SHARE` (0.1), `DKM_ALPHA` (1.2), `DKM_SATURATE` (1), `DKM_DEGREE` (32), `DKM_L_BUILD` (200),
+//! and reads the first N candidates, 40 before the bound), `DKM_THREADS` (of a build; the CPUs seen), `DKM_SNAPSHOT_SHARE` (0.1), `DKM_ALPHA` (1.2), `DKM_SATURATE` (1), `DKM_DEGREE` (32), `DKM_L_BUILD` (200),
 //! `DKM_APPLY` (`background`, `commit`, or a number of rows up to which a commit applies them itself).
 use crate::data::{Bin, K};
 use crate::{Args, Res};
@@ -44,6 +44,13 @@ pub fn apply_of(s: &str) -> Apply {
     }
 }
 
+/// The efforts that the harness tries, for every arm (`l_search` of `dkm`, `efSearch` of the `tv-` arms): the grid of the fair round of
+/// research/752-core-bakeoff up to 1,000, with steps between where it is coarse. The harness takes the least that reaches `--target`.
+pub const EFFORTS: [f64; 28] = [
+    10.0, 16.0, 20.0, 24.0, 28.0, 32.0, 36.0, 40.0, 48.0, 56.0, 64.0, 72.0, 80.0, 88.0, 96.0,
+    108.0, 120.0, 140.0, 160.0, 192.0, 240.0, 320.0, 384.0, 480.0, 640.0, 800.0, 900.0, 1000.0,
+];
+
 pub fn options(dim: usize) -> Options {
     let mut o = Options::new(dim, is_l2());
     o.apply = apply_of(&env("DKM_APPLY", "background".to_string()));
@@ -55,6 +62,7 @@ pub fn options(dim: usize) -> Options {
         o.sigmas = 0.0;
     }
     o.sigmas = env("DKM_SIGMAS", o.sigmas);
+    o.threads = env("DKM_THREADS", o.threads);
     o.snapshot_share = env("DKM_SNAPSHOT_SHARE", o.snapshot_share);
     o.build.alpha = env("DKM_ALPHA", o.build.alpha);
     o.build.degree = env("DKM_DEGREE", o.build.degree);
@@ -136,6 +144,9 @@ struct DkmArm {
     during_snapshot: Cell<(u64, u64)>,
     /// the length of the exact list at every search, in the order of the searches
     list: Vec<u32>,
+    /// searches of the stream, and `Index::rows_read` when it started
+    searches: u64,
+    rows_before: u64,
 }
 /// Mean and largest list length in each tenth of the searches.
 fn by_tenth(v: &[u32]) -> String {
@@ -200,7 +211,13 @@ impl Arm for DkmArm {
         self.open(n / 4)
     }
     fn settings(&self) -> Vec<f64> {
-        vec![20.0, 30.0, 40.0, 60.0, 80.0, 120.0, 200.0, 320.0]
+        EFFORTS.to_vec()
+    }
+    fn start_background(&mut self) -> Res<()> {
+        // the stream starts here: the effort is chosen
+        self.searches = 0;
+        self.rows_before = self.ix()?.rows_read();
+        Ok(())
     }
     fn set(&mut self, s: f64) {
         if let Some(ix) = &self.ix {
@@ -219,6 +236,7 @@ impl Arm for DkmArm {
         }
         let len = ix.pending_last() as u32;
         self.list.push(len);
+        self.searches += 1;
         Ok(r.into_iter().map(|x| x.0 as u32).collect())
     }
     fn add(&mut self, id: u32, v: &[f32]) -> Res<()> {
@@ -270,7 +288,7 @@ impl Arm for DkmArm {
         let s = ix.stats();
         let (n, max) = self.during_snapshot.get();
         format!(
-            "{{\"opened_from\":\"{}\",\"open_ms\":{:.0},\"snapshots\":{},\"snapshot_ms_total\":{:.0},\"snapshot_ms_max\":{:.0},\"snapshot_bytes_last\":{},\"snapshot_bytes_total\":{},\"trim_busy\":{},\"passes\":{},\"errors\":{},\"last_error\":\"{}\",\"pending_max\":{},\"searches_during_snapshot\":{n},\"search_max_us_during_snapshot\":{max},\"rerank\":{},\"sigmas\":{},\"rows_read\":{},\"apply\":\"{:?}\",\"list_by_tenth\":{},\"shape\":{}}}",
+            "{{\"opened_from\":\"{}\",\"open_ms\":{:.0},\"snapshots\":{},\"snapshot_ms_total\":{:.0},\"snapshot_ms_max\":{:.0},\"snapshot_bytes_last\":{},\"snapshot_bytes_total\":{},\"trim_busy\":{},\"passes\":{},\"errors\":{},\"last_error\":\"{}\",\"pending_max\":{},\"searches_during_snapshot\":{n},\"search_max_us_during_snapshot\":{max},\"rerank\":{},\"sigmas\":{},\"rows_per_search\":{:.2},\"apply\":\"{:?}\",\"list_by_tenth\":{},\"shape\":{}}}",
             s.opened_from,
             s.open_ms,
             s.snapshots,
@@ -289,7 +307,7 @@ impl Arm for DkmArm {
                 .filter(|n| *n != usize::MAX)
                 .map_or("null".to_string(), |n| n.to_string()),
             options(1).sigmas,
-            ix.rows_read(),
+            (ix.rows_read() - self.rows_before) as f64 / self.searches.max(1) as f64,
             options(1).apply,
             by_tenth(&self.list),
             self.shape()
@@ -326,6 +344,8 @@ pub fn make(kind: &str, db: &Path, _n: usize) -> Res<Box<dyn Arm>> {
         ix: None,
         during_snapshot: Cell::default(),
         list: Vec::new(),
+        searches: 0,
+        rows_before: 0,
     }))
 }
 

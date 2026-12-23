@@ -3443,25 +3443,33 @@ impl SqliteIndex {
     /// Whether every change of a tail row gives it a new token: an index over its own vectors has had one in `ver` of the row all along;
     /// over a host column the triggers have to write it, and those of an index made before the tokens do not. A connection that may not read
     /// the triggers reads every vector, as it did before.
-    fn tail_has_tokens(&self, conn: &Connection) -> bool {
+    fn tail_has_tokens(&self, conn: &Connection) -> Result<bool> {
         if self.host.is_none() {
-            return true;
+            return Ok(true);
         }
         let manifest = local(&self.t_manifest).trim_matches('"');
         let Some(name) = manifest.strip_suffix("_tv_manifest") else {
-            return false;
+            return Ok(false);
         };
         let [nul, upd, del] = ["nul", "upd", "del"].map(|s| format!("{name}_tv_{s}"));
         // names are letters, digits and underscores, so `-4` in the text of a trigger is the token statement
-        conn.query_row(
+        let written = conn.query_row(
             &format!(
                 "SELECT count(*) FROM main.sqlite_master WHERE type = 'trigger' AND name COLLATE NOCASE IN (?1, ?2, ?3)
                    AND instr(sql, '{TAIL_TOKENS}') > 0"
             ),
             [nul, upd, del],
             |r| r.get::<_, i64>(0),
-        )
-        .is_ok_and(|n| n == 3)
+        );
+        match written {
+            Ok(n) => Ok(n == 3),
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::AuthorizationForStatementDenied =>
+            {
+                Ok(false)
+            }
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// The ids of the tail with their tokens, without the vectors: in own-vector mode the rows with `seg = 0`, over a host column the
@@ -3548,17 +3556,20 @@ impl SqliteIndex {
         let here = |k: &&mut KeptTail| k.instance == tag.instance && k.schema == tag.schema;
         let lock = || self.kept_tail.lock().unwrap_or_else(|p| p.into_inner());
         let capable = lock().as_mut().filter(here).map(|k| k.rows.is_some());
-        let capable = capable.unwrap_or_else(|| {
-            let capable = self.tail_has_tokens(conn);
-            if !capable {
-                *lock() = Some(KeptTail {
-                    instance: tag.instance,
-                    schema: tag.schema,
-                    rows: None,
-                });
+        let capable = match capable {
+            Some(capable) => capable,
+            None => {
+                let capable = self.tail_has_tokens(conn)?;
+                if !capable {
+                    *lock() = Some(KeptTail {
+                        instance: tag.instance,
+                        schema: tag.schema,
+                        rows: None,
+                    });
+                }
+                capable
             }
-            capable
-        });
+        };
         if !capable {
             return Ok(self.read_whole_tail(conn, params, scratch, None)?.view());
         }
@@ -3594,13 +3605,13 @@ impl SqliteIndex {
         }
         let rows = self.read_whole_tail(conn, params, scratch, Some(&listed))?;
         let view = rows.view();
-        if rows.writer.live() <= limit {
-            *lock() = Some(KeptTail {
-                instance: tag.instance,
-                schema: tag.schema,
-                rows: Some(rows),
-            });
-        }
+        // a row with no token (written while the triggers were gone) is not in the next listing, which would take it out of a kept list
+        let keep = rows.writer.live() <= limit && rows.tokens.values().all(Option::is_some);
+        *lock() = keep.then_some(KeptTail {
+            instance: tag.instance,
+            schema: tag.schema,
+            rows: Some(rows),
+        });
         Ok(view)
     }
 

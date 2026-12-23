@@ -530,3 +530,32 @@ fn many_rows_without_a_vector_do_not_stop_the_tail_from_being_kept() {
     assert!(ix.finds(&c, 1000, 100_001));
     ix.agree(&c, "NULL rows");
 }
+
+/// A row that was inserted while the triggers were gone (a table that was rebuilt, say) has no token, and must not leave the answers.
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_row_written_while_the_triggers_were_gone_stays_in_the_answers() {
+    let c = Connection::open_in_memory().unwrap();
+    let ix = loaded(&c, false, 50);
+    ix.agree(&c, "loaded");
+    let triggers: Vec<(String, String)> = c
+        .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    for (name, _) in &triggers {
+        c.execute_batch(&format!("DROP TRIGGER \"{name}\""))
+            .unwrap();
+    }
+    ix.put(&c, 500, 100_001);
+    for (_, sql) in &triggers {
+        c.execute_batch(sql).unwrap();
+    }
+    for id in 1000..1003 {
+        ix.put(&c, id, id as u64);
+        assert!(ix.finds(&c, 500, 100_001), "after row {id}");
+        ix.agree(&c, "a row without a token");
+    }
+}

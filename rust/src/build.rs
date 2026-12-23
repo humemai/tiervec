@@ -152,7 +152,7 @@ impl Packed {
         self.delta = vec![0.0; n];
         self.norm = vec![0.0; n];
         // From the last row to the first: with `codes_only` the 16-bit copy gives its memory back from its end as the codes take theirs, so that
-        // the two are never held whole at the same time (as in `Rows::from_vec`)
+        // they overlap by one block of `CHUNK_ROWS` rows at most (as in `Rows::from_vec`)
         for r in (0..n).rev() {
             let at = r * dim..(r + 1) * dim;
             widen(&mut row, &self.half[at.clone()], self.span.get(r));

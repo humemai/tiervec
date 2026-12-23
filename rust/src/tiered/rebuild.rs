@@ -17,6 +17,7 @@ use std::collections::hash_map::Entry;
 use super::*;
 use crate::build::graph_form;
 use crate::host::RecordSource;
+use crate::rows::CHUNK_ROWS;
 
 /// The records a rebuild reads and the highest id they cover (`TieredIndex.Snapshot`): a write whose add has an id at or below `position` is in
 /// the records already.
@@ -214,14 +215,18 @@ impl TieredIndex {
                 let how = self.layout_of(&w);
                 let pinned = self.pinned(&w.cfg, how);
                 // the rows that the build reads, beside the old state that is held until the swap; codes only holds their codes, and for centered
-                // codes a 16-bit copy that is let go as the codes are made from it (issues #784 and #773), so the most is that copy and the ids
+                // codes a 16-bit copy that is let go as the codes are made from it (issues #784 and #773), so the most is that copy, the ids,
+                // and the codes of the block of rows whose copy is let go next
                 let dim = self.dim as u64;
                 let per_row = if packing && codes_only {
                     dim + 12 + if centered { dim + 8 } else { 0 }
                 } else {
                     4 * dim
                 };
-                let input = per_row * n as u64;
+                let mut input = per_row * n as u64;
+                if packing && codes_only && centered {
+                    input += dim * n.min(CHUNK_ROWS) as u64;
+                }
                 if Self::budgeted(&pinned) {
                     // the old state, held until the swap, once; the input; and the replacement in the smallest layout (not the old rows again)
                     let needed = Self::held_by(&w)

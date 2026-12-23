@@ -111,6 +111,15 @@ impl TieredIndex {
     }
 }
 
+/// The segment of `among` (indexes into `segs`, not empty) with the most live rows; ties go to the oldest. Of all segments it is the largest
+/// one, of the segments that a merge takes it is the one whose graph the merge can copy (`MergeMode::Insert`).
+pub(crate) fn largest_of(segs: &[Shape], among: impl IntoIterator<Item = usize>) -> usize {
+    among
+        .into_iter()
+        .max_by_key(|&i| (segs[i].live(), std::cmp::Reverse(i)))
+        .unwrap_or(0)
+}
+
 /// The indexes of the segments that one merge takes, or `None` when none is due (`pickMerge` of Java without the fold of the segments that a
 /// seal beside a merge made: the count rule takes them after the merge, #560).
 pub(crate) fn pick(segs: &[Shape], force: bool, cap: usize, cfg: &Config) -> Option<Vec<usize>> {
@@ -133,14 +142,7 @@ pub(crate) fn pick(segs: &[Shape], force: bool, cap: usize, cfg: &Config) -> Opt
     }
     let live_rows: usize = segs.iter().map(Shape::live).sum();
     let fits = live_rows <= cap;
-    // the largest has the most live rows; ties go to the oldest
-    let largest = (0..ns).fold(0, |b, i| {
-        if segs[i].live() > segs[b].live() {
-            i
-        } else {
-            b
-        }
-    });
+    let largest = largest_of(segs, 0..ns);
     if fits && cfg.merge_trigger_ratio > 0.0 && ns >= 2 {
         let small: usize = (0..ns)
             .filter(|&i| i != largest)
@@ -195,8 +197,42 @@ pub(crate) fn pick(segs: &[Shape], force: bool, cap: usize, cfg: &Config) -> Opt
     best.map(|i| vec![i])
 }
 
+/// What `MergeMode::Insert` asks about a merge and its base, the largest segment that the merge takes (`largest_of`). The tier and the SQLite
+/// adapter both ask here; what only one kind of storage needs to know, they check themselves.
+pub(crate) struct Reuse {
+    /// the live rows of all inputs, which are the rows of the result
+    pub(crate) rows: usize,
+    /// the most rows of one segment
+    pub(crate) cap: usize,
+    /// the rows of the base, the hidden ones included
+    pub(crate) base_rows: usize,
+    pub(crate) base_hidden: usize,
+    /// whether the graph of the base has the settings of the index (`same_graph`)
+    pub(crate) same_graph: bool,
+    /// the rows hidden and inserted since the graph of the base was built from all rows; 0 where nobody counts them
+    pub(crate) base_churn: u64,
+}
+
+impl Reuse {
+    /// The churn of the result when the graph of the base may be copied, `None` when the merge builds from all rows: the result has rows and
+    /// fits one segment, the graph has the settings of the index, the hidden share of the base is at most `dead_fraction`, and the churn is at
+    /// most `churn_limit` times the rows of the result.
+    pub(crate) fn churn(&self, dead_fraction: f64, churn_limit: f64) -> Option<u64> {
+        if self.rows == 0
+            || self.rows > self.cap
+            || !self.same_graph
+            || self.base_hidden as f64 > dead_fraction * self.base_rows as f64
+        {
+            return None;
+        }
+        let added = self.rows - (self.base_rows - self.base_hidden);
+        let churn = self.base_churn + (self.base_hidden + added) as u64;
+        (churn as f64 <= churn_limit * self.rows as f64).then_some(churn)
+    }
+}
+
 /// whether the graph of a segment can be copied and grown for `now`: the same shape (the codes can be remade)
-fn same_graph(built: &Segment, now: &GraphParams) -> bool {
+pub(crate) fn same_graph(built: &Segment, now: &GraphParams) -> bool {
     let i = built.info();
     i.m == now.m && i.ef_construction == now.ef_construction && i.alpha == now.alpha
 }
@@ -289,29 +325,25 @@ impl TieredIndex {
                     p.rows() - bits.iter().map(|b| b.count_ones() as usize).sum::<usize>()
                 })
                 .sum();
-            // MergeMode.INSERT: the graph of the largest segment is copied and the rest inserted, unless the merge does not take the largest
-            // segment or takes it alone, too much of it is hidden, the result may not fit in one segment, or its graph has other settings
-            let big = (0..shapes.len()).fold(0, |b, i| {
-                if shapes[i].live() > shapes[b].live() {
-                    i
-                } else {
-                    b
-                }
+            // MergeMode.INSERT: the graph of the base, the largest segment that the merge takes, is copied and the rows of the others are
+            // inserted, when `Reuse` allows it. The tier counts no churn, so it sets no limit on it. A merge of one segment builds anew: with
+            // `merge_now` a host gets a graph that is made from all rows
+            let base = largest_of(&shapes, idx.iter().copied());
+            let mut insert = idx.iter().position(|&i| i == base).filter(|&at| {
+                let reuse = Reuse {
+                    rows: visible,
+                    cap,
+                    base_rows: shapes[base].n,
+                    base_hidden: seen[at].iter().map(|b| b.count_ones() as usize).sum(),
+                    same_graph: same_graph(&picked[at].segment, &w.cfg.graph),
+                    base_churn: 0,
+                };
+                w.cfg.merge_mode == MergeMode::Insert
+                    && idx.len() > 1
+                    && reuse.churn(w.cfg.dead_fraction, f64::INFINITY).is_some()
             });
-            let at = idx.iter().position(|&i| i == big);
-            let mut insert = match at {
-                Some(at)
-                    if w.cfg.merge_mode == MergeMode::Insert
-                        && picked.len() > 1
-                        && visible > 0
-                        && same_graph(&picked[at].segment, &w.cfg.graph)
-                        && visible <= cap =>
-                {
-                    let hidden: usize = seen[at].iter().map(|b| b.count_ones() as usize).sum();
-                    (hidden as f64 <= w.cfg.dead_fraction * shapes[big].n as f64).then_some(at)
-                }
-                _ => None,
-            };
+            // whether the merge takes the largest segment of the tier
+            let big_merge = idx.contains(&largest_of(&shapes, 0..shapes.len()));
             // an INSERT merge copies every physical row of its base before the hidden ones are dropped, so it is charged for them (#466); when
             // only the rebuild fits, the rebuild runs
             let hidden_base = insert.map_or(0, |at| {
@@ -359,15 +391,7 @@ impl TieredIndex {
                 permit => permit?,
             };
             (
-                picked,
-                seen,
-                pinned,
-                how,
-                visible,
-                insert,
-                at.is_some(),
-                permit,
-                extra,
+                picked, seen, pinned, how, visible, insert, big_merge, permit, extra,
             )
         };
         if let Some(b) = beside {
@@ -681,6 +705,69 @@ mod tests {
             live,
             "no hidden row is left in the merged segment"
         );
+    }
+
+    /// Issue #809: a merge of small segments copies the graph of the larger of them. Seen by the mean of the codes, which an insert merge
+    /// takes over from its base, and a rebuild from all rows takes anew.
+    #[test]
+    #[cfg_attr(miri, ignore = "builds graphs")]
+    fn insert_mode_keeps_the_graph_of_the_largest_small_segment() {
+        let mut c = Config::defaults();
+        c.build_threads = 1;
+        c.merge_mode = MergeMode::Insert;
+        c.graph.sq8 = true;
+        c.graph.sq8_centered = Some(true);
+        c.merge_trigger_ratio = 0.0;
+        c.max_segments = 2;
+        let t = TieredIndex::create_with(4, Metric::L2, c, SumOrder::Scalar).unwrap();
+        for (from, to) in [(0i64, 300i64), (300, 400), (400, 440)] {
+            for id in from..to {
+                t.add(id, &[id as f32, 1.0, 0.0, (id % 3) as f32]).unwrap();
+            }
+            t.seal_now().unwrap();
+        }
+        let segment = |rows: usize| {
+            let view = t.view().unwrap();
+            let seg = view.segments().into_iter().find(|s| s.info().n == rows);
+            seg.map(|s| s.sq8.as_ref().unwrap().mean.clone())
+        };
+        let base = segment(100).unwrap();
+        assert!(t.merge_if_due().unwrap());
+        assert_eq!(t.segment_count(), 2);
+        assert_eq!(
+            segment(140),
+            Some(base),
+            "the base of the merge was rebuilt"
+        );
+    }
+
+    /// A forced merge of one segment builds its graph from all rows, also in `Insert` mode: seen by the mean of the codes, which is that of the
+    /// rows that are left, and in an insert merge would be that of the segment before.
+    #[test]
+    #[cfg_attr(miri, ignore = "builds graphs")]
+    fn insert_mode_rebuilds_a_forced_merge_of_one_segment() {
+        let mut c = Config::defaults();
+        c.build_threads = 1;
+        c.merge_mode = MergeMode::Insert;
+        c.graph.sq8 = true;
+        c.graph.sq8_centered = Some(true);
+        let t = TieredIndex::create_with(4, Metric::L2, c, SumOrder::Scalar).unwrap();
+        for id in 0..300i64 {
+            t.add(id, &[id as f32, 1.0, 0.0, (id % 3) as f32]).unwrap();
+        }
+        t.seal_now().unwrap();
+        let mean = || {
+            let view = t.view().unwrap();
+            let seg = view.segments()[0];
+            seg.sq8.as_ref().unwrap().mean.clone()
+        };
+        let before = mean();
+        for id in 0..10 {
+            assert!(t.delete(id).unwrap());
+        }
+        assert!(t.merge_now().unwrap());
+        assert_eq!((t.segment_count(), t.len()), (1, 290));
+        assert!(mean()[0] > before[0] + 1.0, "the graph was copied");
     }
 
     /// every stored row of the tier by id: the bits of its elements (the fp16 copy widens exactly, so equal floats are equal half words)

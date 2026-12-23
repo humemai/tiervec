@@ -18,7 +18,8 @@ pub enum Quant {
     Binary,
 }
 
-/// How a merge that takes the largest segment builds its result (`TieredIndex.MergeMode`).
+/// How a merge builds its result (`TieredIndex.MergeMode`). `Insert` copies the graph of the base, the largest segment that the merge takes,
+/// and inserts the rows of the other segments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MergeMode {
     Rebuild,

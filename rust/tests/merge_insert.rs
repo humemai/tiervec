@@ -178,3 +178,91 @@ fn recall_of_insert_stays_within_the_bound_of_a_rebuild_with_deletes_and_replace
 fn recall_of_insert_stays_within_the_bound_of_a_rebuild_with_sq8_codes() {
     run(100, true);
 }
+
+/// Issue #809: a large segment and many merges of small ones beside it, with deletes and updates of both. Each of these merges copies the
+/// graph of the small segment that the last one made.
+#[test]
+fn many_small_merges_stay_within_the_bound_of_rebuilds() {
+    const LARGE: i64 = 4000;
+    const ROUNDS: usize = 55;
+    let small_tier = |mode| {
+        let mut c = Config::defaults();
+        c.build_threads = 1;
+        c.merge_mode = mode;
+        c.graph.ef_construction = 100;
+        c.merge_trigger_ratio = 0.0; // the large segment stays as it is
+        TieredIndex::create_with(DIM, Metric::Cosine, c, SumOrder::Scalar).unwrap()
+    };
+    let insert = small_tier(MergeMode::Insert);
+    let rebuild = small_tier(MergeMode::Rebuild);
+    let both = [&insert, &rebuild];
+    let mut live: BTreeMap<i64, Vec<f32>> = BTreeMap::new();
+    let mut gone: BTreeMap<i64, Vec<f32>> = BTreeMap::new();
+    let (mut next_id, mut serial) = (0i64, 0u64);
+    let mut add = |live: &mut BTreeMap<i64, Vec<f32>>, id: i64| {
+        let v = vec_of(serial);
+        serial += 1;
+        live.insert(id, v.clone());
+        for t in both {
+            t.add(id, &v).unwrap();
+        }
+    };
+    while next_id < LARGE {
+        add(&mut live, next_id);
+        next_id += 1;
+    }
+    for t in both {
+        t.seal_now().unwrap();
+    }
+    for round in 0..=ROUNDS {
+        for _ in 0..40 {
+            add(&mut live, next_id);
+            next_id += 1;
+        }
+        // updates and deletes, most of them of rows of the small segments
+        let recent = (next_id - LARGE) as u64;
+        for k in 0..12u64 {
+            let mixed = (round as u64 * 97 + k * 7919).wrapping_mul(0x9E37_79B9) >> 7;
+            let id = if k % 4 == 0 {
+                (mixed % LARGE as u64) as i64
+            } else {
+                LARGE + (mixed % recent) as i64
+            };
+            if !live.contains_key(&id) {
+                continue;
+            }
+            if k % 2 == 0 {
+                add(&mut live, id);
+            } else {
+                gone.insert(id, live.remove(&id).unwrap());
+                for t in both {
+                    assert!(t.delete(id).unwrap());
+                }
+            }
+        }
+        for t in both {
+            t.seal_now().unwrap();
+            assert_eq!(t.merge_if_due().unwrap(), round > 0, "round {round}");
+            assert_eq!(t.segment_count(), 2);
+        }
+        if round % 5 == 0 {
+            let what = format!("insert, round {round}");
+            holds(&insert, &live, &gone, &what);
+            let (a, b) = (recall(&insert, &live), recall(&rebuild, &live));
+            assert!(a >= b - BOUND, "{what}: recall {a:.4}, of rebuild {b:.4}");
+        }
+    }
+    assert_eq!(
+        insert.stats().big_merges,
+        0,
+        "a merge took the large segment"
+    );
+    let (copied, built) = (
+        insert.stats().merged_vectors,
+        rebuild.stats().merged_vectors,
+    );
+    assert!(
+        copied * 2 < built,
+        "the graphs were not kept: {copied} rows inserted, {built} by rebuilds"
+    );
+}

@@ -1,5 +1,5 @@
-//! Insert merges of the SQLite adapter (`MergeMode::Insert`): the graph of the largest segment is copied and the other rows are
-//! inserted into it. What is checked: the path is taken, the answers are exact at a wide beam, no deleted or replaced row is returned, also
+//! Insert merges of the SQLite adapter (`MergeMode::Insert`): the graph of the largest segment that the merge takes is copied and the
+//! other rows are inserted into it. What is checked: the path is taken, the answers are exact at a wide beam, no deleted or replaced row is returned, also
 //! for writes between the plan and the publish, a plan that is never published changes nothing, and the limit on churn.
 #![cfg(feature = "sqlite")]
 
@@ -58,11 +58,16 @@ struct World {
 
 impl World {
     fn new(kind: Kind) -> World {
+        World::with_segments(kind, 1)
+    }
+
+    fn with_segments(kind: Kind, max_segments: u32) -> World {
         let conn = Connection::open_in_memory().unwrap();
-        let cfg = config(
+        let mut cfg = config(
             MergeMode::Insert,
             if kind == Kind::OwnRabitq { 4 } else { 0 },
         );
+        cfg.max_segments = max_segments;
         let ix = if kind == Kind::Host {
             conn.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)")
                 .unwrap();
@@ -355,4 +360,50 @@ fn the_default_mode_builds_from_all_rows() {
     }
     let plan = ix.prepare_merge(&conn, true).unwrap().unwrap();
     assert_eq!(plan.inserted(), None);
+}
+
+/// Issue #809: a merge that does not take the largest segment copies the graph of the largest segment that it takes.
+#[test]
+fn merges_of_small_segments_keep_the_graph_of_the_larger_one() {
+    for kind in KINDS {
+        let mut w = World::with_segments(kind, 2);
+        for id in 0..600 {
+            w.put(id, id as u64);
+        }
+        assert!(w.ix.seal(&w.conn).unwrap());
+        for id in 600..700 {
+            w.put(id, id as u64);
+        }
+        assert!(w.ix.seal(&w.conn).unwrap());
+        let mut next = 700i64;
+        for round in 0..5i64 {
+            // new rows, updates of new and old rows, and deletes of both
+            for id in next..next + 20 {
+                w.put(id, id as u64);
+            }
+            next += 20;
+            for id in [3 + round, 603 + round] {
+                w.put(id, id as u64 + 10_000);
+            }
+            for id in [50 + round, 650 + round] {
+                w.remove(id);
+            }
+            assert!(w.ix.seal(&w.conn).unwrap());
+            let plan =
+                w.ix.prepare_merge(&w.conn, false)
+                    .unwrap()
+                    .expect("a merge is due");
+            let stats = plan.inserted().expect("an insert merge");
+            assert!(
+                (90..250).contains(&stats.kept),
+                "{kind:?} round {round}: {stats:?}"
+            );
+            assert!(w.ix.publish_merge(&w.conn, &plan).unwrap());
+            let segments = w.ix.segment_stats(&w.conn).unwrap();
+            assert_eq!(segments.len(), 2);
+            let small = segments.iter().min_by_key(|s| s.rows).unwrap();
+            assert_eq!((small.churn, small.unreached), (stats.churn, 0), "{kind:?}");
+            w.check();
+        }
+    }
 }

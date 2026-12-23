@@ -46,7 +46,7 @@ fn tier(layout: Layout) -> TieredIndex {
         Layout::Codes => c.graph.sq8_only = true,
         Layout::Centered => {
             c.graph.sq8_only = true;
-            c.graph.sq8_centered = true;
+            c.graph.sq8_centered = Some(true);
         }
         Layout::CodesAndHalf => c.graph.fp16 = true,
         Layout::CodesAndFp32 => {}

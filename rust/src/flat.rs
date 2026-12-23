@@ -6,12 +6,12 @@
 //! dimension, the mean of the first 512 live vectors, fixed then). A search scans the codes for `rerank * k` candidates and rescores them
 //! in fp32, so the scores it returns are exact; with `Quant::None`, or when `rerank * k` reaches the live count, it scans fp32.
 //!
-//! What equals Java: the scores (fp32 dot and squared L2 in the order of `VKernels`, so the bits of the scores equal those of the JVM that
-//! the [`SumOrder`] names), the ties (higher score, then the smaller id), the thresholds, the codes, and the file written by `serialize`,
-//! byte for byte. What differs: Java reads without a lock and its writers take 64 stripes; here one `RwLock` guards the index, so a search
-//! never sees a half-written slot and a write waits for running searches. The scan that picks candidates on SQ8 codes adds in the order of
-//! the scalar twins of `Kernels` whatever the order of the JVM is (a candidate list can differ from that of a vector JVM at a tie of the
-//! approximate scores; the scores that come back are fp32 in every case). There is no background thread for compaction: call
+//! What equals the Java build: the scores (fp32 dot and squared L2 in the order of `VKernels`, so the bits of the scores equalled those of the
+//! JVM that the [`SumOrder`] names), the ties (higher score, then the smaller id), the thresholds, the codes, and the file written by
+//! `serialize`, byte for byte. What differs: the Java build read without a lock and its writers took 64 stripes; here one `RwLock` guards the
+//! index, so a search never sees a half-written slot and a write waits for running searches. The scan that picks candidates on SQ8 codes adds in
+//! the order of the scalar twins of `Kernels` whatever the [`SumOrder`] is (a candidate list can differ from that of a vector JVM at a tie of
+//! the approximate scores; the scores that come back are fp32 in every case). There is no background thread for compaction: call
 //! `compact_if_needed`.
 
 use std::collections::HashMap;

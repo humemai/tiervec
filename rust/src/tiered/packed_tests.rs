@@ -562,9 +562,9 @@ fn centered_packed_builds_code_the_fp16_rows_about_the_mean_of_their_segment() {
     for metric in [Metric::L2, Metric::Cosine, Metric::Dot] {
         for mode in [MergeMode::Rebuild, MergeMode::Insert] {
             let mut cfg = config(Codes::Sq8);
-            cfg.graph.sq8_centered = true;
+            cfg.graph.sq8_centered = Some(true);
             cfg.merge_mode = mode;
-            assert!(packed_params(&cfg.graph).unwrap().sq8_centered);
+            assert!(packed_params(&cfg.graph).unwrap().centered());
             let what = format!("{metric:?} {mode:?}");
             // a rebuild in pieces, with later duplicates of some ids
             let mut pieces = cfg.clone();
@@ -603,8 +603,8 @@ fn centered_packed_builds_code_the_fp16_rows_about_the_mean_of_their_segment() {
     }
     // the temporary codes of a RaBitQ-only index stay about zero
     let mut p = config(Codes::Rabitq(4)).graph;
-    p.sq8_centered = true;
-    assert!(!packed_params(&p).unwrap().sq8_centered);
+    p.sq8_centered = Some(true);
+    assert!(!packed_params(&p).unwrap().centered());
 }
 
 /// `graph.sq8Only` (issue #784): the build holds the codes and no fp32 row
@@ -612,7 +612,7 @@ fn codes_only(centered: bool, mode: MergeMode) -> Config {
     let mut cfg = config(Codes::Sq8);
     cfg.graph.fp16 = false;
     cfg.graph.sq8_only = true;
-    cfg.graph.sq8_centered = centered;
+    cfg.graph.sq8_centered = Some(centered);
     cfg.merge_mode = mode;
     cfg
 }
@@ -640,7 +640,7 @@ fn a_codes_only_index_is_built_from_its_codes_unless_a_precision_is_named() {
     let p = codes_only(true, MergeMode::Rebuild).graph;
     let got = packed_params(&p).unwrap();
     assert_eq!(got.build_precision, Some(BuildPrecision::Sq8Sym));
-    assert!(got.sq8_only && got.sq8_centered);
+    assert!(got.sq8_only && got.centered());
     for named in [
         BuildPrecision::Fp32,
         BuildPrecision::Fp16,

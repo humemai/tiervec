@@ -1,7 +1,7 @@
 //! The reader of a segment file (`docs/SEGMENT-FORMAT.md`). Every section is checksummed and copied to the heap, except the vectors that a load maps.
 //!
-//! The checks are those of the Java `SegmentReader`, and a few more on the row numbers inside the graph sections: Java would throw out of a
-//! search on a row number that is out of range, and this reader refuses the file instead, so that a search cannot panic.
+//! The checks are those of the Java `SegmentReader`, and a few more on the row numbers inside the graph sections: the Java reader would throw
+//! out of a search on a row number that is out of range, and this reader refuses the file instead, so that a search cannot panic.
 
 use std::fs::File;
 use std::io::{Cursor, Read, Seek, SeekFrom};

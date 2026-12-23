@@ -2,9 +2,9 @@
 //!
 //! This is the sequential build of the Java `GraphIndex` as the specification states it: the level of a row from the seed and the number of the
 //! row, the beam search of the insert, the neighbor selection with the alpha prune, the reverse links with their prune, the repair of a row
-//! that no list leads to. Every choice that the specification leaves to the order of events is made as Java makes it, down to the order of
-//! equal keys in the heap, so that one thread gives the graph that Java gives with `buildThreads` 1, bit for bit. (Java uses more threads for
-//! a build above 256 rows, and so does `add_many` with `buildThreads` above 1; then the graph depends on thread scheduling and no build can
+//! that no list leads to. Every choice that the specification leaves to the order of events is made as the Java build made it, down to the order
+//! of equal keys in the heap, so that one thread gives the graph that it gave with `buildThreads` 1, bit for bit. (With more threads, as
+//! `add_many` uses above 256 rows when `build_threads` is above 1, the graph depends on thread scheduling and no build can
 //! reproduce it, only its recall: `docs/CONFORMANCE.md`.)
 
 use crate::config::{BuildPrecision, GraphParams};
@@ -252,7 +252,7 @@ pub(crate) fn packed_params(p: &GraphParams) -> Option<GraphParams> {
     ((copy_and_codes || codes_only) && chosen).then_some(GraphParams {
         sq8: true,
         // the temporary codes of a build for a RaBitQ-only index are of the rows themselves
-        sq8_centered: p.sq8 && p.sq8_centered,
+        sq8_centered: Some(p.sq8 && p.centered()),
         build_precision: Some(BuildPrecision::Sq8Sym),
         ..*p
     })
@@ -656,7 +656,7 @@ impl GraphBuilder {
             match &seg.sq8 {
                 // the codes are copied, so their mean comes with them, and the rows that are added later are coded about it
                 Some(q) => b.set_mean(q.mean.clone()),
-                None if p.sq8_centered => {
+                None if p.centered() => {
                     let mut sum = MeanSum::new(dim);
                     (0..n).for_each(|r| sum.add(&seg.row_vector(r)));
                     b.set_mean(sum.mean());
@@ -1205,7 +1205,7 @@ impl GraphBuilder {
         // codes only reads its rows twice instead (below): the mean first, then the codes from the fp32 rows, one at a time
         if self.packed
             && !self.p.sq8_only
-            && self.p.sq8_centered
+            && self.p.centered()
             && self.ids.is_empty()
             && self.mean.is_empty()
         {
@@ -1231,7 +1231,7 @@ impl GraphBuilder {
             self.qnorm.reserve_exact(n);
         }
         // the mean of a new segment is taken from all its rows before the first one is coded; a builder that has rows or a mean keeps it
-        if self.p.sq8_centered && self.ids.is_empty() && self.mean.is_empty() {
+        if self.p.centered() && self.ids.is_empty() && self.mean.is_empty() {
             let mut sum = MeanSum::new(self.dim);
             for i in 0..n {
                 let (_, v) = row(i);
@@ -1282,7 +1282,7 @@ impl GraphBuilder {
         for row in vectors.chunks_exact_mut(self.dim.max(1)) {
             graph_form_in_place(self.metric, row);
         }
-        if self.p.sq8_centered {
+        if self.p.centered() {
             self.set_mean(mean_of(&vectors, self.dim));
         }
         self.vectors = vectors;
@@ -1422,7 +1422,7 @@ impl GraphBuilder {
         if !self.packed
             || !self.ids.is_empty()
             || rows.rows(self.dim) != ids.len()
-            || rows.centered != self.p.sq8_centered
+            || rows.centered != self.p.centered()
             || rows.codes_only != self.p.sq8_only
         {
             return Err(Error::Argument(

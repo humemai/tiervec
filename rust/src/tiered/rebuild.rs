@@ -6,10 +6,10 @@
 //! one view and stops recording. A seal or a merge does not run meanwhile (the work lock), so the old tail grows and writes go on against the old state,
 //! which serves searches until the swap.
 //!
-//! Differences from Java, on purpose. The one-argument `rebuild_from` takes no write lock for the whole build as Java does: it is the snapshot form with
-//! no position, so a write that arrives meanwhile is recorded and applied after the swap, which is what Java's blocked writer would have done after the
-//! build. A rebuild reads its records into memory whole, also with `VectorStorage::Mapped` (Java reads and writes one segment of records at a time
-//! there), and builds the segments written to files as a seal does.
+//! Differences from Java, on purpose. The one-argument `rebuild_from` takes no write lock for the whole build as the Java build did: it is the
+//! snapshot form with no position, so a write that arrives meanwhile is recorded and applied after the swap, which is what Java's blocked writer
+//! would have done after the build. A rebuild reads its records into memory whole, also with `VectorStorage::Mapped` (the Java build read and
+//! wrote one segment of records at a time there), and builds the segments written to files as a seal does.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -173,7 +173,7 @@ impl TieredIndex {
             let graph = lock(&self.write).cfg.graph;
             (
                 packed_params(&graph).is_some(),
-                graph.sq8 && graph.sq8_centered,
+                graph.sq8 && graph.centered(),
                 graph.sq8_only,
             )
         };

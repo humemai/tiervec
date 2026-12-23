@@ -4,7 +4,7 @@
 //! `vectorStorage AUTO` a tier takes one of two layouts for all its segments: fp32 on the heap (with codes when `graph.sq8` is set), or the
 //! compact layout (SQ8 codes on the heap, fp32 mapped). It takes the compact one when its rows in fp32 plus one more build do not fit in the
 //! memory budget, and goes back only when they fit in three quarters of it. A segment in the other layout is changed by `relayout_now`
-//! without a graph build. The figures are arithmetic over the rows, the dimension and `M`, the same as Java's, so that both pick the same layout.
+//! without a graph build. The figures are arithmetic over the rows, the dimension and `M`, taken from the Java build.
 
 use super::*;
 use crate::config::GraphParams;
@@ -357,7 +357,7 @@ impl TieredIndex {
             let codes = match &seg.sq8 {
                 Some(q) => q,
                 None => {
-                    computed = seg.quantized(cfg.graph.sq8_centered);
+                    computed = seg.quantized(cfg.graph.centered());
                     &computed
                 }
             };
@@ -376,7 +376,7 @@ impl TieredIndex {
                 match &seg.sq8 {
                     Some(q) => Some(q),
                     None => {
-                        computed = seg.quantized(cfg.graph.sq8_centered);
+                        computed = seg.quantized(cfg.graph.centered());
                         Some(&computed)
                     }
                 }

@@ -6,13 +6,11 @@
 //! of its changes and stores one view: a search sees all of the batch or none of it. A search takes no lock and never waits for a writer.
 //!
 //! `seal_now` turns the tail into a segment (docs/DESIGN.md, "Sealed HNSW segments"): the tail is frozen under the write lock, the graph is
-//! built off it while searches and writes go on (a search reads both tails), and one swap publishes the segment. Nothing seals by itself yet.
+//! built off it while searches and writes go on (a search reads both tails), and one swap publishes the segment. A worker thread or a host task
+//! also seals when the tail is full or old (see `tiered/maintain.rs`).
 //!
 //! `checkpoint` writes the tier to a directory as a generation (docs/SEGMENT-FORMAT.md, "Publish"), `open` reads one back, with its tail, and a
 //! tier that has a directory holds its lock until it is closed or dropped (see `persist.rs`).
-//!
-//! Left to later phases (docs/RUST-PARITY.md): the worker that seals when the tail is full or old (until then a caller that wants a bound counts
-//! `pending_tail` and calls `seal_now`), back pressure, merge.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -75,6 +73,8 @@ struct Start {
     persist: Option<persist::Persist>,
     /// the host, or `None` for a tier that runs on its own
     env: Option<std::sync::Arc<dyn HostEnv>>,
+    /// whether the codes of the directory that was read are centered, decided; `None` for a new tier
+    centered: Option<bool>,
 }
 
 /// A tail row is the only visible copy of its id and the newest one: the tail holds an id once, every copy of that id in a segment is older and
@@ -546,13 +546,21 @@ impl TieredIndex {
                 cfg.graph.sq8_only
             )));
         }
+        // An open `graph.sq8Centered` keeps what the segments were built with (issue #779): centered when all that have codes have a mean.
+        // A directory with no codes yet says nothing, and is decided as a new index
+        let held = parts
+            .iter()
+            .filter_map(|p| p.segment.sq8.as_ref())
+            .map(|q| !q.mean.is_empty())
+            .reduce(|a, b| a && b);
+        let centered = cfg.graph.decide_centered(m.metric, held);
         if automatic {
             for p in &mut parts {
                 // as `inOtherLayout` and relayout: compact makes codes for an fp32 segment only, AUTO does not map an fp16 copy and codes beside it grow the heap
                 let codes = (compact && !p.segment.info().fp16) || cfg.graph.sq8;
                 if codes && p.segment.sq8.is_none() {
                     // the file lacks the codes: they are made in memory from its vectors, as `g.as(g.vectors, true)` of Java does
-                    p.segment.sq8 = Some(p.segment.quantized(cfg.graph.sq8_centered));
+                    p.segment.sq8 = Some(p.segment.quantized(centered));
                     p.segment.info.sq8 = true; // the graph walks them, as `walks_on_codes` asks
                 } else if !codes && p.segment.sq8.is_some() {
                     // the file of a segment that came back from the compact layout still holds its codes; the tier does not ask for them, so they
@@ -635,6 +643,7 @@ impl TieredIndex {
                 epoch,
                 persist: None,
                 env,
+                centered: Some(centered),
             },
             m,
         ))
@@ -655,9 +664,13 @@ impl TieredIndex {
             epoch,
             persist,
             env,
+            centered,
         } = from;
         let env = env.unwrap_or_else(crate::host::standalone);
         cfg.validate()?;
+        // every build of this tier reads the decided value
+        let mut cfg = cfg;
+        cfg.graph.sq8_centered = Some(cfg.graph.decide_centered(metric, centered));
         let kernel = Kernel::of(order);
         // as `list_budget`: a tier on a host has no budget of the caller yet
         let budget = if env.is_standalone() {
@@ -766,7 +779,8 @@ impl TieredIndex {
 
     /// Sets the memory budget: the most bytes that the tier should own (see `docs/RUST-WRITE-PATH-DESIGN.md`, "Memory budget"). A seal or a
     /// merge whose build would take the tier above it is refused with [`Error::BuildRefused`] (a merge that is only due waits instead), and
-    /// writes are never refused. `u64::MAX` is no limit, the default. This stands for `HostEnv.memoryBudgetBytes` until phase 6 builds `HostEnv`.
+    /// writes are never refused. `u64::MAX` is no limit, the default. The budget of a host
+    /// (`HostEnv::memory_budget_bytes`) applies too, and the smaller of the two counts.
     pub fn set_memory_budget(&self, bytes: u64) {
         self.budget.store(bytes, Ordering::Release);
     }
@@ -1174,8 +1188,8 @@ impl TieredIndex {
         self.seal_rate.load(Ordering::Acquire)
     }
 
-    /// `setSealRatePerSec`: a rate of 0 or below is no cap. It applies to the builds that start after the call. Java paces a build thread at
-    /// every 128th insert and divides the rate between its threads; this build has one thread and paces at every 32nd insert, as it does a merge.
+    /// `setSealRatePerSec`: a rate of 0 or below is no cap. It applies to the builds that start after the call. Each build thread is paced at
+    /// every 32nd insert, and the threads divide the rate between them, as in a merge.
     pub fn set_seal_rate_per_sec(&self, per_sec: i32) {
         self.seal_rate
             .store(per_sec.max(0) as u32, Ordering::Release);

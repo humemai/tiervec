@@ -429,6 +429,7 @@ fn tv_config(arm: &str, threads: u32) -> Config {
     let mut cfg = Config::defaults();
     cfg.graph.sq8 = true;
     cfg.graph.sq8_only = arm == "tv-codes"; // tv-own and tv-over keep the codes and rescore
+    cfg.graph.sq8_centered = Some(false); // as in the published runs, not the default of a new cosine index (#779)
     cfg.build_threads = threads;
     cfg
 }

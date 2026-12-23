@@ -165,7 +165,7 @@ A fourth state of the vectors ([#562](https://github.com/humemai/tiervec/issues/
 
 ### Centered SQ8 codes
 
-With `graph.sq8Centered` ([#779](https://github.com/humemai/tiervec/issues/779)) the codes of a segment are of `x - m`, where `m` is one vector of the segment, the mean of its rows when it was built from all of them (a merge under `graph.sq8Only` keeps the mean of its largest input instead, and an `INSERT` merge that of the graph it copies).
+With `graph.sq8Centered` ([#779](https://github.com/humemai/tiervec/issues/779); `true`, or `AUTO` where it decides so, see [DESIGN.md](DESIGN.md)) the codes of a segment are of `x - m`, where `m` is one vector of the segment, the mean of its rows when it was built from all of them (a merge under `graph.sq8Only` keeps the mean of its largest input instead, and an `INSERT` merge that of the graph it copies).
 
 - The file has section 17, `SQ8_MEAN`, `dim` f32, marked required, and **minor version 4** (also when it has RaBitQ codes or external vectors, which would give it 3 or 2; those are told apart by their flags and sections). A reader that does not know the section refuses the file (`Error::Unsupported`), so it never decodes the codes as codes of the rows. `SQ8_MEAN` without `SQ8_CODES`, or with another count than `dim`, is `Error::Corrupt`. A file without the flag has no section 17 and is byte for byte what it was.
 - A row decodes as `base + delta * code + m` in fp32, in that order.

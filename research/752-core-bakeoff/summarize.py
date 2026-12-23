@@ -2,7 +2,7 @@
 
 One table for the streams `write` and `read`, and a second one for the `aging` workload (recall at the start, at the end, right after the burst
 and a minute later, the lowest, the slope, the burst, and memory and size at the start and at the end). Lines of `bakeoff beside` have a
-table of their own.
+table of their own, and lines of `bakeoff filtered` another, with one row for each size of user.
 Every figure comes from the file; nothing is typed. Latency is from the scheduled start of each operation (a late operation counts its wait).
 """
 import json
@@ -110,6 +110,36 @@ BESIDE_HEAD = [
 ]
 
 
+def filtered_rows(r):
+    # a size meets the limits only in a run without a row that must not come back and without a failed bk_maintain
+    bad = [r["violations_other_user_returned"], r["violations_deleted_returned"], r["violations_repeated"]]
+    clean = not any(bad) and not r["maintain"]["error"]
+    return [
+        [
+            r["arm"],
+            r["metric"],
+            str(r["n"]),
+            r["layout"],
+            r["filter"],
+            f"{s['percent']:g}%",
+            f"{s['setting']:g}" + ("" if s["target_met"] else " (target missed)"),
+            f3(s["recall_min"]),
+            f"{ms(s['search']['sched_p50_us'])} / {ms(s['search']['sched_p99_us'])}",
+            f"{s['returned_fewer_than_ten']} of {s['searches_of_users_with_ten_rows']}",
+            " / ".join(str(n) for n in bad),
+            str(r["aborted_at_op"] or "-"),
+            "yes" if clean and s["meets_limits"] else "no",
+        ]
+        for s in r["sizes"]
+    ]
+
+
+FILTERED_HEAD = [
+    "adapter", "metric", "n", "layout", "filter", "rows of the user", "effort", "lowest recall@10", "search p50 / p99 ms",
+    "fewer than ten", "other user's / deleted / repeated rows returned (whole run)", "stopped at op", "meets limits",
+]
+
+
 def table(head, rows):
     print("| " + " | ".join(head) + " |")
     print("|" + "---|" * len(head))
@@ -123,7 +153,8 @@ def main(paths):
         with open(p) as f:
             lines += [json.loads(line) for line in f if line.strip()]
     beside = [r for r in lines if r.get("kind") == "beside"]
-    lines = [r for r in lines if r.get("kind") != "beside"]
+    filtered = [r for r in lines if r.get("kind") == "filtered"]
+    lines = [r for r in lines if r.get("kind") not in ("beside", "filtered")]
     std = [r for r in lines if r["mix"] != "aging"]
     aging = [r for r in lines if r["mix"] == "aging"]
     if std:
@@ -139,6 +170,10 @@ def main(paths):
         if lines:
             print()
         table(BESIDE_HEAD, [beside_row(r) for r in beside])
+    if filtered:
+        if lines or beside:
+            print()
+        table(FILTERED_HEAD, [row for r in filtered for row in filtered_rows(r)])
 
 
 if __name__ == "__main__":

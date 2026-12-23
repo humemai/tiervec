@@ -1,4 +1,4 @@
-//! The writer of a segment file (`docs/SEGMENT-FORMAT.md`, "Segment file"): the bytes that Java's `SegmentWriter` writes for the same graph.
+//! The writer of a segment file (`docs/SEGMENT-FORMAT.md`, "Segment file"): the bytes that Java's `SegmentWriter` wrote for the same graph.
 //!
 //! The bytes come in order, a chunk at a time: the header block, the sections each at a multiple of 4096, the footer with the checksum of
 //! every section, and the locator last. A segment that a build made takes its arrays from the build as they are (`Segment::from_built`): no file
@@ -709,7 +709,7 @@ impl Segment {
                 fp16: i.fp16,
                 sq8_only: i.sq8_only,
                 rabitq_bits: i.rabitq_bits,
-                sq8_centered: sq8.is_some_and(|q| !q.mean.is_empty()),
+                sq8_centered: Some(sq8.is_some_and(|q| !q.mean.is_empty())),
                 build_precision: None,
             },
             ids: &self.ids,
@@ -777,7 +777,7 @@ mod tests {
         let layout = |fp16: bool, sq8: bool, only: bool, centered: bool, rabitq: u8| {
             let mut p = base;
             (p.fp16, p.sq8, p.sq8_only, p.sq8_centered, p.rabitq_bits) =
-                (fp16, sq8, only, centered, rabitq);
+                (fp16, sq8, only, Some(centered), rabitq);
             p
         };
         let layouts = [
@@ -970,7 +970,7 @@ mod tests {
                 fp16: i.fp16,
                 sq8_only: i.sq8_only,
                 rabitq_bits: i.rabitq_bits,
-                sq8_centered: false,
+                sq8_centered: Some(false),
                 build_precision: None,
             };
             let mut b =

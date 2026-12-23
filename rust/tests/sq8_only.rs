@@ -6,10 +6,11 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tiervec::{
-    Config, Error, IdVector, Metric, Scratch, SearchParams, Segment, SegmentInfo, SumOrder,
-    TieredIndex, VectorStorage,
+    Config, Error, IdVector, Metric, Scratch, SearchContext, SearchParams, Segment, SegmentInfo,
+    SumOrder, TieredIndex, VectorStorage,
 };
 
 const DIM: usize = 16;
@@ -263,10 +264,15 @@ fn decoding_the_best_candidates_answers_as_decoding_all_of_them() {
             }
             let all = 1000;
             for tail in [false, true] {
+                // rows that are not sealed: new ids, and new vectors of sealed ones. A second tier that holds these alone gives their scores
+                let alone =
+                    TieredIndex::create_with(DIM, metric, config(true), SumOrder::Scalar).unwrap();
                 if tail {
-                    for id in 600..620 {
-                        t.add(id, &of(id)).unwrap();
-                        live.insert(id, of(id));
+                    for id in (600..620).chain((1..600).step_by(37)) {
+                        let v = vector(9, id);
+                        t.add(id, &v).unwrap();
+                        alone.add(id, &v).unwrap();
+                        live.insert(id, v);
                     }
                 }
                 let view = t.view().unwrap();
@@ -282,6 +288,10 @@ fn decoding_the_best_candidates_answers_as_decoding_all_of_them() {
                     for seg in view.segments() {
                         score.extend(answer(seg, &q, all));
                     }
+                    let unsealed = SearchParams::new(all, all);
+                    let unsealed = alone.search(&q, &unsealed, &mut Scratch::new()).unwrap();
+                    assert_eq!(unsealed.is_empty(), !tail);
+                    score.extend(unsealed.iter().map(|h| (h.id, h.score)));
                     let filter = |id: i64| id % 3 != 0;
                     for filtered in [false, true] {
                         for k in [1, 2, 10, 100, all] {
@@ -292,24 +302,18 @@ fn decoding_the_best_candidates_answers_as_decoding_all_of_them() {
                             let got = t.search(&q, &p, &mut Scratch::new()).unwrap();
                             let rows = live.keys().filter(|&&id| !filtered || filter(id));
                             assert_eq!(got.len(), k.min(rows.clone().count()), "k {k}");
-                            if !tail {
-                                let mut want: Vec<(i64, f32)> =
-                                    rows.map(|&id| (id, score[&id])).collect();
-                                want.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-                                want.truncate(k);
-                                let got: Vec<(i64, u32)> =
-                                    got.iter().map(|h| (h.id, h.score.to_bits())).collect();
-                                let want: Vec<(i64, u32)> =
-                                    want.iter().map(|h| (h.0, h.1.to_bits())).collect();
-                                assert_eq!(got, want, "{metric:?} {centered} {qid} {k} {filtered}");
-                            } else {
-                                // the tail scores fp32 rows: its hits join, and no id comes twice
-                                let ids: std::collections::BTreeSet<i64> =
-                                    got.iter().map(|h| h.id).collect();
-                                assert_eq!(ids.len(), got.len());
-                                assert!(ids.iter().all(|id| live.contains_key(id)));
-                                assert!(got.windows(2).all(|w| w[0].score >= w[1].score));
-                            }
+                            let mut want: Vec<(i64, f32)> =
+                                rows.map(|&id| (id, score[&id])).collect();
+                            want.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+                            want.truncate(k);
+                            let got: Vec<(i64, u32)> =
+                                got.iter().map(|h| (h.id, h.score.to_bits())).collect();
+                            let want: Vec<(i64, u32)> =
+                                want.iter().map(|h| (h.0, h.1.to_bits())).collect();
+                            assert_eq!(
+                                got, want,
+                                "{metric:?} {centered} {tail} {qid} {k} {filtered}"
+                            );
                         }
                     }
                 }
@@ -483,4 +487,66 @@ fn a_tail_only_checkpoint_records_the_mode() {
         t.close();
         let _ = fs::remove_dir_all(&dir);
     }
+}
+
+/// expires at the poll of number `at`, from 1, and wants the partial result
+struct StopsAt {
+    at: usize,
+    polls: AtomicUsize,
+}
+
+impl SearchContext for StopsAt {
+    fn expired(&self) -> bool {
+        self.polls.fetch_add(1, Ordering::Relaxed) + 1 >= self.at
+    }
+
+    fn partial_wanted(&self) -> bool {
+        true
+    }
+}
+
+/// Issue #722: a search that stops while it decodes a later segment still returns the best `k` of the segment that it has finished, as a
+/// `SearchContext` is promised: each segment decodes what can be among its own `k` best, whatever another segment holds.
+#[test]
+fn a_stop_while_a_later_segment_is_decoded_leaves_the_k_best_of_the_earlier_one() {
+    let t = TieredIndex::create_with(DIM, Metric::L2, config(true), SumOrder::Scalar).unwrap();
+    for part in 0..2 {
+        for id in part * 2000..(part + 1) * 2000 {
+            t.add(id, &vector(7, id)).unwrap();
+        }
+        assert!(t.seal_now().unwrap());
+    }
+    // every row of both segments is a candidate, and each segment decodes more rows than lie between two polls
+    let (k, ef) = (1500, 4000);
+    let q = vector(99, 1);
+    let run = |context: &StopsAt| {
+        let p = SearchParams::new(k, ef).compact_ef(ef).context(context);
+        t.search(&q, &p, &mut Scratch::new())
+    };
+    let never = StopsAt {
+        at: usize::MAX,
+        polls: AtomicUsize::new(0),
+    };
+    assert_eq!(run(&never).unwrap().len(), k);
+    let last = StopsAt {
+        at: never.polls.load(Ordering::Relaxed),
+        polls: AtomicUsize::new(0),
+    };
+    let Err(Error::SearchCancelled { partial }) = run(&last) else {
+        panic!("the last poll of a search falls inside the last rescore");
+    };
+    // the newest segment is decoded first
+    let view = t.view().unwrap();
+    let newest = view.segments()[1]
+        .search(
+            &q,
+            &SearchParams::new(k, ef).compact_ef(ef),
+            &mut Scratch::new(),
+        )
+        .unwrap();
+    let bits = |h: &[tiervec::Hit]| -> Vec<(i64, u32)> {
+        h.iter().map(|h| (h.id, h.score.to_bits())).collect()
+    };
+    assert_eq!(partial.len(), k);
+    assert_eq!(bits(&partial), bits(&newest));
 }

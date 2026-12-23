@@ -236,10 +236,10 @@ pub(crate) fn search_sources<'a>(
     lists: &mut Vec<Vec<Hit>>,
 ) -> Searched {
     let small = graph::small_by_hint(params.filter, ef);
-    // `compactEfSearch`: a segment that walks on codes walks with its own beam, and the tier rescores that many rows in fp32
+    // `compactEfSearch`: a segment that walks on codes walks with its own beam, and the tier rescores at most that many rows in fp32
     let efc = params.ef_compact.unwrap_or(params.ef).max(params.k);
     // a search that names no effort walks each segment on codes with the larger of that floor and the beam that the segment's build measured
-    // (`SearchParams::beam_of`), and the tier rescores as many rows as the widest of those walks: a segment that holds nearly all the rows
+    // (`SearchParams::beam_of`), and the tier rescores at most as many rows as the widest of those walks: a segment that holds nearly all the rows
     // gets nearly all of its own measured beam, and the beam is not shared out by rows as `split_beam` does for fp32 walks
     let mut efr = efc;
     // issue #326: a segment that walks on SQ8 codes hands over its candidates by code distance, and the tier rescores the best `ef` of all
@@ -339,7 +339,8 @@ fn order_bits(d: f32) -> i32 {
 }
 
 /// The tier's share of issue #326: the best `ef` of the candidates of all segments by code distance (ties: the segment that came first,
-/// then the place in its list), each segment rescores its share in fp32, and the list of its slot is that answer.
+/// then the place in its list), each segment rescores its share in fp32, and the list of its slot is that answer. A codes-only segment rescores
+/// only those of its share that can be among its `k` best (`skip_far_codes`, issue #722).
 fn rescore_once(
     pending: &[Pending<'_>],
     query: &[f32],
@@ -356,15 +357,15 @@ fn rescore_once(
         keys.extend(p.d.iter().enumerate().map(|(x, &d)| (order_bits(d), j, x)));
     }
     keys.sort_unstable();
-    keys.truncate(ef);
-    skip_far_codes(&mut keys, pending, lists, k);
-    let mut picked: Vec<Vec<u32>> = vec![Vec::new(); pending.len()];
-    for &(_, j, x) in &keys {
-        picked[j].push(pending[j].rows[x]);
+    let mut picked: Vec<Vec<usize>> = vec![Vec::new(); pending.len()];
+    for &(_, j, x) in keys.iter().take(ef.min(total)) {
+        picked[j].push(x);
     }
-    for (p, rows) in pending.iter().zip(&picked) {
+    for (p, places) in pending.iter().zip(&mut picked) {
+        skip_far_codes(places, &p.d, &p.slack, k);
+        let rows: Vec<u32> = places.iter().map(|&x| p.rows[x]).collect();
         if !rows.is_empty() {
-            let hits = graph::rescore(p.segment, query, rows, p.hidden, context, vectors, scratch);
+            let hits = graph::rescore(p.segment, query, &rows, p.hidden, context, vectors, scratch);
             reads += scratch.fp32;
             if scratch.poll_stopped() {
                 return reads; // the answer of this segment is cut short: its slot stays empty, so it is not in a partial result
@@ -376,47 +377,29 @@ fn rescore_once(
 }
 
 /// Issue #722: a segment that holds codes alone has nothing better to read than the decoded codes, whose distance to the query is that of the
-/// walk up to rounding (`Pending::slack`). So of its candidates only those that can be among the `k` nearest after decoding are kept: not one
-/// whose distance less its slack is above the k-th smallest distance plus slack. The hits and their score bits are those of decoding all of
-/// them. `keys` are the candidates as `(order, segment, place)`; those of a segment that holds vectors have no slack and all stay. Nothing is
-/// left out when an id occurs twice among the candidates and the lists that are read already, since the merge then keeps the copy of the
-/// newest list, which need not be the nearest one. A tier hides all but one copy of an id, so that should not happen.
-fn skip_far_codes(
-    keys: &mut Vec<(i32, usize, usize)>,
-    pending: &[Pending<'_>],
-    lists: &[Vec<Hit>],
-    k: usize,
-) {
-    if keys.len() <= k {
+/// walk up to rounding (`slack`). So of its candidates only those that can be among its own `k` nearest after decoding are kept: not one
+/// whose distance less its slack is above the k-th smallest distance plus slack. The list of the segment then starts with the same `k` hits,
+/// with the same score bits, as if all had been decoded. `places` are the candidates of one segment, as places in `d` and `slack`, and keep
+/// their order. A segment that holds vectors has no slack, and all of its candidates stay.
+///
+/// The limit is that of the segment alone, so that its list is complete when a stop leaves the later ones unread. It is enough for the merge
+/// because no id is in two lists: a tier hides every older copy of an id when it writes one (`Writer::add`), and applies the writes that came
+/// during a seal, a merge or a new layout to the segments that those publish.
+fn skip_far_codes(places: &mut Vec<usize>, d: &[f32], slack: &[f32], k: usize) {
+    if slack.is_empty() || k == 0 || places.len() <= k {
         return;
     }
-    if pending.len() > 1 || lists.iter().any(|l| !l.is_empty()) {
-        let mut ids: Vec<i64> = keys
-            .iter()
-            .map(|&(_, j, x)| pending[j].segment.ids[pending[j].rows[x] as usize])
-            .chain(lists.iter().flatten().map(|h| h.id))
-            .collect();
-        ids.sort_unstable();
-        if ids.windows(2).any(|w| w[0] == w[1]) {
-            return;
-        }
-    }
-    let mut upper: Vec<f32> = keys
+    let mut upper: Vec<f32> = places
         .iter()
-        .filter_map(|&(_, j, x)| {
-            let u = pending[j].d[x] + pending[j].slack.get(x)?;
-            Some(if u.is_nan() { f32::INFINITY } else { u })
+        .map(|&x| {
+            let u = d[x] + slack[x];
+            if u.is_nan() { f32::INFINITY } else { u }
         })
         .collect();
-    if k == 0 || upper.len() <= k {
-        return;
-    }
     let limit = *upper.select_nth_unstable_by(k - 1, f32::total_cmp).1;
-    keys.retain(|&(_, j, x)| {
-        pending[j].slack.get(x).is_none_or(|&slack| {
-            let lower = pending[j].d[x] - slack;
-            lower <= limit || lower.is_nan()
-        })
+    places.retain(|&x| {
+        let lower = d[x] - slack[x];
+        lower <= limit || lower.is_nan()
     });
 }
 
@@ -494,66 +477,24 @@ mod tests {
     use super::*;
 
     /// Issue #722: which candidates of a codes-only segment are decoded. A row stays while its distance less its slack reaches the k-th
-    /// smallest distance plus slack; a repeated id, or one that another list holds, keeps every row.
+    /// smallest distance plus slack of its segment.
     #[test]
-    #[cfg_attr(miri, ignore = "builds graphs")]
     fn only_rows_that_can_be_among_the_k_best_are_decoded() {
-        let t = crate::TieredIndex::create(2, Metric::L2, crate::Config::defaults()).unwrap();
-        for id in 0..6 {
-            t.add(id, &[id as f32, 1.0]).unwrap();
-        }
-        t.seal_now().unwrap();
-        let view = t.view().unwrap();
-        let segment = view.segments()[0];
-        let of = |rows: Vec<u32>, d: Vec<f32>, slack: Vec<f32>| Pending {
-            segment,
-            hidden: None,
-            slot: 0,
-            rows,
-            d,
-            slack,
+        let kept = |d: &[f32], slack: &[f32], k: usize| {
+            let mut places: Vec<usize> = (0..d.len()).collect();
+            skip_far_codes(&mut places, d, slack, k);
+            places
         };
-        let kept = |pending: &[Pending<'_>], lists: &[Vec<Hit>], k: usize| {
-            let mut keys: Vec<(i32, usize, usize)> = pending
-                .iter()
-                .enumerate()
-                .flat_map(|(j, p)| (0..p.rows.len()).map(move |x| (order_bits(p.d[x]), j, x)))
-                .collect();
-            keys.sort_unstable();
-            skip_far_codes(&mut keys, pending, lists, k);
-            keys.iter().map(|&(_, j, x)| (j, x)).collect::<Vec<_>>()
-        };
-        let d = vec![1.0, 2.0, 2.0, 2.5, 4.0];
-        let one = [of(vec![0, 1, 2, 3, 4], d.clone(), vec![0.25; 5])];
+        let d = [1.0, 2.0, 2.0, 2.5, 4.0];
         // the 2nd best is at 2.0 + 0.25: the row at 2.5 can still lie there, the row at 4.0 cannot
-        assert_eq!(kept(&one, &[], 2), [(0, 0), (0, 1), (0, 2), (0, 3)]);
-        assert_eq!(kept(&one, &[], 1), [(0, 0)]);
-        assert_eq!(kept(&one, &[], 5).len(), 5);
-        assert_eq!(kept(&one, &[], 9).len(), 5);
+        assert_eq!(kept(&d, &[0.25; 5], 2), [0, 1, 2, 3]);
+        assert_eq!(kept(&d, &[0.25; 5], 1), [0]);
+        assert_eq!(kept(&d, &[0.25; 5], 5).len(), 5);
+        assert_eq!(kept(&d, &[0.25; 5], 9).len(), 5);
         // a slack that is not finite keeps its row and does not count toward the k
-        let odd = [of(
-            vec![0, 1, 2],
-            vec![1.0, 2.0, 3.0],
-            vec![f32::NAN, 0.0, 0.0],
-        )];
-        assert_eq!(kept(&odd, &[], 1), [(0, 0), (0, 1)]);
+        assert_eq!(kept(&[1.0, 2.0, 3.0], &[f32::NAN, 0.0, 0.0], 1), [0, 1]);
         // no slack (a segment that holds vectors): nothing is left out
-        let plain = [of(vec![0, 1, 2], vec![1.0, 2.0, 3.0], Vec::new())];
-        assert_eq!(kept(&plain, &[], 1).len(), 3);
-        // two segments share the k
-        let two = [
-            of(vec![0, 1], vec![1.0, 5.0], vec![0.0; 2]),
-            of(vec![2, 3], vec![2.0, 6.0], vec![0.0; 2]),
-        ];
-        assert_eq!(kept(&two, &[], 2), [(0, 0), (1, 0)]);
-        // an id twice, across segments or with a list that is read already: everything stays
-        let twice = [
-            of(vec![0, 1], vec![1.0, 5.0], vec![0.0; 2]),
-            of(vec![0, 3], vec![2.0, 6.0], vec![0.0; 2]),
-        ];
-        assert_eq!(kept(&twice, &[], 1).len(), 4);
-        let tail = [vec![Hit { id: 1, score: 0.0 }]];
-        assert_eq!(kept(&two, &tail, 1).len(), 4);
+        assert_eq!(kept(&d, &[], 1).len(), 5);
     }
 
     #[test]

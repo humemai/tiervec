@@ -77,7 +77,7 @@ impl<F: Fn(i64) -> bool> IdFilter for F {
 pub struct SearchParams<'a> {
     pub(crate) k: usize,
     pub(crate) ef: usize,
-    /// the beam of a segment that walks on SQ8 codes, and the number of rows that the tier rescores for them; `None` is `ef`
+    /// the beam of a segment that walks on SQ8 codes, and the most rows that the tier rescores for them; `None` is `ef`
     pub(crate) ef_compact: Option<usize>,
     /// the search names no effort for the segments that walk on codes: `ef_compact` is a floor, and each segment walks with the larger of it
     /// and the beam that its build measured (`SegmentInfo::measured_effort`, `effort.rs`). Set by `default_params`; `compact_ef` clears it
@@ -127,8 +127,9 @@ impl<'a> SearchParams<'a> {
         self
     }
 
-    /// The beam of the segments that walk on SQ8 codes (the compact layout) and the number of rows that the tier rescores in fp32 for them
-    /// (`compactEfSearch`); a call that names none uses the beam `ef` for both, as `search(q, k, allow, ef)` of Java does.
+    /// The beam of the segments that walk on SQ8 codes (the compact layout) and the most rows that the tier rescores in fp32 for them
+    /// (`compactEfSearch`); a call that names none uses the beam `ef` for both, as `search(q, k, allow, ef)` of Java does. Under
+    /// `graph.sq8Only` the tier decodes fewer: those of the rows that can be among the `k` best of their segment.
     pub fn compact_ef(mut self, ef: usize) -> Self {
         self.ef_compact = Some(ef);
         self.measured = false;
@@ -299,7 +300,8 @@ impl Scratch {
     }
 
     /// the rows whose fp32 vector the last search of one segment read: a walk on codes reads about `ef` of them, a walk on fp32 reads every
-    /// row that it visits
+    /// row that it visits. A tier search under `graph.sq8Only` decodes only the candidates that can be among the `k` best of their segment,
+    /// about `k` of them
     pub fn fp32_reads(&self) -> u64 {
         self.fp32
     }
@@ -543,24 +545,29 @@ impl Search<'_> {
     /// only by the rounding of their sums. This bounds that difference for each row of `out`: `dim` terms of `f32` epsilon each (twice the
     /// bound of one summation in order, which covers both paths, and 16 more for the few steps around the sums), times the size of the
     /// terms. `|x|` is the norm that the row stores, and `sqrt(dim) * |base|` is what the codes add to it in `dot_q8` and take away again
-    /// with `base * query_sum`. Empty for a segment that holds vectors, whose rescore reads something else than the walk.
+    /// with `base * query_sum`. A floor of `dim` times the smallest normal number covers values so small that their products lose bits.
+    /// Empty for a segment that holds vectors, whose rescore reads something else than the walk.
     fn slack(&self, out: &[(f32, u32)]) -> Vec<f32> {
         let Some(sq8) = self.seg.sq8.as_ref().filter(|_| self.seg.info.sq8_only) else {
             return Vec::new();
         };
         let dim = self.seg.info.dim as f32;
         let unit = (dim + 16.0) * f32::EPSILON;
+        // a product below the normal range of `f32` is off by up to 2^-150 whatever its size, which no multiple of the size covers
+        let floor = dim * f32::MIN_POSITIVE;
         let q = self.query_norm.sqrt();
         let mean = sq8.mean.iter().map(|&m| m * m).sum::<f32>().sqrt();
         out.iter()
             .map(|&(_, row)| {
                 let row = row as usize;
                 let coded = sq8.norm[row].sqrt() + dim.sqrt() * sq8.base[row].abs();
-                unit * match self.seg.info.metric {
+                let size = match self.seg.info.metric {
                     Metric::L2 => (q + coded + mean) * (q + coded + mean),
                     // the 1.0 is for the rounding of `1.0 - dv`
-                    Metric::Cosine | Metric::Dot => q * (coded + 2.0 * mean) + 1.0,
-                }
+                    Metric::Cosine => q * (coded + 2.0 * mean) + 1.0,
+                    Metric::Dot => q * (coded + 2.0 * mean),
+                };
+                unit * size + floor
             })
             .collect()
     }
@@ -1443,6 +1450,7 @@ mod tests {
             (3.0, 1.0),
             (1000.0, 1.0),
             (0.0, 1.0e-6),
+            (0.0, 1.0e-22),
             (0.0, 1.0e6),
         ] {
             let v: Vec<f32> = (0..n * dim).map(|_| (next() + offset) * scale).collect();

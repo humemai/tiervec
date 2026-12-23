@@ -973,6 +973,8 @@ pub struct SqliteIndex {
     /// host-column mode: the hidden rows of each segment that the marks with `seg > 0` give, with the key they were read under (see
     /// `MarksKey`); a search that has to read the snapshot again reads only the marks with `seg = 0` and applies them to a copy
     kept_marks: Mutex<Option<(MarksKey, Arc<MarkBits>)>>,
+    /// see `KeptChanged`
+    kept_changed: Mutex<Option<KeptChanged>>,
     /// how many rows of `<name>_tv_del` the snapshot reads of this handle read (for the tests)
     marks_read: AtomicU64,
     /// the ids of the staged images that plans of this handle hold (see `LiveStages`)
@@ -989,6 +991,21 @@ pub struct SqliteIndex {
 
 /// the hidden rows of each segment (by segment id) that the marks with `seg > 0` give, as bit sets
 type MarkBits = HashMap<i64, Vec<u64>>;
+
+/// The hidden rows with the marks `seg = 0` applied, as the last search left them, so that the next one looks up in the segments only the
+/// ids that were marked since. A mark can also go (a rollback): the bits are then made again from those of `key`.
+struct KeptChanged {
+    key: MarksKey,
+    /// the ids of the marks that are in `bits`, in id order
+    ids: Vec<i64>,
+    bits: MarkBits,
+}
+
+/// whether every id of `old` is in `new`, both in id order
+fn all_in(old: &[i64], new: &[i64]) -> bool {
+    let mut new = new.iter();
+    old.iter().all(|o| new.any(|n| n == o))
+}
 
 /// What names the marks with `seg > 0` of a snapshot (host-column mode, where only a publish writes them): the `instance`, the random
 /// token that every publish, every merge and every [`SqliteIndex::settle`] replaces (the row `seg = MARKS_TOKEN` of `<name>_tv_del`), and the
@@ -1207,6 +1224,7 @@ impl SqliteIndex {
             kept_tail: Mutex::new(None),
             tail_vectors_read: AtomicU64::new(0),
             kept_marks: Mutex::new(None),
+            kept_changed: Mutex::new(None),
             marks_read: AtomicU64::new(0),
             live_stages: LiveStages::default(),
             stage_order: Mutex::new(()),
@@ -3292,7 +3310,8 @@ impl SqliteIndex {
 
     /// The hidden rows of every segment, as `hidden_bits` gives them, for a search of a stamped index over a host column. The marks with
     /// `seg > 0` change only in a publish, so their bits are kept in the handle under `marks_key` and read again only when the key is
-    /// another one; the marks with `seg = 0` (what changed since the last seal) are read once, and applied to a copy of the kept bits.
+    /// another one; the marks with `seg = 0` (what changed since the last seal) are read every time, and those that are new since the
+    /// last search are applied to the bits that it left (see `KeptChanged`).
     fn hidden_all(&self, conn: &Connection, segments: &Loaded) -> Result<Vec<(Vec<u64>, usize)>> {
         let Some(key) = self.marks_key(conn)? else {
             return segments
@@ -3327,26 +3346,49 @@ impl SqliteIndex {
                 }
                 let bits = Arc::new(bits);
                 *self.kept_marks.lock().unwrap_or_else(|p| p.into_inner()) =
-                    Some((key, Arc::clone(&bits)));
+                    Some((key.clone(), Arc::clone(&bits)));
                 bits
             }
         };
-        let changed: Vec<i64> = {
+        let mut changed: Vec<i64> = {
             let mut st = conn.prepare(&format!("SELECT id FROM {} WHERE seg = 0", self.t_del))?;
             st.query_map([], |r| r.get(0))?
                 .collect::<std::result::Result<_, _>>()?
         };
+        // the order of the key, which the query gives; a plan of SQLite that gives another one is sorted
+        if !changed.is_sorted() {
+            changed.sort_unstable();
+        }
         self.marks_read
             .fetch_add(changed.len() as u64, Ordering::Relaxed);
+        let mut slot = self.kept_changed.lock().unwrap_or_else(|p| p.into_inner());
+        let kept = match slot
+            .take()
+            .filter(|k| k.key == key && all_in(&k.ids, &changed))
+        {
+            Some(k) => slot.insert(k),
+            None => slot.insert(KeptChanged {
+                key,
+                ids: Vec::new(),
+                bits: (*base).clone(),
+            }),
+        };
+        let mut applied = kept.ids.iter().peekable();
+        for &c in &changed {
+            if applied.next_if_eq(&&c).is_some() {
+                continue;
+            }
+            for (id, segment) in segments {
+                if let Some(row) = segment.row_of(c) {
+                    kept.bits.get_mut(id).unwrap()[row >> 6] |= 1 << (row & 63);
+                }
+            }
+        }
+        kept.ids = changed;
         Ok(segments
             .iter()
-            .map(|(id, segment)| {
-                let mut bits = base[id].clone();
-                for &c in &changed {
-                    if let Some(row) = segment.row_of(c) {
-                        bits[row >> 6] |= 1 << (row & 63);
-                    }
-                }
+            .map(|(id, _)| {
+                let bits = kept.bits[id].clone();
                 let count = bits.iter().map(|w| w.count_ones() as usize).sum();
                 (bits, count)
             })

@@ -18,7 +18,7 @@ pub mod snapshot;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{
-    AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering::Relaxed, Ordering::SeqCst,
+    AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed, Ordering::SeqCst,
 };
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
@@ -46,8 +46,11 @@ pub struct Options {
     pub build: Build,
     /// size of the search list
     pub l_search: usize,
-    /// graph candidates whose exact vectors are read from `base`
+    /// the most graph candidates that a search considers for reading their exact vectors from `base`
     pub rerank: usize,
+    /// a candidate is left unread when its estimated distance less this many standard deviations of the error of its code is above the
+    /// `k`-th exact distance read so far; 0 reads every candidate up to `rerank`
+    pub sigmas: f32,
     /// a snapshot is written when the rows changed since the last one exceed this share of the live rows
     pub snapshot_share: f64,
     /// a pass that removes edges to deleted slots starts when they exceed this share of the live rows
@@ -72,7 +75,8 @@ impl Options {
                 saturate: true,
             },
             l_search: 80,
-            rerank: 40,
+            rerank: usize::MAX,
+            sigmas: 4.0,
             snapshot_share: 0.1,
             consolidate_share: 0.05,
             threads: std::thread::available_parallelism().map_or(1, |n| n.get()),
@@ -145,6 +149,10 @@ struct Shared {
     pending_last: AtomicU64,
     l_search: AtomicUsize,
     rerank: AtomicUsize,
+    /// the bits of `Options::sigmas`
+    sigmas: AtomicU32,
+    /// rows of `base` that searches asked for
+    rows_read: AtomicU64,
     stop: AtomicBool,
 }
 
@@ -245,6 +253,7 @@ impl Index {
         };
         c.busy_timeout(Duration::from_millis(100))?;
         let (l_search, rerank) = (o.l_search.into(), o.rerank.into());
+        let sigmas = AtomicU32::new(o.sigmas.to_bits());
         let s = Arc::new(Shared {
             o,
             path,
@@ -267,6 +276,8 @@ impl Index {
             pending_last: AtomicU64::new(0),
             l_search,
             rerank,
+            sigmas,
+            rows_read: AtomicU64::new(0),
             stop: AtomicBool::new(false),
         });
         if s.graph
@@ -312,6 +323,14 @@ impl Index {
     pub fn set_effort(&self, l_search: usize, rerank: usize) {
         self.s.l_search.store(l_search, Relaxed);
         self.s.rerank.store(rerank, Relaxed);
+    }
+    /// See `Options::sigmas`.
+    pub fn set_sigmas(&self, sigmas: f32) {
+        self.s.sigmas.store(sigmas.to_bits(), Relaxed);
+    }
+    /// Rows of `base` that all searches of this index asked for so far.
+    pub fn rows_read(&self) -> u64 {
+        self.s.rows_read.load(Relaxed)
     }
     /// Call after a commit of writes to `base`. With `Apply::Commit` the committed rows are in the graph when it returns. It never fails
     /// the caller: the commit stands, a row that is not applied stays in the list, and the error is counted in `stats`.
@@ -362,6 +381,31 @@ impl Index {
                 g.mean_degree(),
             )
         })
+    }
+    /// For tests and measurements: for every graph candidate of `q` at the current effort, how far the estimate from its code lies above
+    /// the exact squared L2 distance, in standard deviations of the error that `Options::sigmas` multiplies.
+    pub fn bound_errors(&self, c: &Connection, q: &[f32]) -> Res<Vec<f32>> {
+        let o = &self.s.o;
+        let mut q = q.to_vec();
+        normalize(o, &mut q);
+        let g = self.s.graph.read().unwrap_or_else(PoisonError::into_inner);
+        let Some(g) = g.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let dist = <f32 as VectorRepr>::distance(Metric::L2, Some(o.dim));
+        let mut out = Vec::new();
+        // a changed row still has the code of its old vector here; a search hides it and compares it exactly
+        let tail = self.s.tail(c, self.s.applied.load(SeqCst))?;
+        for (id, est) in g.search(&q, self.s.l_search.load(Relaxed), true)? {
+            if !tail.contains_key(&id)
+                && let Some(v) = row_vector(o, c, id)?
+            {
+                let exact: f32 = dist.evaluate_similarity(q.as_slice(), v.as_slice());
+                let deviation = 2.0 * est.sqrt() * g.step_size() / 12f32.sqrt();
+                out.push((est - exact) / deviation);
+            }
+        }
+        Ok(out)
     }
     /// For tests: the ids the index can return as this connection sees them, and whether every graph code of an unchanged row is the
     /// code of the vector that `base` holds now.
@@ -456,17 +500,6 @@ impl Shared {
                 let tail = self.tail(c, after)?;
                 self.pending_max.fetch_max(tail.len() as u64, Relaxed);
                 self.pending_last.store(tail.len() as u64, Relaxed);
-                let found = g.search(&q, self.l_search.load(Relaxed).max(k))?;
-                let mut seen = std::collections::HashSet::new();
-                for id in found
-                    .into_iter()
-                    .filter(|id| !tail.contains_key(id) && seen.insert(*id))
-                    .take(self.rerank.load(Relaxed).max(k))
-                {
-                    if let Some(v) = row_vector(&self.o, c, id)? {
-                        hits.push((id, d(&v)));
-                    }
-                }
                 let mut cache = lock(&self.cache);
                 if cache.purged != after {
                     cache.rows.retain(|_, (seq, _)| *seq > after);
@@ -491,11 +524,79 @@ impl Shared {
                     };
                     hits.push((id, d(&v)));
                 }
+                drop(cache);
+                self.recheck(c, g, &q, k, &tail, &mut hits, &d)?;
             }
         }
         hits.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
         hits.truncate(k);
         Ok(hits)
+    }
+
+    /// Adds to `hits` (which holds the changed rows, already compared exactly) the graph's candidates that can be among the `k` nearest.
+    /// With `sigmas` 0 that is every candidate up to `rerank`. Otherwise they are read in the order of the least distance that each can
+    /// have, and reading stops when that is above the `k`-th distance found so far (the rule of tiervec's SQLite adapter,
+    /// humemai/tiervec#723). The error of a candidate: the graph's codes have one step `delta`, so each coordinate of a decoded row is
+    /// off by about `delta / sqrt(12)` (standard deviation), and the squared L2 distance `D` from the query to it by
+    /// `2 * sqrt(D) * delta / sqrt(12)`. The query is not quantized here. Cosine is half the squared L2 of unit vectors, for both the
+    /// distance and its error. The bound is statistical; values that the quantizer clamped are not in it.
+    #[allow(clippy::too_many_arguments)]
+    fn recheck(
+        &self,
+        c: &Connection,
+        g: &Graph,
+        q: &[f32],
+        k: usize,
+        tail: &HashMap<i64, (i64, i64)>,
+        hits: &mut Vec<(i64, f32)>,
+        d: &dyn Fn(&[f32]) -> f32,
+    ) -> Res<()> {
+        let sigmas = f32::from_bits(self.sigmas.load(Relaxed));
+        let bounded = sigmas > 0.0;
+        let found = g.search(q, self.l_search.load(Relaxed).max(k), bounded)?;
+        let mut seen = std::collections::HashSet::new();
+        let candidates = found
+            .into_iter()
+            .filter(|(id, _)| !tail.contains_key(id) && seen.insert(*id))
+            .take(self.rerank.load(Relaxed).max(k));
+        let half = if self.o.l2 { 1.0 } else { 0.5 };
+        let spread = sigmas * 2.0 * g.step_size() / 12f32.sqrt();
+        let mut unread: Vec<(f32, i64)> = candidates
+            .map(|(id, est)| {
+                let lower = if bounded {
+                    half * (est - spread * est.sqrt())
+                } else {
+                    0.0
+                };
+                (lower, id)
+            })
+            .collect();
+        // the `k` least distances found so far, ascending
+        let mut nearest: Vec<f32> = Vec::new();
+        if bounded {
+            unread.sort_by(|a, b| a.0.total_cmp(&b.0));
+            nearest = hits.iter().map(|h| h.1).collect();
+            nearest.sort_by(f32::total_cmp);
+            nearest.truncate(k);
+        }
+        let mut reads = 0u64;
+        for (lower, id) in unread {
+            if bounded && nearest.len() == k && nearest.last().is_some_and(|&far| lower > far) {
+                break;
+            }
+            reads += 1;
+            let Some(v) = row_vector(&self.o, c, id)? else {
+                continue;
+            };
+            let exact = d(&v);
+            hits.push((id, exact));
+            if bounded {
+                nearest.insert(nearest.partition_point(|&x| x <= exact), exact);
+                nearest.truncate(k);
+            }
+        }
+        self.rows_read.fetch_add(reads, Relaxed);
+        Ok(())
     }
 
     /// Applies the next committed log rows (at most 256). Returns how many it took.

@@ -333,6 +333,40 @@ fn block_on<F: Future>(f: F) -> F::Output {
     }
 }
 
+/// The squared L2 distance of a query in code units to a code.
+fn units_to_code(u: &[f32], code: &[u8]) -> f32 {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+        // SAFETY: the two features were just found
+        return unsafe { units_to_code_avx2(u, code) };
+    }
+    units_to_code_any(u, code)
+}
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+fn units_to_code_avx2(u: &[f32], code: &[u8]) -> f32 {
+    units_to_code_any(u, code)
+}
+/// Written so that the compiler vectorizes it for the features of its caller.
+#[inline(always)]
+fn units_to_code_any(u: &[f32], code: &[u8]) -> f32 {
+    let (u32s, u_rest) = u.as_chunks::<32>();
+    let (c32s, c_rest) = code.as_chunks::<32>();
+    let mut sum = [0f32; 32];
+    for (a, b) in u32s.iter().zip(c32s) {
+        for i in 0..32 {
+            let d = a[i] - f32::from(b[i]);
+            sum[i] += d * d;
+        }
+    }
+    let rest: f32 = u_rest
+        .iter()
+        .zip(c_rest)
+        .map(|(a, &b)| (a - f32::from(b)) * (a - f32::from(b)))
+        .sum();
+    sum.iter().sum::<f32>() + rest
+}
+
 #[derive(Clone, Copy)]
 pub struct Build {
     pub degree: usize,
@@ -471,9 +505,26 @@ impl Graph {
         }
         Ok(())
     }
-    /// The rows of the `l` nearest codes that the search list of size `l` finds, nearest first.
-    pub fn search(&self, q: &[f32], l: usize) -> ANNResult<Vec<i64>> {
+    /// The step of the quantizer: one for every dimension (`ScalarQuantizer` holds one scale and a shift per dimension).
+    pub fn step_size(&self) -> f32 {
+        self.quant.scale() / 255.0
+    }
+
+    /// The rows of the `l` nearest codes that the search list of size `l` finds, nearest first by the distance of the codes. With
+    /// `estimate`, each comes with the squared L2 distance from `q` itself (not from its code) to the decoded code of the row.
+    pub fn search(&self, q: &[f32], l: usize, estimate: bool) -> ANNResult<Vec<(i64, f32)>> {
         let code = self.encode(q)?;
+        // the query in the units of the codes
+        let inverse = 1.0 / self.step_size();
+        let units: Vec<f32> = if estimate {
+            q.iter()
+                .zip(self.quant.shift())
+                .map(|(x, s)| (x - s) * inverse)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let square = self.step_size() * self.step_size();
         let mut out = vec![Neighbor::<u32>::default(); l];
         let params = Knn::new(l, None).map_err(|e| ANNError::message(format!("{e:?}")))?;
         let st = block_on(self.ix.search(
@@ -488,7 +539,15 @@ impl Graph {
         Ok(out[..n]
             .iter()
             .filter(|x| !mem.dead(*x.id()))
-            .map(|x| mem.slot(*x.id()).row.load(Relaxed))
+            .map(|x| {
+                let s = mem.slot(*x.id());
+                let d = if estimate {
+                    square * units_to_code(&units, &read!(s.code))
+                } else {
+                    0.0
+                };
+                (s.row.load(Relaxed), d)
+            })
             .collect())
     }
     /// The mean number of neighbours of the live slots.

@@ -34,7 +34,7 @@ One run of each, with other jobs on the other cores of the machine (EX63), so sm
 | `base(id INTEGER PRIMARY KEY, v BLOB)` | the user's table, the only place with the exact vectors |
 | `dk_log(seq, id, tag)` | one row per changed id, added by triggers on `base`, so in the user's own transaction |
 | graph in RAM | DiskANN3 v0.64.0 (MIT): 32 links after a prune (up to 41 with slack), build beam 200, alpha 1.2, one byte per dimension |
-| search | the log rows that the graph does not have yet are compared exactly and hidden in the graph; the 40 nearest graph candidates are reranked with the vectors of `base` |
+| search | the log rows that the graph does not have yet are compared exactly and hidden in the graph; the graph candidates that can be among the `k` nearest are reranked with the vectors of `base` ([rows read from the host](#rows-read-from-the-host)) |
 | graph update | reads committed log rows, then inserts or deletes in the graph with no database lock held; removes edges to deleted rows with DiskANN3's consolidation; when it runs is a parameter (below) |
 | `<database>.dkindex` | snapshot of codes, links, and quantizer, written when more than 10% of the rows changed, then the log before it is trimmed |
 | open | loads the snapshot and applies the log after it; otherwise builds from `base` |
@@ -83,11 +83,26 @@ The arms `tv-segments` and `tv-onegraph-t5000` ([`src/tv.rs`](src/tv.rs)) run ti
 
 | | `dkm` (DiskANN3) | `tv-*` (tiervec) |
 |---|---|---|
-| exact vectors in a search | at most 40 candidates are reranked with the fp32 rows of `base` | codes only: none for a sealed row. `-recheck`: as many candidates as the effort are rescored from `base` |
+| exact vectors in a search | the candidates that can be among the `k` nearest are reranked with the fp32 rows of `base` (at most 40 before) | codes only: none for a sealed row. `-recheck`: as many candidates as the effort are rescored from `base` |
 | maintenance | one thread, applies each committed row | two threads: one seals at `tailLimit` rows, one merges; a merge builds on up to 3 threads |
 | index on disk | a snapshot file beside the database | segment images inside the database |
 | close and open | the open loads the file and replays the log | the open reads the manifest, the first search reads the segments; both are in `open_ms` |
 | graph | alpha 1.2, up to 41 links with slack | alpha 1.0, 32 links in layer 0, upper layers |
+
+## Rows read from the host
+
+A search used to read the 40 nearest graph candidates from `base`. It now reads them as tiervec's SQLite adapter does ([#723](https://github.com/humemai/tiervec/issues/723)): in the order of the least distance each can have, until that is above the `k`-th exact distance read so far, over the whole candidate list. The estimate is the distance from the query itself to the decoded code, and the bound is 4 standard deviations of its error below it, `2 sqrt(D) delta / sqrt(12)` in squared L2 (`delta`: the one step of DiskANN3's scalar quantizer), halved for cosine as the distance is. `DKM_RERANK=40` alone runs the old behaviour; `DKM_SIGMAS` sets the 4. In the runs below the recall was that of reading the whole list at every effort. Of 32,000 candidates per metric at effort 320, the estimate lay more than 4 deviations above the exact distance for 5 (cosine) and 0 (L2). Under cosine the quantizer's clamping puts many estimates far below the exact distance, which costs reads and loses nothing. The [results](#results) of the kit above are from before this change.
+
+100,000 vectors, 768 dimensions, `k` 10, no writes, at effort 60 (the first that reaches 0.95 on the harness's 100 queries). A shared laptop, so only the pairs compare:
+
+|  | cosine, 40 rows | cosine, bound | L2, 40 rows | L2, bound |
+|---|---|---|---|---|
+| Rows of `base` read per search | 40.0 | 10.7 | 40.0 | 11.7 |
+| recall@10, 1,000 queries | 0.9510 | 0.9510 | 0.9608 | 0.9608 |
+| Search p50, µs, three passes | 473, 458, 459 | 449, 409, 416 | 213, 192, 254 | 191, 167, 231 |
+| Search p99, µs, three passes | 891, 1112, 1072 | 848, 780, 690 | 236, 209, 276 | 211, 183, 252 |
+
+Produced by `recheck` (see [`src/recheck.rs`](src/recheck.rs)).
 
 ## Run
 

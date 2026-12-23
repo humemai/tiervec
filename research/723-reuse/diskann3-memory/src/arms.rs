@@ -1,6 +1,7 @@
 //! The arm `dkm` behind the interface that the harness of `../diskann3` calls. Same database settings as its arms (WAL, synchronous
 //! NORMAL, 256 MiB page cache or `DK_CACHE_MIB`, one transaction per write, a busy handler that polls every 250 us).
-//! Settings from the environment: `DKM_RERANK` (40), `DKM_SNAPSHOT_SHARE` (0.1), `DKM_ALPHA` (1.2), `DKM_SATURATE` (1), `DKM_DEGREE` (32), `DKM_L_BUILD` (200),
+//! Settings from the environment: `DKM_SIGMAS` (4; see `Options::sigmas`), `DKM_RERANK` (the whole list; set alone, it turns the bound off
+//! and reads the first N candidates, 40 before the bound), `DKM_SNAPSHOT_SHARE` (0.1), `DKM_ALPHA` (1.2), `DKM_SATURATE` (1), `DKM_DEGREE` (32), `DKM_L_BUILD` (200),
 //! `DKM_APPLY` (`background`, `commit`, or a number of rows up to which a commit applies them itself).
 use crate::data::{Bin, K};
 use crate::{Args, Res};
@@ -46,7 +47,14 @@ pub fn apply_of(s: &str) -> Apply {
 pub fn options(dim: usize) -> Options {
     let mut o = Options::new(dim, is_l2());
     o.apply = apply_of(&env("DKM_APPLY", "background".to_string()));
-    o.rerank = env("DKM_RERANK", o.rerank);
+    // DKM_RERANK=N alone is the behaviour before the bound: the first N candidates are all read (N was 40)
+    if let Ok(n) = std::env::var("DKM_RERANK") {
+        o.rerank = n
+            .parse()
+            .unwrap_or_else(|_| crate::die("DKM_RERANK: not a number"));
+        o.sigmas = 0.0;
+    }
+    o.sigmas = env("DKM_SIGMAS", o.sigmas);
     o.snapshot_share = env("DKM_SNAPSHOT_SHARE", o.snapshot_share);
     o.build.alpha = env("DKM_ALPHA", o.build.alpha);
     o.build.degree = env("DKM_DEGREE", o.build.degree);
@@ -262,7 +270,7 @@ impl Arm for DkmArm {
         let s = ix.stats();
         let (n, max) = self.during_snapshot.get();
         format!(
-            "{{\"opened_from\":\"{}\",\"open_ms\":{:.0},\"snapshots\":{},\"snapshot_ms_total\":{:.0},\"snapshot_ms_max\":{:.0},\"snapshot_bytes_last\":{},\"snapshot_bytes_total\":{},\"trim_busy\":{},\"passes\":{},\"errors\":{},\"last_error\":\"{}\",\"pending_max\":{},\"searches_during_snapshot\":{n},\"search_max_us_during_snapshot\":{max},\"rerank\":{},\"apply\":\"{:?}\",\"list_by_tenth\":{},\"shape\":{}}}",
+            "{{\"opened_from\":\"{}\",\"open_ms\":{:.0},\"snapshots\":{},\"snapshot_ms_total\":{:.0},\"snapshot_ms_max\":{:.0},\"snapshot_bytes_last\":{},\"snapshot_bytes_total\":{},\"trim_busy\":{},\"passes\":{},\"errors\":{},\"last_error\":\"{}\",\"pending_max\":{},\"searches_during_snapshot\":{n},\"search_max_us_during_snapshot\":{max},\"rerank\":{},\"sigmas\":{},\"rows_read\":{},\"apply\":\"{:?}\",\"list_by_tenth\":{},\"shape\":{}}}",
             s.opened_from,
             s.open_ms,
             s.snapshots,
@@ -276,7 +284,12 @@ impl Arm for DkmArm {
             s.last_error
                 .replace(|c: char| c == '"' || c == '\\' || c.is_control(), "'"),
             ix.pending_max(),
-            options(1).rerank,
+            // null: the whole candidate list
+            Some(options(1).rerank)
+                .filter(|n| *n != usize::MAX)
+                .map_or("null".to_string(), |n| n.to_string()),
+            options(1).sigmas,
+            ix.rows_read(),
             options(1).apply,
             by_tenth(&self.list),
             self.shape()

@@ -378,6 +378,54 @@ impl T {
         Ok(())
     }
 
+    /// Issue #723: a search that leaves candidates unread answers as one that reads the whole candidate list, and reads far fewer rows.
+    /// The bound is statistical (4 standard deviations), so a tiny share may differ: fewer than 1 hit in 1,000, as in tiervec's test.
+    fn bounded_recheck(&mut self) -> Res<()> {
+        let c = self.fresh(self.n)?;
+        let ix = self.manual()?;
+        for changed in [false, true] {
+            if changed {
+                // rows that only the log has: they are compared first and tighten the k-th distance
+                self.churn(&c, &mut Rng(31), 40, None)?;
+            }
+            for (k, l) in [(1, 80), (10, 40), (10, 200), (100, 200)] {
+                let (mut hits, mut differ, mut full_reads, mut reads) = (0, 0, 0, 0);
+                let (mut seen, mut beyond) = (0usize, 0usize);
+                ix.set_effort(l, usize::MAX);
+                for i in 0..100 {
+                    let pi = 9 * self.n + i;
+                    let ask = |sigmas: f32, reads: &mut u64| -> Res<Vec<(i64, f32)>> {
+                        ix.set_sigmas(sigmas);
+                        let before = ix.rows_read();
+                        let got = self.ask(&ix, &c, pi, k)?;
+                        *reads += ix.rows_read() - before;
+                        Ok(got)
+                    };
+                    let full = ask(0.0, &mut full_reads)?;
+                    let got = ask(4.0, &mut reads)?;
+                    hits += full.len();
+                    differ += full.iter().filter(|h| !got.contains(h)).count();
+                    let z = ix
+                        .bound_errors(&c, &self.bin.row(pi))
+                        .map_err(|e| e.to_string())?;
+                    seen += z.len();
+                    beyond += z.iter().filter(|z| **z > 4.0).count();
+                }
+                // for k near the size of the list there is little to leave unread
+                let fewer = if k <= 10 {
+                    reads * 4 <= full_reads * 3
+                } else {
+                    reads <= full_reads
+                };
+                self.check(
+                    differ * 1000 < hits && beyond * 1000 < seen && fewer,
+                    format!("bounded recheck (k {k}, list {l}, changed rows {changed}): {differ} of {hits} hits differ from the full recheck, {reads} rows read for {full_reads}, {beyond} of {seen} candidates beyond 4 deviations"),
+                );
+            }
+        }
+        Ok(())
+    }
+
     fn growing_from_empty(&mut self) -> Res<()> {
         let c = self.fresh(0)?;
         let ix = self.manual()?;
@@ -519,6 +567,7 @@ pub fn test_cmd(a: &Args) -> Res<()> {
     t.transactions(t.apply)?;
     t.churn_and_snapshots()?;
     t.restored_backup()?;
+    t.bounded_recheck()?;
     t.growing_from_empty()?;
     t.kills(&work, a.num("kills", Some(12)))?;
     println!(

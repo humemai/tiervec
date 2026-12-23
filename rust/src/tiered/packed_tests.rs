@@ -206,28 +206,37 @@ fn a_packed_builder_gives_the_graph_of_the_fp32_builder_with_replaces_and_delete
 
 #[test]
 #[cfg_attr(miri, ignore = "builds graphs")]
-fn rows_put_as_they_come_and_taken_in_pieces_build_the_graph_of_add_many() {
+fn rows_put_as_they_come_and_cut_into_parts_build_the_graph_of_add_many() {
     let cfg = config(Codes::Sq8);
-    let (mut a, p) = fp32_builder(Metric::Cosine, &cfg);
+    let (_, p) = fp32_builder(Metric::Cosine, &cfg);
     let rows: Vec<(i64, Vec<f32>)> = (0..500).map(|i| (i, vec_of(i as u64))).collect();
-    add(&mut a, &rows[..300], false);
     let mut packed = Packed::default();
     for (i, r) in rows.iter().enumerate() {
         packed.put(i, &graph_form(Metric::Cosine, &vec_of(9_000 + i as u64)));
         packed.put(i, &graph_form(Metric::Cosine, &r.1)); // the newer vector of the row
     }
-    let front = packed.take_front(300, DIM);
-    let mut b =
-        GraphBuilder::new_packed(DIM, Metric::Cosine, Kernel::of(SumOrder::Scalar), &p).unwrap();
-    let ids: Vec<i64> = (0..300).collect();
-    b.add_many_packed(&ids, front, 1, &mut Pace::new(), &|_, _| Ok(()))
-        .unwrap();
-    let (a, b) = (a.finish(), b.finish());
-    assert_eq!(
-        (&a.off0, &a.edges0, &a.level),
-        (&b.off0, &b.edges0, &b.level)
-    );
-    assert_eq!(b.half.to_vec(DIM), halves(&a.vectors));
+    // 500 rows in sets of 200: the last set is smaller, and every set holds no more memory than its rows
+    let parts = packed.into_parts(200, DIM);
+    assert_eq!(parts.len(), 3);
+    let mut from = 0;
+    for part in parts {
+        let n = 500.min(from + 200) - from;
+        let (mut a, _) = fp32_builder(Metric::Cosine, &cfg);
+        add(&mut a, &rows[from..from + n], false);
+        let mut b = GraphBuilder::new_packed(DIM, Metric::Cosine, Kernel::of(SumOrder::Scalar), &p)
+            .unwrap();
+        let ids: Vec<i64> = (from..from + n).map(|i| i as i64).collect();
+        b.add_many_packed(&ids, part, 1, &mut Pace::new(), &|_, _| Ok(()))
+            .unwrap();
+        let (a, b) = (a.finish(), b.finish());
+        assert_eq!(
+            (&a.off0, &a.edges0, &a.level),
+            (&b.off0, &b.edges0, &b.level)
+        );
+        assert_eq!(b.half.to_vec(DIM), halves(&a.vectors));
+        from += n;
+    }
+    assert_eq!(from, 500);
 }
 
 #[test]

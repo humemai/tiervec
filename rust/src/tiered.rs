@@ -1428,7 +1428,7 @@ impl TieredIndex {
         rate: u32,
         stored: bool,
         beside: Option<&merge::Beside>,
-        mut ready: Option<Packed>,
+        ready: Option<Packed>,
         kept_mean: &[f32],
     ) -> Result<Vec<Built>, Error> {
         let graph = Self::graph_of(cfg, how);
@@ -1447,6 +1447,8 @@ impl TieredIndex {
             None
         };
         let cap = self.row_cap(cfg, how);
+        // the rows of a packed rebuild are cut into the sets of the segments before the first build (`Packed::into_parts`)
+        let mut ready = ready.map(|all| all.into_parts(cap, self.dim).into_iter());
         let mut out = Vec::new();
         for part in rows.chunks(cap) {
             let mut builder = match &packed {
@@ -1462,7 +1464,7 @@ impl TieredIndex {
             match &mut ready {
                 Some(all) => {
                     let ids: Vec<i64> = part.iter().map(|r| r.0).collect();
-                    let these = all.take_front(part.len(), self.dim);
+                    let these = all.next().expect("a set of packed rows per segment");
                     builder.add_many_packed(&ids, these, threads, &mut pace, &tick)?;
                 }
                 None => builder.add_many(

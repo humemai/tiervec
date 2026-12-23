@@ -131,7 +131,7 @@ impl Packed {
     }
 
     /// Makes the codes of a `centered` set of rows, about the mean of its fp16 rows, and returns that mean. The sum is taken here and not as the
-    /// rows come in: a row that was replaced is in it once, with its last vector, and a set that `take_front` cut off has the mean of its own rows.
+    /// rows come in: a row that was replaced is in it once, with its last vector, and a set that `into_parts` cut off has the mean of its own rows.
     fn code_about_mean(&mut self, dim: usize, metric: Metric) -> Vec<f32> {
         let mut row = vec![0.0f32; dim];
         let widen = |row: &mut [f32], half: &[u16], span: Option<&(f32, f32)>| {
@@ -170,29 +170,35 @@ impl Packed {
         mean
     }
 
-    /// takes the first `rows` rows out
-    pub(crate) fn take_front(&mut self, rows: usize, dim: usize) -> Packed {
-        let empty = Packed::new(self.centered, self.codes_only);
-        if rows >= self.rows(dim) {
-            return std::mem::replace(self, empty);
+    /// Cuts the rows into sets of `rows` rows each (the last one may have fewer), in their order. The cut goes from the end, and the memory of
+    /// a set that was cut off is given back before the next one: beside the rows, one set at most is held twice.
+    pub(crate) fn into_parts(mut self, rows: usize, dim: usize) -> Vec<Packed> {
+        fn cut<T>(values: &mut Vec<T>, at: usize) -> Vec<T> {
+            if values.is_empty() {
+                return Vec::new(); // a form that these rows do not have
+            }
+            let tail = values.split_off(at);
+            values.shrink_to_fit();
+            tail
         }
-        let mut rest = empty;
-        if !self.half.is_empty() {
-            rest.half = self.half.split_off(rows * dim);
+        let rows = rows.max(1);
+        let n = self.rows(dim);
+        let mut parts = Vec::with_capacity(n.div_ceil(rows));
+        for k in (1..n.div_ceil(rows)).rev() {
+            let at = k * rows;
+            parts.push(Packed {
+                half: cut(&mut self.half, at * dim),
+                span: cut(&mut self.span, at),
+                codes: cut(&mut self.codes, at * dim),
+                base: cut(&mut self.base, at),
+                delta: cut(&mut self.delta, at),
+                norm: cut(&mut self.norm, at),
+                ..Packed::new(self.centered, self.codes_only)
+            });
         }
-        if !self.span.is_empty() {
-            rest.span = self.span.split_off(rows);
-        }
-        if !self.centered {
-            rest.codes = self.codes.split_off(rows * dim);
-            rest.base = self.base.split_off(rows);
-            rest.delta = self.delta.split_off(rows);
-            rest.norm = self.norm.split_off(rows);
-        }
-        let mut front = std::mem::replace(self, rest);
-        front.half.shrink_to_fit();
-        front.codes.shrink_to_fit();
-        front
+        parts.push(self);
+        parts.reverse();
+        parts
     }
 }
 

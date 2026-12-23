@@ -87,7 +87,7 @@ A library with no eligible setting still enters the final, with the setting that
 
 Each kit makes the exact answers of its own stream (`truth`). All three rounds are reported. No run that counted is run again.
 
-**Other programs.** Before a timed run the kit measures 60 seconds of the host's busy CPU time less its own, and refuses to start above 0.5 cores. It measures the same during the run, and a run with more than 0.5 cores on average, or more than 2 cores in any minute, does not count and is run again. `env.txt` has the figures and the load average before and after.
+**Other programs.** The final's runs are alone on the host. Before each one the kit measures 60 seconds of the host's busy CPU time less its own, and refuses to start above 0.5 cores. It measures the same during the run, and a run with more than 0.5 cores on average, or more than 2 cores in any minute, does not count and is run again. `env.txt` has the figures and the load average before and after. The tuning runs may share the host, two at a time: they only choose between the settings of one library, and the one CPU figure that decides is a sum of CPU time, not a latency. What ran beside them is in `load.tsv`, and no figure of theirs is compared between libraries.
 
 **What stays unequal**
 
@@ -100,7 +100,7 @@ Each kit makes the exact answers of its own stream (`truth`). All three rounds a
 | A library may size its pools from the CPUs that it sees (all the performance cores), while the quota gives it 4 cores. | Cores are not pinned one by one. It is the same for all. |
 | DiskANN3's adapter cannot save, so it has no size on disk. | The library's in-memory index has no save that this adapter can call. |
 | FAISS, vsag, and tiervec full-vector bytes are computed from row counts; Qdrant's are read from its files. `write_bytes` counts pages made dirty, not writes of the device. | What can be measured from inside the process. |
-| The claim holds 4 cores; it does not stop another job from starting on the others. | The kit detects it and voids the run. |
+| The claim holds 4 cores; it does not stop another job from starting on the others. | In the final the kit detects it and voids the run. |
 
 The DiskANN3 rows of the earlier rounds had degree 32 with the library's default slack, which let a node keep more than 32 links, and a scalar range of 1.5 standard deviations. Both differ here.
 

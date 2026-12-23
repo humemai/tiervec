@@ -7,8 +7,9 @@
 #   <setting>-write  tune kit: one run of one setting of settings.tsv (timed)
 #   <library>-r<N>   final kit: round N of the picked setting of a library, in the order of ORDER (timed)
 #   summary          the table of every run
-# A timed run refuses to start when other programs use more than QUIET_MAX_CORES cores, and does not count when they did so on average during it
-# (or more than SPIKE_MAX_CORES in any minute). A label that has a counted run (RAN) is never run again.
+# The final's timed runs are alone on the host: a run refuses to start when other programs use more than QUIET_MAX_CORES cores, and does not count
+# when they did so on average during it (or more than SPIKE_MAX_CORES in any minute). The tune kit's runs may share the host, two at a time: they
+# only choose between the settings of one library, and load.tsv keeps what ran beside them. A label that has a counted run (RAN) is never run again.
 # Results: results/$OUT/{result.jsonl, console.txt, env.txt, load.tsv, RAN}. Exit: 0 ran (the row says whether the limits are met), 2 usage or
 # SHA256SUMS, 3 the program failed, 4 precondition (run it again), 5 cpus.
 set -euo pipefail
@@ -89,17 +90,17 @@ timed() { # table name : the quiet rule around one counted run
     [ -s "$TRUTH" ] || refuse "no truth file $TRUTH"
     [ "$allowed" = "${HUMEM_HOST_CPUS:-}" ] || refuse "cpus $allowed, given ${HUMEM_HOST_CPUS:-none}" 5
     [ "${HUMEM_HOST_CPU%.0}" = 4 ] || refuse "the claim must be 4 cpu, is ${HUMEM_HOST_CPU:-none}" 5
-    exec 9> "$WORK/timed.lock"; flock -n 9 || refuse "another run of this kit is going"
+    exec 9> "$WORK/timed.lock"; [ "$KIND" != final ] || flock -n 9 || refuse "another run of this kit is going"
     a="$(snap)"; sleep "$QUIET_SECONDS"; before="$(other_cores "$a" "$(snap)")"
     echo "other cores before $before, loadavg $(cat /proc/loadavg)" >> "$R/env.txt"
-    ! over "$before" "$QUIET_MAX_CORES" || refuse "not alone: other programs use $before cores (limit $QUIET_MAX_CORES)"
+    [ "$KIND" != final ] || ! over "$before" "$QUIET_MAX_CORES" || refuse "not alone: other programs use $before cores (limit $QUIET_MAX_CORES)"
     : > "$R/result.jsonl"
     watch_load > "$R/load.tsv" 9>&- & mon=$!
     a="$(snap)"; LABEL="$OUT" one "$table" "$s" "$N" "$OPS" "$TRUTH" "$R/result.jsonl" --cpus "$allowed" 9>&- || rc=$?
     b="$(snap)"; kill "$mon" 2> /dev/null || true; wait "$mon" 2> /dev/null || true
     mean="$(other_cores "$a" "$b")"; spike="$(cut -f2 "$R/load.tsv" | sort -g | tail -n 1)"
     echo "other cores during the run: mean $mean, largest minute ${spike:-none}, loadavg after $(cat /proc/loadavg)" >> "$R/env.txt"
-    if over "$mean" "$QUIET_MAX_CORES" || over "${spike:-0}" "$SPIKE_MAX_CORES"; then
+    if [ "$KIND" = final ] && { over "$mean" "$QUIET_MAX_CORES" || over "${spike:-0}" "$SPIKE_MAX_CORES"; }; then
         mv "$R/result.jsonl" "$R/result.invalid.jsonl"; refuse "not alone during the run (mean $mean, largest minute ${spike:-none} cores): run it again"
     fi
     if [ "$rc" != 0 ] || [ "$(wc -l < "$R/result.jsonl")" != 1 ]; then echo "program failed" > "$R/RAN"; fail "$s: no result row (exit $rc)"; fi

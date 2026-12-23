@@ -243,7 +243,7 @@ impl<T: Copy + Default> Rows<T> {
             .count()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, not(any(loom, shuttle))))]
     pub(crate) fn weak_chunks(&self) -> Vec<std::sync::Weak<Vec<T>>> {
         self.chunks.iter().map(Arc::downgrade).collect()
     }

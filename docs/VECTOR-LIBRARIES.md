@@ -10,7 +10,7 @@ Every statement is marked by how it is known:
 - **measured**: measured in this repository, with a link to the result, the comment, or the pull request.
 - **claimed**: stated by the project (its documentation, README, paper, or a comment in its code) and not checked here.
 
-A figure without a warning is still **one run**, on a machine shared with other work. Read such figures as "what happened once with these settings", not as a ranking. A weak result can come from the settings or from the adapter, so the settings are named. The adapters are under [`research/752-core-bakeoff`](../research/752-core-bakeoff/README.md), and the result tables are in [`RESULTS.md`](https://github.com/humemai/tiervec/blob/main/research/752-core-bakeoff/RESULTS.md). The bake-off is tracked in [#752](https://github.com/humemai/tiervec/issues/752) and is still running.
+A figure without a warning is still **one run**, on a machine shared with other work. Read such figures as "what happened once with these settings", not as a ranking. A weak result can come from the settings or from the adapter, so the settings are named. The adapters are under [`research/752-core-bakeoff`](../research/752-core-bakeoff/README.md), and the result tables are in [`RESULTS.md`](../research/752-core-bakeoff/RESULTS.md). The bake-off is tracked in [#752](https://github.com/humemai/tiervec/issues/752) and is still running.
 
 ## Lessons that hold for all of them
 
@@ -49,7 +49,21 @@ A figure without a warning is still **one run**, on a machine shared with other 
 
 ### Age
 
-After about three full replacements of 100,000 rows (8-bit codes, oldest rows deleted first, drifting topics, one delete of 10% at once), DiskANN3, tiervec, and FAISS HNSW each ended 0.006 to 0.009 below a fresh index of the same rows, and none returned a deleted row ([measured](https://github.com/humemai/tiervec/issues/752#issuecomment-7972941023)). The settings differ (FAISS kept codes only and 64 links per row), and FAISS rebuilt its graph 28 times. So age alone did not separate them at this size. Other libraries are not in this comparison.
+The aging test holds 100,000 live vectors and replaces them about three times (3.07), with the oldest rows deleted first, drifting topics, and one delete of 10% at once. All nine runs below met the limits, and no deleted row was returned ([measured](../research/752-core-bakeoff/RESULTS.md)).
+
+- *4 cores:*
+    - DiskANN3, 8-bit codes, fp16 recheck: 0.979 at the start, 0.977 at the end, -0.009 against fresh.
+    - tiervec, 8-bit codes, fp16 recheck: 0.970 at the start, 0.973 at the end, -0.006 against fresh.
+    - FAISS HNSW, 8-bit codes only, 64 links: 0.965 at the start, 0.967 at the end, -0.009 against fresh.
+- *2 cores:*
+    - hnswlib, float32: 0.976 at the start, 0.974 at the end, -0.011 against fresh.
+    - NGT, float16: 0.979 at the start, 0.959 at the end, -0.022 against fresh.
+    - tiervec, 4-bit codes, fp16 recheck: 0.970 at the start, 0.976 at the end, -0.003 against fresh.
+    - tiervec, 8-bit codes only, mean subtracted: 0.968 at the start, 0.971 at the end, -0.010 against fresh.
+    - RaBitQ-Library, 8-bit codes only: 0.969 at the start, 0.972 at the end, -0.009 against fresh.
+    - ScaNN, bfloat16 recheck: 0.967 at the start, 0.968 at the end, -0.007 against fresh.
+
+"Against fresh" compares recall at the end with a fresh index of the same rows. NGT lost the most (-0.022). The others ended within 0.011 of fresh. The settings differ, FAISS rebuilt its graph 28 times ([measured](https://github.com/humemai/tiervec/issues/752#issuecomment-7972941023)), and these are single runs. So at this size, age did not break any of them.
 
 A stream that only marks deleted rows can pass a short test and still get worse later. The 600,000-operation stream of the bake-off renews only about a quarter of 1,000,000 rows, which is why the aging test exists ([measured](../research/752-core-bakeoff/README.md#the-aging-workload)).
 
@@ -59,7 +73,8 @@ The evidence here is thinner than the usual advice suggests.
 
 - FAISS IVF with float32 lists kept recall 0.983 at 100,000 vectors under the update stream ([measured](../research/752-core-bakeoff/README.md#check-at-100000-vectors-not-a-claim-about-faiss)).
 - What did fall was a code that is trained once. FAISS IVF with 4-bit PQ (rescore of 400) went from 0.982 to 0.945 as rows were written ([measured](../research/752-core-bakeoff/README.md#check-at-100000-vectors-not-a-claim-about-faiss)).
-- At 1,000,000 vectors, one setting of FAISS IVF with RaBitQ codes reached 0.899 and did not meet the limits ([measured](https://github.com/humemai/tiervec/issues/752#issuecomment-7957650185)). Other settings were not tried in that run.
+- At 1,000,000 vectors, FAISS IVF with float32 lists met the limits (2 cores): recall 0.981, search p99 22.3 ms (42.9 ms from the moment due), and a median of 12.3 ms, which is slow beside the graph runs on the same cores ([measured](../research/752-core-bakeoff/RESULTS.md)). With 4-bit PQ codes it reached 0.814 (2 cores), and with 1-bit RaBitQ codes 0.899 (4 cores), both with a float32 recheck of 400. Both missed the limits ([measured](../research/752-core-bakeoff/RESULTS.md)). Other settings were not tried.
+- ScaNN, also a partition index, met the limits at 1,000,000 vectors with a bfloat16 recheck (recall 0.962, 2 cores) and missed them with an int8 recheck (0.949) ([measured](../research/752-core-bakeoff/RESULTS.md)).
 - ScaNN's small aging check reached 0.930, but a fresh index on the same rows reached 0.937 at the same effort, so most of that was harder data, not age ([measured](../research/752-core-bakeoff/README.md#the-scann-adapter-adaptersscann)).
 - Lance (IVF-HNSW-SQ with **one** partition, so not a test of partitions) fell behind the stream in every check, because every write is a commit and maintenance runs beside it ([measured](../research/752-core-bakeoff/README.md#check-at-100000-vectors-not-a-claim-about-either-library)).
 - The SPFresh authors report that uniform random updates hide the trouble that skewed, drifting data causes for partitions ([claimed](https://doi.org/10.1145/3600006.3613166)).
@@ -82,7 +97,11 @@ The sizes of tiervec's codes are from [the reading notes on #752](https://github
 
 - **Where 8-bit codes lose recall.** A few dimensions with large values in every vector set the step size for all the others. On 100,000 Cohere Wikipedia vectors, an exact scan over tiervec's codes found recall 0.971; after subtracting the mean vector first it found 0.994, and the coding error was 22 times lower. On a second data set (Caselaw, 1,536 dimensions) the gain was 3.1 times in error and much smaller in recall ([measured](../research/779-sq8-mean/README.md)).
 - **It matters without a recheck, not with one.** With codes only, recall at search effort 640 rose from 0.9568 to 0.9907. With a float32 recheck the largest change was 0.0075 ([measured](../research/779-sq8-mean/README.md)).
-- **One scale for everything can be worse.** Qdrant's int8 codes use the values 0 to 127 with one scale for all dimensions ([code](https://github.com/qdrant/qdrant/blob/59dc45d1027ff33546093a6448b28a53d719544b/lib/quantization/src/encoded_vectors_u8.rs#L108-L112)); codes only, it stayed at 0.876 at 100,000 vectors. usearch's `i8` normalizes the vector and uses one fixed scale ([code](https://github.com/unum-cloud/usearch/blob/a985f77553d2d58d5ef1516eafaae81480bb3c30/include/usearch/index_plugins.hpp#L1975-L1990)), so only a few levels are used per number at 768 dimensions; it reached 0.854 at 1,000,000 vectors ([measured](https://github.com/humemai/tiervec/issues/752#issuecomment-7957650185), [measured](../research/752-core-bakeoff/README.md#the-qdrant-adapter-adaptersqdrant)). vsag's uniform 8-bit and 4-bit codes, cosine, no exact copy, reached 0.388 and 0.013 at 20,000 vectors ([measured](../research/752-core-bakeoff/README.md#vsag-and-ngt-at-20000-vectors-a-check-that-the-program-works-not-a-claim)).
+- **8-bit codes only at 1,000,000 vectors** ([measured](../research/752-core-bakeoff/RESULTS.md)). Lowest recall, 32 links unless said.
+    - *4 cores:* FAISS 0.965, tiervec 0.950, DiskANN3 0.922, and usearch `i8` 0.854.
+    - *2 cores:* tiervec with a mean subtracted 0.978, RaBitQ-Library 0.966, FAISS 0.965, and the same tiervec build without the mean 0.949.
+- **The limit is 0.95**, so DiskANN3, usearch, and tiervec without the mean (on 2 cores) missed it. tiervec's two 2-core runs differ only in the centring setting; the search effort is picked per run, so their latencies do not compare at equal effort.
+- **One scale for everything can be worse.** Qdrant's int8 codes use the values 0 to 127 with one scale for all dimensions ([code](https://github.com/qdrant/qdrant/blob/59dc45d1027ff33546093a6448b28a53d719544b/lib/quantization/src/encoded_vectors_u8.rs#L108-L112)); codes only, it stayed at 0.876 at 100,000 vectors ([measured](../research/752-core-bakeoff/README.md#the-qdrant-adapter-adaptersqdrant)). usearch's `i8` normalizes the vector and uses one fixed scale ([code](https://github.com/unum-cloud/usearch/blob/a985f77553d2d58d5ef1516eafaae81480bb3c30/include/usearch/index_plugins.hpp#L1975-L1990)), so only a few levels are used per number at 768 dimensions; it is the 0.854 above. vsag's uniform 8-bit and 4-bit codes, cosine, no exact copy, reached 0.388 and 0.013 at 20,000 vectors ([measured](../research/752-core-bakeoff/README.md#vsag-and-ngt-at-20000-vectors-a-check-that-the-program-works-not-a-claim)).
 - **Codes only, or codes and a recheck.** A recheck reads fuller vectors (fp16 or fp32) for the last candidates. It buys recall and costs either memory or disk reads. Compare the two only within their own group. Some libraries cannot do a recheck (RaBitQ-Library's HNSW stores no floats), and some keep no exact copy (NGT).
 - **4 bits without a recheck fell short** in two libraries: vsag `sq4` (0.672 at 20,000 vectors) and RaBitQ-Library 4-bit (0.941 at 100,000) ([measured](../research/752-core-bakeoff/README.md#vsag-and-ngt-at-20000-vectors-a-check-that-the-program-works-not-a-claim), [measured](../research/752-core-bakeoff/README.md#the-rabitq-library-adapter-adaptersrabitq)).
 - **Codes that are trained once** do not follow the data. See the FAISS 4-bit PQ result above.
@@ -121,12 +140,13 @@ Searching new rows exactly until they are indexed makes every write visible at o
 - usearch adds can run in parallel, but parallel builds lose rows: 3.1% of 50,000 rows were not found by their own vector with 3 threads, and 0.12% with 1 ([measured](https://github.com/humemai/tiervec/pull/763); upstream report [usearch#735](https://github.com/unum-cloud/usearch/issues/735), open).
 - hnswlib's Python `add_items` is safe beside other adds, not beside searches ([claimed](https://github.com/nmslib/hnswlib/blob/ca426729609b3221563047ceb269cc1213e0d376/README.md?plain=1#L87)).
 - DiskANN3, the SVS concurrent index, and vsag run searches beside writes, each with its own exclusive steps ([code](https://github.com/microsoft/DiskANN/blob/b5030451cabbba0bd66cc3f7155a0d99051317ce/diskann-inmem/src/index/mod.rs#L250-L256), [code](https://github.com/intel/ScalableVectorSearch/blob/919925a56218da10ee4ae0cb8a2124ee96fdf3fd/include/svs/concurrent/README.md?plain=1#L80-L85), [code](https://github.com/antgroup/vsag/blob/e18db3eb05b645b26a122c34196bd1af58a1c778/src/algorithm/hgraph/hgraph_modify.cpp#L76-L80)). RaBitQ-Library needs a lock from the caller for every write ([claimed](https://github.com/VectorDB-NTU/RaBitQ-Library/blob/68724b362c34fa9e27bab00708735a5195024845/docs/docs/index/usage.md?plain=1#L160)).
+- **Waiting by spinning can starve a small machine.** The SVS load was not done after 90 minutes on 2 cores: its 3 build threads wait by spinning, and 84% of the CPU samples were in that wait ([measured](../research/752-core-bakeoff/RESULTS.md)). Give such a library as many cores as threads, or set the thread count to the cores.
 - Count all threads. Lucene's merge threads run beside its build threads, so up to twice the asked number can be busy in the adapter ([code](https://github.com/humemai/tiervec/blob/a39699f0fdd74df43f030da0751e5abba02a5664/research/752-core-bakeoff/README.md?plain=1#L265)). Lance sizes its own pool from the CPUs it sees ([code](https://github.com/humemai/tiervec/blob/a39699f0fdd74df43f030da0751e5abba02a5664/research/752-core-bakeoff/adapters/lance/src/lib.rs#L17-L19)).
 
 ### How to compare libraries fairly
 
 - **Same stored form.** Float32 against float32, 8-bit against 8-bit, and codes only apart from codes with a recheck.
-- **Same links and build beam**, or say that they differ. The first FAISS 8-bit run had 64 links per row while tiervec and one DiskANN3 run had 32, so their memory and search times did not compare ([measured](https://github.com/humemai/tiervec/issues/752#issuecomment-7957650185)).
+- **Same links and build beam**, or say that they differ. The first FAISS 8-bit run had 64 links per row while tiervec and one DiskANN3 run had 32, so their memory and search times did not compare ([measured](https://github.com/humemai/tiervec/issues/752#issuecomment-7957650185)). Later FAISS runs used 32 links.
 - **Same cores.** Never set a 2-core figure next to a 4-core one.
 - **Own memory, not mapped file pages**, and peak beside steady state.
 - **Same effort rule.** The driver picks the least search effort that reaches recall 0.97 on queries that are not scored, and judges 0.95. Aiming at 0.95 made two libraries fail by chance ([measured](../research/752-core-bakeoff/README.md#fairness-rules-built-in)).
@@ -145,7 +165,14 @@ Searching new rows exactly until they are indexed makes every write visible at o
 - **Add, update, delete:** IVF lists delete natively. HNSW has no delete ([code](https://github.com/facebookresearch/faiss/blob/44f29b1cbd60a48af764a37d2eacf3fbe3bd004f/faiss/Index.cpp#L67-L68)); the adapter hides dead rows with a selector, which the walk checks ([code](https://github.com/facebookresearch/faiss/blob/44f29b1cbd60a48af764a37d2eacf3fbe3bd004f/faiss/impl/HNSW.cpp#L1142)), and rebuilds at 10% dead. An update is a hide and an add.
 - **Memory and disk:** all in memory in this adapter. Flat storage holds 3,072 bytes per row; code storage holds only codes, so a recheck needs a second copy, which the adapter keeps.
 - **Surprises:** defaults `efConstruction` 40 and `efSearch` 16 are low, set both ([code](https://github.com/facebookresearch/faiss/blob/44f29b1cbd60a48af764a37d2eacf3fbe3bd004f/faiss/impl/HNSW.h#L140-L145)). `IndexHNSWRaBitQ` is L2 only ([code](https://github.com/facebookresearch/faiss/blob/44f29b1cbd60a48af764a37d2eacf3fbe3bd004f/faiss/IndexHNSW.cpp#L1450)). The refine wrapper cannot remove rows. A rebuild runs on one thread ([measured](../research/752-core-bakeoff/README.md#check-at-100000-vectors-not-a-claim-about-faiss)).
-- **Result in short:** at 1,000,000 vectors, HNSW with 8-bit codes and no recheck (64 links per row) reached recall 0.974, search p99 1.5 ms, and 2.6 GiB at the peak ([measured](https://github.com/humemai/tiervec/issues/752#issuecomment-7957650185)).
+- **Result at 1,000,000 vectors** ([measured](../research/752-core-bakeoff/RESULTS.md)). One run each. Recall is the lowest of any checkpoint; peak is own (anonymous) memory, the higher of load and stream, with about 0.1 GiB of the test program in it.
+- *4 cores:*
+    - HNSW, 8-bit codes only, 32 links: recall 0.965, search p99 1.42 ms, peak 2.3 GiB, load 202 s. Meets the limits.
+    - HNSW, 8-bit codes, float32 recheck of 100, 32 links: recall 0.963, search p99 1.15 ms, peak 9.1 GiB, load 245 s. Meets the limits.
+- *2 cores:*
+    - HNSW, 8-bit codes only, 32 links: recall 0.965, search p99 1.37 ms, peak 2.4 GiB, load 326 s. Meets the limits.
+    - HNSW, float32, 32 links: recall 0.960, search p99 1.25 ms, peak 8.0 GiB, load 499 s. Meets the limits.
+- The runs with 64 links are in the result tables. The IVF runs are [above](#why-graph-indexes-and-not-partitions-ivf-for-constant-change).
 - **Worth borrowing:** four rows per kernel call, and spare room after pruning. **tiervec took** the first ([#722](https://github.com/humemai/tiervec/issues/722), [#760](https://github.com/humemai/tiervec/pull/760)).
 
 ### hnswlib
@@ -155,7 +182,9 @@ Searching new rows exactly until they are indexed makes every write visible at o
 - **Add, update, delete:** `markDelete`, and an add with `replace_deleted` reuses a deleted slot ([code](https://github.com/nmslib/hnswlib/blob/ca426729609b3221563047ceb269cc1213e0d376/hnswlib/hnswalg.h#L1038-L1056)). Adding an existing label updates it in place.
 - **Memory and disk:** all in memory, vectors beside the links.
 - **Surprises:** no cosine space, so vectors are normalized first. Re-adding a removed id before its slot is reused needs an unmark, or the label table breaks ([code](https://github.com/humemai/tiervec/blob/a39699f0fdd74df43f030da0751e5abba02a5664/research/752-core-bakeoff/adapters/hnswlib/adapter.cpp#L3-L8)). A few rows become unreachable under churn (see above).
-- **Result in short:** 3.8 GiB, recall 0.950, search p99 2.7 ms at 1,000,000 vectors ([measured](https://github.com/humemai/tiervec/issues/752#issuecomment-7957650185)).
+- **Result at 1,000,000 vectors** ([measured](../research/752-core-bakeoff/RESULTS.md)). One run each. Recall is the lowest of any checkpoint; peak is own (anonymous) memory, the higher of load and stream, with about 0.1 GiB of the test program in it.
+- *4 cores:*
+    - float32, 32 links: recall 0.950, search p99 1.16 ms (2.72 ms from the moment due), peak 3.8 GiB, load 319 s. Meets the limits.
 - **Worth borrowing:** reuse of deleted slots. **tiervec took** nothing; its graph was written from the papers ([Third-party code](../THIRD_PARTY.md)).
 
 ### usearch
@@ -164,7 +193,11 @@ Searching new rows exactly until they are indexed makes every write visible at o
 - **Index and codes:** one HNSW graph; `f32`, `f16`, `i8`, and others. `i8` is cosine only and drops the length ([code](https://github.com/unum-cloud/usearch/blob/a985f77553d2d58d5ef1516eafaae81480bb3c30/include/usearch/index_plugins.hpp#L1963-L1995)).
 - **Add, update, delete:** `remove` frees the slot and marks the node ([code](https://github.com/unum-cloud/usearch/blob/a985f77553d2d58d5ef1516eafaae81480bb3c30/include/usearch/index_dense.hpp#L1646-L1675)). No update of a live key. The next add re-links the slot, but old incoming links stay and now point to the new vector; the source has a TODO for that ([code](https://github.com/unum-cloud/usearch/blob/a985f77553d2d58d5ef1516eafaae81480bb3c30/include/usearch/index.hpp#L3431)).
 - **Memory and disk:** all in memory. `compact` did not reduce memory in a check at 20,000 rows ([measured](https://github.com/humemai/tiervec/blob/a39699f0fdd74df43f030da0751e5abba02a5664/research/752-core-bakeoff/adapters/usearch/adapter.cpp#L15-L17)).
-- **Surprises:** recall decays under replace. After 100,000 updates of 100,000 rows, recall at `expansion_search` 128 fell from 0.977 to 0.913 with default settings, and from 0.990 to 0.973 with 32 links and `expansion_add` 256 ([measured](https://github.com/humemai/tiervec/pull/763)). Fixes proposed upstream ([#801](https://github.com/unum-cloud/usearch/pull/801), [#805](https://github.com/unum-cloud/usearch/pull/805), [#821](https://github.com/unum-cloud/usearch/pull/821)) were closed without a merge, with the maintainer pointing to the 3.0 design; reports [#735](https://github.com/unum-cloud/usearch/issues/735) and [#815](https://github.com/unum-cloud/usearch/issues/815) are open. 32-bit at 1,000,000 vectors reached 0.947, just under the limit ([measured](https://github.com/humemai/tiervec/issues/752#issuecomment-7957650185)).
+- **Surprises:** recall decays under replace. After 100,000 updates of 100,000 rows, recall at `expansion_search` 128 fell from 0.977 to 0.913 with default settings, and from 0.990 to 0.973 with 32 links and `expansion_add` 256 ([measured](https://github.com/humemai/tiervec/pull/763)). Fixes proposed upstream ([#801](https://github.com/unum-cloud/usearch/pull/801), [#805](https://github.com/unum-cloud/usearch/pull/805), [#821](https://github.com/unum-cloud/usearch/pull/821)) were closed without a merge, with the maintainer pointing to the 3.0 design; reports [#735](https://github.com/unum-cloud/usearch/issues/735) and [#815](https://github.com/unum-cloud/usearch/issues/815) are open.
+- **Result at 1,000,000 vectors** ([measured](../research/752-core-bakeoff/RESULTS.md)). One run each. Recall is the lowest of any checkpoint; peak is own (anonymous) memory, the higher of load and stream, with about 0.1 GiB of the test program in it.
+- *4 cores:*
+    - `f32`, 32 links: recall 0.947, search p99 2.66 ms, peak 3.8 GiB, load 1,199 s. Misses the limits: lowest recall 0.947.
+    - `i8` codes only, 32 links: recall 0.854, search p99 11.2 ms (15.2 ms from the moment due), peak 1.3 GiB, load 363 s. Misses the limits: lowest recall 0.854.
 - **Worth borrowing:** run-time choice of SIMD kernels (NumKong). **tiervec took** nothing.
 
 ### DiskANN3
@@ -174,7 +207,13 @@ Searching new rows exactly until they are indexed makes every write visible at o
 - **Add, update, delete:** insert, and an in-place delete that repairs neighbours through two hops with 3 replacements, fixed in the code ([code](https://github.com/microsoft/DiskANN/blob/b5030451cabbba0bd66cc3f7155a0d99051317ce/diskann-inmem/src/index/mod.rs#L697-L715)). No update call. A freed slot is reusable after `try_reclaim` ([code](https://github.com/microsoft/DiskANN/blob/b5030451cabbba0bd66cc3f7155a0d99051317ce/diskann-inmem/src/index/mod.rs#L250-L256)).
 - **Memory and disk:** this provider is in memory only, with a fixed capacity and no save.
 - **Surprises:** the public interface has no sweep for the links that stay behind after a delete ([code](https://github.com/humemai/tiervec/blob/a39699f0fdd74df43f030da0751e5abba02a5664/research/752-core-bakeoff/adapters/diskann3/src/lib.rs#L19-L22)). Without a recheck, scalar 8-bit reached 0.902 at 100,000 vectors, and spherical 4-bit adds took 8 ms against 1.4 ms for float32 ([measured](../research/752-core-bakeoff/README.md#the-diskann3-adapter-adaptersdiskann3)).
-- **Result in short:** with 8-bit codes, fp16 recheck, 32 links, and build beam 200 at 1,000,000 vectors: recall 0.969, search p99 1.9 ms, 3.5 GiB peak of the load, 3.3 GiB steady ([measured](https://github.com/humemai/tiervec/issues/752#issuecomment-7957650185)).
+- **Result at 1,000,000 vectors** ([measured](../research/752-core-bakeoff/RESULTS.md)). One run each. Recall is the lowest of any checkpoint; peak is own (anonymous) memory, the higher of load and stream, with about 0.1 GiB of the test program in it.
+- *4 cores:*
+    - 8-bit codes, fp16 recheck, 32 links, build beam 200: recall 0.969, search p99 1.73 ms, peak 3.5 GiB, load 373 s. Meets the limits.
+    - 8-bit codes only, 32 links, build beam 200: recall 0.922, search p99 9.16 ms, peak 1.6 GiB, load 528 s. Misses the limits: lowest recall 0.922.
+- *2 cores:*
+    - float32, 32 links, build beam 200: recall 0.953, search p99 1.38 ms, peak 4.3 GiB, load 824 s. Meets the limits.
+- With spherical 4-bit codes and an fp16 recheck (2 cores) it was more than 30 s behind the stream after 32,258 of 600,000 operations; the load took 3,718 s ([measured](../research/752-core-bakeoff/RESULTS.md)).
 - **Worth borrowing:** repair at delete time, which gives a flat memory profile. **tiervec took** nothing yet. An engine built on DiskANN3 is a candidate in [#723](https://github.com/humemai/tiervec/issues/723).
 
 ### Qdrant (qdrant-edge)
@@ -184,6 +223,10 @@ Searching new rows exactly until they are indexed makes every write visible at o
 - **Add, update, delete:** new and changed points go to a segment without a graph; a delete is a mark; `optimize`, called by the user, indexes, merges, and vacuums ([code](https://github.com/humemai/tiervec/blob/a39699f0fdd74df43f030da0751e5abba02a5664/research/752-core-bakeoff/adapters/qdrant/src/lib.rs#L1-L14)).
 - **Memory and disk:** codes pinned in memory, float32 originals in mapped files, in this adapter.
 - **Surprises:** nothing optimizes on its own in the edge crate. The server can build large segments with PiPNN, which does not insert row by row; a code comment puts its cost near 0.2 HNSW insertions per point ([claimed](https://github.com/qdrant/qdrant/blob/59dc45d1027ff33546093a6448b28a53d719544b/lib/segment/src/index/hnsw_index/hnsw/build/graph_builder.rs#L87-L93)). int8 codes only reached 0.876 at 100,000 vectors ([measured](../research/752-core-bakeoff/README.md#the-qdrant-adapter-adaptersqdrant)).
+- **Result at 1,000,000 vectors** ([measured](../research/752-core-bakeoff/RESULTS.md)). One run each. Recall is the lowest of any checkpoint; peak is own (anonymous) memory, the higher of load and stream, with about 0.1 GiB of the test program in it.
+- *2 cores:*
+    - 8-bit codes, float32 recheck, 32 links: recall 0.982, search p99 6.37 ms (8.48 ms from the moment due), peak 2.5 GiB, load 198 s. Meets the limits.
+- It also held 11.4 GiB of mapped files, which own memory does not count.
 - **Worth borrowing:** repair of a kept graph by walking through the deleted region ([code](https://github.com/qdrant/qdrant/blob/59dc45d1027ff33546093a6448b28a53d719544b/lib/segment/src/index/hnsw_index/graph_layers_healer.rs#L90-L115)), and PiPNN for rebuilds. **tiervec plans** to measure both ([#752](https://github.com/humemai/tiervec/issues/752#issuecomment-7937603870)).
 
 ### Lance
@@ -193,7 +236,8 @@ Searching new rows exactly until they are indexed makes every write visible at o
 - **Add, update, delete:** every write is a new dataset version. A delete writes a deletion file. `optimize_indices` and compaction bring rows into the index and reclaim space ([code](https://github.com/humemai/tiervec/blob/a39699f0fdd74df43f030da0751e5abba02a5664/research/752-core-bakeoff/adapters/lance/src/lib.rs#L4-L16)).
 - **Memory and disk:** data and index are files.
 - **Surprises:** one commit per write did not keep up with 200 operations per second in any check, and the working directory grew from 401 MB to 1,817 MB in one stream ([measured](../research/752-core-bakeoff/README.md#check-at-100000-vectors-not-a-claim-about-either-library)). The maintenance settings were chosen after a few short runs and may not be the best. The write-buffering path (MemWAL) was not used.
-- **Worth borrowing:** a smaller search beam on small segments ([code](https://github.com/lance-format/lance/blob/12ea5beefc89ec33281a4b606c91a9243326c8ba/rust/lance-index/src/vector/segment_ef.rs#L122)), and a batched insert against a frozen graph ([code](https://github.com/lance-format/lance/blob/12ea5beefc89ec33281a4b606c91a9243326c8ba/rust/lance-index/src/vector/hnsw/merge.rs#L457)). tiervec tried a beam by segment size and dropped it (screen S10).
+- **Result at 1,000,000 vectors** ([measured](../research/752-core-bakeoff/RESULTS.md)): neither form kept up (2 cores, 32 links). Codes only: more than 30 s behind the stream after 28,817 of 600,000 operations. With a float32 recheck: more than 30 s behind the stream after 30,695 of 600,000 operations. Recall up to the stop was 0.958 and 0.961, the loads took 268 and 272 s, and the peaks were 7.4 and 7.7 GiB.
+- **Worth borrowing:** a smaller search beam on small segments ([code](https://github.com/lance-format/lance/blob/12ea5beefc89ec33281a4b606c91a9243326c8ba/rust/lance-index/src/vector/segment_ef.rs#L122)), and a batched insert against a frozen graph ([code](https://github.com/lance-format/lance/blob/12ea5beefc89ec33281a4b606c91a9243326c8ba/rust/lance-index/src/vector/hnsw/merge.rs#L457)). tiervec tried a beam by segment size and dropped it (S10 in [SCREEN-IDEAS.md](SCREEN-IDEAS.md)).
 
 ### Lucene
 
@@ -201,7 +245,14 @@ Searching new rows exactly until they are indexed makes every write visible at o
 - **Index and codes:** HNSW; float32 or scalar codes of 8, 7, 4, 2, and 1 bits ([code](https://github.com/apache/lucene/blob/e9bf7d4ff571ccd9271c8c7d24943418f5c2ad52/lucene/core/src/java/org/apache/lucene/util/quantization/QuantizedByteVectorValues.java#L37-L66)). Vector formats take at most 1,024 dimensions.
 - **Add, update, delete:** `updateDocument` and `deleteDocuments` ([code](https://github.com/apache/lucene/blob/e9bf7d4ff571ccd9271c8c7d24943418f5c2ad52/lucene/core/src/java/org/apache/lucene/index/IndexWriter.java#L1925)); a row is visible after a near-real-time refresh. Merges reuse a large graph and repair nodes that kept less than 85% of their links ([code](https://github.com/apache/lucene/blob/e9bf7d4ff571ccd9271c8c7d24943418f5c2ad52/lucene/core/src/java/org/apache/lucene/util/hnsw/InitializedHnswGraphBuilder.java#L376-L392)).
 - **Memory and disk:** index files are mapped; float32 vectors stay in the file beside the codes; the Java heap is fixed.
-- **Surprises:** by default a refresh can wait 500 ms for merges; the adapter sets that wait to 0 and warms up the JVM before the load. Rare stalls of 0.2 to 2 s remained in the writer thread on a loaded laptop ([measured](../research/752-core-bakeoff/README.md#the-lucene-adapter-adapterslucene)). At 1,000,000 vectors the slowest operation was 1.9 s (float32) and 2.3 s (8-bit), over the 1 s limit ([measured](https://github.com/humemai/tiervec/issues/752#issuecomment-7957650185)).
+- **Surprises:** by default a refresh can wait 500 ms for merges; the adapter sets that wait to 0 and warms up the JVM before the load. Rare stalls of 0.2 to 2 s remained in the writer thread on a loaded laptop ([measured](../research/752-core-bakeoff/README.md#the-lucene-adapter-adapterslucene)).
+- **Result at 1,000,000 vectors** ([measured](../research/752-core-bakeoff/RESULTS.md)). One run each. Recall is the lowest of any checkpoint; peak is own (anonymous) memory, the higher of load and stream, with about 0.1 GiB of the test program in it.
+- *4 cores:*
+    - float32, M 16: recall 0.953, search p99 4.58 ms, peak 10.3 GiB, load 172 s. Misses the limits: slowest operation 1.9 s.
+    - 8-bit codes, float32 recheck: recall 0.943, search p99 6.33 ms, peak 10.3 GiB, load 152 s. Misses the limits: lowest recall 0.943, slowest operation 2.3 s.
+- *2 cores:*
+    - 1-bit codes, float32 recheck: recall 0.927, search p99 5.44 ms, peak 10.3 GiB, load 267 s. Misses the limits: lowest recall 0.927.
+- The peaks are mostly the fixed Java heap, so they do not say what the index needs.
 - **Worth borrowing:** the repair rule, and reusing graphs at merges. tiervec tried Lucene's filtered walk and its low-degree repair; neither passed its screen (S7, S8, S16, S5, S17 in [SCREEN-IDEAS.md](SCREEN-IDEAS.md)).
 
 ### JVector
@@ -211,6 +262,7 @@ Searching new rows exactly until they are indexed makes every write visible at o
 - **Add, update, delete:** concurrent adds; `markNodeDeleted`; no update, so a new ordinal and a delete. `cleanup()` removes marked nodes and must not run beside changes ([code](https://github.com/datastax/jvector/blob/0761a9d0ac38568f5f66ad54698e32cf037470d7/jvector-base/src/main/java/io/github/jbellis/jvector/graph/GraphIndexBuilder.java#L900-L930)).
 - **Memory and disk:** the adapter holds the vectors in the Java heap. The on-disk format cannot be changed after it is written.
 - **Surprises:** `cleanup` took up to 5.9 s at 100,000 vectors, and every run where it ran inside the stream missed the limits. With the default of 20% it did not run in the short mixes, so those passes do not include it ([measured](../research/752-core-bakeoff/README.md#the-jvector-adapter-adaptersjvector)).
+- **Result at 1,000,000 vectors** ([measured](../research/752-core-bakeoff/RESULTS.md)): none. All three runs (float32, PQ, 2-bit ASH; 2 cores, 32 links) ended in the final cleanup: PQ and ASH ran out of the 10 GB Java heap there, and the float32 run, which needs the same memory, was ended by hand. A repeat of the PQ run with earlier cleanups is queued. The heap size is a setting of the adapter, so these runs say nothing about JVector's search.
 - **Worth borrowing:** a rescore depth that is separate from the number of results ([code](https://github.com/datastax/jvector/blob/0761a9d0ac38568f5f66ad54698e32cf037470d7/jvector-base/src/main/java/io/github/jbellis/jvector/graph/GraphSearcher.java#L355-L378)). **tiervec plans** that (screen S37).
 
 ### ScaNN
@@ -220,6 +272,10 @@ Searching new rows exactly until they are indexed makes every write visible at o
 - **Add, update, delete:** all native. The library splits and shrinks partitions inside `IncrementalMaintenance`, on the caller's thread ([code](https://github.com/google-research/google-research/blob/b58316bfe718ba898b4a6f332624186b17140061/scann/scann/scann_ops/cc/scann_npy.cc#L104-L136)).
 - **Memory and disk:** all in memory in this adapter; saving writes whole files.
 - **Surprises:** below about 8,400 rows at 768 dimensions the autopilot scans everything, and the int8 recheck cannot be changed under L2 ([measured](../research/752-core-bakeoff/README.md#the-scann-adapter-adaptersscann)). Latency moved a lot with the load of the machine: the same build had a search p99 of 23 ms once and 148 ms another time ([measured](../research/752-core-bakeoff/README.md#the-scann-adapter-adaptersscann)). Building needs Bazel and Clang.
+- **Result at 1,000,000 vectors** ([measured](../research/752-core-bakeoff/RESULTS.md)). One run each. Recall is the lowest of any checkpoint; peak is own (anonymous) memory, the higher of load and stream, with about 0.1 GiB of the test program in it.
+- *2 cores:*
+    - bfloat16 recheck: recall 0.962, search p99 8.21 ms (24.1 ms from the moment due), peak 6.1 GiB, load 483 s. Meets the limits.
+    - int8 recheck: recall 0.949, search p99 33.6 ms (154.0 ms from the moment due), peak 6.1 GiB, load 445 s. Misses the limits: lowest recall 0.949, search p99 154 ms.
 - **Worth borrowing:** scanning 4-bit codes in blocks. **tiervec took** nothing.
 
 ### Intel SVS
@@ -229,7 +285,8 @@ Searching new rows exactly until they are indexed makes every write visible at o
 - **Add, update, delete:** delete marks, `consolidate` unlinks, adds reuse slots ([code](https://github.com/intel/ScalableVectorSearch/blob/919925a56218da10ee4ae0cb8a2124ee96fdf3fd/include/svs/index/vamana/dynamic_index.h#L740-L750)). The concurrent index runs search, add, delete, and consolidate together; `compact` blocks everything ([code](https://github.com/intel/ScalableVectorSearch/blob/919925a56218da10ee4ae0cb8a2124ee96fdf3fd/include/svs/concurrent/README.md?plain=1#L80-L85)).
 - **Memory and disk:** all in memory; storage in 1 GiB blocks.
 - **Surprises:** the single-writer index stalls for seconds in `consolidate` and missed the limits; the 8-bit form did not reach recall 0.95 at the largest window tried. A concurrent graph build with scalar codes did not compile on a commit of `main` ([measured](../research/752-core-bakeoff/README.md#the-svs-adapter-adapterssvs)).
-- **Worth borrowing:** the LVQ idea (subtract a mean, then a range per vector) is close to what tiervec now does (#779), found by tiervec's own measurement. No code is taken.
+- **Result at 1,000,000 vectors** ([measured](../research/752-core-bakeoff/RESULTS.md)): none yet. In the float16 run on 2 cores (64 links, build beam 200), the load was not done after 90 minutes, and no result was written. The 3 build threads of SVS wait by spinning, and 84% of the CPU samples were in that wait. A repeat on 4 cores is queued. This says little about SVS with more cores.
+- **Worth borrowing:** the LVQ idea (subtract a mean, then a range per vector) is close to what tiervec now does ([#779](https://github.com/humemai/tiervec/issues/779)), found by tiervec's own measurement. No code is taken.
 
 ### NGT
 
@@ -238,6 +295,10 @@ Searching new rows exactly until they are indexed makes every write visible at o
 - **Add, update, delete:** single inserts; `remove` unlinks and reconnects ([code](https://github.com/NGT-labs/NGT/blob/10b0d3039cba772755a803cdec9977e71a4550a8/lib/NGT/Index.h#L1373-L1376)). Removal in graphs with incoming-edge indexes came in 2.8.3 ([#217](https://github.com/NGT-labs/NGT/pull/217)).
 - **Memory and disk:** all in memory in this adapter, no second exact copy.
 - **Surprises:** ANNG has no maximum degree and no build beam. `qsuint8` stopped at 0.933 at the top of the effort grid at 20,000 vectors; `f16` reached 0.968 ([measured](../research/752-core-bakeoff/README.md#vsag-and-ngt-at-20000-vectors-a-check-that-the-program-works-not-a-claim)).
+- **Result at 1,000,000 vectors** ([measured](../research/752-core-bakeoff/RESULTS.md)). One run each. Recall is the lowest of any checkpoint; peak is own (anonymous) memory, the higher of load and stream, with about 0.1 GiB of the test program in it.
+- *2 cores:*
+    - float16, about 32 links: recall 0.984, search p99 10.4 ms, peak 2.5 GiB, load 642 s. Misses the limits: slowest operation 8.7 s.
+- The graph has no second exact copy, and the recall is that of float16 itself.
 - **Worth borrowing:** an incoming-edge index built only when a removal needs it ([code](https://github.com/NGT-labs/NGT/blob/10b0d3039cba772755a803cdec9977e71a4550a8/lib/NGT/Graph.h#L744-L750)).
 
 ### vsag
@@ -247,6 +308,10 @@ Searching new rows exactly until they are indexed makes every write visible at o
 - **Add, update, delete:** `Remove` only marks unless `FORCE_REMOVE` is asked for ([code](https://github.com/antgroup/vsag/blob/e18db3eb05b645b26a122c34196bd1af58a1c778/include/vsag/index.h#L197-L210)). Force remove repairs neighbours, moves the last row into the hole, and shrinks storage ([code](https://github.com/antgroup/vsag/blob/e18db3eb05b645b26a122c34196bd1af58a1c778/src/algorithm/hgraph/hgraph_modify.cpp#L62-L82), [code](https://github.com/antgroup/vsag/blob/e18db3eb05b645b26a122c34196bd1af58a1c778/src/algorithm/hgraph/hgraph_modify.cpp#L203-L211)). The adapter and vsag's own remove test set both `support_force_remove` and `use_reverse_edges` ([code](https://github.com/antgroup/vsag/blob/e18db3eb05b645b26a122c34196bd1af58a1c778/tests/test_hgraph_remove.cpp#L46-L50)); the second about doubles the memory of the links ([claimed](https://github.com/antgroup/vsag/blob/5de2dc57c6b9612e932597e554d32611155b7579/docs/docs/en/src/indexes/hgraph.md?plain=1#L142)).
 - **Memory and disk:** in memory in this adapter; the project documents mapped and asynchronous reads for parts.
 - **Surprises:** marks are not saved, so marked ids can come back after a reload ([claimed](https://github.com/antgroup/vsag/blob/5de2dc57c6b9612e932597e554d32611155b7579/docs/docs/en/src/indexes/hgraph.md?plain=1#L273)). At 1.1.0 the C API has no remove; on `main` it has one that passes no mode, so it only marks ([code](https://github.com/antgroup/vsag/blob/5de2dc57c6b9612e932597e554d32611155b7579/src/vsag_c_api.cpp#L1100-L1107)). Each force remove shrinks storage, so the next add resizes per-row state, about 13 ms at 1,000,000 rows; the adapter batches removes, which trades that for a longer exclusive lock ([measured](../research/752-core-bakeoff/README.md#the-vsag-adapter-adaptersvsag)). Force remove has had fixes: reports [#2276](https://github.com/antgroup/vsag/issues/2276) (data race) and [#2901](https://github.com/antgroup/vsag/issues/2901) (crash) are both closed.
+- **Result at 1,000,000 vectors** ([measured](../research/752-core-bakeoff/RESULTS.md)). One run each. Recall is the lowest of any checkpoint; peak is own (anonymous) memory, the higher of load and stream, with about 0.1 GiB of the test program in it.
+- *2 cores:*
+    - 8-bit codes, fp16 recheck, 32 links, 16 removes per force remove: recall 0.946, search p99 1.19 ms (22.4 ms from the moment due), peak 3.6 GiB, load 455 s. Misses the limits: lowest recall 0.946.
+- With one remove per call, the same setting fell more than 30 s behind the stream after 60,080 of 600,000 operations, because each delete made a later add slow ([#795](https://github.com/humemai/tiervec/pull/795)). So this result depends much on how the adapter calls the library.
 - **Worth borrowing:** delete that repairs and returns space, and links stored with codes.
 
 ### RaBitQ-Library
@@ -256,6 +321,9 @@ Searching new rows exactly until they are indexed makes every write visible at o
 - **Add, update, delete:** `add` and `remove`; remove only marks and the slot is never reused ([claimed](https://github.com/VectorDB-NTU/RaBitQ-Library/blob/68724b362c34fa9e27bab00708735a5195024845/docs/docs/index/hnsw.md?plain=1#L288)). No update.
 - **Memory and disk:** codes and links only. A rebuild needs the raw vectors from the caller.
 - **Surprises:** the first add links by exact distances, later adds link through the codes ([claimed](https://github.com/VectorDB-NTU/RaBitQ-Library/blob/68724b362c34fa9e27bab00708735a5195024845/docs/docs/index/hnsw.md?plain=1#L37)). Writes need exclusive access ([claimed](https://github.com/VectorDB-NTU/RaBitQ-Library/blob/68724b362c34fa9e27bab00708735a5195024845/docs/docs/index/usage.md?plain=1#L160)). 4-bit codes did not reach 0.95 at any effort tried ([measured](../research/752-core-bakeoff/README.md#the-rabitq-library-adapter-adaptersrabitq)).
+- **Result at 1,000,000 vectors** ([measured](../research/752-core-bakeoff/RESULTS.md)). One run each. Recall is the lowest of any checkpoint; peak is own (anonymous) memory, the higher of load and stream, with about 0.1 GiB of the test program in it.
+- *2 cores:*
+    - 8-bit RaBitQ codes only, 32 links: recall 0.966, search p99 0.49 ms, peak 10.8 GiB, load 475 s. Meets the limits.
 - **Worth borrowing:** the codes. **tiervec took** them: it wrote its own 1, 2, and 4-bit codes after reading this library ([#74](https://github.com/humemai/tiervec/issues/74), [#655](https://github.com/humemai/tiervec/pull/655)).
 
 ## Read, not run
@@ -303,10 +371,10 @@ No code from these libraries is copied into the tiervec library. States are as o
 
 ## What is not known yet
 
-- **Most settings at 1,000,000 vectors.** The adapters for usearch, hnswlib, DiskANN3, FAISS, Lucene, and tiervec have first results at this size. Several others have only checks at 20,000 or 100,000 vectors, which show that the adapter works and say little about the library ([#752](https://github.com/humemai/tiervec/issues/752), [RESULTS.md](https://github.com/humemai/tiervec/blob/main/research/752-core-bakeoff/RESULTS.md) for the current state).
+- **Some libraries at 1,000,000 vectors.** JVector has no result there, SVS has none with enough cores, and Lance did not keep up in either form. Other libraries have only one or two settings ([RESULTS.md](../research/752-core-bakeoff/RESULTS.md) has the current state, and [#752](https://github.com/humemai/tiervec/issues/752) the plan).
 - **Repeat runs.** The figures above are single runs. Close results are not a ranking.
 - **Searches at the same moment as writes, filtered search, tight memory limits, and 10,000,000 vectors** are planned and not run.
-- **Age at 1,000,000 vectors**, and age for libraries other than the three above.
+- **Age at 1,000,000 vectors**, and age for usearch, Qdrant, Lance, Lucene, JVector, SVS, and vsag.
 - **Skew.** The aging test drifts its topics only modestly ([measured](../research/752-core-bakeoff/README.md#is-the-pool-file-clustered)).
 - **One data family.** Almost everything uses Cohere Wikipedia embeddings. The coding results already differ on a second data set.
 - **Arm and AVX-512.** No timing on this page is from an Arm machine or uses AVX-512.

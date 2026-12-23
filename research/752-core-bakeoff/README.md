@@ -399,7 +399,7 @@ Not fitting: no update call; no incremental or budgeted cleanup; the vectors are
 
 ## The vsag adapter (`adapters/vsag`)
 
-[vsag](https://github.com/antgroup/vsag) v1.1.0 (Apache-2.0, C++) at the commit in `adapters/vsag/PIN`, the newest 1.x version (v1.0.4 is a later patch of the older 1.0 line; both have the fix for a stale entry point after a force remove). `fetch.sh` clones it, `build-deps.sh` builds `libvsag.so` with vsag's own CMake, which downloads its dependencies and builds OpenBLAS without Fortran. No root is needed; Intel MKL and libaio are off. The adapter uses the C++ API, because the C API's remove only marks.
+[vsag](https://github.com/antgroup/vsag) v1.1.0 (Apache-2.0, C++) at the commit in `adapters/vsag/PIN`, the newest 1.x version (v1.0.4 is a later patch of the older 1.0 line; both have the fix for a stale entry point after a force remove). `fetch.sh` clones it, `build-deps.sh` builds `libvsag.so` with vsag's own CMake, which downloads its dependencies and builds OpenBLAS without Fortran. No root is needed; Intel MKL and libaio are off. The adapter uses the C++ API, because at this release the C API has no remove.
 
 | Part | Choice |
 | --- | --- |

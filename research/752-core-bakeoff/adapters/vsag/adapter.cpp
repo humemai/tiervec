@@ -1,5 +1,5 @@
 // vsag (HGraph) behind the C interface of bakeoff.h (humemai/tiervec#752). C++ adapter over vsag's C++ API at the release in PIN (Apache-2.0); the source is
-// fetched by fetch.sh and built by build-deps.sh, never copied here. The C API of vsag is not used: its remove takes no mode and only marks.
+// fetched by fetch.sh and built by build-deps.sh, never copied here. The C API of vsag is not used: at this release it has no remove.
 //
 // params: {"base":"sq8"|"sq4"|"sq8_uniform"|"sq4_uniform"|"fp16"|"fp32", "rerank":"fp16"|"fp32"|"none", "max_degree":32, "ef_construction":200, "remove_batch":1}.
 //   base       the codes the graph walk reads (sq8 and sq4 are trained per dimension, once, in bk_build)

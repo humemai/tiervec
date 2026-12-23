@@ -52,23 +52,40 @@ fn record(id: usize) -> IdVector {
     IdVector { id: id as i64, v }
 }
 
-#[test]
-#[cfg_attr(miri, ignore = "builds graphs")]
-fn a_rebuild_copies_no_rows_that_it_has_not_cut_yet() {
+/// the large allocations of a rebuild of `ROWS` rows into segments of `SEGMENT_ROWS`
+fn large_allocations(metric: Metric, sq8_only: bool) -> usize {
     let mut cfg = Config::defaults();
     cfg.graph.m = 8;
     cfg.graph.ef_construction = 32;
     cfg.graph.sq8 = true;
-    cfg.graph.fp16 = true;
+    cfg.graph.fp16 = !sq8_only;
+    cfg.graph.sq8_only = sq8_only;
     cfg.vector_storage = VectorStorage::Heap;
     cfg.build_threads = 1;
     cfg.max_segment_rows = SEGMENT_ROWS as u32;
     cfg.max_segments = 100;
-    let t = TieredIndex::create_with(DIM, Metric::L2, cfg, SumOrder::Scalar).unwrap();
+    let t = TieredIndex::create_with(DIM, metric, cfg, SumOrder::Scalar).unwrap();
     LARGE.store(0, Ordering::Relaxed);
-    THRESHOLD.store(ROWS * DIM, Ordering::Relaxed); // half of the fp16 array of all rows
+    // Half of the codes of all rows (`ROWS * DIM` bytes, the smallest array that is cut): the codes that are left after the first cut from
+    // the front are above it, and nothing that a rebuild allocates for one segment or for the ids of all rows reaches it
+    THRESHOLD.store(ROWS * DIM / 2, Ordering::Relaxed);
     t.rebuild_from((0..ROWS).map(record)).unwrap();
     THRESHOLD.store(usize::MAX, Ordering::Relaxed);
     assert_eq!(t.segment_count(), ROWS / SEGMENT_ROWS);
-    assert_eq!(LARGE.load(Ordering::Relaxed), 0);
+    LARGE.load(Ordering::Relaxed)
+}
+
+/// One test for all cases: the counter is of the whole process
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_rebuild_copies_no_rows_that_it_has_not_cut_yet() {
+    // fp16 and codes; codes alone; codes alone about the mean (cosine), which holds 16-bit levels until the codes are made
+    for (metric, sq8_only) in [
+        (Metric::L2, false),
+        (Metric::L2, true),
+        (Metric::Cosine, true),
+    ] {
+        let large = large_allocations(metric, sq8_only);
+        assert_eq!(large, 0, "{metric:?} sq8Only={sq8_only}");
+    }
 }

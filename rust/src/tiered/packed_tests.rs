@@ -215,7 +215,7 @@ fn rows_put_as_they_come_and_cut_into_parts_build_the_graph_of_add_many() {
         packed.put(i, &graph_form(Metric::Cosine, &vec_of(9_000 + i as u64)));
         packed.put(i, &graph_form(Metric::Cosine, &r.1)); // the newer vector of the row
     }
-    // 500 rows in sets of 200: the last set is smaller, and every set holds no more memory than its rows
+    // 500 rows in sets of 200: the last set is smaller
     let parts = packed.into_parts(200, DIM);
     assert_eq!(parts.len(), 3);
     let mut from = 0;

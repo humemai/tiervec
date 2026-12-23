@@ -1,0 +1,18 @@
+{
+ "kit":"bakeoff-752-1m-20261222",
+ "run":"tiervec-sq8-write",
+ "test":"write",
+ "started":"2026-12-22T11:23:10+00:00",
+ "adapter":"tiervec",
+ "library":{"version":"0.0.0","commit":"311e2b576fab541fb0616971684ba8487904480e"},
+ "kit_tiervec_sha":"311e2b576fab541fb0616971684ba8487904480e",
+ "params":{"graph.sq8":true,"graph.fp16":true},
+ "cores":4,
+ "cpus":"0-3",
+ "build_threads":3,
+ "stop_reason":"it reached its 16 GB memory limit after 63 minutes (a merge fault, fixed in #772)",
+ "replaced_by":"bakeoff-752-1m-t-20261222/tiervec-sq8-write",
+ "note":null,
+ "result":null,
+ "status":"stopped: it reached its 16 GB memory limit after 63 minutes (a merge fault, fixed in #772)"
+}

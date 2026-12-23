@@ -9,7 +9,8 @@
 //! ```text
 //! cargo run --release --example underwrites722 -- --data FILE.bin --dir DIR --n 100000
 //! ```
-//! `FILE.bin` is two little-endian u32 (rows, dim) and then the fp32 rows. `--busy` builds another index on `--busy` threads while the
+//! `FILE.bin` is two little-endian u32 (rows, dim) and then the fp32 rows. The queries are the rows from `--query-from` (900,000) on, so the
+//! file holds at least that many and `--queries` more; `--busy` also needs 520,000 rows. `--tails` is in rising order. `--busy` builds another index on `--busy` threads while the
 //! searches run (what a merge does to the cores and caches); `--pace-us` sleeps between two searches; `--tail-quant SQ8` sets `tailQuant`.
 
 use std::collections::BTreeMap;
@@ -196,13 +197,39 @@ fn main() {
     let tail_quant = arg("--tail-quant", "NONE");
     let want_recall = arg("--recall", "1") == "1";
 
+    let from: usize = arg("--query-from", "900000").parse().unwrap();
+
+    assert!(
+        tails.is_sorted(),
+        "--tails in rising order: the tail only grows"
+    );
     let most = n + smalls.iter().max().unwrap() + tails.iter().max().unwrap();
+    assert!(
+        most <= from,
+        "--query-from must lie above the {most} rows that are indexed"
+    );
     let (dim, all) = rows(&data, 0, most);
-    let (_, queries) = rows(&data, 900_000, nq);
+    let (_, queries) = rows(&data, from, nq);
     let row = |i: usize| &all[i * dim..(i + 1) * dim];
 
+    // a checkpoint is reused only for the data file that it was built from
     let base = dir.join(format!("base-{n}"));
-    if !base.exists() {
+    let source = dir.join(format!("base-{n}.data"));
+    let identity = format!(
+        "{} {}",
+        std::fs::canonicalize(&data).unwrap().display(),
+        std::fs::metadata(&data).unwrap().len()
+    );
+    if base.exists() {
+        let built_from = std::fs::read_to_string(&source).unwrap_or_default();
+        assert_eq!(
+            built_from,
+            identity,
+            "{} holds other data: remove it",
+            base.display()
+        );
+    } else {
+        std::fs::write(&source, &identity).unwrap();
         let t = Instant::now();
         let tier = TieredIndex::create(dim, Metric::Cosine, config("NONE", threads)).unwrap();
         tier.rebuild_from((0..n).map(|i| IdVector {

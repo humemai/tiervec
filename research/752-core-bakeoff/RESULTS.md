@@ -1,6 +1,6 @@
 # Results of the core bake-off
 
-<!-- Written by results/make_tables.py from results/*/*.json. Do not edit by hand. -->
+<!-- Written by results/make_tables.py from results/*/*.json and *.jsonl. Do not edit by hand. -->
 
 This page lists the runs of the core bake-off ([#752](https://github.com/humemai/tiervec/issues/752)). It tests vector index libraries with one program and one stream of operations ([README](README.md)), on 768-dimensional text embeddings with cosine distance. The **write mix** loads 1,000,000 vectors and then runs 600,000 operations at 200 per second, mostly adds, updates, and deletes. The **aging** test holds 100,000 live vectors and replaces them about three times, in 810,000 operations at 300 per second. A run meets the limits when recall@10 is at least 0.95 at every checkpoint, the search p99 is at most 100 ms, no operation takes more than 1 second, and the run does not fall more than 30 seconds behind.
 
@@ -8,14 +8,15 @@ This page lists the runs of the core bake-off ([#752](https://github.com/humemai
 
 How to read the tables:
 
-- Each table holds one stored form (what the index keeps of each vector) and one number of cores. Tables with 2 cores and tables with 4 cores cannot be compared.
+- Each table of the write mix and of aging holds one stored form (what the index keeps of each vector) and one number of cores. Tables with 2 cores and tables with 4 cores cannot be compared.
+- The sections on searches beside writes and on searches limited to one user's rows are different: their tables mix stored forms (the column says which), and their times count from the moment an operation was due.
 - Rows that meet the limits come first, with the lowest peak of own memory first (the higher of the build and the stream). The other rows follow, each with the reason.
 - **Own memory** is anonymous memory of the process. It includes about 0.1 GiB of the test program at 1,000,000 vectors. It does not include the mapped input file of vectors (about 3 GiB resident at 1,000,000).
 - **Mapped files** is file-backed memory at the peak of the stream without the input file of vectors: index files that the library maps and that were in memory. A page mapped twice counts twice. The figure is approximate, and it is shown above 0.25 GiB.
 - Latencies are work times. "due" adds the figure counted from the moment the operation was due, when it is much higher. The limits and the slowest operation are judged from the due moment.
 - **Links** is the number of links per row on the base layer of the graph. Rows with different numbers are not on equal terms. "+ slack" (DiskANN3) means that a row may keep up to 1.3 times as many before its list is pruned.
 - CPU time is for the whole process during the stream, so it includes merges, rebuilds, and the checks of the test program.
-- **Effort** is the search effort that the test program chose: the least of its grid that reached recall 0.97 on queries that are not scored. "tuning target missed" means that no effort reached it: the latencies of the row are those of the effort with the best recall in the tuning, not of the target. "top of the grid" means that the chosen effort is the highest that was tried.
+- **Effort** is the search effort that the test program chose: the least of its grid that reached recall 0.97 on queries that are not scored. "tuning target missed" means that no effort reached it: the latencies of the row are those of the effort with the best recall in the tuning, not of the target. In the fair round, they are those of the least effort within 0.002 of that best recall, and at least 0.95 when the best is. "top of the grid" means that the chosen effort is the highest that was tried.
 - **Disk** is the size of a save at the end. "of it full vectors" is the part that is 16 or 32 bit vectors, where the adapter can tell; the rest is codes, graph, and ids.
 - **Written** is what the process wrote to disk (`/proc/self/io`), for the build, for the save and the choice of the effort, and for the stream. A page counts when it is changed; "cancelled" bytes were removed again before they reached the disk. The test program writes no file in these windows.
 - **Build** is the first load of all rows into an empty index. Every run builds with 3 threads, also on 2 cores.
@@ -38,6 +39,8 @@ Qdrant and Lance also keep the 32-bit rows on disk here. No search reads them.
 
 | Library | Run and settings | Links | Effort | Lowest recall@10 | Search p50 ms | Search p99 ms | Add p50 ms | Add p99 ms | Update p50 ms | Update p99 ms | Delete p50 ms | Delete p99 ms | Slowest op ms | Build s | Peak own GiB, build | Peak own GiB, stream | Own GiB, end | Mapped files GiB | Disk GiB | of it full vectors GiB | Written GiB, build | Written GiB, save and tune | Written GiB, stream | CPU s per 1,000 ops | New rows not found | Meets the limits |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| tiervec `67236473` | [`tv-c-onegraph-t5000`](results/bakeoff-752-1m-y-20261223/tv-c-onegraph-t5000-write.json): sq8=true, sq8Centered=true, sq8Only=true, maxSegments=1, mergeMode=INSERT, tailLimit=5000 | 32 | 240 | 0.977 | 1.56 | 2.96 | 0.03 | 0.07 | 0.03 | 0.07 | 0.01 | 0.03 | 23.7 | 200 | 1.7 | 2.0 | 1.4 | - | 1.01 | not measured | not measured | not measured | not measured | 1.48 | 0 of 21,425 | yes |
+| tiervec `67236473` | [`tv-c-segments`](results/bakeoff-752-1m-y-20261223/tv-c-segments-write.json): sq8=true, sq8Centered=true, sq8Only=true, mergeMode=INSERT | 32 | 240 | 0.979 | 2.04 | 3.87 | 0.03 | 0.07 | 0.03 | 0.07 | 0.01 | 0.03 | 14.9 | 194 | 1.7 | 2.0 | 1.4 | - | 1.01 | not measured | not measured | not measured | not measured | 1.39 | 0 of 21,425 | yes |
 | FAISS 1.16.1 | [`faiss-hnswsq8-m16`](results/bakeoff-752-1m-f-20261223/faiss-hnswsq8-m16-write.json): hnswsq, M=16, ef_construction=200, rerank_k=0 | 32 | 256 | 0.965 | 0.96 | 1.42 | 0.80 | 1.58 | 0.80 | 1.59 | 0.00 | 0.01 | 31.2 | 202 | 1.7 | 2.3 | 1.3 | - | 1.11 | not measured | not measured | not measured | not measured | 1.80 | 13 of 21,425 | yes |
 | tiervec `96c684e5` | [`tv-c-onegraph-t5000`](results/bakeoff-752-1m-x-20261223/tv-c-onegraph-t5000-write.json): sq8=true, sq8Centered=true, sq8Only=true, maxSegments=1, mergeMode=INSERT, tailLimit=5000 | 32 | 240 | 0.977 | 1.68 | 3.61 | 0.02 | 0.04 | 0.02 | 0.04 | 0.01 | 0.03 | 18.0 | 202 | 2.4 | 2.0 | 1.4 | - | 1.01 | not measured | not measured | not measured | not measured | 2.41 | 0 of 21,425 | yes |
 | tiervec `96c684e5` | [`tv-c-segments`](results/bakeoff-752-1m-x-20261223/tv-c-segments-write.json): sq8=true, sq8Centered=true, sq8Only=true, mergeMode=INSERT | 32 | 240 | 0.979 | 2.00 | 4.00 | 0.02 | 0.04 | 0.02 | 0.05 | 0.01 | 0.03 | 8.21 | 187 | 2.4 | 2.1 | 1.4 | - | 1.01 | not measured | not measured | not measured | not measured | 5.61 | 0 of 21,425 | yes |
@@ -118,6 +121,7 @@ Qdrant and Lance also keep the 32-bit rows on disk here. No search reads them.
 | hnswlib 0.8.0+ | [`hnswlib-f32`](results/bakeoff-752-1m-20261222/hnswlib-f32-write.json) | 32 | 160 | 0.950 | 0.85 | 1.16 (due 2.72) | 1.21 | 7.28 (due 10.5) | 1.71 | 5.38 | 0.01 | 0.01 (due 1.62) | 81.6 | 319 | 3.3 | 3.8 | 3.8 | - | 3.48 | not measured | not measured | not measured | not measured | 1.34 | 61 of 21,425 | yes |
 | DiskANN3 0.64.0+main | [`diskann3-f32`](results/bakeoff-752-1m-20261222/diskann3-f32-write.json): L_build=100, R=64, alpha=1.2, repr=full | 64 + slack | 64 | 0.956 | 1.06 | 1.46 | 1.38 | 2.23 | 2.19 | 4.47 | 0.73 | 2.90 | 11.2 | 353 | 4.5 | 4.3 | 4.3 | - | - | not measured | not measured | not measured | not measured | 1.63 | 0 of 21,425 | yes |
 | FAISS 1.16.1 | [`faiss-hnswflat`](results/bakeoff-752-1m-20261222/faiss-hnswflat-write.json): hnswflat, M=32, ef_construction=200 | 64 | 128 | 0.973 | 0.86 | 1.27 | 1.17 | 2.11 | 1.18 | 2.10 | 0.00 | 0.01 | 31.4 | 422 | 5.5 | 8.3 | 4.2 | - | 3.97 | not measured | not measured | not measured | not measured | 2.72 | 4 of 21,425 | yes |
+| SVS 0.5.1 | [`svs-f32`](results/bakeoff-752-1m-b4c-20261223/svs-f32-write.json): L_build=200, R=64, repr=full | 64 | 60 | 0.955 | 0.85 | 1.18 | 2.82 | 4.51 | 2.83 | 4.53 | 0.00 | 0.01 | 230.9 | 1,604 | 10.3 | 9.0 | 8.9 | - | 3.61 | not measured | not measured | not measured | not measured | 4.49 | 1 of 21,425 | yes |
 | usearch 2.26.6 | [`usearch-f32`](results/bakeoff-752-1m-20261222/usearch-f32-write.json) | 32 | 192 | 0.947 | 1.94 | 2.66 | 1.31 | 2.62 | 1.31 | 2.60 | 0.00 | 0.01 | 5.17 | 1,199 | 3.3 | 3.8 | 3.8 | - | 3.48 | not measured | not measured | not measured | not measured | 1.28 | 40 of 21,425 | no: lowest recall 0.947 |
 | Lucene 10.6.1 | [`lucene-f32`](results/bakeoff-752-1m-20261222/lucene-f32-write.json): M=16, beam_width=100, format=hnsw | 32 | 96 | 0.953 | 1.74 | 4.58 | 0.81 | 1.32 | 0.92 | 1.48 | 0.23 | 0.51 | 1,865 | 172 | 10.2 | 10.3 | 10.3 | 5.8 | 3.83 | not measured | not measured | not measured | not measured | 2.42 | 0 of 21,425 | no: slowest operation 1.9 s |
 
@@ -133,6 +137,14 @@ Qdrant and Lance also keep the 32-bit rows on disk here. No search reads them.
 
 
 ### 16-bit floats only
+
+
+**4 cores**
+
+| Library | Run and settings | Links | Effort | Lowest recall@10 | Search p50 ms | Search p99 ms | Add p50 ms | Add p99 ms | Update p50 ms | Update p99 ms | Delete p50 ms | Delete p99 ms | Slowest op ms | Build s | Peak own GiB, build | Peak own GiB, stream | Own GiB, end | Mapped files GiB | Disk GiB | of it full vectors GiB | Written GiB, build | Written GiB, save and tune | Written GiB, stream | CPU s per 1,000 ops | New rows not found | Meets the limits |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| NGT 2.9.3 | [`ngt-f16`](results/bakeoff-752-1m-v4c-20261223/ngt-f16-write.json): object=f16 | about 32 | 1.15 | 0.984 | 1.11 | 10.6 | 0.71 | 5.43 (due 7.15) | 1.11 | 6.42 (due 8.27) | 0.25 | 3.45 (due 5.27) | 7,373 | 441 | 2.1 | 2.5 | 2.5 | - | 2.01 | not measured | not measured | not measured | not measured | 1.32 | 4 of 21,425 | no: slowest operation 7.4 s |
+| SVS 0.5.1 | [`svs-f16`](results/bakeoff-752-1m-b4c-20261223/svs-f16-write.json): L_build=200, R=64, repr=f16 | 64 | 60 | 0.949 | 0.59 | 0.88 | 1.98 | 3.34 | 1.98 | 3.35 | 0.00 | 0.01 | 226.3 | 1,053 | 8.9 | 7.3 | 7.2 | - | 1.95 | not measured | not measured | not measured | not measured | 3.34 | 0 of 21,425 | no: lowest recall 0.949 |
 
 
 **2 cores**
@@ -268,6 +280,13 @@ The lowest recall is over 500 queries at each checkpoint. **Aged minus fresh** c
 | tiervec `93b98205` | [`tv-sq8`](results/aging-752-100k-20261222/tv-sq8-aging.json): fp16=true, sq8=true, mergeMode=INSERT | 32 | 320 | 0.970 | 1.36 | 2.30 | 0.01 | 0.03 | 0.02 | 0.03 | 0.01 | 0.02 | 15.7 | 11 | 0.50 | 0.87 | 0.36 | - | 0.23 | not measured | not measured | not measured | not measured | 0.73 | 0 of 17,034 | 0.970 | 0.973 | -0.006 | 3.07 | yes |
 
 
+**2 cores**
+
+| Library | Run and settings | Links | Effort | Lowest recall@10 | Search p50 ms | Search p99 ms | Add p50 ms | Add p99 ms | Update p50 ms | Update p99 ms | Delete p50 ms | Delete p99 ms | Slowest op ms | Build s | Peak own GiB, build | Peak own GiB, stream | Own GiB, end | Mapped files GiB | Disk GiB | of it full vectors GiB | Written GiB, build | Written GiB, save and tune | Written GiB, stream | CPU s per 1,000 ops | New rows not found | Recall start | Recall end | Aged minus fresh | Renewals | Meets the limits |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| vsag 1.1.0 | [`vsag-sq8-fp16-b16`](results/aging-752-100k-v2-20261223/vsag-sq8-fp16-b16-aging.json): base=sq8, remove_batch=16, rerank=fp16 | 32 | 320 | 0.966 | 1.16 | 2.09 (due 9.27) | 1.23 | 2.51 (due 10.3) | 1.47 | 14.0 | 0.01 | 11.6 | 30.4 | 32 | 0.80 | 0.66 | 0.66 | - | 0.23 | not measured | not measured | not measured | not measured | 1.03 | 44 of 17,034 | 0.972 | 0.975 | -0.006 | 3.07 | yes |
+
+
 ### 8-bit codes, 32-bit recheck
 
 
@@ -308,3 +327,65 @@ The lowest recall is over 500 queries at each checkpoint. **Aged minus fresh** c
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | tiervec `93b98205` | [`tv-rabitq4`](results/aging-752-100k-20261222/tv-rabitq4-aging.json): codes=rabitq4, fp16=true, mergeMode=INSERT | 32 | 320 | 0.970 | 1.40 | 2.32 | 0.02 | 0.05 | 0.02 | 0.05 | 0.01 | 0.03 | 18.3 | 32 | 0.44 | 0.80 | 0.37 | - | 0.21 | not measured | not measured | not measured | not measured | 1.46 | 0 of 17,034 | 0.970 | 0.976 | -0.003 | 3.07 | yes |
 | ScaNN 1.4.2+ | [`scann-bf16`](results/aging-752-100k-r2-20261223/scann-bf16-aging.json): reorder=bfloat16 | - | 384 (tuning target missed) | 0.965 | 3.33 | 4.10 (due 75.6) | 0.24 | 0.34 (due 81.2) | 0.24 | 0.35 (due 83.5) | 0.07 | 0.10 (due 38.9) | 555.6 | 11 | 0.80 | 1.17 | 1.16 | - | 0.18 | not measured | not measured | not measured | not measured | 1.08 | 0 of 17,034 | 0.967 | 0.968 | -0.007 | 3.07 | yes |
+
+
+## Searches beside writes
+
+One run of each library, 100,000 vectors, 20,000 operations of the write mix, 4 cores. The host was not quiet: its 1-minute load average at the start of these runs was 10 to 49. Times count from the moment a search was due. One thread searches while a second one writes. Under "driver lock" the test program lets only one of the two call the library at a time ([README](README.md#searches-beside-writes-beside)).
+
+| Library | Stored form | Effort | Lowest recall@10 | Lock | Search p50 / p99 / max ms, writes stopped | Search p50 / p99 / max ms, beside writes | Beside writes without the wait, p50 / p99 ms | Write p99 ms alone | Write p99 ms beside searches | Overlap searches / writes | Deleted returned / probes missed | Meets the limits |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| DiskANN3 0.64.0+main | 8-bit codes, 16-bit recheck | 64 | 0.965 | none | 0.8 / 1.0 / 1.1 | 0.7 / 1.0 / 1.1 | 0.61 / 0.82 | 3.3 | 3.3 | 1.00 / 0.99 | 0 / 0 of 711 | yes |
+| FAISS 1.16.1 | 32-bit floats only | 64 | 0.972 | driver lock | 0.6 / 0.8 / 2.5 | 0.6 / 1.7 / 112.2 | 0.42 / 0.69 | 1.6 | 1.7 | 1.00 / 0.99 | 0 / 0 of 711 | yes |
+| hnswlib 0.8.0+ | 32-bit floats only | 120 | 0.972 | driver lock | 0.7 / 0.9 / 1.1 | 0.7 / 3.2 / 4.5 | 0.55 / 0.75 | 4.0 | 4.0 | 1.00 / 0.99 | 0 / 2 of 711 | yes |
+| Qdrant (`qdrant-edge`) 0.10.0 | 8-bit codes, 32-bit recheck | 96 | 0.966 | none | 1.0 / 1.7 / 1.8 | 0.9 / 1.7 / 13.0 | 0.84 / 1.58 | 0.3 | 0.4 | 1.00 / 0.99 | 0 / 0 of 711 | yes |
+| tiervec `021f8d88` | 8-bit codes, 16-bit recheck | 120 | 0.978 | none | 0.8 / 1.2 / 1.4 | 0.8 / 1.2 / 1.5 | 0.62 / 1.05 | 0.3 | 0.3 | 1.00 / 0.99 | 0 / 0 of 711 | yes |
+| vsag 1.1.0 | 8-bit codes, 16-bit recheck | 120 | 0.962 | none | 1.3 / 1.8 / 1.8 | 0.8 / 7.8 / 10.3 | 0.62 / 7.68 | 12.0 | 11.4 | 1.00 / 0.99 | 0 / 2 of 711 | yes |
+
+
+## Searches limited to one user's rows
+
+One run of each library, 100,000 vectors, 20,000 operations of the write mix, 4 cores. The host was not quiet: its 1-minute load average at the start of these runs was 7 to 46. Times count from the moment a search was due. Every row belongs to one user, and every search asks for the ten nearest rows of one user, with the library's own filter ([README](README.md#search-with-a-filter-filtered)). The column names give the share of all rows that the user has. One thread asks all four shares in turn, so a slow share also makes the p99 of the other shares worse, and the p50 too when the thread cannot keep up. Where the time from the due moment is much higher than the time of the call, the second is in brackets (no wait). A host can also scan the rows of a very small group exactly, which this test does not do.
+
+Rows of another user, deleted rows, or repeated rows returned, over these runs: 0.
+
+
+### Users' rows drawn at random
+
+| Library | Stored form | 0.1%: effort | 0.1%: lowest recall | 0.1%: p50 / p99 ms | 1%: effort | 1%: lowest recall | 1%: p50 / p99 ms | 10%: effort | 10%: lowest recall | 10%: p50 / p99 ms | 50%: effort | 50%: lowest recall | 50%: p50 / p99 ms |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| DiskANN3 0.64.0+main | 8-bit codes, 16-bit recheck | 768 | 0.973 | 18.8 / 28.8 | 192 | 0.958 | 6.4 / 25.4 (no wait 5.26 / 7.52) | 96 | 0.976 | 2.9 / 17.4 (no wait 2.75 / 3.41) | 96 | 0.975 | 2.4 / 8.6 (no wait 2.30 / 3.28) |
+| FAISS 1.16.1 | 32-bit floats only | 4096 | 0.962 | 16.9 / 19.6 | 768 | 0.964 | 3.7 / 17.3 (no wait 3.30 / 4.22) | 192 | 0.971 | 1.2 / 11.1 (no wait 1.06 / 1.47) | 96 | 0.979 | 0.8 / 1.0 |
+| hnswlib 0.8.0+ | 32-bit floats only | 10 | 0.992 | 15.6 / 24.5 | 20 | 0.982 | 6.0 / 21.0 (no wait 5.28 / 7.79) | 30 | 0.966 | 1.3 / 12.8 (no wait 1.17 / 1.71) | 80 | 0.977 | 0.9 / 1.2 |
+| Qdrant (`qdrant-edge`) 0.10.0 | 8-bit codes, 32-bit recheck | 16 | 1.000 | 0.5 / 0.8 | 16 | 0.997 | 0.7 / 0.9 | 48 | 0.976 | 1.0 / 1.2 | 384 | 0.977 | 2.2 / 2.6 |
+| tiervec `021f8d88` | 8-bit codes, 16-bit recheck | 20 | 0.997 | 0.6 / 0.9 | 20 | 0.996 | 0.9 / 1.3 | 40 | 0.994 | 2.4 / 3.0 | 80 | 0.981 | 0.9 / 1.3 |
+| vsag 1.1.0 | 8-bit codes, 16-bit recheck | 10 | 0.988 | 13.2 / 21.9 | 20 | 0.982 | 4.8 / 16.9 (no wait 4.26 / 6.17) | 30 | 0.974 | 1.2 / 8.4 (no wait 1.04 / 1.50) | 80 | 0.971 | 0.9 / 5.6 (no wait 0.74 / 1.02) |
+
+- hnswlib 0.8.0+: 1 of 541 new rows not found by their user right after the write.
+
+
+### Users' rows close together (by topic)
+
+| Library | Stored form | 0.1%: effort | 0.1%: lowest recall | 0.1%: p50 / p99 ms | 1%: effort | 1%: lowest recall | 1%: p50 / p99 ms | 10%: effort | 10%: lowest recall | 10%: p50 / p99 ms | 50%: effort | 50%: lowest recall | 50%: p50 / p99 ms |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| DiskANN3 0.64.0+main | 8-bit codes, 16-bit recheck | 768 | 0.945 | 23.5 / 65.4 (no wait 21.9 / 37.2) | 1536 | 0.973 | 33.0 / 76.4 (no wait 25.7 / 57.6) | 768 | 0.990 | 21.6 / 71.5 (no wait 12.6 / 19.6) | 192 | 0.981 | 3.9 / 58.8 (no wait 2.83 / 4.40) |
+| FAISS 1.16.1 | 32-bit floats only | 12288 | 0.976 | 16999.7 / 28353.5 (no wait 78.3 / 83.3) | 16384 (top of the grid, tuning target missed) | 0.958 | 17085.6 / 28428.3 (no wait 125.7 / 133.3) | 3072 | 0.983 | 17077.0 / 28409.8 (no wait 12.2 / 14.3) | 256 | 0.978 | 17052.1 / 28337.8 (no wait 1.30 / 1.73) |
+| hnswlib 0.8.0+ | 32-bit floats only | 10 | 0.993 | 15.5 / 35.6 | 20 | 0.986 | 10.6 / 46.7 (no wait 8.10 / 42.0) | 30 | 0.972 | 7.5 / 40.8 (no wait 6.11 / 14.7) | 80 | 0.972 | 0.7 / 26.2 (no wait 0.54 / 4.00) |
+| Qdrant (`qdrant-edge`) 0.10.0 | 8-bit codes, 32-bit recheck | 16 | 1.000 | 0.5 / 0.7 | 16 | 0.995 | 0.6 / 0.8 | 64 | 0.967 | 0.9 / 1.2 | 192 | 0.931 | 1.1 / 1.8 |
+| tiervec `021f8d88` | 8-bit codes, 16-bit recheck | 20 | 0.997 | 0.6 / 0.8 | 20 | 0.991 | 0.7 / 1.0 | 20 | 0.986 | 2.2 / 2.7 | 80 | 0.977 | 0.8 / 4.9 |
+| vsag 1.1.0 | 8-bit codes, 16-bit recheck | 10 | 0.989 | 14.1 / 38.9 | 20 | 0.984 | 9.4 / 49.8 (no wait 7.03 / 41.0) | 30 | 0.965 | 6.5 / 40.7 (no wait 5.33 / 11.9) | 80 | 0.969 | 0.9 / 32.2 (no wait 0.66 / 4.16) |
+
+- DiskANN3 0.64.0+main at 0.1%: lowest recall 0.945, under the limit of 0.95.
+- DiskANN3 0.64.0+main at 0.1%: fewer than ten rows in 10 of 1651 searches.
+- FAISS 1.16.1 at 0.1%: p99 from the due moment over the limit of 100 ms.
+- FAISS 1.16.1 at 0.1%: slowest search 28.5 s, over the limit of 1 s.
+- FAISS 1.16.1 at 1%: p99 from the due moment over the limit of 100 ms.
+- FAISS 1.16.1 at 1%: slowest search 28.6 s, over the limit of 1 s.
+- FAISS 1.16.1 at 10%: p99 from the due moment over the limit of 100 ms.
+- FAISS 1.16.1 at 10%: slowest search 28.5 s, over the limit of 1 s.
+- FAISS 1.16.1 at 50%: p99 from the due moment over the limit of 100 ms.
+- FAISS 1.16.1 at 50%: slowest search 28.4 s, over the limit of 1 s.
+- FAISS 1.16.1: slowest write 28.6 s, over the limit of 1 s.
+- hnswlib 0.8.0+: 1 of 534 new rows not found by their user right after the write.
+- Qdrant (`qdrant-edge`) 0.10.0 at 50%: lowest recall 0.931, under the limit of 0.95.
+- vsag 1.1.0: 1 of 534 new rows not found by their user right after the write.

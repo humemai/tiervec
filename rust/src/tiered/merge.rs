@@ -353,7 +353,7 @@ impl TieredIndex {
                     .sum::<usize>()
             });
             // the cap is read once, before the estimate; the build gets this configuration, not a new read of the budget
-            let pinned = self.pinned(&w.cfg, how);
+            let mut pinned = self.pinned(&w.cfg, how);
             let mut checked = self.check_budget(
                 &w,
                 visible + hidden_base,
@@ -381,15 +381,17 @@ impl TieredIndex {
                     insert = None;
                 }
             }
-            let extra = match checked {
+            let asked = match checked {
                 Err(Error::BuildRefused { .. }) if !force => return Ok(MergeOutcome::Waited),
                 checked => checked?,
             };
             // the permit of the host: a due merge waits when it is refused, a forced one reports it
-            let permit = match self.permit(BuildKind::Merge, extra, "a merge", visible) {
+            let (permit, records) = match self.permit(BuildKind::Merge, asked, "a merge", visible) {
                 Err(Error::BuildRefused { .. }) if !force => return Ok(MergeOutcome::Waited),
                 permit => permit?,
             };
+            pinned.one_bit_walk = records > 0; // carried through the build
+            let extra = asked.0 + records;
             (
                 picked, seen, pinned, how, visible, insert, big_merge, permit, extra,
             )
@@ -409,7 +411,12 @@ impl TieredIndex {
         // takes it (`SegmentRow`)
         let live =
             |at: usize, row: usize| insert != Some(at) && seen[at][row >> 6] >> (row & 63) & 1 == 0;
-        let mut rows = Vec::with_capacity(visible);
+        // room for the rows that are listed below: not those of a graph that is copied
+        let listed = (picked.iter().enumerate())
+            .filter(|&(at, _)| insert != Some(at))
+            .map(|(_, p)| p.rows())
+            .sum::<usize>();
+        let mut rows = Vec::with_capacity(listed.min(visible));
         for (at, part) in picked.iter().enumerate() {
             if insert == Some(at) {
                 continue; // its graph is copied, not read row by row
@@ -451,6 +458,7 @@ impl TieredIndex {
                     rate,
                     cfg.build_threads as usize,
                     beside,
+                    cfg.one_bit_walk,
                 )?]
             }
             None => {
@@ -492,11 +500,9 @@ impl TieredIndex {
         drop(turn); // the counters go to a sink of the host, which may call the tier: not under the work lock
         // the rows that the merge built in: with MergeMode.INSERT the copied graph of the base is not one of them (`built` of Java)
         self.count_merge(built_rows, big_merge, started.elapsed());
-        // the graph's lists are many small blocks that glibc would keep (issue #752). Only after a merge that took the largest segment: the call
-        // costs time, and what a small merge leaves is used again by the next. No lock is held here
-        if big_merge {
-            crate::trim::give_back_freed();
-        }
+        // the graph's lists are many small blocks that glibc would keep (issues #703 and #752). After every merge: what the small merges of a
+        // load leave is not all used again by the next, and it adds up. No lock is held here
+        crate::trim::give_back_freed();
         Ok(MergeOutcome::Ran)
     }
 }

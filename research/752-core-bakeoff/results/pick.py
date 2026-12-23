@@ -4,10 +4,10 @@
     uv run --no-project python -I pick.py --settings settings.tsv --results <tune kit>/results --out picked.tsv
 
 Every setting must have a counted run (<results>/<setting>-write/RAN). A setting is eligible when its run has a result line that was not stopped,
-meets the limits, reached the tuning target, and returned no deleted row. Among the eligible settings of a library: the lowest CPU time per 1,000
+meets the limits, reached the tuning target, returned no deleted row, and had no failure of its maintenance. Among the eligible settings of a library: the lowest CPU time per 1,000
 operations; of those within 5 percent of it, the lowest peak anonymous memory (load or stream); of equals, the one listed first. A library without
-an eligible setting still enters the final, with the setting that returned no deleted row, was not stopped, and has the highest lowest recall
-(of equals, listed first). The output has one line per library: library, library, params.
+an eligible setting still enters the final: of its runs that were not stopped, returned no deleted row, and had no failure of the maintenance (of those, the ones that met the limits,
+if any did), those whose lowest recall is within 0.005 of the highest (and at least 0.95 when the highest is) are compared by the same rule; without such a run its first setting enters. The output has one line per library: library, library, params.
 """
 
 import argparse
@@ -16,15 +16,17 @@ import sys
 from pathlib import Path
 
 CPU_MARGIN = 0.05
+RECALL_MARGIN = 0.005
+RECALL_LIMIT = 0.95
+
+
+def clean(r):
+    """The run went to its end, and nothing in it was wrong. The program writes the line also when the maintenance failed."""
+    return r["aborted_at_op"] == 0 and r["violations_deleted_returned"] == 0 and r["maintain"]["error"] is None
 
 
 def eligible(r):
-    return (
-        r["aborted_at_op"] == 0
-        and r["meets_limits"] is True
-        and r["target_met"] is True
-        and r["violations_deleted_returned"] == 0
-    )
+    return clean(r) and r["meets_limits"] is True and r["target_met"] is True
 
 
 def peak_anon(r):
@@ -33,17 +35,21 @@ def peak_anon(r):
 
 def pick(runs):
     """runs: (setting, result or None) in the order of the settings file. Returns (setting, why)."""
-    good = [(s, r) for s, r in runs if r and eligible(r)]
-    if good:
-        least = min(r["cpu_s_per_1000_ops"] for _, r in good)
-        near = [(s, r) for s, r in good if r["cpu_s_per_1000_ops"] <= least * (1 + CPU_MARGIN)]
-        s, r = min(near, key=lambda x: peak_anon(x[1]))  # min keeps the first of equals
-        return s, f"eligible: {r['cpu_s_per_1000_ops']:.3f} CPU s per 1,000 operations, peak {peak_anon(r)} KiB"
-    rest = [(s, r) for s, r in runs if r and r["violations_deleted_returned"] == 0]
-    if not rest:
-        return runs[0][0], "NONE ELIGIBLE: no run gave a result without a deleted row, so the first setting enters"
-    s, r = max(rest, key=lambda x: (x[1]["aborted_at_op"] == 0, x[1]["recall_min"]))  # max keeps the first of equals
-    return s, f"NONE ELIGIBLE: highest lowest recall {r['recall_min']:.3f}"
+    good, word = [(s, r) for s, r in runs if r and eligible(r)], "eligible"
+    if not good:
+        word = "NONE ELIGIBLE, the cheapest near the highest recall"
+        good = [(s, r) for s, r in runs if r and clean(r)]
+        good = [(s, r) for s, r in good if r["meets_limits"]] or good
+        if not good:
+            return runs[0][0], "NONE ELIGIBLE: no run went to its end without a deleted row or a failed maintenance, so the first setting enters"
+        top = max(r["recall_min"] for _, r in good)
+        least = max(top - RECALL_MARGIN, RECALL_LIMIT) if top >= RECALL_LIMIT else top - RECALL_MARGIN
+        good = [(s, r) for s, r in good if r["recall_min"] >= least - 1e-9]
+    least = min(r["cpu_s_per_1000_ops"] for _, r in good)
+    near = [(s, r) for s, r in good if r["cpu_s_per_1000_ops"] <= least * (1 + CPU_MARGIN)]
+    s, r = min(near, key=lambda x: peak_anon(x[1]))  # min keeps the first of equals
+    cost = f"{r['cpu_s_per_1000_ops']:.3f} CPU s per 1,000 operations, peak {peak_anon(r)} KiB"
+    return s, f"{word}: lowest recall {r['recall_min']:.3f}, {cost}"
 
 
 def read(results, setting):

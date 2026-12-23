@@ -125,27 +125,37 @@ pub fn recall(got: &[Vec<u32>], truth: &[Vec<u32>]) -> f64 {
     hit as f64 / (got.len().max(truth.len()) * K) as f64
 }
 
+/// The least recall@10 that the update test accepts.
+pub const RECALL_LIMIT: f64 = 0.95;
+
 /// The limits of the update test (#723, #752): recall@10 at least 0.95 at every checkpoint, search p99 at most 100 ms and the slowest
 /// operation at most 1 s, both from the scheduled start, and the run kept up with its schedule (it was not stopped).
 pub fn meets_limits(recall_min: f64, search_p99_us: u64, slowest_us: u64, stopped: bool) -> bool {
-    !stopped && recall_min >= 0.95 && search_p99_us <= 100_000 && slowest_us <= 1_000_000
+    !stopped && recall_min >= RECALL_LIMIT && search_p99_us <= 100_000 && slowest_us <= 1_000_000
 }
 
+/// How far below the best recall of the sweep the chosen effort may be when no effort reaches the target.
+pub const NEAR_BEST: f64 = 0.002;
+
 /// The search effort the driver picks after the build, the same way for every candidate: the least effort of `recalls` (effort, recall@10 on
-/// the tuning queries, any order) whose recall reaches `target`; when none does, the effort with the best recall (the least of equals) and `false`.
+/// the tuning queries, any order) whose recall reaches `target`. When none does, the least effort whose recall is within `NEAR_BEST` of the best
+/// one (and not below `RECALL_LIMIT` when the best is not), and `false`: above that point a library pays many times the work for a recall that the codes no longer give.
 pub fn choose_effort(recalls: &[(f64, f64)], target: f64) -> Option<(f64, bool)> {
     let mut sorted: Vec<(f64, f64)> = recalls.to_vec();
     sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
     if let Some((e, _)) = sorted.iter().find(|(_, r)| *r >= target) {
         return Some((*e, true));
     }
-    let mut best: Option<(f64, f64)> = None;
-    for (e, r) in &sorted {
-        if best.is_none_or(|(_, br)| *r > br) {
-            best = Some((*e, *r));
-        }
+    let best = sorted.iter().map(|(_, r)| *r).max_by(f64::total_cmp)?;
+    let mut least = best - NEAR_BEST;
+    if best >= RECALL_LIMIT {
+        least = least.max(RECALL_LIMIT);
     }
-    best.map(|(e, _)| (e, false))
+    // a recall is a multiple of 1 / (queries * k): the small term keeps a difference of exactly NEAR_BEST in
+    sorted
+        .iter()
+        .find(|(_, r)| *r >= least - 1e-9)
+        .map(|(e, _)| (*e, false))
 }
 
 #[cfg(test)]
@@ -215,6 +225,22 @@ mod tests {
             Some((10.0, false))
         );
         assert_eq!(choose_effort(&[], 0.95), None);
+        assert_eq!(
+            choose_effort(&[(240.0, 0.9492), (480.0, 0.9510)], 0.97),
+            Some((480.0, false)),
+            "no effort below the limit while another one is above it"
+        );
+        let flat = [
+            (80.0, 0.946),
+            (240.0, 0.9575),
+            (480.0, 0.9591),
+            (2000.0, 0.9595),
+        ];
+        assert_eq!(
+            choose_effort(&flat, 0.97),
+            Some((240.0, false)),
+            "the codes give no more: the least effort near the best, not the last thousandth at eight times the work"
+        );
     }
 
     #[test]

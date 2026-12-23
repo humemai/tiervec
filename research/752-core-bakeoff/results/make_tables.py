@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write ../RESULTS.md from the run files results/<kit>/<run>.json (humemai/tiervec#799). Standard library only.
+"""Write ../RESULTS.md from the run files results/<kit>/<run>.json and the lines results/<kit>/<run>.jsonl (humemai/tiervec#799). Standard library only.
 
     uv run --no-project python research/752-core-bakeoff/results/make_tables.py          # write RESULTS.md
     uv run --no-project python research/752-core-bakeoff/results/make_tables.py --check  # fail when it is not up to date
@@ -12,6 +12,9 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+import summarize  # noqa: E402  (the rows of `beside` and `filtered` lines are made there)
+
 OUT = HERE.parent / "RESULTS.md"
 
 # The order of the stored-form tables. A form that is not listed here is added at the end.
@@ -48,6 +51,11 @@ NAMES = {
     "usearch": "usearch",
     "vsag": "vsag",
 }
+
+
+def adapter_of(name):
+    """The key of NAMES for the name that an adapter reports."""
+    return next(a for a in NAMES if name.lower().startswith(a))
 
 
 def stored_form(adapter, p):
@@ -319,7 +327,7 @@ def columns(test):
 
 INTRO = """# Results of the core bake-off
 
-<!-- Written by results/make_tables.py from results/*/*.json. Do not edit by hand. -->
+<!-- Written by results/make_tables.py from results/*/*.json and *.jsonl. Do not edit by hand. -->
 
 This page lists the runs of the core bake-off ([#752](https://github.com/humemai/tiervec/issues/752)). It tests vector index libraries with one program and one stream of operations ([README](README.md)), on 768-dimensional text embeddings with cosine distance. The **write mix** loads 1,000,000 vectors and then runs 600,000 operations at 200 per second, mostly adds, updates, and deletes. The **aging** test holds 100,000 live vectors and replaces them about three times, in 810,000 operations at 300 per second. A run meets the limits when recall@10 is at least 0.95 at every checkpoint, the search p99 is at most 100 ms, no operation takes more than 1 second, and the run does not fall more than 30 seconds behind.
 
@@ -327,14 +335,15 @@ This page lists the runs of the core bake-off ([#752](https://github.com/humemai
 
 How to read the tables:
 
-- Each table holds one stored form (what the index keeps of each vector) and one number of cores. Tables with 2 cores and tables with 4 cores cannot be compared.
+- Each table of the write mix and of aging holds one stored form (what the index keeps of each vector) and one number of cores. Tables with 2 cores and tables with 4 cores cannot be compared.
+- The sections on searches beside writes and on searches limited to one user's rows are different: their tables mix stored forms (the column says which), and their times count from the moment an operation was due.
 - Rows that meet the limits come first, with the lowest peak of own memory first (the higher of the build and the stream). The other rows follow, each with the reason.
 - **Own memory** is anonymous memory of the process. It includes about 0.1 GiB of the test program at 1,000,000 vectors. It does not include the mapped input file of vectors (about 3 GiB resident at 1,000,000).
 - **Mapped files** is file-backed memory at the peak of the stream without the input file of vectors: index files that the library maps and that were in memory. A page mapped twice counts twice. The figure is approximate, and it is shown above 0.25 GiB.
 - Latencies are work times. "due" adds the figure counted from the moment the operation was due, when it is much higher. The limits and the slowest operation are judged from the due moment.
 - **Links** is the number of links per row on the base layer of the graph. Rows with different numbers are not on equal terms. "+ slack" (DiskANN3) means that a row may keep up to 1.3 times as many before its list is pruned.
 - CPU time is for the whole process during the stream, so it includes merges, rebuilds, and the checks of the test program.
-- **Effort** is the search effort that the test program chose: the least of its grid that reached recall 0.97 on queries that are not scored. "tuning target missed" means that no effort reached it: the latencies of the row are those of the effort with the best recall in the tuning, not of the target. "top of the grid" means that the chosen effort is the highest that was tried.
+- **Effort** is the search effort that the test program chose: the least of its grid that reached recall 0.97 on queries that are not scored. "tuning target missed" means that no effort reached it: the latencies of the row are those of the effort with the best recall in the tuning, not of the target. In the fair round, they are those of the least effort within 0.002 of that best recall, and at least 0.95 when the best is. "top of the grid" means that the chosen effort is the highest that was tried.
 - **Disk** is the size of a save at the end. "of it full vectors" is the part that is 16 or 32 bit vectors, where the adapter can tell; the rest is codes, graph, and ids.
 - **Written** is what the process wrote to disk (`/proc/self/io`), for the build, for the save and the choice of the effort, and for the stream. A page counts when it is changed; "cancelled" bytes were removed again before they reached the disk. The test program writes no file in these windows.
 - **Build** is the first load of all rows into an empty index. Every run builds with 3 threads, also on 2 cores.
@@ -347,9 +356,162 @@ def size(r):
     return (r.get("result") or {}).get("n") or r.get("n") or MAIN_N[r["test"]]
 
 
-def render(runs):
+def side_library(r):
+    """(library with its version, stored form) of a `beside` or `filtered` line."""
+    adapter = adapter_of(r["adapter"]["name"])
+    lib = {"version": r["adapter"]["version"], "commit": r["adapter"]["commit"]}
+    return [library({"adapter": adapter, "library": lib}), stored_form(adapter, r["params"])]
+
+
+def markdown(cols, rows):
+    head = ["| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
+    return head + ["| " + " | ".join(r) + " |" for r in rows] + [""]
+
+
+def bullets(notes):
+    return [f"- {n}" for n in notes] + ([""] if notes else [])
+
+
+def one_of(lines, key):
+    values = {r[key] for r in lines}
+    if len(values) != 1:
+        raise ValueError(f"the lines differ in {key}: {values}")
+    return values.pop()
+
+
+def setup(lines):
+    """What every line of a section has in common, and what else ran on the host."""
+    loads = [r["env_loadavg"] for r in lines]
+    return (
+        f"One run of each library, {one_of(lines, 'n'):,} vectors, {one_of(lines, 'ops'):,} operations of the write mix, "
+        f"{one_of(lines, 'cores')} cores. The host was not quiet: its 1-minute load average at the start of these runs was "
+        f"{min(loads):.0f} to {max(loads):.0f}. Times count from the moment a search was due."
+    )
+
+
+def run_notes(who, r):
+    """What a whole `beside` or `filtered` line has to say beyond its table."""
+    notes = []
+    if r["aborted_at_op"]:
+        notes.append(f"{who}: stopped at operation {r['aborted_at_op']:,}, too far behind the stream.")
+    if r["maintain"]["error"]:
+        notes.append(f"{who}: maintenance failed: {r['maintain']['error']}.")
+    return notes
+
+
+def beside_section(lines):
+    picked = {
+        "Effort": "effort",
+        "Lowest recall@10": "lowest recall@10",
+        "Lock": "lock",
+        "Search p50 / p99 / max ms, writes stopped": "search p50 / p99 / max ms, writes stopped",
+        "Search p50 / p99 / max ms, beside writes": "search p50 / p99 / max ms, beside writes",
+        "Write p99 ms alone": "write p99 ms alone",
+        "Write p99 ms beside searches": "write p99 ms beside searches",
+        "Overlap searches / writes": "overlap searches / writes",
+        "Deleted returned / probes missed": "deleted returned / probes missed",
+        "Meets the limits": "meets limits",
+    }
+    rows, notes = [], []
+    for r in sorted(lines, key=lambda r: adapter_of(r["adapter"]["name"])):
+        cells = dict(zip(summarize.BESIDE_HEAD, summarize.beside_row(r), strict=True))
+        cells["effort"] = effort(r)
+        row = side_library(r) + [cells[c] for c in picked.values()]
+        s = r["search_beside"]
+        row.insert(7, f"{ms(s['work_p50_us'])} / {ms(s['work_p99_us'])}")
+        rows.append(row)
+        said = run_notes(row[0], r)
+        if r["violations_deleted_returned"]:
+            said.append(f"{row[0]}: {r['violations_deleted_returned']:,} deleted rows returned.")
+        if not r["meets_limits"]:
+            if r["recall_min"] < 0.95:
+                said.append(f"{row[0]}: lowest recall {r['recall_min']:.3f}, under the limit of 0.95.")
+            if s["sched_p99_us"] > 100_000:
+                said.append(f"{row[0]}: search p99 from the due moment over the limit of 100 ms.")
+            if not said:
+                said.append(f"{row[0]}: does not meet the limits (an operation over 1 s, or a row that must not come back).")
+        notes += said
+    cols = ["Library", "Stored form", *picked]
+    cols.insert(7, "Beside writes without the wait, p50 / p99 ms")
+    out = ["\n## Searches beside writes\n"]
+    out.append(
+        setup(lines) + " One thread searches while a second one writes. Under \"driver lock\" the test program lets only one "
+        "of the two call the library at a time ([README](README.md#searches-beside-writes-beside)).\n"
+    )
+    return out + markdown(cols, rows) + bullets(notes)
+
+
+def filtered_section(lines):
+    at = summarize.FILTERED_HEAD.index
+    out = ["\n## Searches limited to one user's rows\n"]
+    out.append(
+        setup(lines) + " Every row belongs to one user, and every search asks for the ten nearest rows of one user, with the "
+        "library's own filter ([README](README.md#search-with-a-filter-filtered)). The column names give the share of all rows "
+        "that the user has. One thread asks all four shares in turn, so a slow share also makes the p99 of the other shares "
+        "worse, and the p50 too when the thread cannot keep up. Where the time from the due moment is much higher than the time "
+        "of the call, the second is in brackets (no wait). A host can also scan the rows of a very small group exactly, which "
+        "this test does not do.\n"
+    )
+    if any(r["filter"] != "the library's own" for r in lines):
+        raise ValueError("a filtered line without the library's own filter: the text does not say that")
+    returned = sum(r[f"violations_{k}"] for r in lines for k in ("other_user_returned", "deleted_returned", "repeated"))
+    out.append(f"Rows of another user, deleted rows, or repeated rows returned, over these runs: {returned:,}.\n")
+    for layout, title in (("random", "Users' rows drawn at random"), ("topic", "Users' rows close together (by topic)")):
+        here = sorted((r for r in lines if r["layout"] == layout), key=lambda r: adapter_of(r["adapter"]["name"]))
+        if not here:
+            continue
+        if len({tuple(s["percent"] for s in r["sizes"]) for r in here}) != 1:
+            raise ValueError(f"the `{layout}` lines differ in their shares of rows")
+        shares = [f"{s['percent']:g}%" for s in here[0]["sizes"]]
+        cols = ["Library", "Stored form"]
+        for share in shares:
+            cols += [f"{share}: effort", f"{share}: lowest recall", f"{share}: p50 / p99 ms"]
+        rows, notes = [], []
+        for r in here:
+            row = side_library(r)
+            before = len(notes)
+            writes = max(r[k]["sched_max_us"] for k in ("add", "update", "delete"))
+            for s, cells in zip(r["sizes"], summarize.filtered_rows(r), strict=True):
+                q = s["search"]
+                time = cells[at("search p50 / p99 ms")]
+                if any("(due " in lat(q, p) for p in ("p50", "p99")):
+                    time += f" (no wait {ms(q['work_p50_us'])} / {ms(q['work_p99_us'])})"
+                # the grid of `filtered` goes on to 16,384 after the adapter's own (src/filtered.rs, WIDE_EFFORTS)
+                top = max([16384, *r["adapter"]["effort_grid"]])
+                row += [effort(s | {"effort_at_grid_top": s["setting"] >= top}), cells[at("lowest recall@10")], time]
+                who = f"{row[0]} at {cells[at('rows of the user')]}"
+                if s["recall_min"] < 0.95:
+                    notes.append(f"{who}: lowest recall {s['recall_min']:.3f}, under the limit of 0.95.")
+                if s["returned_fewer_than_ten"]:
+                    notes.append(f"{who}: fewer than ten rows in {cells[at('fewer than ten')]} searches.")
+                if q["sched_p99_us"] > 100_000:
+                    notes.append(f"{who}: p99 from the due moment over the limit of 100 ms.")
+                if q["sched_max_us"] > 1_000_000:
+                    notes.append(f"{who}: slowest search {q['sched_max_us'] / 1e6:.1f} s, over the limit of 1 s.")
+            rows.append(row)
+            if writes > 1_000_000:
+                notes.append(f"{row[0]}: slowest write {writes / 1e6:.1f} s, over the limit of 1 s.")
+            notes += run_notes(row[0], r)
+            bad = sum(r[f"violations_{k}"] for k in ("other_user_returned", "deleted_returned", "repeated"))
+            if bad:
+                notes.append(f"{row[0]}: {bad:,} rows returned that must not come back.")
+            if r["probe_not_found"]:
+                notes.append(
+                    f"{row[0]}: {r['probe_not_found']:,} of {r['probe_checked']:,} new rows not found by their user right after the write."
+                )
+            failed = not r["meets_limits"] or not all(s["meets_limits"] for s in r["sizes"])
+            if failed and len(notes) == before:
+                notes.append(f"{row[0]}: does not meet the limits.")
+        out.append(f"\n### {title}\n")
+        out += markdown(cols, rows)
+        out += bullets(notes)
+    return out
+
+
+def render(runs, side=()):
     out = [INTRO]
     returned = sum(r["result"]["violations_deleted_returned"] for r in runs if r.get("result"))
+    returned += sum(r["violations_deleted_returned"] for r in side)
     out.append(f"Deleted rows that a search returned, over all runs: {returned:,}.\n")
     for r in runs:
         status(r)
@@ -382,6 +544,12 @@ def render(runs):
                 out.append("|" + "---|" * len(cols))
                 out += ["| " + " | ".join(row(r, test)) + " |" for r in group]
                 out.append("")
+    for kind, section in (("beside", beside_section), ("filtered", filtered_section)):
+        lines = [r for r in side if r["kind"] == kind]
+        if len({(adapter_of(r["adapter"]["name"]), r.get("layout")) for r in lines}) != len(lines):
+            raise ValueError(f"two `{kind}` lines of one library: the section shows one run each")
+        if lines:
+            out += section(lines)
     return "\n".join(out).rstrip() + "\n"
 
 
@@ -389,8 +557,13 @@ def load(folder=HERE):
     return [json.loads(f.read_text()) for f in sorted(folder.glob("*/*.json"))]
 
 
+def load_side(folder=HERE):
+    """The result lines of `beside` and `filtered` runs."""
+    return [json.loads(f.read_text()) for f in sorted(folder.glob("*/*.jsonl"))]
+
+
 def main(argv):
-    text = render(load())
+    text = render(load(), load_side())
     if "--check" in argv:
         if not OUT.exists() or OUT.read_text() != text:
             print(f"{OUT.name} is not up to date: run research/752-core-bakeoff/results/make_tables.py")

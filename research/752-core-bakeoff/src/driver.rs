@@ -718,7 +718,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         "arm": label, "kind": "core", "adapter": caps.raw, "vectors_borrowed": caps.borrows_vectors, "params": pj, "metric": metric_name,
         "aborted_at_op": aborted, "ops_done": done, "cpu_s_per_1000_ops": cpu_per_1k,
         "mix": mix, "rate": rate, "n": n, "ops": ops, "seed": seed, "rep": rep, "threads": threads,
-        "setting": effort, "effort_rule": if fixed_effort.is_some() { "fixed" } else { "least effort with tune recall@10 >= target" },
+        "setting": effort, "effort_rule": if fixed_effort.is_some() { "fixed" } else { "least effort with tune recall@10 >= target, else within 0.002 of the best, at least 0.95 when the best is" },
         "target_met": target_met, "target": target, "tune_queries": tune_n,
         "effort_grid": grid, "effort_at_grid_top": at_grid_top(effort, &grid),
         "load_s": load_s, "size_after_load": size_after_load, "size_end": size_end, "live_end": w.len(),

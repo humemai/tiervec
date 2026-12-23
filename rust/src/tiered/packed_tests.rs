@@ -206,28 +206,37 @@ fn a_packed_builder_gives_the_graph_of_the_fp32_builder_with_replaces_and_delete
 
 #[test]
 #[cfg_attr(miri, ignore = "builds graphs")]
-fn rows_put_as_they_come_and_taken_in_pieces_build_the_graph_of_add_many() {
+fn rows_put_as_they_come_and_cut_into_parts_build_the_graph_of_add_many() {
     let cfg = config(Codes::Sq8);
-    let (mut a, p) = fp32_builder(Metric::Cosine, &cfg);
+    let (_, p) = fp32_builder(Metric::Cosine, &cfg);
     let rows: Vec<(i64, Vec<f32>)> = (0..500).map(|i| (i, vec_of(i as u64))).collect();
-    add(&mut a, &rows[..300], false);
     let mut packed = Packed::default();
     for (i, r) in rows.iter().enumerate() {
         packed.put(i, &graph_form(Metric::Cosine, &vec_of(9_000 + i as u64)));
         packed.put(i, &graph_form(Metric::Cosine, &r.1)); // the newer vector of the row
     }
-    let front = packed.take_front(300, DIM);
-    let mut b =
-        GraphBuilder::new_packed(DIM, Metric::Cosine, Kernel::of(SumOrder::Scalar), &p).unwrap();
-    let ids: Vec<i64> = (0..300).collect();
-    b.add_many_packed(&ids, front, 1, &mut Pace::new(), &|_, _| Ok(()))
-        .unwrap();
-    let (a, b) = (a.finish(), b.finish());
-    assert_eq!(
-        (&a.off0, &a.edges0, &a.level),
-        (&b.off0, &b.edges0, &b.level)
-    );
-    assert_eq!(b.half.to_vec(DIM), halves(&a.vectors));
+    // 500 rows in sets of 200: the last set is smaller
+    let parts = packed.into_parts(200, DIM);
+    assert_eq!(parts.len(), 3);
+    let mut from = 0;
+    for part in parts {
+        let n = 500.min(from + 200) - from;
+        let (mut a, _) = fp32_builder(Metric::Cosine, &cfg);
+        add(&mut a, &rows[from..from + n], false);
+        let mut b = GraphBuilder::new_packed(DIM, Metric::Cosine, Kernel::of(SumOrder::Scalar), &p)
+            .unwrap();
+        let ids: Vec<i64> = (from..from + n).map(|i| i as i64).collect();
+        b.add_many_packed(&ids, part, 1, &mut Pace::new(), &|_, _| Ok(()))
+            .unwrap();
+        let (a, b) = (a.finish(), b.finish());
+        assert_eq!(
+            (&a.off0, &a.edges0, &a.level),
+            (&b.off0, &b.edges0, &b.level)
+        );
+        assert_eq!(b.half.to_vec(DIM), halves(&a.vectors));
+        from += n;
+    }
+    assert_eq!(from, 500);
 }
 
 #[test]
@@ -371,11 +380,7 @@ fn a_merge_gives_the_segment_of_an_fp32_held_build_in_both_modes() {
                         GraphBuilder::from_segment(DIM, metric, t.kernel, &p, &with_codes).unwrap()
                     };
                     let bits = big.hidden_bits();
-                    for r in 0..big.rows() {
-                        if bits[r >> 6] >> (r & 63) & 1 != 0 {
-                            b.delete(big.segment.ids[r]);
-                        }
-                    }
+                    b.delete_rows(&bits);
                     rows = visible(&parts[1]);
                 } else {
                     rows = parts.iter().flat_map(|p| visible(p)).collect();
@@ -738,11 +743,7 @@ fn codes_only_builds_give_the_graph_of_an_sq8sym_build_that_holds_the_fp32_rows(
                     b = GraphBuilder::from_segment(DIM, metric, t.kernel, &p, &big.segment)
                         .unwrap();
                     let bits = big.hidden_bits();
-                    for r in 0..big.rows() {
-                        if bits[r >> 6] >> (r & 63) & 1 != 0 {
-                            b.delete(big.segment.ids[r]);
-                        }
-                    }
+                    b.delete_rows(&bits);
                     visible(&parts[1])
                 } else {
                     // a rebuild of decoded codes keeps the mean of the input with the most visible rows
@@ -786,4 +787,67 @@ fn a_centered_codes_only_rebuild_takes_values_that_fp16_cannot_hold() {
             .count();
         assert!(found >= 290, "{scale}: {found} of 300");
     }
+}
+
+/// a merge by insertion takes the versions of its rows from the places of those rows, and finds an id that two inputs show in the base segment
+/// and among the other rows (no map of all ids, tiervec#773)
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_merge_by_insertion_keeps_each_version_and_refuses_an_id_that_two_inputs_show() {
+    let mut cfg = config(Codes::Sq8);
+    cfg.merge_mode = MergeMode::Insert;
+    let t = tier(Metric::L2, cfg.clone());
+    for i in 0..500 {
+        t.add(i, &vec_of(i as u64)).unwrap();
+    }
+    t.seal_now().unwrap();
+    for i in 500..650 {
+        t.add(i, &vec_of(i as u64)).unwrap();
+    }
+    for i in (0..500).step_by(17) {
+        t.add(i, &vec_of(5_000 + i as u64)).unwrap();
+    }
+    for i in (3..500).step_by(23) {
+        t.delete(i).unwrap();
+    }
+    t.seal_now().unwrap();
+    let parts = lock(&t.write).segs.clone();
+    let versions = |parts: &[&Segment], hidden: &[Vec<u64>]| -> BTreeMap<i64, i64> {
+        let mut out = BTreeMap::new();
+        for (s, bits) in parts.iter().zip(hidden) {
+            for r in (0..s.info().n).filter(|&r| bits[r >> 6] >> (r & 63) & 1 == 0) {
+                out.insert(s.ids[r], s.versions.as_ref().unwrap()[r]);
+            }
+        }
+        out
+    };
+    let inputs: Vec<&Segment> = parts.iter().map(|p| &p.segment).collect();
+    let hidden: Vec<Vec<u64>> = parts.iter().map(|p| p.hidden_bits()).collect();
+    let want = versions(&inputs, &hidden);
+
+    // the rows of another input, as a merge gives them to the builder
+    let base = &parts[0];
+    let seen = &hidden[0];
+    let insert = |others: &[i64]| {
+        let v = vec_of(9);
+        let rows: Vec<(i64, u64, &[f32])> =
+            others.iter().map(|&id| (id, 1, v.as_slice())).collect();
+        let how = t.layout_of(&lock(&t.write));
+        t.build_inserted(base, seen, &rows, cfg.graph, how, 0, 1, None, false)
+            .map(|_| ())
+    };
+    let hidden_in_base = base.segment.ids[(0..base.rows())
+        .find(|&r| seen[r >> 6] >> (r & 63) & 1 != 0)
+        .unwrap()];
+    insert(&[hidden_in_base, 9_000]).unwrap();
+    for others in [&[1][..], &[9_000, 9_000][..]] {
+        let e = insert(others).unwrap_err();
+        assert!(matches!(e, Error::Corrupt { .. }), "{others:?}: {e}");
+    }
+
+    assert!(t.merge_now().unwrap());
+    let view = t.view().unwrap();
+    let merged = view.segments()[0];
+    let none = vec![vec![0u64; merged.info().n.div_ceil(64)]];
+    assert_eq!(versions(&[merged], &none), want);
 }

@@ -715,6 +715,8 @@ pub struct Segment {
     pub(crate) sq8: Option<Sq8>,
     /// the RaBitQ codes, when the segment has them (`info.rabitq_bits`): the walk runs on them instead of on the SQ8 codes
     pub(crate) rabitq: Option<RabitqSeg>,
+    /// PROTOTYPE (#803): 1-bit codes of the decoded rows, made by the first search that asks
+    pub(crate) proto: std::sync::OnceLock<RabitqSeg>,
     /// the bytes of the SQ8 sections that an open dropped from the file's segment in place: the file still holds them, the segment does not
     pub(crate) dropped_code_bytes: u64,
 }
@@ -1073,6 +1075,7 @@ impl Segment {
             up_edges,
             sq8,
             rabitq,
+            proto: Default::default(),
             dropped_code_bytes: 0,
         })
     }

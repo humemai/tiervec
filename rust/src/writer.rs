@@ -628,6 +628,7 @@ impl Segment {
             up_edges,
             sq8,
             rabitq,
+            proto: Default::default(),
             dropped_code_bytes: 0,
         })
     }

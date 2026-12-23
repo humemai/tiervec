@@ -375,6 +375,23 @@ impl Scratch {
     }
 }
 
+/// PROTOTYPE (#803), not for merging: the walk on 1-bit codes. `R` is the results that the walk keeps in 8-bit (0 is off, `usize::MAX`
+/// is `ef`), `SCALE` multiplies the error bound (f32 bits), `EST` and `D8` count 1-bit estimates and 8-bit distances of layer 0.
+pub mod proto {
+    use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
+    pub(super) static R: AtomicUsize = AtomicUsize::new(0);
+    pub(super) static SCALE: AtomicU32 = AtomicU32::new(0x3f80_0000);
+    pub(super) static EST: AtomicU64 = AtomicU64::new(0);
+    pub(super) static D8: AtomicU64 = AtomicU64::new(0);
+    pub fn set(r: usize, scale: f32) {
+        R.store(r, Relaxed);
+        SCALE.store(scale.to_bits(), Relaxed);
+    }
+    pub fn take() -> (u64, u64) {
+        (EST.swap(0, Relaxed), D8.swap(0, Relaxed))
+    }
+}
+
 /// The size of the SQ8 codes of a segment (rows times dimensions, in bytes) from which the walk asks for the rows of the neighbors before it
 /// scores them (issue #607, item 1); below it the walk does not, since the prefetch costs more than it saves when the codes sit in the cache.
 /// Measured on one EX63 P core, one thread, 768 dimensions, a shared host, random rows (`results/607-small`): the SQ8 walk was 0.927 times
@@ -658,6 +675,106 @@ impl Search<'_> {
         }
         s.drain_results();
         (visited + 1, exhausted)
+    }
+
+    /// PROTOTYPE (#803)
+    fn onebit(&self) -> &crate::segment::RabitqSeg {
+        self.seg.proto.get_or_init(|| {
+            let (n, dim) = (self.seg.info.n, self.seg.info.dim);
+            let mut all = Vec::with_capacity(n * dim);
+            let mut buf = Vec::new();
+            for row in 0..n {
+                all.extend_from_slice(self.seg.row_into(row, &mut buf));
+            }
+            crate::segment::RabitqSeg::make(&all, dim, 1, self.seg.info.metric).unwrap()
+        })
+    }
+
+    /// PROTOTYPE (#803): the walk of layer 0 ordered by the 1-bit estimate, which stops as `beam` does but on estimates (a pool of the
+    /// `ef` best); the 8-bit distance is computed only for a row whose lower bound beats the worst of the `r` results.
+    fn beam_onebit(
+        &self,
+        s: &mut Scratch,
+        entry: usize,
+        entry_distance: f32,
+        ef: usize,
+        r: usize,
+    ) -> (usize, bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let one = self.onebit();
+        let q = RabitqQuery::new(&one.rq, &s.query);
+        let scale = f32::from_bits(proto::SCALE.load(Relaxed));
+        let cosine = self.seg.info.metric == Metric::Cosine;
+        let estimate = |row: usize| {
+            let (score, bound) = one.codes.estimate(&one.rq, &q, row);
+            (if cosine { 1.0 - score } else { -score }, bound * scale)
+        };
+        let ask = self.ahead != Ahead::No;
+        s.candidates.clear();
+        s.results.clear();
+        let mut pool = Heap::default(); // keys negated: the top is the worst estimate
+        let mut need: Vec<u32> = Vec::with_capacity(64);
+        let (mut visited, mut ests, mut d8) = (0usize, 0u64, 0u64);
+        s.stamp[entry] = s.walk;
+        let first = estimate(entry).0;
+        s.candidates.push(first, entry as u32);
+        pool.push(-first, entry as u32);
+        if self.passes(entry) {
+            s.results.push(-entry_distance, entry as u32);
+        }
+        while let Some((est, c)) = s.candidates.top() {
+            s.candidates.pop();
+            if pool.len() >= ef && pool.top().is_some_and(|(key, _)| est > -key) {
+                break;
+            }
+            let c = c as usize;
+            let (from, to) = (self.seg.off0[c] as usize, self.seg.off0[c + 1] as usize);
+            let list = self.seg.edges0.get(from..to).unwrap_or_default();
+            let (mut pick, mut dist) = (std::mem::take(&mut s.pick), std::mem::take(&mut s.dist));
+            let stopped = self.gather(s, list, &mut pick);
+            visited += pick.len();
+            if ask {
+                for &x in &pick {
+                    one.codes.prefetch(&one.rq, x as usize);
+                }
+            }
+            need.clear();
+            for &x in &pick {
+                let (e, bound) = estimate(x as usize);
+                ests += 1;
+                let open = s.results.len() < r;
+                if self.passes(x as usize)
+                    && (open || s.results.top().is_some_and(|(key, _)| e - bound < -key))
+                {
+                    need.push(x);
+                }
+                if pool.len() < ef || pool.top().is_some_and(|(key, _)| e < -key) {
+                    s.candidates.push(e, x);
+                    pool.push(-e, x);
+                    if pool.len() > ef {
+                        pool.pop();
+                    }
+                }
+            }
+            d8 += need.len() as u64;
+            self.score_rows(&s.query, &need, &mut dist);
+            for (&x, &d) in need.iter().zip(&dist) {
+                if s.results.len() < r || s.results.top().is_some_and(|(key, _)| d < -key) {
+                    s.results.push(-d, x);
+                    if s.results.len() > r {
+                        s.results.pop();
+                    }
+                }
+            }
+            (s.pick, s.dist) = (pick, dist);
+            if stopped {
+                break;
+            }
+        }
+        proto::EST.fetch_add(ests, Relaxed);
+        proto::D8.fetch_add(d8, Relaxed);
+        s.drain_results();
+        (visited + 1, false)
     }
 
     /// The walk of `beam` for walk first (issue #298, the default plan): a walk that has asked the filter more than `WALK_FIRST`
@@ -1328,7 +1445,12 @@ fn search_with(
             None => return search.scan(s, k, defer),
         }
     } else {
-        search.beam(s, current, current_distance, ef, budget)
+        match proto::R.load(std::sync::atomic::Ordering::Relaxed) {
+            r if r > 0 && r < 2_000_000 && search.q8 && !filtered => {
+                search.beam_onebit(s, current, current_distance, ef, r.min(ef).max(k))
+            }
+            _ => search.beam(s, current, current_distance, ef, budget),
+        }
     };
     if s.poll_stopped() {
         return Found::Hits(Vec::new()); // the context said stop: the caller drops this source
@@ -1336,6 +1458,11 @@ fn search_with(
     // a walk that its budget stopped has not finished: the scan answers, whatever the walk holds
     if filtered && exhausted {
         return search.scan(s, k, defer);
+    }
+    // PROTOTYPE (#803): `2_000_000 + m` is today's walk with only its `m` best handed on to the rescore
+    let trim = proto::R.load(std::sync::atomic::Ordering::Relaxed);
+    if trim >= 2_000_000 {
+        s.out.truncate((trim - 2_000_000).max(k));
     }
     if defer && search.q8 {
         // issue #326: the candidates go to the caller by their code distance. Fewer than k and a walk that did not see every row: the scan answers

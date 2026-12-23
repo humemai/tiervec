@@ -77,7 +77,7 @@ The exact params are in [`settings.tsv`](kits/fair-752-tune-100k-20261224b/setti
 
 A library with no eligible setting still enters the final. Of its runs that were not stopped and returned no deleted row, and of those that met the limits when some did, the ones whose lowest recall is within 0.005 of the highest are compared by the points 2 to 4. Its rows say that it misses. If no run of a library gave such a result, its first setting enters.
 
-**When no effort reaches the target of 0.97,** the run takes the least effort whose recall is within 0.002 of the best of its grid. I changed this after a check at 20,000 vectors and before any run of the tuning. The codes of some libraries cannot reach 0.97 without a recheck, and the first form of the rule, the effort with the best recall, made them pay for it: vsag got an effort of 2,000 for a recall of 0.9595, where 240 gives 0.9576.
+**When no effort reaches the target of 0.97,** the run takes the least effort whose recall is within 0.002 of the best of its grid, and never one below the limit of 0.95 when the best is above it. I changed this after a check at 20,000 vectors and before any run of the tuning. The codes of some libraries cannot reach 0.97 without a recheck, and the first form of the rule, the effort with the best recall, made them pay for it: vsag got an effort of 2,000 for a recall of 0.9595, where 240 gives 0.9576.
 
 **Final** (`fair-752-1m-20261224`): the picked settings at 1,000,000 vectors and 600,000 operations, seed 1, three rounds. The kit refuses another order:
 
@@ -275,7 +275,7 @@ A memory belongs to somebody, so a search asks for the nearest rows of one user.
 
 For any other adapter, and with `--filter post`, the driver asks `bk_search` for twice as many rows as hold ten of the user's on average (40 at 50 percent, 200 at 10, 2,000 at 1, 20,000 at 0.1; never more than there are) and drops the other users' rows. The result line says which (`filter`).
 
-**Effort.** One per size, by the rule of `run`: the least value of the grid (the adapter's own, then those of 1024, 1536, 2048, 3072, 4096, 6144, 8192, 12288, and 16384 that lie above it) whose recall@10 on the tuning queries, asked as users of that size, reaches `--target` (0.97). When none does, the best one, marked `target_met: false`.
+**Effort.** One per size, by the rule of `run`: the least value of the grid (the adapter's own, then those of 1024, 1536, 2048, 3072, 4096, 6144, 8192, 12288, and 16384 that lie above it) whose recall@10 on the tuning queries, asked as users of that size, reaches `--target` (0.97). When none does, the least one within 0.002 of the best recall, marked `target_met: false`.
 
 FAISS HNSW can need a very wide search for a small user. In a small check (10,000 rows), recall@10 for the 0.1 percent users was 0.86 to 0.87 on the loaded index at `efSearch` 2048, the end of its own grid; a direct FAISS program without the adapter, on the same rows and filter, returned the same ids for all 100 queries there and reached 1.000 at `efSearch` 10,000. With the wider grid the driver picked 4096 or 8192 for that size, at a recall@10 of 0.96 or more.
 

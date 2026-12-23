@@ -108,6 +108,8 @@ def test_a_library_without_an_eligible_setting_enters_with_its_best_recall():
     # near the highest recall the cheaper one enters, and one that meets the limits goes before one that does not
     same = [("dear", result(9, 1, recall=0.952, target=False)), ("cheap", result(2, 1, recall=0.950, target=False))]
     assert pick.pick(same)[0] == "cheap"
+    # a cheaper one more than 0.005 below the highest recall does not
+    assert pick.pick(same + [("low", result(1, 1, recall=0.946, target=False))])[0] == "cheap"
     assert pick.pick(same + [("misses", result(1, 1, recall=0.949, target=False, met=False))])[0] == "cheap"
 
 

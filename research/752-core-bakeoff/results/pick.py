@@ -40,7 +40,7 @@ def pick(runs):
         good = [(s, r) for s, r in runs if r and r["aborted_at_op"] == 0 and r["violations_deleted_returned"] == 0]
         good = [(s, r) for s, r in good if r["meets_limits"]] or good
         if not good:
-            return runs[0][0], "NONE ELIGIBLE: no run ended without a deleted row in an answer, so the first setting enters"
+            return runs[0][0], "NONE ELIGIBLE: no run finished without being stopped and without returning a deleted row, so the first setting enters"
         top = max(r["recall_min"] for _, r in good)
         good = [(s, r) for s, r in good if r["recall_min"] >= top - RECALL_MARGIN - 1e-9]
     least = min(r["cpu_s_per_1000_ops"] for _, r in good)

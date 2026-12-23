@@ -45,6 +45,11 @@ def test_every_run_file_has_the_status_that_its_figures_give():
         assert run["status"] == m.status(run)[1], f"{run['kit']}/{run['run']}"
 
 
+def test_every_row_has_a_cell_for_every_column():
+    for run in m.load():
+        assert len(m.row(run, run["test"])) == len(m.columns(run["test"])), f"{run['kit']}/{run['run']}"
+
+
 def test_no_table_mixes_stored_forms_or_cores():
     text = m.render(m.load())
     forms = {(r["test"], m.stored_form(r["adapter"], r["params"]), r["cores"]) for r in m.load()}

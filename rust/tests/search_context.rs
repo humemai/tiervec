@@ -77,7 +77,7 @@ fn hits(h: &[tiervec::Hit]) -> String {
 fn tier(dim: usize, metric: Metric, sq8: bool, tail_sq8: bool) -> TieredIndex {
     let mut cfg = Config::defaults();
     if tail_sq8 {
-        cfg.tail_quant = Quant::Sq8;
+        cfg.tail_quant = Some(Quant::Sq8);
     }
     cfg.build_threads = 1;
     cfg.tail_limit = 100_000;
@@ -251,7 +251,7 @@ fn an_sq8_tail_is_encoded_again_at_open_and_sealed_from_its_fp32_rows() {
     t.checkpoint(&dir).unwrap();
     t.close();
     let mut cfg = Config::defaults();
-    cfg.tail_quant = Quant::Sq8;
+    cfg.tail_quant = Some(Quant::Sq8);
     cfg.small_limit = 0;
     cfg.merge_trigger_ratio = 0.0;
     cfg.tail_age_ms = 0;

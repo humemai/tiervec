@@ -243,7 +243,10 @@ def row(run, test):
         lat(r["search"], "p99"),
         lat(r["add"], "p50"),
         lat(r["add"], "p99"),
+        lat(r["update"], "p50"),
         lat(r["update"], "p99"),
+        lat(r["delete"], "p50"),
+        lat(r["delete"], "p99"),
         ms(max(r[k]["sched_max_us"] for k in ("search", "add", "update", "delete"))),
         f"{r['load_s']:,.0f}",
         gib(mem["peak_load"]["anon_kib"], test),
@@ -258,8 +261,11 @@ def row(run, test):
         a = r["aging"]
         cells += [
             f"{a['recall_start']:.3f}",
-            f"{a['recall_end']:.3f}",
-            f"{a['aged_minus_fresh']:+.3f}",
+            # a run that was stopped has no recall at the end
+            *(
+                "-" if a.get(k) is None else f"{a[k]:{f}}"
+                for k, f in (("recall_end", ".3f"), ("aged_minus_fresh", "+.3f"))
+            ),
             f"{a['renewals']:.2f}",
         ]
     return cells + [state]
@@ -267,7 +273,8 @@ def row(run, test):
 
 def columns(test):
     cols = ["Library", "Run and settings", "Links", "Lowest recall@10", "Search p50 ms", "Search p99 ms", "Add p50 ms"]
-    cols += ["Add p99 ms", "Update p99 ms", "Slowest op ms", "Load s", "Peak own GiB, load", "Peak own GiB, stream"]
+    cols += ["Add p99 ms", "Update p50 ms", "Update p99 ms", "Delete p50 ms", "Delete p99 ms", "Slowest op ms"]
+    cols += ["Build s", "Peak own GiB, build", "Peak own GiB, stream"]
     cols += ["Own GiB, end", "Mapped files GiB", "Disk GiB", "CPU s per 1,000 ops", "New rows not found"]
     if test == "aging":
         cols += ["Recall start", "Recall end", "Aged minus fresh", "Renewals"]
@@ -285,13 +292,13 @@ This page lists the runs of the core bake-off ([#752](https://github.com/humemai
 How to read the tables:
 
 - Each table holds one stored form (what the index keeps of each vector) and one number of cores. Tables with 2 cores and tables with 4 cores cannot be compared.
-- Rows that meet the limits come first, with the lowest peak of own memory first (the higher of the load and the stream). The other rows follow, each with the reason.
+- Rows that meet the limits come first, with the lowest peak of own memory first (the higher of the build and the stream). The other rows follow, each with the reason.
 - **Own memory** is anonymous memory of the process. It includes about 0.1 GiB of the test program at 1,000,000 vectors. It does not include the mapped input file of vectors (about 3 GiB resident at 1,000,000).
 - **Mapped files** is file-backed memory at the peak of the stream without the input file of vectors: index files that the library maps and that were in memory. A page mapped twice counts twice. The figure is approximate, and it is shown above 0.25 GiB.
 - Latencies are work times. "due" adds the figure counted from the moment the operation was due, when it is much higher. The limits and the slowest operation are judged from the due moment.
 - **Links** is the number of links per row on the base layer of the graph. Rows with different numbers are not on equal terms.
 - CPU time is for the whole process during the stream, so it includes merges, rebuilds, and the checks of the test program.
-- Every run builds with 3 threads, also on 2 cores.
+- **Build** is the first load of all rows into an empty index. Every run builds with 3 threads, also on 2 cores.
 - "-" means not measured or not there. A stopped run has figures only for the part that it ran.
 """
 

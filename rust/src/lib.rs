@@ -1,15 +1,9 @@
-//! The sealed-segment read path of tiervec in Rust. This is a pilot (issue #71).
+//! tiervec, a tiered vector index over segment files (`docs/SEGMENT-FORMAT.md`).
 //!
-//! It reads what the Java library writes (`docs/SEGMENT-FORMAT.md`): a segment file, or the sealed segments of an index directory with
-//! the rows that its tombstone file hides. It searches them the way the Java library does, and its distance kernels add in the same
-//! order as the Java kernels, so that ids and scores are equal bit for bit.
-//!
-//! [`SealedIndex`] reads a directory and does not change it. [`TieredIndex`] is the in-memory write path on top of it (phase 2 of
-//! `docs/RUST-PARITY.md`): `add`, `delete` and `apply` into a flat tail, a search of the view as of a version, and (phase 3) `seal_now`, which
-//! builds a graph from the tail (`docs/GRAPH-BUILD.md`) and publishes a segment that `Segment::write` writes as a file. Nothing is merged or
-//! checkpointed yet, no manifest is written, and no directory lock is taken: see `rust/README.md` before you point the crate at a directory that a running
-//! process may change. [`DirectoryLock`] takes the lock that the Java library takes, for a
-//! caller that needs it.
+//! [`SealedIndex`] reads an index directory and does not change it. [`TieredIndex`] is the write path: `add`, `delete` and `apply` into a
+//! flat tail, a search of the view as of a version, seals and merges into graph segments (`docs/DESIGN.md`), and `checkpoint` and `open` of a
+//! directory. `TieredIndex` holds the directory lock; `SealedIndex` takes none, so see `rust/README.md` before you point it at a directory
+//! that a running process may change. [`DirectoryLock`] takes the lock for a caller that needs it.
 //!
 //! ```no_run
 //! use tiervec::{Scratch, SealedIndex, SearchParams};

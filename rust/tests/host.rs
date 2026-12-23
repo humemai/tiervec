@@ -465,3 +465,65 @@ fn a_mixed_directory_opens_compact_without_codes_on_the_fp16_segments() {
     t.close();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// issue #722: an unset `tailQuant` keeps codes only where the list can grow long enough to read them. A small budget seals a list of 768
+/// dimensions below that size, so it keeps none, and its rows do not pay for them in the seal threshold.
+#[test]
+fn a_hosted_list_that_seals_before_its_codes_are_read_keeps_none() {
+    const DIM: u64 = 768; // codes are read from 1,366 rows on
+    let fp32 = 4 * DIM + 64;
+    let coded = fp32 + DIM + 12; // cosine: the codes and three floats
+    let mut cfg = config(VectorStorage::Heap);
+    cfg.graph.sq8 = true;
+    cfg.small_limit = 1000;
+    for (budget, per_row) in [
+        (16u64 << 20, fp32),
+        (32 << 20, fp32),
+        (48 << 20, coded),
+        (u64::MAX, coded),
+    ] {
+        let t =
+            TieredIndex::create_in(DIM as usize, Metric::Cosine, cfg.clone(), Host::new(budget))
+                .unwrap();
+        let want = (budget / 8 / per_row).min(2000) as usize;
+        assert_eq!(t.effective_tail_limit(), want, "budget {budget}");
+    }
+}
+
+/// The codes of a list are fixed when it is made: when the host's budget shrinks, the list that is filling seals by what its own rows take.
+#[test]
+fn a_living_list_seals_by_what_its_rows_hold() {
+    const DIM: u64 = 768;
+    let coded = 4 * DIM + 64 + DIM + 12;
+    let mut cfg = config(VectorStorage::Heap);
+    cfg.graph.sq8 = true;
+    let host = Host::new(u64::MAX);
+    let t = TieredIndex::create_in(DIM as usize, Metric::Cosine, cfg, host.clone()).unwrap();
+    host.budget.store(32 << 20, Ordering::SeqCst);
+    assert_eq!(t.effective_tail_limit(), ((32 << 20) / 8 / coded) as usize);
+}
+
+/// `smallLimit` above `tailLimit` lets the list grow past `tailLimit` before the first seal: it keeps codes, and reads them.
+#[test]
+fn a_list_that_small_limit_lets_grow_keeps_codes() {
+    const DIM: usize = 4096; // codes are read from 256 rows on
+    for tail_limit in [100, 200] {
+        let mut cfg = config(VectorStorage::Heap);
+        cfg.graph.sq8 = true;
+        cfg.small_limit = 1000;
+        cfg.tail_limit = tail_limit;
+        let t = TieredIndex::create(DIM, Metric::Dot, cfg).unwrap();
+        for id in 0..300i64 {
+            let v: Vec<f32> = (0..DIM)
+                .map(|j| ((id as usize * 31 + j * 17) % 101) as f32 / 101.0 - 0.5)
+                .collect();
+            t.add(id, &v).unwrap();
+        }
+        let q = vec![1.0f32; DIM];
+        let r = t
+            .search_result(&q, &SearchParams::new(5, 50), &mut Scratch::new())
+            .unwrap();
+        assert!(r.segments == 0 && r.tail_scanned == 300);
+        assert!(!r.exact, "tailLimit {tail_limit}: the codes are read");
+    }
+}

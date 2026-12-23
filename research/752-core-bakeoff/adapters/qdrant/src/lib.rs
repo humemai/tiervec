@@ -1,0 +1,494 @@
+//! Qdrant's index behind the C interface of include/bakeoff.h (humemai/tiervec#752), through the crate `qdrant-edge` (Apache-2.0): the segment, HNSW,
+//! quantization and optimizer code of the Qdrant server, in process, as an `EdgeShard` in a directory. The server's network, consensus and background
+//! workers are not in it; optimization runs when the caller asks for it (`EdgeShard::optimize`), which is `bk_maintain` here.
+//!
+//! How the library stores writes (its code, version in `PIN`): new and changed points go into one appendable segment with no graph, searched exactly;
+//! `optimize` builds HNSW segments from it (above 10,000 KB of vectors), merges segments, and rebuilds a segment when more than 0.2 of its points
+//! (and at least 1,000) are deleted (`vacuum`). A delete marks the point in every segment (`SegmentHolder`, `delete_points`); searches skip marked
+//! points; the space comes back at a vacuum or merge. An update of a point in an immutable segment marks it there and writes the new version into the
+//! appendable segment, so it is native and visible at once. Optimize runs beside writes (it puts proxy segments over the ones it rewrites), so
+//! `maintain_concurrent` is true. Replaced segment files are removed at the next flush, so `bk_maintain` flushes after an optimize that did work.
+//!
+//! The adapter adds no filter of its own: an id that the library returned after its delete would reach the driver.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use qdrant_edge::{
+    Condition, CreateIndex, Distance, EdgeConfig, EdgeShard, EdgeVectorParams, FieldCondition,
+    FieldIndexOperations, Filter, HnswIndexConfig, IndexingAlgorithm, JsonPath, Match, MatchValue,
+    Memory, NamedQuery, Payload, PayloadFieldSchema, PayloadSchemaType, PointId,
+    PointInsertOperations, PointOperations, PointStructPersisted, QuantizationSearchParams,
+    QueryEnum, ScalarQuantizationConfig, ScalarType, ScrollRequestBuilder, SearchParams,
+    SearchRequest, UpdateOperation, ValueVariants, VectorInternal, VectorStructPersisted,
+};
+
+#[path = "../../rust-shim/shim.rs"]
+mod shim;
+use shim::{Backend, E_IO, Filtered, Params, R, arg, internal};
+
+/// The payload field that holds a row's owner.
+const OWNER: &str = "owner";
+
+const VECTOR: &str = qdrant_edge::DEFAULT_VECTOR_NAME;
+const BUILD_BATCH: usize = 1000;
+
+#[derive(Clone)]
+struct Settings {
+    m: usize,
+    ef_construct: usize,
+    sq8: bool,
+    quantile: f32,
+    rescore: bool,
+    algorithm: IndexingAlgorithm,
+    wal: bool,
+    vectors_cold: bool,
+    segments: usize,
+    /// KB of vectors above which a segment gets a graph, and below which a search scans instead; 0 keeps the library default (10,000 KB).
+    /// Small values make the conformance test exercise the HNSW segments.
+    indexing_threshold_kb: usize,
+    full_scan_threshold_kb: usize,
+}
+
+pub struct Qdrant {
+    // the shard is closed before its directory is removed: fields drop in this order
+    shard: EdgeShard,
+    dir: shim::WorkDir,
+    cosine: bool,
+    set: Settings,
+    /// writes so far, and the value of it at the last optimize that found nothing to do
+    writes: AtomicU64,
+    idle_at: AtomicU64,
+    optimizes: AtomicU64,
+    optimize_ms: AtomicU64,
+    flush_ms: AtomicU64,
+    /// the owner of every row of a filtered test: a write sends the whole point, so an update sends the owner again
+    owners: Mutex<HashMap<u64, u32>>,
+    /// set once the payload index of the owner exists
+    indexed: AtomicBool,
+}
+
+fn settings(o: &Params) -> R<Settings> {
+    let quant = shim::text(o, "quantization", "sq8")?;
+    let sq8 = match quant.as_str() {
+        "sq8" => true,
+        "none" => false,
+        _ => return arg("params: `quantization` is sq8 or none"),
+    };
+    let rescore = sq8 && shim::flag(o, "rescore", true)?;
+    let algorithm = match shim::text(o, "indexing_algorithm", "hnsw")?.as_str() {
+        "hnsw" => IndexingAlgorithm::Hnsw,
+        "auto" => IndexingAlgorithm::Auto,
+        _ => return arg("params: `indexing_algorithm` is hnsw or auto"),
+    };
+    let s = Settings {
+        m: shim::num(o, "m", 16.0)? as usize,
+        ef_construct: shim::num(o, "ef_construct", 200.0)? as usize,
+        sq8,
+        quantile: shim::num(o, "quantile", 0.99)? as f32,
+        rescore,
+        algorithm,
+        wal: shim::flag(o, "wal", false)?,
+        // codes only: the float32 vectors are read by no search, so they are not loaded into memory either
+        vectors_cold: shim::flag(o, "vectors_cold", sq8 && !rescore)?,
+        segments: shim::num(o, "segments", 0.0)? as usize,
+        indexing_threshold_kb: shim::num(o, "indexing_threshold_kb", 0.0)? as usize,
+        full_scan_threshold_kb: shim::num(o, "full_scan_threshold_kb", 0.0)? as usize,
+    };
+    if s.m == 0 || s.ef_construct == 0 || !(0.5..=1.0).contains(&s.quantile) {
+        return arg("params: m and ef_construct are positive, quantile is 0.5 to 1");
+    }
+    Ok(s)
+}
+
+#[allow(deprecated)]
+fn config(dim: usize, cosine: bool, s: &Settings, threads: usize) -> EdgeConfig {
+    let distance = if cosine {
+        Distance::Cosine
+    } else {
+        Distance::Euclid
+    };
+    let mut vector = EdgeVectorParams::builder(dim, distance).build();
+    if s.vectors_cold {
+        vector.memory = Some(Memory::Cold);
+    }
+    let mut c = EdgeConfig {
+        vectors: HashMap::from([(VECTOR.to_string(), vector)]),
+        hnsw_config: Some(HnswIndexConfig {
+            m: s.m,
+            ef_construct: Some(s.ef_construct),
+            max_indexing_threads: threads,
+            indexing_algorithm: Some(s.algorithm),
+            ..Default::default()
+        }),
+        max_search_threads: Some(threads),
+        wal_enabled: Some(s.wal),
+        ..Default::default()
+    };
+    if s.sq8 {
+        c.quantization_config = Some(
+            ScalarQuantizationConfig {
+                r#type: ScalarType::Int8,
+                quantile: Some(s.quantile),
+                always_ram: None,
+                memory: Some(Memory::Pinned),
+            }
+            .into(),
+        );
+    }
+    if s.segments > 0 || s.indexing_threshold_kb > 0 {
+        let mut o = c.optimizers();
+        o.default_segment_number = (s.segments > 0).then_some(s.segments);
+        o.indexing_threshold = (s.indexing_threshold_kb > 0).then_some(s.indexing_threshold_kb);
+        c.optimizers = Some(o);
+    }
+    if s.full_scan_threshold_kb > 0
+        && let Some(h) = c.hnsw_config.as_mut()
+    {
+        h.full_scan_threshold = s.full_scan_threshold_kb;
+    }
+    c
+}
+
+fn owner_path() -> R<JsonPath> {
+    OWNER
+        .parse()
+        .map_err(|()| (shim::E_INTERNAL, "the path of the owner field".to_string()))
+}
+
+fn point(id: u64, v: &[f32], owner: Option<u32>) -> PointStructPersisted {
+    PointStructPersisted {
+        id: PointId::NumId(id),
+        vector: VectorStructPersisted::Single(v.to_vec()),
+        payload: owner.map(|tag| {
+            let mut m = serde_json::Map::new();
+            m.insert(OWNER.to_string(), tag.into());
+            Payload(m)
+        }),
+    }
+}
+
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let target = to.join(e.file_name());
+        if e.file_type()?.is_dir() {
+            copy_tree(&e.path(), &target)?;
+        } else {
+            std::fs::copy(e.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+impl Qdrant {
+    fn wrap(shard: EdgeShard, dir: shim::WorkDir, cosine: bool, set: Settings) -> Self {
+        Qdrant {
+            shard,
+            dir,
+            cosine,
+            set,
+            writes: AtomicU64::new(1),
+            idle_at: AtomicU64::new(0),
+            optimizes: AtomicU64::new(0),
+            optimize_ms: AtomicU64::new(0),
+            flush_ms: AtomicU64::new(0),
+            owners: Mutex::new(HashMap::new()),
+            indexed: AtomicBool::new(false),
+        }
+    }
+
+    fn upsert(&self, points: Vec<PointStructPersisted>) -> R<()> {
+        let op = UpdateOperation::PointOperation(PointOperations::UpsertPoints(
+            PointInsertOperations::PointsList(points),
+        ));
+        self.shard.update(op).map_err(internal("upsert"))?;
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn owners(&self) -> std::sync::MutexGuard<'_, HashMap<u64, u32>> {
+        self.owners.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The integer payload index of the owner field, made before the first tagged row so that the HNSW builds use it (Qdrant's documented
+    /// way to filter: a payload index, from which its planner picks a plain or a graph search, with extra graph links per value).
+    fn index_owner(&self) -> R<()> {
+        if self.indexed.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let op =
+            UpdateOperation::FieldIndexOperation(FieldIndexOperations::CreateIndex(CreateIndex {
+                field_name: owner_path()?,
+                field_schema: Some(PayloadFieldSchema::FieldType(PayloadSchemaType::Integer)),
+            }));
+        self.shard.update(op).map_err(internal("create index"))?;
+        self.indexed.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn load_rows(&self, ids: &[u64], vectors: &[f32], tags: Option<&[u32]>) -> R<()> {
+        let dim = vectors.len() / ids.len();
+        // the library's documented bulk load: upload everything, then index once
+        for (i, (chunk, vs)) in ids
+            .chunks(BUILD_BATCH)
+            .zip(vectors.chunks(BUILD_BATCH * dim))
+            .enumerate()
+        {
+            self.upsert(
+                chunk
+                    .iter()
+                    .zip(vs.chunks_exact(dim))
+                    .enumerate()
+                    .map(|(j, (id, v))| point(*id, v, tags.map(|t| t[i * BUILD_BATCH + j])))
+                    .collect(),
+            )?;
+        }
+        self.optimize()?;
+        self.flush()
+    }
+
+    fn query(
+        &self,
+        q: &[f32],
+        k: usize,
+        effort: usize,
+        filter: Option<Filter>,
+    ) -> R<Vec<(u64, f32)>> {
+        let quantization = self.set.sq8.then(|| QuantizationSearchParams {
+            ignore: false,
+            rescore: Some(self.set.rescore),
+            oversampling: self
+                .set
+                .rescore
+                .then(|| (effort as f64 / k as f64).max(1.0)),
+        });
+        let mut req = SearchRequest::new(
+            QueryEnum::Nearest(NamedQuery {
+                query: VectorInternal::Dense(q.to_vec()),
+                using: None,
+            }),
+            k,
+        );
+        req.filter = filter;
+        req.params = Some(SearchParams {
+            hnsw_ef: Some(effort),
+            quantization,
+            ..Default::default()
+        });
+        let hits = self.shard.search(req).map_err(internal("search"))?;
+        hits.into_iter()
+            .map(|h| {
+                let PointId::NumId(id) = h.id else {
+                    return Err((shim::E_INTERNAL, "a uuid id".to_string()));
+                };
+                // cosine: the score is the similarity; Euclid: the distance (not squared)
+                let d = if self.cosine {
+                    1.0 - h.score
+                } else {
+                    h.score * h.score
+                };
+                Ok((id, d))
+            })
+            .collect()
+    }
+
+    /// The library's optimizers until none has a plan (it has no time budget, so `bk_maintain`'s is not kept: it runs on the second thread), then a flush, which also removes the replaced segment files.
+    fn optimize(&self) -> R<bool> {
+        let seen = self.writes.load(Ordering::SeqCst);
+        if self.idle_at.load(Ordering::SeqCst) == seen {
+            return Ok(false);
+        }
+        let t = std::time::Instant::now();
+        let did = self.shard.optimize().map_err(internal("optimize"))?;
+        if !did {
+            self.idle_at.store(seen, Ordering::SeqCst);
+            return Ok(false);
+        }
+        self.optimizes.fetch_add(1, Ordering::Relaxed);
+        self.optimize_ms
+            .fetch_add(t.elapsed().as_millis() as u64, Ordering::Relaxed);
+        self.flush()?;
+        Ok(true)
+    }
+
+    fn flush(&self) -> R<()> {
+        let t = std::time::Instant::now();
+        self.shard.flush().map_err(internal("flush"))?;
+        self.flush_ms
+            .fetch_add(t.elapsed().as_millis() as u64, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+impl Backend for Qdrant {
+    const NAME: &'static str = "qdrant";
+
+    fn capabilities() -> serde_json::Value {
+        serde_json::json!({
+            "name": "qdrant-edge", "version": env!("QDRANT_EDGE_VERSION"), "commit": env!("QDRANT_EDGE_CHECKSUM"), "license": "Apache-2.0", "language": "rust",
+            "metrics": ["l2", "cosine"], "code_widths": [32, 8],
+            "code_note": "params quantization=sq8 (default; int8 scalar quantization, quantile 0.99, codes pinned in RAM) or none; rows that are not yet in an HNSW segment are searched as float32",
+            "rerank": "fp32 mapped, the whole beam (rescore true, default); codes only (rescore false)",
+            "vectors": "mapped", "borrows_vectors": false,
+            "native_update": true, "native_delete": true,
+            "delete_note": "DeletePoints marks the point in every segment and searches skip it; the space comes back when bk_maintain (EdgeShard::optimize, then flush) vacuums a segment with more than 0.2 deleted and at least 1,000 points, or merges segments",
+            // the library's code, qdrant-edge 0.10.0: `EdgeShard::update` applies a write under `segments.read()`, the shared side that a
+            // search takes (src/edge/edge_shard/update.rs), and the lock that stops writes during maintenance is kept outside the segment
+            // holder "to allow read access to segments" (src/shard/segment_holder/locked.rs)
+            "search_beside_write": true,
+            "filters": true, "add_before_build": true, "maintain": true, "maintain_concurrent": true, "persist": true,
+            "effort_name": "hnsw_ef of every segment; with rescore the whole beam is rescored (oversampling = ef / k)",
+            "effort_grid": [10, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768], "effort_auto": false, "abi": 1
+        })
+    }
+
+    fn open(dim: usize, cosine: bool, o: &Params, threads: usize) -> R<Self> {
+        let set = settings(o)?;
+        let dir = shim::WorkDir::new(o, "bk-qdrant")?;
+        let shard = EdgeShard::new(dir.path(), config(dim, cosine, &set, threads))
+            .map_err(internal("EdgeShard::new"))?;
+        Ok(Self::wrap(shard, dir, cosine, set))
+    }
+
+    fn load(
+        path: &Path,
+        dim: usize,
+        cosine: bool,
+        o: &Params,
+        _threads: usize,
+    ) -> R<(Self, Vec<u64>)> {
+        let set = settings(o)?;
+        let dir = shim::WorkDir::new(o, "bk-qdrant")?;
+        let data = dir.path().join("shard");
+        copy_tree(path, &data).map_err(|e| (E_IO, format!("copy {}: {e}", path.display())))?;
+        let shard = EdgeShard::load(&data, None).map_err(|e| (E_IO, format!("load: {e}")))?;
+        {
+            let c = shard.config();
+            let want = if cosine {
+                Distance::Cosine
+            } else {
+                Distance::Euclid
+            };
+            match c.vectors.get(VECTOR) {
+                Some(v) if v.size == dim && v.distance == want => {}
+                _ => return arg("dim or metric differ from the saved index"),
+            }
+        }
+        let mut ids = Vec::new();
+        let mut offset = None;
+        loop {
+            let mut req = ScrollRequestBuilder::new().limit(10_000);
+            if let Some(at) = offset {
+                req = req.offset(at);
+            }
+            let (records, next) = shard.scroll(req.build()).map_err(internal("scroll"))?;
+            for r in records {
+                if let PointId::NumId(id) = r.id {
+                    ids.push(id);
+                }
+            }
+            offset = next;
+            if offset.is_none() {
+                break;
+            }
+        }
+        Ok((Self::wrap(shard, dir, cosine, set), ids))
+    }
+
+    fn build(&self, ids: &[u64], vectors: &[f32]) -> R<()> {
+        self.load_rows(ids, vectors, None)
+    }
+
+    fn add(&self, id: u64, v: &[f32]) -> R<()> {
+        // untagged in a filtered test: tag 0, which a row without the field has
+        self.owners().remove(&id);
+        self.upsert(vec![point(id, v, None)])
+    }
+
+    fn update(&self, id: u64, v: &[f32]) -> R<()> {
+        let owner = self.owners().get(&id).copied();
+        self.upsert(vec![point(id, v, owner)])
+    }
+
+    fn remove(&self, id: u64) -> R<()> {
+        let op = UpdateOperation::PointOperation(PointOperations::DeletePoints {
+            ids: vec![PointId::NumId(id)],
+        });
+        self.shard.update(op).map_err(internal("delete"))?;
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        self.owners().remove(&id);
+        Ok(())
+    }
+
+    fn search(&self, q: &[f32], k: usize, effort: usize) -> R<Vec<(u64, f32)>> {
+        self.query(q, k, effort, None)
+    }
+
+    fn maintain(&self, _budget_us: u64) -> R<bool> {
+        // the library has no time budget: one call runs its optimizers until they have no plan
+        self.optimize()
+    }
+
+    fn stats(&self) -> serde_json::Value {
+        let info = self.shard.info().ok();
+        serde_json::json!({
+            "segments": info.as_ref().map(|i| i.segments_count),
+            "points": info.as_ref().map(|i| i.points_count),
+            "indexed_vectors": info.as_ref().map(|i| i.indexed_vectors_count),
+            "code_bits": if self.set.sq8 { 8 } else { 32 }, "rescore": self.set.rescore, "m": self.set.m, "m0": self.set.m * 2,
+            "ef_construct": self.set.ef_construct, "wal": self.set.wal, "vectors_cold": self.set.vectors_cold,
+            "optimizes": self.optimizes.load(Ordering::Relaxed), "optimize_ms": self.optimize_ms.load(Ordering::Relaxed),
+            "flush_ms": self.flush_ms.load(Ordering::Relaxed), "dir_bytes": shim::dir_bytes(self.dir.path()),
+        })
+    }
+
+    fn save(&self, path: &Path) -> R<()> {
+        self.flush()?;
+        copy_tree(self.shard.path(), path).map_err(|e| (E_IO, format!("copy: {e}")))
+    }
+}
+
+export!(Qdrant);
+export_filtered!();
+
+impl Filtered for Qdrant {
+    fn build_tagged(&self, ids: &[u64], vectors: &[f32], tags: &[u32]) -> R<()> {
+        self.index_owner()?;
+        self.owners()
+            .extend(ids.iter().copied().zip(tags.iter().copied()));
+        self.load_rows(ids, vectors, Some(tags))
+    }
+
+    fn add_tagged(&self, id: u64, v: &[f32], tag: u32) -> R<()> {
+        self.index_owner()?;
+        self.upsert(vec![point(id, v, Some(tag))])?;
+        self.owners().insert(id, tag);
+        Ok(())
+    }
+
+    /// Qdrant's own payload filter in the search request.
+    fn search_filtered(&self, q: &[f32], k: usize, effort: usize, tag: u32) -> R<Vec<(u64, f32)>> {
+        let owner = Condition::Field(FieldCondition::new_match(
+            owner_path()?,
+            Match::Value(MatchValue {
+                value: ValueVariants::Integer(i64::from(tag)),
+            }),
+        ));
+        // tag 0 is also every row without the field
+        let filter = if tag == 0 {
+            let mut f = Filter::new_should(owner);
+            if let Some(should) = f.should.as_mut() {
+                should.push(Condition::IsEmpty(owner_path()?.into()));
+            }
+            f
+        } else {
+            Filter::new_must(owner)
+        };
+        self.query(q, k, effort, Some(filter))
+    }
+}

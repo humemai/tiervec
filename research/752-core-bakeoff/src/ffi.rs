@@ -42,6 +42,22 @@ pub struct Fns {
     pub close: unsafe extern "C" fn(Handle) -> c_int,
 }
 
+/// The optional entry points of a filtered search (bakeoff.h): all three or none.
+pub struct Tagged {
+    pub build: unsafe extern "C" fn(Handle, u64, *const u64, *const f32, *const u32) -> c_int,
+    pub add: unsafe extern "C" fn(Handle, u64, *const f32, u32) -> c_int,
+    pub search: unsafe extern "C" fn(
+        Handle,
+        *const f32,
+        u32,
+        f64,
+        u32,
+        *mut u64,
+        *mut f32,
+        *mut u32,
+    ) -> c_int,
+}
+
 #[derive(Debug, Clone)]
 pub struct BkError {
     pub code: i32,
@@ -65,6 +81,8 @@ pub struct Caps {
     pub persist: bool,
     pub borrows_vectors: bool,
     pub add_before_build: bool,
+    /// bk_search may run beside one write and beside another search (optional in the capabilities, default false)
+    pub search_beside_write: bool,
     pub effort_auto: bool,
     pub effort_grid: Vec<f64>,
 }
@@ -130,6 +148,7 @@ impl Caps {
             persist: b("persist")?,
             borrows_vectors: b("borrows_vectors")?,
             add_before_build: v["add_before_build"].as_bool().unwrap_or(true),
+            search_beside_write: v["search_beside_write"].as_bool().unwrap_or(false),
             effort_auto: b("effort_auto")?,
             effort_grid: grid,
             raw: v,
@@ -140,6 +159,7 @@ impl Caps {
 pub struct Adapter {
     pub path: String,
     pub f: Fns,
+    pub tagged: Option<Tagged>,
     pub caps: Caps,
 }
 
@@ -181,9 +201,23 @@ impl Adapter {
         }
         let text = unsafe { cstr((f.capabilities)()) };
         let caps = Caps::parse(&text).map_err(|e| format!("{path}: {e}"))?;
+        let tagged = match (
+            get(lib, "bk_build_tagged").ok(),
+            get(lib, "bk_add_tagged").ok(),
+            get(lib, "bk_search_filtered").ok(),
+        ) {
+            (Some(build), Some(add), Some(search)) => Some(Tagged { build, add, search }),
+            (None, None, None) => None,
+            _ => {
+                return Err(format!(
+                    "{path}: bk_build_tagged, bk_add_tagged and bk_search_filtered come together or not at all"
+                ));
+            }
+        };
         Ok(Arc::new(Adapter {
             path: path.to_string(),
             f,
+            tagged,
             caps,
         }))
     }
@@ -276,11 +310,15 @@ pub struct Index {
     h: Handle,
     pub dim: usize,
 }
-// SAFETY: bakeoff.h: calls on one handle are serialized by the driver, except bk_maintain on a second thread when the capabilities allow it
+// SAFETY: bakeoff.h: calls on one handle are serialized by the driver, except what the capabilities allow: bk_maintain on a second thread
+// ("maintain_concurrent") and bk_search beside a write and beside another search ("search_beside_write"; else `beside::Gate` serializes)
 unsafe impl Send for Index {}
 unsafe impl Sync for Index {}
 
 impl Index {
+    pub fn caps(&self) -> &Caps {
+        &self.a.caps
+    }
     pub fn raw(&self) -> Handle {
         self.h
     }
@@ -327,6 +365,37 @@ impl Index {
         ids.truncate(n);
         d.truncate(n);
         Ok((ids, d))
+    }
+    fn tagged(&self) -> BkRes<&Tagged> {
+        self.a.tagged.as_ref().ok_or_else(|| BkError {
+            code: E_UNSUPPORTED,
+            msg: "the adapter has no filtered search".into(),
+        })
+    }
+    pub fn build_tagged(&self, ids: &[u64], vectors: &[f32], tags: &[u32]) -> BkRes<()> {
+        assert_eq!(vectors.len(), ids.len() * self.dim);
+        assert_eq!(tags.len(), ids.len());
+        let f = self.tagged()?.build;
+        let n = ids.len() as u64;
+        // SAFETY: see build
+        self.rc(unsafe { f(self.h, n, ids.as_ptr(), vectors.as_ptr(), tags.as_ptr()) })
+    }
+    pub fn add_tagged(&self, id: u64, v: &[f32], tag: u32) -> BkRes<()> {
+        let f = self.tagged()?.add;
+        // SAFETY: see build
+        self.rc(unsafe { f(self.h, id, v.as_ptr(), tag) })
+    }
+    /// Nearest first among the rows of `tag`.
+    pub fn search_filtered(&self, q: &[f32], k: usize, effort: f64, tag: u32) -> BkRes<Vec<u64>> {
+        let f = self.tagged()?.search;
+        let mut ids = vec![0u64; k];
+        let mut d = vec![0f32; k];
+        let mut n = 0u32;
+        let (out, dist) = (ids.as_mut_ptr(), d.as_mut_ptr());
+        // SAFETY: buffers of k entries each
+        self.rc(unsafe { f(self.h, q.as_ptr(), k as u32, effort, tag, out, dist, &mut n) })?;
+        ids.truncate((n as usize).min(k));
+        Ok(ids)
     }
     /// True if the call did work.
     pub fn maintain(&self, budget_us: u64) -> BkRes<bool> {

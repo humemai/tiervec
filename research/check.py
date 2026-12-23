@@ -4,7 +4,8 @@
 2. every Python file under research/ compiles (`compile(src, name, "exec")`; pyflakes runs in the workflow);
 3. every JSON file under research/ and under the run folders of results/321, results/331 and results/106 parses;
 4. the gate table, the build table and the reading (D, P, verdict) that research/106-real-embeddings/read_results.py prints from results/106/real are the ones of results/106/real/READ-20261123.md;
-5. research/321-release-gates/summarize.py reads every run folder of results/321/runs and results/331/runs (four files each, no malformed row).
+5. research/321-release-gates/summarize.py reads every run folder of results/321/runs and results/331/runs (four files each, no malformed row);
+6. research/752-core-bakeoff/RESULTS.md is what results/make_tables.py writes from the run files, and its tests pass.
 
 It reads the checkout only. It exits 1 when a step fails and prints every failure."""
 import json
@@ -72,6 +73,12 @@ if (ROOT / "research/321-release-gates/summarize.py").is_file():
     r = run([sys.executable, "-I", "research/321-release-gates/summarize.py"])
     if r.returncode:
         fail(f"summarize.py exit {r.returncode}: {r.stderr.strip()[-300:]}")
+
+for script in ("make_tables.py --check", "test_make_tables.py"):
+    name, *args = script.split()
+    r = run([sys.executable, "-B", f"research/752-core-bakeoff/results/{name}", *args])
+    if r.returncode:
+        fail(f"{script} exit {r.returncode}: {(r.stdout + r.stderr).strip()[-300:]}")
 
 print("research check:", "FAILED" if fails else "ok", f"({len(fails)} failure(s))")
 sys.exit(1 if fails else 0)

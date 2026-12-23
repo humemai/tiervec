@@ -20,9 +20,15 @@
 // each live row in the adapter (`rerank_k` > 0, "rerank": "fp32 in ram") and re-rank the `rerank_k` candidates of the code search exactly.
 // That copy is memory the library's own refine index would also need; it is counted in bytes_held. rerank_k 0 returns the code distances.
 //
+// Filtered search: FAISS's own `IDSelector` in the search parameters (`SearchParametersHNSW::sel`, `IVFSearchParameters::sel`); the adapter
+// keeps the tag of each id for it. In the HNSW kinds the selector also excludes the dead rows. The walk itself does not change, so a user
+// with few rows needs a large efSearch.
 // Training. IVF centroids, PQ codebooks and SQ8 ranges are trained inside bk_build on `train_n` rows (default 64 * nlist, spread over the
 // build rows), so `add_before_build` is false. Cosine: the adapter normalizes and uses L2 on unit vectors (distance / 2 = 1 - cosine).
 // Threads: bk_build uses `threads` OpenMP threads; every other call uses one (OMP_NUM_THREADS of the process is not read).
+// No "search_beside_write": the FAISS wiki ("Threads and asynchronous calls") says "Faiss CPU indices are thread-safe for concurrent searches,
+// and other operations that do not change the index. A multithreaded use of functions that change the index needs to implement mutual
+// exclusion", so `bakeoff beside` holds its lock around the calls.
 // BLAS: FAISS needs a BLAS and LAPACK for k-means; build-deps.sh builds OpenBLAS (pinned, OpenMP, no Fortran) next to it and links it dynamically.
 //
 // Settings worth running at 1,000,000 x 768 (params; all other keys default; sources: faiss/IndexIVF*.h, the FAISS wiki "Guidelines to choose an index"
@@ -66,6 +72,7 @@
 #include <faiss/index_io.h>
 
 #include "../../include/bakeoff.h"
+#include "../common/tags.h"
 
 #ifndef FAISS_TAG
 #define FAISS_TAG "unknown"
@@ -219,6 +226,18 @@ struct AliveSel : faiss::IDSelector {
   bool is_member(idx_t i) const override { return i >= 0 && (size_t)i < n && !dead[i]; }
 };
 
+// the rows of one owner: `alive` and `int2ext` for HNSW (internal rows), neither for IVF (the ids are the caller's)
+struct OwnerSel : faiss::IDSelector {
+  const bk_common::Tags* tags = nullptr;
+  uint32_t tag = 0;
+  const AliveSel* alive = nullptr;
+  const uint64_t* int2ext = nullptr;
+  bool is_member(idx_t i) const override {
+    if (alive && !alive->is_member(i)) return false;
+    return tags->get(int2ext ? int2ext[i] : (uint64_t)i) == tag;
+  }
+};
+
 // float32 rows in blocks of 65536 rows: growing never copies old rows, so no add stalls on a reallocation of gigabytes
 struct RowStore {
   static constexpr size_t SH = 16, BLK = size_t(1) << SH;
@@ -265,6 +284,7 @@ struct bk_index {
   // HNSW
   std::vector<uint64_t> int2ext;
   std::vector<uint8_t> dead;
+  bk_common::Tags tags;  // for the filtered search; written under the exclusive lock
   size_t n_dead = 0;
   int side = 0;
   // rebuild state. rb_index, rb_store and rb_next: maintenance thread only. The rest is written under the exclusive lock.
@@ -548,7 +568,8 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors)
   GUARD_END(h)
 }
 
-int bk_add(bk_index* h, uint64_t id, const float* vector) {
+// the row's tag is set in the same locked section as the row
+static int add_row(bk_index* h, uint64_t id, const float* vector, uint32_t tag) {
   if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
   GUARD_BEGIN
   if (!vector || !id_ok(id)) return fail(h, BK_E_ARG, "bad id or vector");
@@ -560,6 +581,7 @@ int bk_add(bk_index* h, uint64_t id, const float* vector) {
   set_omp(1);
   WriterGate gate(h);
   std::unique_lock<std::shared_mutex> lk(h->mu);
+  h->tags.set(id, tag);
   Live l{{NOSLOT, NOSLOT}};
   if (is_hnsw(h)) {
     l.at[h->side] = (uint32_t)h->hnsw->ntotal;
@@ -579,6 +601,8 @@ int bk_add(bk_index* h, uint64_t id, const float* vector) {
   return BK_OK;
   GUARD_END(h)
 }
+
+int bk_add(bk_index* h, uint64_t id, const float* vector) { return add_row(h, id, vector, 0); }
 
 int bk_remove(bk_index* h, uint64_t id) {
   if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
@@ -611,7 +635,8 @@ int bk_update(bk_index* h, uint64_t id, const float* vector) {
   return fail(h, BK_E_UNSUPPORTED, "no native update: the driver removes and adds");
 }
 
-int bk_search(bk_index* h, const float* query, uint32_t k, double effort, uint64_t* out_ids, float* out_distances, uint32_t* out_n) {
+static int search_rows(bk_index* h, const float* query, uint32_t k, double effort, const uint32_t* tag, uint64_t* out_ids, float* out_distances,
+                       uint32_t* out_n) {
   if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
   GUARD_BEGIN
   if (!query || !out_ids || !out_distances || !out_n || k == 0) return fail(h, BK_E_ARG, "bad argument");
@@ -634,6 +659,14 @@ int bk_search(bk_index* h, const float* query, uint32_t k, double effort, uint64
     sel.dead = h->dead.data();
     sel.n = h->dead.size();
     sp.sel = &sel;
+    OwnerSel owner;
+    if (tag) {
+      owner.tags = &h->tags;
+      owner.tag = *tag;
+      owner.alive = &sel;
+      owner.int2ext = h->int2ext.data();
+      sp.sel = &owner;
+    }
     h->hnsw->search(1, h->scratch.data(), (idx_t)kk, D.data(), I.data(), &sp);
   } else {
     size_t np = effort <= 0 ? 32 : (size_t)std::min(effort, 1e9);
@@ -643,6 +676,12 @@ int bk_search(bk_index* h, const float* query, uint32_t k, double effort, uint64
     faiss::IVFSearchParameters* use = &sp;
     // both RaBitQ classes read these parameters; without them each uses its own default
     if (h->prm.rabitq_qb > 0 && (h->prm.kind == Kind::IVFRaBitQ || h->prm.kind == Kind::IVFRaBitQFS)) { rsp.qb = (uint8_t)h->prm.rabitq_qb; use = &rsp; }
+    OwnerSel owner;
+    if (tag) {
+      owner.tags = &h->tags;
+      owner.tag = *tag;
+      use->sel = &owner;
+    }
     use->nprobe = np;
     use->max_codes = 0;
     h->ivf->search(1, h->scratch.data(), (idx_t)kk, D.data(), I.data(), use);
@@ -737,6 +776,27 @@ static void rebuild_publish(bk_index* h, const Gathered& g) {
   }
   h->rb_rows_copied += g.ext.size();
 }
+
+int bk_search(bk_index* h, const float* query, uint32_t k, double effort, uint64_t* out_ids, float* out_distances, uint32_t* out_n) {
+  return search_rows(h, query, k, effort, nullptr, out_ids, out_distances, out_n);
+}
+
+int bk_search_filtered(bk_index* h, const float* query, uint32_t k, double effort, uint32_t tag, uint64_t* out_ids, float* out_distances,
+                       uint32_t* out_n) {
+  return search_rows(h, query, k, effort, &tag, out_ids, out_distances, out_n);
+}
+
+int bk_build_tagged(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors, const uint32_t* tags) {
+  if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
+  if (n && !tags) return fail(h, BK_E_ARG, "tags is NULL");
+  GUARD_BEGIN
+  if (int rc = bk_build(h, n, ids, vectors); rc != BK_OK) return rc;
+  for (uint64_t i = 0; i < n; ++i) h->tags.set(ids[i], tags[i]);
+  return BK_OK;
+  GUARD_END(h)
+}
+
+int bk_add_tagged(bk_index* h, uint64_t id, const float* vector, uint32_t tag) { return add_row(h, id, vector, tag); }
 
 int bk_maintain(bk_index* h, uint64_t budget_us, uint32_t* did_work) {
   if (!h || !did_work) return fail(h, BK_E_ARG, "bad argument");

@@ -1,20 +1,20 @@
 //! The full-precision vectors of a segment (fp32, or the fp16 copy), on the heap or mapped from the segment file (`SealedVectors.OnHeap` and
 //! `SealedVectors.Mapped` of the Java build, `vectorStorage MAPPED`, docs/SEGMENT-FORMAT.md, "Mapped vectors").
 //!
-//! A mapped segment reads its rows straight from the pages of the file, so a distance reads the mapping with no copy (Java copies a row into
-//! an array first). The section has the alignment of the format (4096), so the rows are aligned for `f32` and for `u16`. The mapping is read-only and the
-//! file is never written again: a tier writes a segment file once, under a name that no other file has, and removes it only after the last
-//! view that reads the segment is gone (the file belongs to a [`crate::pending::PendingFile`], which is dropped after the mapping). Something else that
-//! changes the file while it is mapped is outside what the library can guard against, as in Java: the directory lock keeps other tiers out, and
-//! the checksum is read once, at the map.
+//! A mapped segment reads its rows straight from the pages of the file, so a distance reads the mapping with no copy (the Java build copied a
+//! row into an array first). The section has the alignment of the format (4096), so the rows are aligned for `f32` and for `u16`. The mapping is
+//! read-only and the file is never written again: a tier writes a segment file once, under a name that no other file has, and removes it only
+//! after the last view that reads the segment is gone (the file belongs to a [`crate::pending::PendingFile`], which is dropped after the
+//! mapping). Something else that changes the file while it is mapped is outside what the library can guard against, as in the Java build: the
+//! directory lock keeps other tiers out, and the checksum is read once, at the map.
 
 use std::fs::File;
-use std::ops::Deref;
 use std::path::Path;
 
 use memmap2::{Mmap, MmapOptions};
 
 use crate::error::Error;
+use crate::rows::Rows;
 
 /// what a load maps from the segment file instead of reading it into memory
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,20 +40,39 @@ pub(crate) enum Vectors {
     Codes,
 }
 
-/// the half words of the fp16 copy, on the heap or mapped from the file (under `Mapping::Full` only)
+/// the half words of the fp16 copy, on the heap (in chunks, `rows.rs`) or mapped from the file (under `Mapping::Full` only)
 pub(crate) enum HalfWords {
-    Heap(Vec<u16>),
+    Heap(Rows<u16>),
     Mapped(Map),
 }
 
-impl Deref for HalfWords {
-    type Target = [u16];
-
-    fn deref(&self) -> &[u16] {
+impl HalfWords {
+    /// the `dim` half words of a row
+    #[inline(always)]
+    pub(crate) fn row(&self, row: usize, dim: usize) -> &[u16] {
         match self {
-            HalfWords::Heap(v) => v,
-            HalfWords::Mapped(m) => m.as_u16(),
+            HalfWords::Heap(v) => v.row(row),
+            HalfWords::Mapped(m) => &m.as_u16()[row * dim..(row + 1) * dim],
         }
+    }
+
+    /// the number of rows of `dim` half words
+    pub(crate) fn rows(&self, dim: usize) -> usize {
+        match self {
+            HalfWords::Heap(v) => v.rows(),
+            HalfWords::Mapped(m) => m.as_u16().len() / dim,
+        }
+    }
+
+    /// every row in one array
+    #[cfg(test)]
+    pub(crate) fn to_vec(&self, dim: usize) -> Vec<u16> {
+        self.iter(dim).flatten().copied().collect()
+    }
+
+    /// every row, in order
+    pub(crate) fn iter(&self, dim: usize) -> impl ExactSizeIterator<Item = &[u16]> + Clone {
+        (0..self.rows(dim)).map(move |r| self.row(r, dim))
     }
 }
 
@@ -91,7 +110,7 @@ impl Vectors {
             | Vectors::Half(HalfWords::Mapped(_))
             | Vectors::External
             | Vectors::Codes => 0,
-            Vectors::Half(HalfWords::Heap(v)) => v.len() * 2,
+            Vectors::Half(HalfWords::Heap(v)) => v.held_bytes(),
         }
     }
 }

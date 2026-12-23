@@ -6,13 +6,11 @@
 //! of its changes and stores one view: a search sees all of the batch or none of it. A search takes no lock and never waits for a writer.
 //!
 //! `seal_now` turns the tail into a segment (docs/DESIGN.md, "Sealed HNSW segments"): the tail is frozen under the write lock, the graph is
-//! built off it while searches and writes go on (a search reads both tails), and one swap publishes the segment. Nothing seals by itself yet.
+//! built off it while searches and writes go on (a search reads both tails), and one swap publishes the segment. A worker thread or a host task
+//! also seals when the tail is full or old (see `tiered/maintain.rs`).
 //!
 //! `checkpoint` writes the tier to a directory as a generation (docs/SEGMENT-FORMAT.md, "Publish"), `open` reads one back, with its tail, and a
 //! tier that has a directory holds its lock until it is closed or dropped (see `persist.rs`).
-//!
-//! Left to later phases (docs/RUST-PARITY.md): the worker that seals when the tail is full or old (until then a caller that wants a bound counts
-//! `pending_tail` and calls `seal_now`), back pressure, merge.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -20,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use crate::build::{GraphBuilder, Pace, Packed, packed_params};
 use crate::config::{Config, GraphParams, VectorStorage};
-use crate::effort::measured_image;
+use crate::effort::measured_segment;
 use crate::error::Error;
 use crate::fs::{Fs, StdFs};
 use crate::graph::{Hit, Scratch, SearchParams};
@@ -75,6 +73,8 @@ struct Start {
     persist: Option<persist::Persist>,
     /// the host, or `None` for a tier that runs on its own
     env: Option<std::sync::Arc<dyn HostEnv>>,
+    /// whether the codes of the directory that was read are centered, decided; `None` for a new tier
+    centered: Option<bool>,
 }
 
 /// A tail row is the only visible copy of its id and the newest one: the tail holds an id once, every copy of that id in a segment is older and
@@ -132,6 +132,9 @@ pub(crate) mod merge;
 mod packed_tests;
 mod persist;
 mod rebuild;
+#[cfg(all(test, not(any(loom, shuttle))))]
+#[path = "tiered/shared_chunks_tests.rs"]
+mod shared_chunks_tests;
 #[cfg(not(any(loom, shuttle)))]
 mod worker;
 #[cfg(not(any(loom, shuttle)))]
@@ -543,13 +546,21 @@ impl TieredIndex {
                 cfg.graph.sq8_only
             )));
         }
+        // An open `graph.sq8Centered` keeps what the segments were built with (issue #779): centered when all that have codes have a mean.
+        // A directory with no codes yet says nothing, and is decided as a new index
+        let held = parts
+            .iter()
+            .filter_map(|p| p.segment.sq8.as_ref())
+            .map(|q| !q.mean.is_empty())
+            .reduce(|a, b| a && b);
+        let centered = cfg.graph.decide_centered(m.metric, held);
         if automatic {
             for p in &mut parts {
                 // as `inOtherLayout` and relayout: compact makes codes for an fp32 segment only, AUTO does not map an fp16 copy and codes beside it grow the heap
                 let codes = (compact && !p.segment.info().fp16) || cfg.graph.sq8;
                 if codes && p.segment.sq8.is_none() {
                     // the file lacks the codes: they are made in memory from its vectors, as `g.as(g.vectors, true)` of Java does
-                    p.segment.sq8 = Some(p.segment.quantized(cfg.graph.sq8_centered));
+                    p.segment.sq8 = Some(p.segment.quantized(centered));
                     p.segment.info.sq8 = true; // the graph walks them, as `walks_on_codes` asks
                 } else if !codes && p.segment.sq8.is_some() {
                     // the file of a segment that came back from the compact layout still holds its codes; the tier does not ask for them, so they
@@ -632,6 +643,7 @@ impl TieredIndex {
                 epoch,
                 persist: None,
                 env,
+                centered: Some(centered),
             },
             m,
         ))
@@ -652,11 +664,21 @@ impl TieredIndex {
             epoch,
             persist,
             env,
+            centered,
         } = from;
         let env = env.unwrap_or_else(crate::host::standalone);
         cfg.validate()?;
+        // every build of this tier reads the decided value
+        let mut cfg = cfg;
+        cfg.graph.sq8_centered = Some(cfg.graph.decide_centered(metric, centered));
         let kernel = Kernel::of(order);
-        let mut tail = TailWriter::new(dim, metric, cfg.tail_quant, kernel);
+        // as `list_budget`: a tier on a host has no budget of the caller yet
+        let budget = if env.is_standalone() {
+            u64::MAX
+        } else {
+            env.memory_budget_bytes()
+        };
+        let mut tail = TailWriter::configured(dim, metric, &cfg, budget, kernel);
         for (r, (&id, &ver)) in rows.ids.iter().zip(&rows.vers).enumerate() {
             let v = &rows.vecs[r * dim..(r + 1) * dim];
             // a file of minor 0 holds the vector as the host passed it, and `open` normalizes it
@@ -719,10 +741,9 @@ impl TieredIndex {
             release_at_turn_end: AtomicBool::new(false),
             seal_hooks: Mutex::new((None, None)),
         };
-        index.limit_held.store(
-            Self::limit_held_by(&lock(&index.write), dim),
-            Ordering::Release,
-        );
+        index
+            .limit_held
+            .store(Self::limit_held_by(&lock(&index.write)), Ordering::Release);
         // what a directory restored is held from now on: the others must leave room for it before the first write
         index.report_held(&lock(&index.write));
         // rows that were restored are a tail with an age from now on (a seal by age must not wait for the next write); an empty one has none
@@ -758,7 +779,8 @@ impl TieredIndex {
 
     /// Sets the memory budget: the most bytes that the tier should own (see `docs/RUST-WRITE-PATH-DESIGN.md`, "Memory budget"). A seal or a
     /// merge whose build would take the tier above it is refused with [`Error::BuildRefused`] (a merge that is only due waits instead), and
-    /// writes are never refused. `u64::MAX` is no limit, the default. This stands for `HostEnv.memoryBudgetBytes` until phase 6 builds `HostEnv`.
+    /// writes are never refused. `u64::MAX` is no limit, the default. The budget of a host
+    /// (`HostEnv::memory_budget_bytes`) applies too, and the smaller of the two counts.
     pub fn set_memory_budget(&self, bytes: u64) {
         self.budget.store(bytes, Ordering::Release);
     }
@@ -798,6 +820,7 @@ impl TieredIndex {
             fp16: cfg.graph.fp16,
             half_mapped: cfg.vector_storage == VectorStorage::Mapped && !cfg.graph.sq8_only,
             codes_only: cfg.graph.sq8_only,
+            from_codes: layout::builds_from_codes(&cfg.graph),
         };
         self.estimate_in(rows, cfg, how)
     }
@@ -805,26 +828,33 @@ impl TieredIndex {
     /// the estimate of a build in the layout `how`
     fn estimate_in(&self, rows: usize, cfg: &Config, how: Layout) -> u64 {
         let (n, dim, m) = (rows as u64, self.dim as u64, u64::from(cfg.graph.m));
-        let vectors = if how.mapped { 0 } else { 4 * dim };
+        // a build from the codes holds no fp32 row, neither in the builder nor in its arrays and file (issue #784)
+        let full = if how.from_codes { 0 } else { 4 * dim };
+        let vectors = if how.mapped { 0 } else { full };
         let codes = if how.sq8 { dim + 12 } else { 0 };
         let arrays = n * (8 + 8 + 4 + 1 + vectors + codes + 4 * 2 * m + 4 + 8 + 8) + 8 * (n + 1);
-        // the file image: the vectors and arrays, and the header, padding and footer of each file that the build writes
+        // the file image, which only a mapped build makes (a heap build's arrays become the segment): the vectors and arrays, and the header,
+        // padding and footer of each file that the build writes
         let parts = if rows == 0 {
             0
         } else {
             rows.div_ceil(self.row_cap(cfg, how)) as u64
         };
-        let file = Self::file_image_bytes(n, dim, arrays, parts);
-        n * (4 * dim + 16) + n * 4 * dim + arrays + file
+        let file = if how.mapped {
+            Self::file_image_bytes(n * full, arrays, parts)
+        } else {
+            0
+        };
+        n * (4 * dim + 16) + n * full + arrays + file
     }
 
     /// the bytes of the file image of a build: the vectors and the arrays, and the header, padding and footer of each of its `parts` files
-    fn file_image_bytes(n: u64, dim: u64, arrays: u64, parts: u64) -> u64 {
-        n * 4 * dim + arrays + parts * crate::writer::MAX_FILE_OVERHEAD
+    fn file_image_bytes(vectors: u64, arrays: u64, parts: u64) -> u64 {
+        vectors + arrays + parts * crate::writer::MAX_FILE_OVERHEAD
     }
 
-    /// the file image that a build of `rows` rows holds while it writes its file (`built_image` keeps the `Built` beside the bytes). Java streams
-    /// the file, so this is counted in the Rust admission only (#466).
+    /// the file image that a mapped build of `rows` rows holds while it writes its file (the segment stays beside the bytes). Java streams the
+    /// file, so this is counted in the Rust admission only (#466).
     fn image_bytes(&self, rows: usize, cfg: &Config, how: Layout) -> u64 {
         let (n, dim, m) = (rows as u64, self.dim as u64, u64::from(cfg.graph.m));
         let codes = if how.sq8 { dim + 12 } else { 0 };
@@ -834,7 +864,7 @@ impl TieredIndex {
         } else {
             rows.div_ceil(self.row_cap(cfg, how)) as u64
         };
-        Self::file_image_bytes(n, dim, arrays, parts)
+        Self::file_image_bytes(n * 4 * dim, arrays, parts)
     }
 
     /// Refuses a build of `rows` rows that does not fit, before the rows are copied, so a refused build allocates nothing (`doSeal` and
@@ -1007,7 +1037,7 @@ impl TieredIndex {
     fn publish(&self, w: &Writer) {
         self.maint.note_tail(w.tail.live() == 0);
         self.limit_held
-            .store(Self::limit_held_by(w, self.dim), Ordering::Release);
+            .store(Self::limit_held_by(w), Ordering::Release);
         self.frozen_held
             .store(w.frozen.is_some(), Ordering::Release);
         self.report_held(w);
@@ -1035,7 +1065,7 @@ impl TieredIndex {
         if self.closed.load(Ordering::Acquire) {
             return;
         }
-        let held = Self::limit_held_by(w, self.dim);
+        let held = Self::limit_held_by(w);
         let segs = Arc::as_ptr(&w.segs) as usize;
         let mut seen = lock(&self.shared_segs);
         let changed = *seen != segs;
@@ -1158,8 +1188,8 @@ impl TieredIndex {
         self.seal_rate.load(Ordering::Acquire)
     }
 
-    /// `setSealRatePerSec`: a rate of 0 or below is no cap. It applies to the builds that start after the call. Java paces a build thread at
-    /// every 128th insert and divides the rate between its threads; this build has one thread and paces at every 32nd insert, as it does a merge.
+    /// `setSealRatePerSec`: a rate of 0 or below is no cap. It applies to the builds that start after the call. Each build thread is paced at
+    /// every 32nd insert, and the threads divide the rate between them, as in a merge.
     pub fn set_seal_rate_per_sec(&self, per_sec: i32) {
         self.seal_rate
             .store(per_sec.max(0) as u32, Ordering::Release);
@@ -1291,7 +1321,13 @@ impl TieredIndex {
         let extra = self.check_budget(&w, rows, &pinned, how, "a seal", Build::Seal)?;
         let permit = self.permit(BuildKind::Seal, extra, "a seal", rows)?;
         if w.frozen.is_none() {
-            let fresh = TailWriter::new(self.dim, self.metric, w.cfg.tail_quant, self.kernel);
+            let fresh = TailWriter::configured(
+                self.dim,
+                self.metric,
+                &w.cfg,
+                self.list_budget(),
+                self.kernel,
+            );
             w.frozen = Some(std::mem::replace(&mut w.tail, fresh));
             self.publish(&w);
         }
@@ -1420,7 +1456,7 @@ impl TieredIndex {
                 built.sq8 = None; // the temporary codes of a build for a RaBitQ index
             }
             // a segment that walks on codes and has enough rows measures its own effort here, and the footer keeps it (`effort.rs`)
-            let bytes = measured_image(
+            let segment = measured_segment(
                 built,
                 self.dim,
                 self.metric,
@@ -1429,12 +1465,13 @@ impl TieredIndex {
                 false,
                 self.order,
                 threads,
-            );
+            )?;
             let Some(spill) = &spill else {
-                let segment = Segment::from_image(bytes, Path::new("<built segment>"), self.order)?;
                 out.push((segment, None));
                 continue;
             };
+            let bytes = segment.to_image();
+            drop(segment);
             out.push(self.spill_image(spill, &bytes, mapping_of(cfg))?);
         }
         Ok(out)
@@ -1501,7 +1538,7 @@ impl TieredIndex {
         } else {
             None
         };
-        let bytes = measured_image(
+        let segment = measured_segment(
             built,
             self.dim,
             self.metric,
@@ -1510,11 +1547,12 @@ impl TieredIndex {
             false,
             self.order,
             threads,
-        );
+        )?;
         let Some(spill) = &spill else {
-            let segment = Segment::from_image(bytes, Path::new("<built segment>"), self.order)?;
             return Ok((segment, None));
         };
+        let bytes = segment.to_image();
+        drop(segment);
         let mapping = mapping_of(&lock(&self.write).cfg);
         self.spill_image(spill, &bytes, mapping)
     }
@@ -2011,7 +2049,7 @@ mod tests {
         assert!(t.search(&[1.0], &SearchParams::new(1, 1), &mut s).is_err());
         assert!(TieredIndex::create(0, Metric::L2, cfg()).is_err());
         let mut bin = cfg();
-        bin.tail_quant = Quant::Binary;
+        bin.tail_quant = Some(Quant::Binary);
         assert!(matches!(
             TieredIndex::create(2, Metric::L2, bin),
             Err(Error::Argument(_))

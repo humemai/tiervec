@@ -26,6 +26,7 @@
 #![allow(non_camel_case_types, clippy::missing_safety_doc)]
 
 use diskann::graph::search::Knn;
+use diskann::graph::search::filtered::{AdaptiveL, InlineFilterSearch};
 use diskann::graph::search_output_buffer::IdDistance;
 use diskann::graph::{self, SearchOutputBuffer};
 use diskann_inmem::Index;
@@ -39,7 +40,11 @@ use std::collections::HashSet;
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, RwLock};
+
+#[path = "../../rust-shim/tags.rs"]
+mod tags;
+use tags::Tags;
 
 const OK: c_int = 0;
 const E_ARG: c_int = -1;
@@ -63,6 +68,16 @@ trait Core: Send + Sync {
     fn delete(&self, id: u64) -> Result<(), String>;
     fn search(&self, q: &[f32], knn: Knn, ids: &mut [u64], d: &mut [f32]) -> Result<usize, String>;
     fn reclaim(&self) -> usize;
+    /// The library's own filtered search: `Read::filtered` with a predicate over the ids, then `inline_filtered`, with the adaptive beam at
+    /// the values of the library's integration benchmarks (100 samples, at most 16 times L).
+    fn search_filtered(
+        &self,
+        q: &[f32],
+        knn: Knn,
+        allows: &dyn Fn(u64) -> bool,
+        ids: &mut [u64],
+        d: &mut [f32],
+    ) -> Result<usize, String>;
 }
 
 macro_rules! impl_core {
@@ -86,6 +101,22 @@ macro_rules! impl_core {
                 let r = self.read().map_err(|e| e.to_string())?;
                 let mut out = IdDistance::new(ids, d);
                 r.search(q, knn, &mut out).map_err(|e| e.to_string())?;
+                Ok(out.current_len())
+            }
+            fn search_filtered(
+                &self,
+                q: &[f32],
+                knn: Knn,
+                allows: &dyn Fn(u64) -> bool,
+                ids: &mut [u64],
+                d: &mut [f32],
+            ) -> Result<usize, String> {
+                let r = self.read().map_err(|e| e.to_string())?;
+                let mut f = r.filtered(q, |id| allows(*id)).map_err(|e| e.to_string())?;
+                let adaptive = AdaptiveL::new(100, 16.0).map_err(|e| e.to_string())?;
+                let mut out = IdDistance::new(ids, d);
+                f.inline_filtered(InlineFilterSearch::new(knn, Some(adaptive)), &mut out)
+                    .map_err(|e| e.to_string())?;
                 Ok(out.current_len())
             }
             fn reclaim(&self) -> usize {
@@ -180,24 +211,21 @@ pub struct bk_index {
     core: OnceLock<Box<dyn Core>>,
     capacity: AtomicUsize,
     live: Mutex<HashSet<u64>>,
+    /// for the filtered search
+    tags: RwLock<Tags>,
     reclaimed: AtomicUsize,
-    err: Mutex<CString>,
     params_text: String,
 }
 
 thread_local! {
-    static TLS_ERR: std::cell::RefCell<CString> = std::cell::RefCell::new(CString::default());
+    // the handle (0 for open and load) and the text of this thread's last failure: a search and a write may fail at the same time
+    static TLS_ERR: std::cell::RefCell<(usize, CString)> = std::cell::RefCell::new((0, CString::default()));
 }
 fn cstring(s: &str) -> CString {
     CString::new(s.replace('\0', " ")).unwrap_or_default()
 }
 fn fail(h: *const bk_index, code: c_int, msg: &str) -> c_int {
-    if h.is_null() {
-        TLS_ERR.with(|e| *e.borrow_mut() = cstring(msg));
-    } else {
-        // SAFETY: a non-null handle is one that bk_open returned
-        *unsafe { &*h }.err.lock().unwrap_or_else(|e| e.into_inner()) = cstring(msg);
-    }
+    TLS_ERR.with(|e| *e.borrow_mut() = (h as usize, cstring(msg)));
     code
 }
 fn guard(h: *const bk_index, f: impl FnOnce() -> R<()>) -> c_int {
@@ -430,6 +458,9 @@ pub extern "C" fn bk_capabilities() -> *const c_char {
             "vectors": "ram", "borrows_vectors": false,
             "native_update": false, "native_delete": true,
             "delete_note": "Write::delete: the library's in-place two-hop repair with 3 replacements, the slot is retired at once and reusable after an epoch advance (bk_maintain = Index::try_reclaim); edges into a deleted slot that the repair did not reach stay (diskann-inmem has no public consolidation sweep); capacity is fixed at open",
+            // the library's own words at the pinned commit, diskann-inmem/src/epoch.rs: epoch-based reclamation implements "read-heavy algorithms
+            // with a moderate level of concurrent writes", and "Many threads can use this interface concurrently" (read_guard and write_guard)
+            "search_beside_write": true,
             "filters": true, "add_before_build": true, "maintain": true, "maintain_concurrent": true, "persist": false,
             "effort_name": "search_L (Knn::new(L, beam=1); at least k)",
             "effort_grid": [10, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768], "effort_auto": false, "abi": 1
@@ -474,8 +505,8 @@ pub unsafe extern "C" fn bk_open(
             params,
             core: OnceLock::new(),
             live: Mutex::new(HashSet::new()),
+            tags: RwLock::new(Tags::default()),
             reclaimed: AtomicUsize::new(0),
-            err: Mutex::new(CString::default()),
             params_text: text,
         });
         // SAFETY: out is writable
@@ -513,12 +544,13 @@ fn ensure_capacity(ix: &bk_index, rows: usize) -> usize {
     c
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn bk_build(
+/// `tags` is NULL or one tag per row (all 0).
+unsafe fn build_rows(
     h: *mut bk_index,
     n: u64,
     ids: *const u64,
     vectors: *const f32,
+    tags: *const u32,
 ) -> c_int {
     guard(h, || {
         let ix = handle(h)?;
@@ -593,12 +625,32 @@ pub unsafe extern "C" fn bk_build(
         ix.core
             .set(core)
             .map_err(|_| (E_STATE, "bk_build needs an empty index".to_string()))?;
+        let mut t = ix.tags.write().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: n ids and, when not NULL, n tags (header)
+        for (i, id) in ids.iter().enumerate() {
+            let tag = if tags.is_null() {
+                0
+            } else {
+                unsafe { *tags.add(i) }
+            };
+            t.add(*id, tag);
+        }
         Ok(())
     })
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn bk_add(h: *mut bk_index, id: u64, vector: *const f32) -> c_int {
+pub unsafe extern "C" fn bk_build(
+    h: *mut bk_index,
+    n: u64,
+    ids: *const u64,
+    vectors: *const f32,
+) -> c_int {
+    // SAFETY: the pointers follow the header
+    unsafe { build_rows(h, n, ids, vectors, std::ptr::null()) }
+}
+
+unsafe fn add_row(h: *mut bk_index, id: u64, vector: *const f32, tag: u32) -> c_int {
     guard(h, || {
         let ix = handle(h)?;
         // SAFETY: dim floats (header)
@@ -618,7 +670,16 @@ pub unsafe extern "C" fn bk_add(h: *mut bk_index, id: u64, vector: *const f32) -
             let _ = ix.core.set(core);
         }
         let core = ix.core.get().ok_or((E_STATE, "no index".to_string()))?;
+        // before the row is there for a search to find
+        ix.tags
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .add(id, tag);
         core.insert(v, id).map_err(|e| {
+            ix.tags
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(id);
             // the library's message when its slots are used up
             if live.len() >= ix.capacity.load(Ordering::Relaxed)
                 || e.to_lowercase().contains("capacity")
@@ -631,6 +692,38 @@ pub unsafe extern "C" fn bk_add(h: *mut bk_index, id: u64, vector: *const f32) -
         live.insert(id);
         Ok(())
     })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bk_add(h: *mut bk_index, id: u64, vector: *const f32) -> c_int {
+    // SAFETY: the pointers follow the header
+    unsafe { add_row(h, id, vector, 0) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bk_build_tagged(
+    h: *mut bk_index,
+    n: u64,
+    ids: *const u64,
+    vectors: *const f32,
+    tags: *const u32,
+) -> c_int {
+    if n > 0 && tags.is_null() {
+        return fail(h, E_ARG, "tags is NULL");
+    }
+    // SAFETY: the pointers follow the header
+    unsafe { build_rows(h, n, ids, vectors, tags) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bk_add_tagged(
+    h: *mut bk_index,
+    id: u64,
+    vector: *const f32,
+    tag: u32,
+) -> c_int {
+    // SAFETY: the pointers follow the header
+    unsafe { add_row(h, id, vector, tag) }
 }
 
 #[unsafe(no_mangle)]
@@ -657,17 +750,23 @@ pub unsafe extern "C" fn bk_remove(h: *mut bk_index, id: u64) -> c_int {
         let core = ix.core.get().ok_or((E_STATE, "no index".to_string()))?;
         core.delete(id)
             .map_err(|e| (E_INTERNAL, format!("delete: {e}")))?;
+        ix.tags
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
         live.remove(&id);
         Ok(())
     })
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn bk_search(
+/// `tag`: only the rows of that owner.
+#[allow(clippy::too_many_arguments)]
+unsafe fn search_rows(
     h: *mut bk_index,
     query: *const f32,
     k: u32,
     effort: f64,
+    tag: Option<u32>,
     out_ids: *mut u64,
     out_distances: *mut f32,
     out_n: *mut u32,
@@ -703,9 +802,14 @@ pub unsafe extern "C" fn bk_search(
             )
         };
         // no filter here: the library hides a deleted row itself, and a row that it should not return has to be seen by the driver
-        let n = core
-            .search(q, knn, ids, ds)
-            .map_err(|e| (E_INTERNAL, format!("search: {e}")))?;
+        let n = match tag {
+            None => core.search(q, knn, ids, ds),
+            Some(tag) => {
+                let tags = ix.tags.read().unwrap_or_else(|e| e.into_inner());
+                core.search_filtered(q, knn, &|id| tags.get(id) == tag, ids, ds)
+            }
+        }
+        .map_err(|e| (E_INTERNAL, format!("search: {e}")))?;
         for d in ds.iter_mut().take(n) {
             if ix.cosine {
                 // the library's normalized cosine distance is 1 - cos already; keep it non-negative
@@ -716,6 +820,46 @@ pub unsafe extern "C" fn bk_search(
         unsafe { *out_n = n as u32 };
         Ok(())
     })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bk_search(
+    h: *mut bk_index,
+    query: *const f32,
+    k: u32,
+    effort: f64,
+    out_ids: *mut u64,
+    out_distances: *mut f32,
+    out_n: *mut u32,
+) -> c_int {
+    // SAFETY: the pointers follow the header
+    unsafe { search_rows(h, query, k, effort, None, out_ids, out_distances, out_n) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bk_search_filtered(
+    h: *mut bk_index,
+    query: *const f32,
+    k: u32,
+    effort: f64,
+    tag: u32,
+    out_ids: *mut u64,
+    out_distances: *mut f32,
+    out_n: *mut u32,
+) -> c_int {
+    // SAFETY: the pointers follow the header
+    unsafe {
+        search_rows(
+            h,
+            query,
+            k,
+            effort,
+            Some(tag),
+            out_ids,
+            out_distances,
+            out_n,
+        )
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -787,12 +931,15 @@ pub unsafe extern "C" fn bk_save(h: *mut bk_index, _path: *const c_char) -> c_in
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn bk_last_error(h: *mut bk_index) -> *const c_char {
-    // SAFETY: NULL or a live handle
-    match unsafe { h.as_ref() } {
-        // valid until the next call on the handle (header): the CString is replaced only by `fail`
-        Some(ix) => ix.err.lock().unwrap_or_else(|e| e.into_inner()).as_ptr(),
-        None => TLS_ERR.with(|e| e.borrow().as_ptr()),
-    }
+    TLS_ERR.with(|e| {
+        let e = e.borrow();
+        // valid until the next failure on this thread
+        if e.0 == h as usize {
+            e.1.as_ptr()
+        } else {
+            c"".as_ptr()
+        }
+    })
 }
 
 #[unsafe(no_mangle)]

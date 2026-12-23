@@ -125,6 +125,7 @@ nav:
   - Research:
       - How SQLite vec1 works inside: VEC1-INTERNALS.md
       - Reuse survey of 2026-12-18: REUSE-SURVEY-2026-12-18.md
+      - Vector libraries (core bake-off): VECTOR-LIBRARIES.md
       - Tier policy (proposal): TIER-POLICY.md
       - Agent-memory benchmark: AGENT-MEMORY-BENCHMARK.md
       - Screen ideas: SCREEN-IDEAS.md

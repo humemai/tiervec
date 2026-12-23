@@ -44,10 +44,15 @@ pub struct Hit {
 
 /// What a search of one segment found, for a caller that rescores across segments (`SealedGraph.Found`, issue #326): either the hits
 /// in fp32 already (a scan or a graph without codes), or the rows that a walk or a scan on SQ8 codes picked, best first by `d` (the
-/// distance on the codes, lower is better), with no row rescored.
+/// distance on the codes, lower is better), with no row rescored. For a codes-only segment `slack` says for each row how far `d` can lie from
+/// the distance that the rescore would give (`Search::slack`); it is empty for every other segment.
 pub(crate) enum Found {
     Hits(Vec<Hit>),
-    Codes { rows: Vec<u32>, d: Vec<f32> },
+    Codes {
+        rows: Vec<u32>,
+        d: Vec<f32>,
+        slack: Vec<f32>,
+    },
 }
 
 /// Which ids a search may return. Every `Fn(i64) -> bool` is one.
@@ -72,7 +77,7 @@ impl<F: Fn(i64) -> bool> IdFilter for F {
 pub struct SearchParams<'a> {
     pub(crate) k: usize,
     pub(crate) ef: usize,
-    /// the beam of a segment that walks on SQ8 codes, and the number of rows that the tier rescores for them; `None` is `ef`
+    /// the beam of a segment that walks on SQ8 codes, and the most rows that the tier rescores for them; `None` is `ef`
     pub(crate) ef_compact: Option<usize>,
     /// the search names no effort for the segments that walk on codes: `ef_compact` is a floor, and each segment walks with the larger of it
     /// and the beam that its build measured (`SegmentInfo::measured_effort`, `effort.rs`). Set by `default_params`; `compact_ef` clears it
@@ -122,8 +127,9 @@ impl<'a> SearchParams<'a> {
         self
     }
 
-    /// The beam of the segments that walk on SQ8 codes (the compact layout) and the number of rows that the tier rescores in fp32 for them
-    /// (`compactEfSearch`); a call that names none uses the beam `ef` for both, as `search(q, k, allow, ef)` of Java does.
+    /// The beam of the segments that walk on SQ8 codes (the compact layout) and the most rows that the tier rescores in fp32 for them
+    /// (`compactEfSearch`); a call that names none uses the beam `ef` for both, as `search(q, k, allow, ef)` of Java does. Under
+    /// `graph.sq8Only` the tier decodes fewer: those of the rows that can be among the `k` best of their segment.
     pub fn compact_ef(mut self, ef: usize) -> Self {
         self.ef_compact = Some(ef);
         self.measured = false;
@@ -294,7 +300,8 @@ impl Scratch {
     }
 
     /// the rows whose fp32 vector the last search of one segment read: a walk on codes reads about `ef` of them, a walk on fp32 reads every
-    /// row that it visits
+    /// row that it visits. A tier search under `graph.sq8Only` decodes only the candidates that can be among the `k` best of their segment,
+    /// about `k` of them
     pub fn fp32_reads(&self) -> u64 {
         self.fp32
     }
@@ -482,7 +489,7 @@ impl Search<'_> {
             let row = x as usize;
             match (self.ahead, self.seg.sq8.as_ref(), self.seg.rabitq.as_ref()) {
                 (Ahead::Codes, Some(sq8), _) => {
-                    prefetch::range(&sq8.codes, row * dim, dim);
+                    prefetch::range(sq8.codes.row(row), 0, dim);
                     prefetch::range(&sq8.base, row, 1);
                     prefetch::range(&sq8.delta, row, 1);
                     prefetch::range(&sq8.norm, row, 1);
@@ -490,7 +497,7 @@ impl Search<'_> {
                 (Ahead::Rabitq, _, Some(r)) => r.codes.prefetch(&r.rq, row),
                 _ => {
                     if let Vectors::Half(h) = &self.seg.vectors {
-                        prefetch::range(h, row * dim, dim);
+                        prefetch::range(h.row(row, dim), 0, dim);
                     } else if let Some(f) = self.seg.vectors.as_f32() {
                         prefetch::range(f, row * dim, dim);
                     }
@@ -513,8 +520,7 @@ impl Search<'_> {
             return self.exact(query, row);
         };
         self.walked.set(self.walked.get() + 1);
-        let dim = self.seg.info.dim;
-        let codes = &sq8.codes[row * dim..(row + 1) * dim];
+        let codes = sq8.codes.row(row);
         let coded = self.centered.as_deref().unwrap_or(query);
         let dv = sq8.base[row] * self.query_sum
             + sq8.delta[row] * (self.seg.kernel.dot_q8)(coded, codes)
@@ -524,6 +530,46 @@ impl Search<'_> {
             Metric::Cosine => 1.0 - dv,
             Metric::Dot => -dv,
         }
+    }
+
+    /// the rows and distances of the last walk or scan, as a `Found`
+    fn found_of(&self, s: &Scratch) -> Found {
+        Found::Codes {
+            rows: s.out.iter().map(|&(_, row)| row).collect(),
+            d: s.out.iter().map(|&(d, _)| d).collect(),
+            slack: self.slack(&s.out),
+        }
+    }
+
+    /// Issue #722. In a codes-only segment `exact` decodes the codes, so it and `distance` are the same number in real arithmetic and differ
+    /// only by the rounding of their sums. This bounds that difference for each row of `out`: `dim` terms of `f32` epsilon each (twice the
+    /// bound of one summation in order, which covers both paths, and 16 more for the few steps around the sums), times the size of the
+    /// terms. `|x|` is the norm that the row stores, and `sqrt(dim) * |base|` is what the codes add to it in `dot_q8` and take away again
+    /// with `base * query_sum`. A floor of `dim` times the smallest normal number covers values so small that their products lose bits.
+    /// Empty for a segment that holds vectors, whose rescore reads something else than the walk.
+    fn slack(&self, out: &[(f32, u32)]) -> Vec<f32> {
+        let Some(sq8) = self.seg.sq8.as_ref().filter(|_| self.seg.info.sq8_only) else {
+            return Vec::new();
+        };
+        let dim = self.seg.info.dim as f32;
+        let unit = (dim + 16.0) * f32::EPSILON;
+        // a product below the normal range of `f32` is off by up to 2^-150 whatever its size, which no multiple of the size covers
+        let floor = dim * f32::MIN_POSITIVE;
+        let q = self.query_norm.sqrt();
+        let mean = sq8.mean.iter().map(|&m| m * m).sum::<f32>().sqrt();
+        out.iter()
+            .map(|&(_, row)| {
+                let row = row as usize;
+                let coded = sq8.norm[row].sqrt() + dim.sqrt() * sq8.base[row].abs();
+                let size = match self.seg.info.metric {
+                    Metric::L2 => (q + coded + mean) * (q + coded + mean),
+                    // the 1.0 is for the rounding of `1.0 - dv`
+                    Metric::Cosine => q * (coded + 2.0 * mean) + 1.0,
+                    Metric::Dot => q * (coded + 2.0 * mean),
+                };
+                unit * size + floor
+            })
+            .collect()
     }
 
     /// `exact` for four rows at once: the same four scores, bit for bit, from one pass of the four-row kernel when the rows are plain fp32
@@ -551,8 +597,7 @@ impl Search<'_> {
             return self.exact4(query, rows);
         };
         self.walked.set(self.walked.get() + 4);
-        let dim = self.seg.info.dim;
-        let codes = rows.map(|row| &sq8.codes[row * dim..(row + 1) * dim]);
+        let codes = rows.map(|row| sq8.codes.row(row));
         let coded = self.centered.as_deref().unwrap_or(query);
         let dots = (self.seg.kernel.dot_q8_4)(coded, codes);
         let mut out = [0.0f32; 4];
@@ -851,17 +896,9 @@ impl Search<'_> {
         (s.pick, s.dist) = (pick, dist);
         s.drain_results();
         if on_codes && defer {
-            return found_of(s);
+            return self.found_of(s);
         }
         Found::Hits(self.collect(s, k, on_codes))
-    }
-}
-
-/// the rows and distances of the last walk or scan, as a `Found`
-fn found_of(s: &Scratch) -> Found {
-    Found::Codes {
-        rows: s.out.iter().map(|&(_, row)| row).collect(),
-        d: s.out.iter().map(|&(d, _)| d).collect(),
     }
 }
 
@@ -1018,7 +1055,7 @@ fn ahead(seg: &Segment, force: Option<bool>) -> Ahead {
     let codes = seg.sq8.as_ref().filter(|_| walks_on_codes(seg));
     match (codes, force) {
         (Some(_), Some(true)) => Ahead::Codes,
-        (Some(c), None) if c.codes.len() >= PREFETCH_MIN_CODE_BYTES => Ahead::Codes,
+        (Some(c), None) if c.codes.rows() * seg.info.dim >= PREFETCH_MIN_CODE_BYTES => Ahead::Codes,
         (None, Some(true)) => Ahead::Rows,
         _ => Ahead::No,
     }
@@ -1344,7 +1381,7 @@ fn search_with(
         if s.out.len() < k && seen < n {
             return search.scan(s, k, defer);
         }
-        return found_of(s);
+        return search.found_of(s);
     }
     let hits = search.collect(s, k, search.q8);
     if s.poll_stopped() {
@@ -1390,6 +1427,78 @@ mod tests {
         .unwrap();
         crate::writer::segment_of(b.finish(), dim, metric, p, &vec![0; n], SumOrder::Scalar)
             .unwrap()
+    }
+
+    /// Issue #722: in a codes-only segment the distance of the walk and the distance of the decoded row differ by no more than `slack`, for
+    /// every row, metric and order of the kernels, about a mean or not, near the origin and far from it. The search leaves rows undecoded on
+    /// the strength of this.
+    #[test]
+    #[cfg_attr(miri, ignore = "builds graphs")]
+    fn the_slack_covers_the_difference_of_code_distance_and_decoded_distance() {
+        use crate::kernel::SumOrder;
+        let (n, dim) = (300usize, 771usize);
+        let mut state = 11u64;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 33) as f32 / (1u64 << 31) as f32) - 0.5
+        };
+        let mut moved = 0;
+        for (offset, scale) in [
+            (0.0f32, 1.0f32),
+            (3.0, 1.0),
+            (1000.0, 1.0),
+            (0.0, 1.0e-6),
+            (0.0, 1.0e-22),
+            (0.0, 1.0e6),
+        ] {
+            let v: Vec<f32> = (0..n * dim).map(|_| (next() + offset) * scale).collect();
+            for metric in [Metric::L2, Metric::Cosine, Metric::Dot] {
+                for centered in [false, true] {
+                    for order in [SumOrder::Scalar, SumOrder::Lanes4, SumOrder::Lanes16] {
+                        let mut cfg = crate::Config::defaults();
+                        cfg.graph.m = 6;
+                        cfg.graph.ef_construction = 20;
+                        cfg.graph.sq8 = true;
+                        cfg.graph.sq8_only = true;
+                        cfg.graph.sq8_centered = Some(centered);
+                        cfg.build_threads = 1;
+                        let t = crate::TieredIndex::create_with(dim, metric, cfg, order).unwrap();
+                        for (i, row) in v.chunks_exact(dim).enumerate() {
+                            t.add(i as i64, row).unwrap();
+                        }
+                        assert!(t.seal_now().unwrap());
+                        let view = t.view().unwrap();
+                        let seg = view.segments()[0];
+                        // a row itself, a near copy of one, and two other vectors
+                        let near: Vec<f32> =
+                            v[dim..2 * dim].iter().map(|x| x * 1.000_001).collect();
+                        let others: Vec<f32> =
+                            (0..2 * dim).map(|_| (next() + offset) * scale).collect();
+                        for q in [&v[..dim], &near, &others[..dim], &others[dim..]] {
+                            let mut s = Scratch::new();
+                            let search = prepare(seg, q, None, None, None, None, &mut s);
+                            let rows: Vec<(f32, u32)> = (0..n as u32).map(|r| (0.0, r)).collect();
+                            let slack = search.slack(&rows);
+                            assert_eq!(slack.len(), n);
+                            for (row, &bound) in slack.iter().enumerate() {
+                                let (walk, decoded) =
+                                    (search.distance(&s.query, row), search.exact(&s.query, row));
+                                moved += usize::from(walk != decoded);
+                                assert!(
+                                    (f64::from(walk) - f64::from(decoded)).abs()
+                                        <= f64::from(bound),
+                                    "{metric:?} centered {centered} {order:?} offset {offset} scale {scale} row {row}: {walk} {decoded} {bound}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // the two sums do not give the same bits: the bound is there for a reason
+        assert!(moved > 0);
     }
 
     /// Scoring rows four at a time gives, for every row, the bits of `distance` (issue #722): on the SQ8 codes and in fp32, for every metric and

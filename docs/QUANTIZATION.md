@@ -9,7 +9,7 @@ What tiervec stores in place of full fp32 vectors, which CPU instructions it use
 | fp32 | all tiers | the vectors as given; the exact answer and the rerank read them |
 | SQ8 (`graph.sq8`) | graph segments, IVF lists, the flat index | one byte per dimension; the walk scores on the codes and the best candidates are rescored on the full vectors |
 | SQ8 only (`graph.sq8_only`) | graph segments | a sealed row keeps its codes and no full vector, for a host that already stores every vector in its own records; a hit then carries a code score |
-| SQ8 centered (`graph.sq8_centered`) | graph segments | off by default: the mean of the segment is subtracted before SQ8 coding, which lowers the coding error on embeddings whose dimensions have a large common part ([#779](https://github.com/humemai/tiervec/issues/779), [results](../research/779-sq8-mean/README.md)) |
+| SQ8 centered (`graph.sq8_centered`) | graph segments | `AUTO` by default, which turns it on for a new cosine index that keeps the codes alone: the mean of the segment is subtracted before SQ8 coding, which lowers the coding error on embeddings whose dimensions have a large common part ([#779](https://github.com/humemai/tiervec/issues/779), [results](../research/779-sq8-mean/README.md)) |
 | fp16 copy (`graph.fp16`) | graph segments (section `VEC16`) | the full vectors kept at half width, read for the rerank |
 | Binary | the flat index | one bit per dimension, with an fp32 rerank |
 | RaBitQ (`graph.codes`) | graph segments | 1, 2, or 4 bits per dimension with an error bound; the walk scores on the codes and the best candidates are rescored on the full vectors |

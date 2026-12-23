@@ -73,7 +73,7 @@ pub fn metric_code(m: &str) -> Result<(i32, &'static str), String> {
     }
 }
 
-fn recall_on(
+pub(crate) fn recall_on(
     idx: &Index,
     qs: &[Vec<f32>],
     truth: &[Vec<u32>],
@@ -97,7 +97,7 @@ fn recall_on(
 }
 
 /// The ids of a result as the scorer reads them: an id that does not fit the stream's `u32` ids, and every repeat of an id, earns no recall.
-fn scored_ids(ids: &[u64]) -> Vec<u32> {
+pub(crate) fn scored_ids(ids: &[u64]) -> Vec<u32> {
     let mut seen = std::collections::HashSet::new();
     ids.iter()
         .filter_map(|id| u32::try_from(*id).ok())
@@ -114,18 +114,18 @@ fn violations(ids: &[u64], live: &std::collections::HashMap<u32, usize>) -> u64 
 
 /// The thread that runs `bk_maintain` beside the stream. It is stopped and joined on every way out of `run_cmd` (also on an error or an abort),
 /// so that it never outlives the pool mapping that a borrowing adapter reads vectors from.
-struct MaintThread {
+pub(crate) struct MaintThread {
     stop: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
 impl MaintThread {
-    fn start(stop: Arc<AtomicBool>, f: impl FnOnce() + Send + 'static) -> MaintThread {
+    pub(crate) fn start(stop: Arc<AtomicBool>, f: impl FnOnce() + Send + 'static) -> MaintThread {
         MaintThread {
             stop,
             handle: Some(std::thread::spawn(f)),
         }
     }
-    fn stop_and_join(mut self) {
+    pub(crate) fn stop_and_join(mut self) {
         self.shut();
     }
     fn shut(&mut self) {
@@ -225,8 +225,38 @@ fn fresh_control(
     Ok(out)
 }
 
-fn as_json(s: &str) -> Value {
+pub(crate) fn as_json(s: &str) -> Value {
     serde_json::from_str(s).unwrap_or_else(|_| Value::String(s.to_string()))
+}
+
+/// The search effort: the least of the adapter's grid whose recall@10 on the tuning queries reaches `target`, or `fixed`. Returns the
+/// effort, whether the target is met, and the sweep for the result line.
+pub(crate) fn tune_effort(
+    idx: &Index,
+    tune: &[Vec<f32>],
+    tune_truth: &[Vec<u32>],
+    fixed_effort: Option<f64>,
+    target: f64,
+) -> Res<(f64, bool, Vec<Value>)> {
+    let caps = idx.caps();
+    let mut sweep = Vec::new();
+    let mut recalls = Vec::new();
+    for &e in &caps.effort_grid {
+        let (r, mut lat) = recall_on(idx, tune, tune_truth, e, 2)?;
+        sweep.push(json!({"setting": e, "tune_recall": r, "p50_us": pct(&mut lat, 0.5), "p99_us": pct(&mut lat, 0.99)}));
+        recalls.push((e, r));
+        if fixed_effort.is_none() && r >= target {
+            break; // grid values are ascending: the first that reaches the target is the least
+        }
+    }
+    let (effort, target_met) = match fixed_effort {
+        Some(e) => {
+            let (r, _) = recall_on(idx, tune, tune_truth, e, 1)?;
+            (e, r >= target)
+        }
+        None => choose_effort(&recalls, target).ok_or("empty effort grid")?,
+    };
+    Ok((effort, target_met, sweep))
 }
 
 pub fn run_cmd(a: &Args) -> Res<()> {
@@ -391,23 +421,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     }
 
     // ---- the effort: the least of the grid whose recall@10 on the tuning queries reaches the target (never scored)
-    let mut sweep = Vec::new();
-    let mut recalls = Vec::new();
-    for &e in &caps.effort_grid {
-        let (r, mut lat) = recall_on(&idx, &tune, &tune_truth, e, 2)?;
-        sweep.push(json!({"setting": e, "tune_recall": r, "p50_us": pct(&mut lat, 0.5), "p99_us": pct(&mut lat, 0.99)}));
-        recalls.push((e, r));
-        if fixed_effort.is_none() && r >= target {
-            break; // grid values are ascending: the first that reaches the target is the least
-        }
-    }
-    let (effort, target_met) = match fixed_effort {
-        Some(e) => {
-            let (r, _) = recall_on(&idx, &tune, &tune_truth, e, 1)?;
-            (e, r >= target)
-        }
-        None => choose_effort(&recalls, target).ok_or("empty effort grid")?,
-    };
+    let (effort, target_met, sweep) = tune_effort(&idx, &tune, &tune_truth, fixed_effort, target)?;
     // the first checkpoint, scored (not used for the choice)
     let (r0, mut lat0) = recall_on(&idx, &qs[..nsc], &truth[0], effort, 3)?;
     let mut ckpt0 = json!({"ckpt": 0, "op": 0, "live": w.len(), "recall": r0, "idle_p50_us": pct(&mut lat0, 0.5), "idle_p99_us": pct(&mut lat0, 0.99)});

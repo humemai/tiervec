@@ -1,0 +1,360 @@
+#!/usr/bin/env python3
+"""Write ../RESULTS.md from the run files results/<kit>/<run>.json (humemai/tiervec#799). Standard library only.
+
+    uv run --no-project python research/752-core-bakeoff/results/make_tables.py          # write RESULTS.md
+    uv run --no-project python research/752-core-bakeoff/results/make_tables.py --check  # fail when it is not up to date
+
+A run that lands later is added with import_run.py, which writes its file and then calls this script.
+"""
+
+import json
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+OUT = HERE.parent / "RESULTS.md"
+
+# The order of the stored-form tables. A form that is not listed here is added at the end.
+FORMS = [
+    "8-bit codes only",
+    "8-bit codes, 16-bit recheck",
+    "8-bit codes, 32-bit recheck",
+    "32-bit floats only",
+    "16-bit floats only",
+    "4-bit codes, no recheck",
+    "4-bit codes, 16-bit recheck",
+    "4-bit codes, 8-bit recheck",
+    "4-bit codes, 32-bit recheck",
+    "4-bit PQ codes, 32-bit recheck",
+    "1-bit codes, 32-bit recheck",
+    "PQ codes, 32-bit recheck",
+    "2-bit ASH codes, 32-bit recheck",
+]
+TESTS = {"write": "Write mix at 1,000,000 vectors", "aging": "Aging at 100,000 vectors"}
+NAMES = {
+    "diskann3": "DiskANN3",
+    "faiss": "FAISS",
+    "hnswlib": "hnswlib",
+    "jvector": "JVector",
+    "lance": "Lance",
+    "lucene": "Lucene",
+    "ngt": "NGT",
+    "qdrant": "Qdrant (`qdrant-edge`)",
+    "rabitq": "RaBitQ-Library",
+    "scann": "ScaNN",
+    "svs": "SVS",
+    "tiervec": "tiervec",
+    "usearch": "usearch",
+    "vsag": "vsag",
+}
+
+
+def stored_form(adapter, p):
+    """What the index keeps of each vector, from the params and the defaults in the adapter's source (../adapters)."""
+
+    def codes(bits, exact, kind=""):
+        head = f"{bits}-bit {kind}codes"
+        return f"{head} only" if exact is None else f"{head}, {exact}-bit recheck"
+
+    widths = {"f32": 32, "full": 32, "fp32": 32, "float32": 32, "f16": 16, "fp16": 16, "bfloat16": 16, "int8": 8}
+    if adapter == "hnswlib":
+        return "32-bit floats only"
+    if adapter == "usearch":
+        d = p.get("dtype", "f32")
+        return {"f32": "32-bit floats only", "f16": "16-bit floats only", "i8": "8-bit codes only"}[d]
+    if adapter in ("diskann3", "svs", "jvector"):
+        r = p.get("repr", "full")
+        if r in ("full", "f32"):
+            return "32-bit floats only"
+        if r == "f16":
+            return "16-bit floats only"
+        if r == "sq8":
+            return "8-bit codes only"
+        if r == "pq" and adapter == "jvector":
+            return "PQ codes, 32-bit recheck"
+        if r == "ash":
+            return f"{p.get('ash_bits', 2)}-bit ASH codes, 32-bit recheck"
+        if r in ("scalar", "spherical"):
+            bits = p.get("bits", 8 if r == "scalar" else 4)
+            return codes(bits, None if p.get("rerank", "f16") == "none" else 16)
+    if adapter == "faiss":
+        index = p["index"]
+        if index in ("hnswflat", "ivfflat"):
+            return "32-bit floats only"
+        exact = 32 if p.get("rerank_k", 100) > 0 else None
+        if index == "hnswsq":
+            return codes(8, exact)
+        if index == "ivfpqfs":
+            return codes(4, exact, "PQ ")
+        if index in ("ivfrabitq", "ivfrabitqfs"):
+            return codes(p.get("rabitq_bits", 1), exact)
+    if adapter == "lucene":
+        if p.get("format", "hnsw") == "hnsw":
+            return "32-bit floats only"
+        bits = {"UNSIGNED_BYTE": 8, "SEVEN_BIT": 7, "PACKED_NIBBLE": 4, "DIBIT_QUERY_NIBBLE": 2}
+        bits["SINGLE_BIT_QUERY_NIBBLE"] = 1
+        return codes(bits[p.get("encoding", "UNSIGNED_BYTE")], 32 if p.get("rescore", True) else None)
+    if adapter == "tiervec":
+        code = p.get("graph.codes")
+        bits = int(code.removeprefix("rabitq")) if code else (8 if p.get("graph.sq8") else 32)
+        if bits == 32:
+            return "16-bit floats only" if p.get("graph.fp16") else "32-bit floats only"
+        if p.get("graph.sq8Only"):
+            return codes(bits, None)
+        return codes(bits, 16 if p.get("graph.fp16") else 32)
+    if adapter in ("qdrant", "lance"):
+        if p.get("quantization", "sq8") == "none":
+            return "32-bit floats only"
+        return codes(8, 32 if p.get("rescore", True) else None)
+    if adapter == "vsag":
+        base, rerank = p.get("base", "sq8"), p.get("rerank", "fp16")
+        if base in widths:
+            return f"{widths[base]}-bit floats only"
+        return codes(int(base.removeprefix("sq").split("_")[0]), None if rerank == "none" else widths[rerank])
+    if adapter == "ngt":
+        o = p.get("object", "f16")
+        return {"f32": "32-bit floats only", "f16": "16-bit floats only", "qsuint8": "8-bit codes only"}[o]
+    if adapter == "rabitq":
+        return codes(p.get("nbits", 4), None)
+    if adapter == "scann":
+        return codes(4, widths[p.get("reorder", "float32")])
+    raise ValueError(f"no stored form for {adapter} {p}")
+
+
+def links(adapter, p):
+    """Links per row on the base layer of the graph, with the adapter's default."""
+    if adapter == "faiss":
+        return "-" if p["index"].startswith("ivf") else str(2 * p.get("M", 32))
+    if adapter in ("hnswlib", "lucene"):
+        return str(2 * p.get("M", 16))
+    if adapter == "usearch":
+        return str(2 * p.get("connectivity", 16))
+    if adapter == "tiervec":
+        return str(2 * p.get("graph.M", 16))
+    if adapter in ("qdrant", "lance"):
+        return str(2 * p.get("m", 16))
+    if adapter == "rabitq":
+        return str(2 * p.get("M", 16))
+    if adapter in ("diskann3", "svs"):
+        return str(p.get("R", 64))
+    if adapter == "vsag":
+        return str(p.get("max_degree", 32))
+    if adapter == "ngt":
+        return f"about {2 * p.get('edges', 16)}"
+    if adapter == "jvector":
+        return str(p.get("M", 32))
+    return "-"
+
+
+def status(run):
+    """(state, text): state is "met", "missed" or "stopped"."""
+    r = run.get("result")
+    if run.get("stop_reason"):
+        return "stopped", f"stopped: {run['stop_reason']}"
+    if r is None:
+        raise ValueError(f"{run['kit']}/{run['run']}: no result and no stop_reason")
+    if r["aborted_at_op"]:
+        return "stopped", (
+            f"stopped: more than 30 s behind the stream after {r['ops_done']:,} of {r['ops']:,} operations"
+        )
+    missed = []
+    if r["recall_min"] < 0.95:
+        missed.append(f"lowest recall {r['recall_min']:.3f}")
+    p99 = r["search"]["sched_p99_us"]
+    if p99 > 100_000:
+        missed.append(f"search p99 {p99 / 1000:.0f} ms")
+    slowest = max(r[k]["sched_max_us"] for k in ("search", "add", "update", "delete"))
+    if slowest > 1_000_000:
+        missed.append(f"slowest operation {slowest / 1e6:.1f} s")
+    if (r.get("maintain") or {}).get("error"):
+        missed.append("maintenance failed")
+    if bool(missed) == bool(r["meets_limits"]):
+        raise ValueError(f"{run['kit']}/{run['run']}: meets_limits disagrees with the figures: {missed}")
+    return ("missed", "no: " + ", ".join(missed)) if missed else ("met", "yes")
+
+
+def ms(us):
+    v = us / 1000
+    if v >= 1000:
+        return f"{v:,.0f}"
+    return f"{v:.2f}" if v < 10 else f"{v:.1f}"
+
+
+def lat(c, q):
+    """Work time, with the time from the due moment behind it when the two differ much."""
+    work, due = c[f"work_{q}_us"], c[f"sched_{q}_us"]
+    if due > 1.25 * work and due - work > 1000:
+        return f"{ms(work)} (due {ms(due)})"
+    return ms(work)
+
+
+def gib(kib, test):
+    return f"{kib / 1024**2:.{1 if test == 'write' else 2}f}"
+
+
+def peak_kib(run):
+    r = run.get("result")
+    if r is None:
+        return float("inf")
+    return max(r["mem"]["peak_load"]["anon_kib"], r["mem"]["peak_stream"]["anon_kib"])
+
+
+def library(run):
+    name = NAMES.get(run["adapter"], run["adapter"])
+    lib = run["library"]
+    if run["adapter"] == "tiervec":
+        return f"{name} `{lib['commit'][:8]}`"
+    return f"{name} {lib['version'].removeprefix('v')}"
+
+
+def setting(run):
+    skip = {"capacity", "capacity_hint", "heap_mb", "index"}
+    parts = []
+    for k, v in run["params"].items():
+        if k == "mappedDir":
+            parts.append("fp16 in a mapped file")
+        elif k == "index":
+            continue
+        elif k not in skip:
+            parts.append(f"{k.removeprefix('graph.')}={str(v).lower() if isinstance(v, bool) else v}")
+    if run["adapter"] == "faiss":
+        parts.insert(0, run["params"]["index"])
+    path = f"results/{run['kit']}/{run['run']}.json"
+    name = run["run"].removesuffix("-write").removesuffix("-aging")
+    return f"[`{name}`]({path})" + (": " + ", ".join(parts) if parts else "")
+
+
+def row(run, test):
+    state = status(run)[1]
+    if run.get("replaced_by"):
+        state += f". Replaced by `{run['replaced_by']}`"
+    if run.get("note"):
+        state += f". {run['note']}"
+    head = [library(run), setting(run), links(run["adapter"], run["params"])]
+    r = run.get("result")
+    width = len(columns(test))
+    if r is None:
+        return head + ["-"] * (width - len(head) - 1) + [state]
+    mem = r["mem"]
+    mapped = mem["peak_stream"]["file_kib"] - mem["pool_mapping_rss_kib"]
+    cells = head + [
+        f"{r['recall_min']:.3f}",
+        lat(r["search"], "p50"),
+        lat(r["search"], "p99"),
+        lat(r["add"], "p50"),
+        lat(r["add"], "p99"),
+        lat(r["update"], "p50"),
+        lat(r["update"], "p99"),
+        lat(r["delete"], "p50"),
+        lat(r["delete"], "p99"),
+        ms(max(r[k]["sched_max_us"] for k in ("search", "add", "update", "delete"))),
+        f"{r['load_s']:,.0f}",
+        gib(mem["peak_load"]["anon_kib"], test),
+        gib(mem["peak_stream"]["anon_kib"], test),
+        gib(r["rss_anon_end_kib"], test),
+        gib(mapped, test) if mapped > 256 * 1024 else "-",
+        f"{r['size_end'] / 1024**3:.2f}" if r["size_end"] else "-",
+        f"{r['cpu_s_per_1000_ops']:.2f}",
+        f"{r['probe_not_found']:,} of {r['probe_checked']:,}",
+    ]
+    if test == "aging":
+        a = r["aging"]
+        cells += [
+            f"{a['recall_start']:.3f}",
+            # a run that was stopped has no recall at the end
+            *(
+                "-" if a.get(k) is None else f"{a[k]:{f}}"
+                for k, f in (("recall_end", ".3f"), ("aged_minus_fresh", "+.3f"))
+            ),
+            f"{a['renewals']:.2f}",
+        ]
+    return cells + [state]
+
+
+def columns(test):
+    cols = ["Library", "Run and settings", "Links", "Lowest recall@10", "Search p50 ms", "Search p99 ms", "Add p50 ms"]
+    cols += ["Add p99 ms", "Update p50 ms", "Update p99 ms", "Delete p50 ms", "Delete p99 ms", "Slowest op ms"]
+    cols += ["Build s", "Peak own GiB, build", "Peak own GiB, stream"]
+    cols += ["Own GiB, end", "Mapped files GiB", "Disk GiB", "CPU s per 1,000 ops", "New rows not found"]
+    if test == "aging":
+        cols += ["Recall start", "Recall end", "Aged minus fresh", "Renewals"]
+    return cols + ["Meets the limits"]
+
+
+INTRO = """# Results of the core bake-off
+
+<!-- Written by results/make_tables.py from results/*/*.json. Do not edit by hand. -->
+
+This page lists the runs of the core bake-off ([#752](https://github.com/humemai/tiervec/issues/752)). It tests vector index libraries with one program and one stream of operations ([README](README.md)), on 768-dimensional text embeddings with cosine distance. The **write mix** loads 1,000,000 vectors and then runs 600,000 operations at 200 per second, mostly adds, updates, and deletes. The **aging** test holds 100,000 live vectors and replaces them about three times, in 810,000 operations at 300 per second. A run meets the limits when recall@10 is at least 0.95 at every checkpoint, the search p99 is at most 100 ms, no operation takes more than 1 second, and the run does not fall more than 30 seconds behind.
+
+**These are single runs on a shared machine.** They are good for "meets the limits or not" and for large differences. They do not rank results that are close. The finalists run again alone, three times each.
+
+How to read the tables:
+
+- Each table holds one stored form (what the index keeps of each vector) and one number of cores. Tables with 2 cores and tables with 4 cores cannot be compared.
+- Rows that meet the limits come first, with the lowest peak of own memory first (the higher of the build and the stream). The other rows follow, each with the reason.
+- **Own memory** is anonymous memory of the process. It includes about 0.1 GiB of the test program at 1,000,000 vectors. It does not include the mapped input file of vectors (about 3 GiB resident at 1,000,000).
+- **Mapped files** is file-backed memory at the peak of the stream without the input file of vectors: index files that the library maps and that were in memory. A page mapped twice counts twice. The figure is approximate, and it is shown above 0.25 GiB.
+- Latencies are work times. "due" adds the figure counted from the moment the operation was due, when it is much higher. The limits and the slowest operation are judged from the due moment.
+- **Links** is the number of links per row on the base layer of the graph. Rows with different numbers are not on equal terms.
+- CPU time is for the whole process during the stream, so it includes merges, rebuilds, and the checks of the test program.
+- **Build** is the first load of all rows into an empty index. Every run builds with 3 threads, also on 2 cores.
+- "-" means not measured or not there. A stopped run has figures only for the part that it ran.
+"""
+
+
+def render(runs):
+    out = [INTRO]
+    returned = sum(r["result"]["violations_deleted_returned"] for r in runs if r.get("result"))
+    out.append(f"Deleted rows that a search returned, over all runs: {returned:,}.\n")
+    for r in runs:
+        status(r)
+    for test, title in TESTS.items():
+        here = [r for r in runs if r["test"] == test]
+        if not here:
+            continue
+        out.append(f"\n## {title}\n")
+        if test == "write":
+            out.append("The lowest recall is over 100 queries at each checkpoint.\n")
+        else:
+            out.append(
+                "The lowest recall is over 500 queries at each checkpoint. **Aged minus fresh** compares the recall at the "
+                "end with a fresh index of the same rows (negative: the old index is worse).\n"
+            )
+        forms = {stored_form(r["adapter"], r["params"]) for r in here}
+        for form in sorted(forms, key=lambda f: (FORMS.index(f) if f in FORMS else len(FORMS), f)):
+            same = [r for r in here if stored_form(r["adapter"], r["params"]) == form]
+            out.append(f"\n### {form}\n")
+            if form.endswith("only") and any(r["adapter"] in ("qdrant", "lance") for r in same):
+                out.append("Qdrant and Lance also keep the 32-bit rows on disk here. No search reads them.\n")
+            for cores in sorted({r["cores"] for r in same}, reverse=True):
+                group = [r for r in same if r["cores"] == cores]
+                order = {"met": 0, "missed": 1, "stopped": 1}
+                group.sort(key=lambda r: (order[status(r)[0]], peak_kib(r), r["kit"], r["run"]))
+                cols = columns(test)
+                out.append(f"\n**{cores} cores**\n")
+                out.append("| " + " | ".join(cols) + " |")
+                out.append("|" + "---|" * len(cols))
+                out += ["| " + " | ".join(row(r, test)) + " |" for r in group]
+                out.append("")
+    return "\n".join(out).rstrip() + "\n"
+
+
+def load(folder=HERE):
+    return [json.loads(f.read_text()) for f in sorted(folder.glob("*/*.json"))]
+
+
+def main(argv):
+    text = render(load())
+    if "--check" in argv:
+        if not OUT.exists() or OUT.read_text() != text:
+            print(f"{OUT.name} is not up to date: run research/752-core-bakeoff/results/make_tables.py")
+            return 1
+        return 0
+    OUT.write_text(text)
+    print(f"wrote {OUT}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

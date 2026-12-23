@@ -13,7 +13,7 @@ check-pin:
 	@test -f $(HNSWLIB_DIR)/hnswlib/hnswlib.h || { echo "run fetch.sh first (HNSWLIB_DIR=$(HNSWLIB_DIR))" >&2; exit 1; }
 	@test "$$(git -C $(HNSWLIB_DIR) rev-parse HEAD)" = "$(HNSWLIB_COMMIT)" || { echo "HNSWLIB_DIR is not at the pinned commit $(HNSWLIB_COMMIT)" >&2; exit 1; }
 
-build/libbk_hnswlib.so: adapter.cpp ../../include/bakeoff.h PIN check-pin
+build/libbk_hnswlib.so: adapter.cpp ../common/tags.h ../../include/bakeoff.h PIN check-pin
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -isystem $(HNSWLIB_DIR) -shared -o $@ adapter.cpp -pthread
 

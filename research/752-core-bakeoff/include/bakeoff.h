@@ -27,6 +27,10 @@
  *     BK_E_INTERNAL, where the only call that is guaranteed to work is bk_close.
  *   - bk_last_error(h) returns the text of the last error of that handle (empty when none). bk_last_error(NULL) returns the last error of
  *     bk_open or bk_load on the calling thread (those have no handle yet).
+ *   - With "search_beside_write" an adapter keeps one error text per thread, the last failure on that thread, so that a failure on one
+ *     thread never changes what another thread was given. bk_last_error(h) returns it when that failure was on `h`, and an empty string
+ *     when the thread's last failure was on another handle (or on none). The caller reads it on the thread whose call failed, right after
+ *     that call.
  *
  * Ids, vectors, metrics
  *   - An id is a caller's uint64 below 2^63 (the driver's ids are u32; a library with signed 64-bit ids needs no mapping; an id of 2^63 or more is BK_E_ARG).
@@ -58,8 +62,16 @@
  *
  * Threads (the driver follows this exactly; "driver thread" is the one thread that runs the stream)
  *   - bk_build, bk_save, bk_close and bk_load run alone: no other call on that handle runs beside them.
- *   - bk_add, bk_update, bk_remove, bk_search, bk_stats are called from the driver thread, one at a time, never two at once on one handle
- *     (the adapter needs no lock between them). They may use their own worker threads inside the call (at most `threads` of bk_open).
+ *   - bk_add, bk_update, bk_remove, bk_search, bk_stats are called one at a time, never two at once on one handle (the adapter needs no
+ *     lock between them), unless the adapter claims "search_beside_write" (next rule). `run` calls them from the driver thread; `beside`
+ *     and `conformance` also search from a second thread, so an adapter must not tie a handle to the thread that made it. They may use their own
+ *     worker threads inside the call (at most `threads` of bk_open).
+ *   - "search_beside_write": true (optional, default false): bk_search may run while ONE bk_add, bk_update or bk_remove runs on another
+ *     thread, and two bk_search calls may run at once. The library must say so itself: the adapter cites the line of its documentation or
+ *     code next to the capability. Without it `bakeoff beside` holds one reader-writer lock around the calls, and the wait for the lock is
+ *     part of the latency. With it: a search that started after bk_remove returned never returns that id, a row is found by a search that
+ *     starts after its bk_add or bk_update returned, and the adapter's own state (scratch buffers, id maps, the error text) is safe for
+ *     these overlaps. bk_stats, bk_save and bk_close still run without a write beside them.
  *   - bk_maintain is called from a SECOND thread, concurrently with the calls above, only if the capabilities say "maintain_concurrent":
  *     true; the adapter must then be safe for that. With "maintain_concurrent": false the driver calls bk_maintain from the driver thread, after
  *     a write, never beside another call (its time then counts in the latency of that write). An adapter that needs no maintenance says
@@ -71,6 +83,15 @@
  * Threads inside the adapter and CPU: the driver pins itself to one CPU set before it opens a handle; threads inherit it. An adapter does not
  * change the affinity of its threads and does not use more than `threads` for building. Search and updates may use any number a library needs;
  * say how many in "stats".
+ *
+ * Filtered search (optional symbols, humemai/tiervec#800): an adapter whose library can search only the rows of one owner exports
+ * bk_build_tagged, bk_add_tagged and bk_search_filtered, all three or none, and then `bakeoff filtered` calls them; without them that
+ * test asks bk_search for more rows and drops the other owners' itself, and says so in its result. A tag is a small number; a row added by
+ * bk_build or bk_add has tag 0; bk_update keeps the tag of the id; an id added again after bk_remove has the tag of the new add.
+ * bk_search_filtered returns only live rows whose tag is `tag` (fewer than k, or none, when the library finds no more), and bk_search
+ * keeps searching all rows. The filter is the library's own (an id selector, a filter functor, a payload filter): the adapter says which
+ * in a comment beside it, and never searches without a filter to drop rows afterwards. The three are called like bk_build, bk_add and
+ * bk_search, never beside another call except bk_maintain. Tags need not survive bk_save and bk_load.
  *
  * Persistence: bk_save(path) writes the whole index so that bk_load(path) gives the same answers (same ids for the same queries at the same
  * effort, up to ties). `path` is a path that does not exist yet (else BK_E_IO); the adapter creates a file or a directory there. The driver sums
@@ -134,6 +155,7 @@ uint32_t bk_abi_version(void);
  *   "filters"         bool     the library can filter by id or attribute during search (not used by the driver; recorded for the survey)
  *   "add_before_build" bool    optional, default true: false for a library that must train on data first (IVF, PQ); bk_add on an index that never
  *                              had a bk_build is then BK_E_STATE (a search of such an index is still BK_OK with 0 rows). The driver always builds first.
+ *   "search_beside_write" bool optional, default false: see "Threads"
  *   "maintain"        bool     bk_maintain does anything
  *   "maintain_concurrent" bool bk_maintain may run on a second thread beside the other calls
  *   "persist"         bool     bk_save and bk_load work
@@ -162,6 +184,13 @@ int bk_remove(bk_index* h, uint64_t id);
 /* Searches for the k nearest live rows. out_ids and out_distances each have room for k entries; on success *out_n (<= k) entries are
  * written, nearest first. k >= 1 else BK_E_ARG. An empty index returns BK_OK and *out_n = 0. */
 int bk_search(bk_index* h, const float* query, uint32_t k, double effort, uint64_t* out_ids, float* out_distances, uint32_t* out_n);
+
+/* Optional, all three or none: see "Filtered search" above. The arguments and errors are those of bk_build, bk_add and bk_search; `tags` has
+ * one entry per row. */
+int bk_build_tagged(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors, const uint32_t* tags);
+int bk_add_tagged(bk_index* h, uint64_t id, const float* vector, uint32_t tag);
+int bk_search_filtered(bk_index* h, const float* query, uint32_t k, double effort, uint32_t tag, uint64_t* out_ids, float* out_distances,
+                       uint32_t* out_n);
 
 /* See "Threads" above. */
 int bk_maintain(bk_index* h, uint64_t budget_us, uint32_t* did_work);

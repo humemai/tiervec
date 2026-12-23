@@ -4,7 +4,7 @@
 //! `vectorStorage AUTO` a tier takes one of two layouts for all its segments: fp32 on the heap (with codes when `graph.sq8` is set), or the
 //! compact layout (SQ8 codes on the heap, fp32 mapped). It takes the compact one when its rows in fp32 plus one more build do not fit in the
 //! memory budget, and goes back only when they fit in three quarters of it. A segment in the other layout is changed by `relayout_now`
-//! without a graph build. The figures are arithmetic over the rows, the dimension and `M`, the same as Java's, so that both pick the same layout.
+//! without a graph build. The figures are arithmetic over the rows, the dimension and `M`, taken from the Java build.
 
 use super::*;
 use crate::config::GraphParams;
@@ -13,8 +13,6 @@ use crate::config::GraphParams;
 const CHUNK: u64 = 1024;
 /// a memory budget does not shrink the automatic segment limit below this many rows (`LEAST_AUTOMATIC_ROWS`)
 const LEAST_AUTOMATIC_ROWS: u64 = 100_000;
-/// a memory budget does not shrink the seal threshold below this (`MIN_TAIL`)
-const MIN_TAIL: usize = 64;
 
 /// How a segment is held: SQ8 codes on the heap (`sq8`), fp32 vectors in the mapped file (`mapped`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +26,13 @@ pub(crate) struct Layout {
     /// a sealed row holds its SQ8 codes and no vector at all, on the heap (`graph.sq8Only`, `Layout.codesOnly`): no layout is smaller, so a tier of
     /// this mode has one layout under any `vectorStorage`
     pub(crate) codes_only: bool,
+    /// a build of this index holds the codes and no fp32 row (`graph.sq8Only` with no named fp32 precision, issue #784)
+    pub(crate) from_codes: bool,
+}
+
+/// whether a build of a codes-only index holds no fp32 row (`packed_params`)
+pub(super) fn builds_from_codes(graph: &GraphParams) -> bool {
+    graph.sq8_only && packed_params(graph).is_some()
 }
 
 impl Layout {
@@ -40,6 +45,7 @@ impl Layout {
             fp16,
             half_mapped: false,
             codes_only: false,
+            from_codes: false,
         }
     }
 
@@ -50,6 +56,7 @@ impl Layout {
             fp16: cfg.graph.fp16,
             half_mapped: false,
             codes_only: cfg.graph.sq8_only,
+            from_codes: builds_from_codes(&cfg.graph),
         }
     }
 
@@ -71,9 +78,16 @@ impl Layout {
         }
     }
 
+    /// what the builder holds of the vector of a row: none of the fp32 row when it builds from the codes
+    fn builder_vector_bytes(&self, dim: u64) -> u64 {
+        self.graph_vector_bytes(dim) - if self.from_codes { 4 * dim } else { 0 }
+    }
+
     /// the peak of a build per row (`Layout.buildBytesPerRow`)
     fn build_bytes_per_row(&self, dim: u64, m: u64) -> u64 {
-        2 * (self.graph_vector_bytes(dim) + 12 * m) + 200 - 4 * dim + self.sealed_vector_bytes(dim)
+        // the `4 * dim` that is taken off again is the fp32 row of the builder, which the sealed segment's own term stands for
+        let rows = if self.from_codes { 0 } else { 4 * dim };
+        2 * (self.builder_vector_bytes(dim) + 12 * m) + 200 - rows + self.sealed_vector_bytes(dim)
     }
 
     /// the estimate of a build of `rows` rows (`Layout.buildBytes`); no rows, no build. It counts rows only: the visited-stamp array of every
@@ -82,7 +96,7 @@ impl Layout {
         if rows == 0 {
             return 0;
         }
-        rows * self.build_bytes_per_row(dim, m) + CHUNK * (self.graph_vector_bytes(dim) + 20)
+        rows * self.build_bytes_per_row(dim, m) + CHUNK * (self.builder_vector_bytes(dim) + 20)
     }
 
     /// the heap that a row of a sealed segment holds (`Layout.rowBytes`)
@@ -219,6 +233,7 @@ impl TieredIndex {
                 fp16: cfg.graph.fp16,
                 half_mapped: mapped,
                 codes_only: cfg.graph.sq8_only,
+                from_codes: builds_from_codes(&cfg.graph),
             };
         }
         if !w.spills() {
@@ -251,30 +266,32 @@ impl TieredIndex {
     /// `smallestBytes`: the heap that the rows need in the smallest layout there is (compact, or fp32 on the heap without a directory), and one
     /// build of at most `part` rows beside them; the tail holds each vector once
     pub(super) fn smallest_bytes(&self, w: &Writer, part: u64, whole: bool) -> u64 {
-        let tails = (w.tail.live() + w.frozen.as_ref().map_or(0, TailWriter::live)) as u64;
         let segs: u64 = w.segs.iter().map(|p| p.rows() as u64).sum();
-        self.smallest_bytes_of(w, segs, tails, part, whole)
+        self.smallest_bytes_of(w, segs, Self::list_bytes(w), part, whole)
     }
 
-    /// `smallest_bytes` for `segs` rows in segments and `tails` rows in a tail, which are not those of `w` when a rebuild sizes its
+    /// `smallest_bytes` for `segs` rows in segments and tails of `lists` bytes, which are not those of `w` when a rebuild sizes its
     /// replacement; `w` gives the settings and whether the tier may map
     pub(super) fn smallest_bytes_of(
         &self,
         w: &Writer,
         segs: u64,
-        tails: u64,
+        lists: u64,
         part: u64,
         whole: bool,
     ) -> u64 {
         let small = if w.spills() {
-            Layout::compact(w.cfg.graph.sq8, w.cfg.graph.fp16)
+            Layout {
+                from_codes: builds_from_codes(&w.cfg.graph),
+                ..Layout::compact(w.cfg.graph.sq8, w.cfg.graph.fp16)
+            }
         } else {
             Layout::on_heap(&w.cfg)
         };
         let (dim, m) = (self.dim as u64, u64::from(w.cfg.graph.m));
         let cap = self.row_cap(&w.cfg, small) as u64;
         segs * small.row_bytes(dim, m)
-            + tails * (4 * dim + 64)
+            + lists
             + small.build_bytes(if whole { part } else { part.min(cap) }, dim, m)
     }
 
@@ -340,7 +357,7 @@ impl TieredIndex {
             let codes = match &seg.sq8 {
                 Some(q) => q,
                 None => {
-                    computed = seg.quantized(cfg.graph.sq8_centered);
+                    computed = seg.quantized(cfg.graph.centered());
                     &computed
                 }
             };
@@ -359,7 +376,7 @@ impl TieredIndex {
                 match &seg.sq8 {
                     Some(q) => Some(q),
                     None => {
-                        computed = seg.quantized(cfg.graph.sq8_centered);
+                        computed = seg.quantized(cfg.graph.centered());
                         Some(&computed)
                     }
                 }
@@ -423,11 +440,26 @@ impl TieredIndex {
     }
 
     /// what the segments and the tail rows hold, by arithmetic and without a lock (`heldBytesForLimit`): a tail row holds its vector, and the
-    /// id, the version, the live bit and the id map around it, 4 * dim + 64 bytes
-    pub(super) fn limit_held_by(w: &Writer, dim: usize) -> u64 {
-        let tails = w.tail.live() + w.frozen.as_ref().map_or(0, TailWriter::live);
-        tails as u64 * (4 * dim as u64 + 64)
-            + w.segs.iter().map(|p| p.heap_bytes() as u64).sum::<u64>()
+    /// id, the version, the live bit and the id map around it, and its codes if its list has them (`list_bytes`)
+    pub(super) fn limit_held_by(w: &Writer) -> u64 {
+        Self::list_bytes(w) + w.segs.iter().map(|p| p.heap_bytes() as u64).sum::<u64>()
+    }
+
+    /// the live rows of the active and of the frozen tail, each at what its own list holds per row (`tail::row_bytes`)
+    fn list_bytes(w: &Writer) -> u64 {
+        std::iter::once(&w.tail)
+            .chain(&w.frozen)
+            .map(|t| t.live() as u64 * t.row_bytes())
+            .sum()
+    }
+
+    /// the budget that a new list and its seal threshold are sized by: none for a tier that runs on its own
+    pub(super) fn list_budget(&self) -> u64 {
+        if self.hosted {
+            self.memory_budget()
+        } else {
+            u64::MAX
+        }
     }
 
     /// The seal threshold in force: `tail_limit`, or less when the budget of the host is small, about an eighth of it for the tail
@@ -436,18 +468,12 @@ impl TieredIndex {
         self.tail_limit_of(self.fixed.tail_limit as usize)
     }
 
-    /// `effective_tail_limit` for a `tail_limit` the caller has read (it takes no lock: a caller that holds the write lock can use it)
+    /// `effective_tail_limit` for a `tail_limit` the caller has read (it takes no lock: a caller that holds the write lock can use it). It is
+    /// that of the list that is filling, by what its rows hold.
     pub(super) fn tail_limit_of(&self, limit: usize) -> usize {
-        if !self.hosted {
-            return limit;
-        }
-        let budget = self.memory_budget();
-        if budget == u64::MAX {
-            return limit;
-        }
-        let per_row = 4 * self.dim as u64 + 64;
-        let by_budget = (budget / 8 / per_row).min(limit as u64) as usize;
-        by_budget.max(MIN_TAIL.min(limit))
+        let quant = self.view.load().tail.quant();
+        let per_row = crate::tail::row_bytes(self.dim, self.metric, quant);
+        crate::tail::seal_limit(limit, self.list_budget(), per_row)
     }
 
     /// the graph parameters of a build in `how`
@@ -482,6 +508,7 @@ mod tests {
                     fp16,
                     half_mapped: false,
                     codes_only: false,
+                    from_codes: false,
                 };
                 assert!(
                     Layout::compact(sq8, fp16).row_bytes(dim, 16) <= heap.row_bytes(dim, 16),
@@ -529,6 +556,7 @@ mod tests {
             fp16,
             half_mapped: false,
             codes_only: false,
+            from_codes: false,
         };
         let (heap, mapped) = (at(false, false, false), at(false, true, false));
         let (heap16, mapped16) = (at(false, false, true), at(false, true, true));

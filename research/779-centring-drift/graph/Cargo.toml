@@ -1,0 +1,17 @@
+[package]
+name = "centring-drift"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.98"
+license = "Apache-2.0"
+publish = false
+description = "recall of the tiervec graph when the mean of centred SQ8 codes goes stale (humemai/tiervec#779)"
+
+# its own workspace: not a member of rust/
+[workspace]
+
+[dependencies]
+tiervec = { path = "../../../rust" }
+
+[profile.release]
+debug = "line-tables-only"

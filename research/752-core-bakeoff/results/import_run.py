@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Turn one run folder of a kit (<kit>/results/<run>, with env.txt, result.jsonl) into results/<kit>/<run>.json, then write RESULTS.md.
+
+    uv run --no-project python research/752-core-bakeoff/results/import_run.py <path to a copy of the kit>/results/<run>
+
+The kit folder two levels up must hold config.env and settings.tsv. A run without a result line needs --reason and --version.
+"""
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+
+import make_tables
+
+HERE = Path(__file__).resolve().parent
+
+
+def neutral(value):
+    """Absolute paths become <path>/<last part>."""
+    if isinstance(value, str):
+        return re.sub(
+            r"/(?:bulk|home|root|Users|mnt|tmp|var)/[^\s\"',;]*?([^/\s\"',;]*)(?=[\s\"',;]|$)", r"<path>/\1", value
+        )
+    if isinstance(value, dict):
+        return {k: neutral(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [neutral(v) for v in value]
+    return value
+
+
+def build(folder, reason=None, version=None, cores=None, note=None, replaced_by=None):
+    folder = Path(folder).resolve()
+    kit = folder.parents[1]
+    env = (folder / "env.txt").read_text().splitlines()
+    label = next(line for line in env if line.startswith("label "))
+    cpus = label.split(" cpus ")[1].strip()
+    allowed = []
+    for part in cpus.split(","):
+        a, _, b = part.partition("-")
+        allowed += range(int(a), int(b or a) + 1)
+    if cores is None:
+        if len(allowed) > 4:
+            raise SystemExit(f"{len(allowed)} CPUs allowed ({cpus}): give the CPU quota with --cores")
+        cores = len(allowed)
+    name, test = folder.name.rsplit("-", 1)
+    settings = dict(
+        (s[0], s) for s in (line.split("\t") for line in (kit / "settings.tsv").read_text().splitlines()) if len(s) == 3
+    )
+    sha = re.search(r"^TIERVEC_SHA=(\w+)", (kit / "config.env").read_text(), re.M).group(1)
+    path = folder / "result.jsonl"
+    lines = path.read_text().strip().splitlines() if path.exists() else []
+    result = json.loads(lines[-1]) if lines else None
+    if result:
+        adapter = result["adapter"]["name"].lower()
+        adapter = next(a for a in make_tables.NAMES if adapter.startswith(a))
+        params = result["params"]
+        lib = {"version": result["adapter"]["version"], "commit": result["adapter"]["commit"]}
+        threads = result["threads"]
+    else:
+        if not reason or not (version or settings[name][1] == "tiervec"):
+            raise SystemExit("a run without a result line needs --reason and --version")
+        adapter = settings[name][1]
+        params = json.loads(settings[name][2])
+        lib = {"version": version or "0.0.0", "commit": sha if adapter == "tiervec" else None}
+        threads = 3
+    run = {
+        "kit": kit.name,
+        "run": folder.name,
+        "test": test,
+        "started": env[0],
+        "adapter": adapter,
+        "library": lib,
+        "kit_tiervec_sha": sha,
+        "params": neutral(params),
+        "cores": cores,
+        "cpus": cpus,
+        "build_threads": threads,
+        "stop_reason": reason,
+        "replaced_by": replaced_by,
+        "note": note,
+        "result": neutral(result),
+    }
+    run["status"] = make_tables.status(run)[1]
+    return run
+
+
+def dump(run):
+    """One line per key, and one per key of the result line."""
+    compact = lambda v: json.dumps(v, separators=(",", ":"))  # noqa: E731
+    lines = []
+    for k, v in run.items():
+        if k == "result" and v is not None:
+            inner = ",\n".join(f"  {compact(a)}:{compact(b)}" for a, b in v.items())
+            lines.append(f' "result":{{\n{inner}\n }}')
+        else:
+            lines.append(f" {compact(k)}:{compact(v)}")
+    return "{\n" + ",\n".join(lines) + "\n}\n"
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("folder", help="<kit>/results/<run>")
+    ap.add_argument("--reason", help="why the run was stopped (it then counts as stopped)")
+    ap.add_argument("--version", help="library version, for a run without a result line")
+    ap.add_argument("--cores", type=int, help="the CPU quota, when more than 4 CPUs are allowed")
+    ap.add_argument("--note", help="one sentence that the table shows with the status")
+    ap.add_argument("--replaced-by", help="<kit>/<run> of the repeat that replaces this run")
+    a = ap.parse_args()
+    run = build(a.folder, a.reason, a.version, a.cores, a.note, a.replaced_by)
+    out = HERE / run["kit"] / f"{run['run']}.json"
+    out.parent.mkdir(exist_ok=True)
+    out.write_text(dump(run))
+    print(f"wrote {out}: {run['status']}")
+    return make_tables.main([])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

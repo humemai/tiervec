@@ -1,7 +1,7 @@
 //! The reader of a segment file (`docs/SEGMENT-FORMAT.md`). Every section is checksummed and copied to the heap, except the vectors that a load maps.
 //!
-//! The checks are those of the Java `SegmentReader`, and a few more on the row numbers inside the graph sections: Java would throw out of a
-//! search on a row number that is out of range, and this reader refuses the file instead, so that a search cannot panic.
+//! The checks are those of the Java `SegmentReader`, and a few more on the row numbers inside the graph sections: the Java reader would throw
+//! out of a search on a row number that is out of range, and this reader refuses the file instead, so that a search cannot panic.
 
 use std::fs::File;
 use std::io::{Cursor, Read, Seek, SeekFrom};
@@ -14,6 +14,7 @@ use crate::graph::{self, Hit, Scratch, SearchParams};
 use crate::kernel::{Kernel, SumOrder};
 use crate::mapped::{HalfWords, Map, Mapping, Vectors};
 use crate::quantkernel::{QuantKernel, Widen};
+use crate::rows::Rows;
 
 pub(crate) const MAGIC: &[u8; 8] = b"TVSEG001";
 pub(crate) const LOCATOR_MAGIC: &[u8; 8] = b"TVSEGEND";
@@ -250,6 +251,49 @@ pub(crate) fn le_u32(b: &[u8], at: usize) -> u32 {
 
 pub(crate) fn le_u64(b: &[u8], at: usize) -> u64 {
     u64::from(le_u32(b, at)) | u64::from(le_u32(b, at + 4)) << 32
+}
+
+/// a file of which the start and the end are held, and which reads as zeros between them: what `inspect` reads
+struct Framed {
+    frame: crate::writer::Frame,
+    at: u64,
+}
+
+impl Read for Framed {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let f = &self.frame;
+        let n = (out.len() as u64).min(f.len.saturating_sub(self.at)) as usize;
+        let tail_at = f.len - f.tail.len() as u64;
+        for (k, b) in out[..n].iter_mut().enumerate() {
+            let at = self.at + k as u64;
+            *b = if at >= tail_at {
+                f.tail[(at - tail_at) as usize]
+            } else {
+                f.head.get(at as usize).copied().unwrap_or(0)
+            };
+        }
+        self.at += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for Framed {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        let at = match to {
+            SeekFrom::Start(at) => Some(at),
+            SeekFrom::End(d) => self.frame.len.checked_add_signed(d),
+            SeekFrom::Current(d) => self.at.checked_add_signed(d),
+        };
+        self.at = at.ok_or(std::io::ErrorKind::InvalidInput)?;
+        Ok(self.at)
+    }
+}
+
+impl SegmentInfo {
+    /// what `inspect` says of the file that `frame` is the start and the end of
+    pub(crate) fn of_frame(frame: crate::writer::Frame, path: &Path) -> Result<SegmentInfo, Error> {
+        inspect(&mut Framed { frame, at: 0 }, path)
+    }
 }
 
 fn read_at<R: Read + Seek>(
@@ -617,7 +661,8 @@ fn read_array<R: Read + Seek, T, const W: usize>(
 }
 
 pub(crate) struct Sq8 {
-    pub(crate) codes: Vec<i8>,
+    /// `dim` codes a row, in chunks that a merge by insertion shares with the segment that it copied (`rows.rs`)
+    pub(crate) codes: Rows<i8>,
     pub(crate) base: Vec<f32>,
     pub(crate) delta: Vec<f32>,
     pub(crate) norm: Vec<f32>,
@@ -723,7 +768,7 @@ impl Segment {
     /// vectors on the heap this is the sum of the lengths of the sections of its file.
     pub(crate) fn heap_bytes(&self) -> usize {
         let sq8 = self.sq8.as_ref().map_or(0, |q| {
-            q.codes.len() + 4 * (q.base.len() + q.delta.len() + q.norm.len() + q.mean.len())
+            q.codes.held_bytes() + 4 * (q.base.len() + q.delta.len() + q.norm.len() + q.mean.len())
         });
         8 * self.ids.len()
             + 8 * self.versions.as_ref().map_or(0, Vec::len)
@@ -798,7 +843,8 @@ impl Segment {
         )
     }
 
-    /// `from_image` over borrowed bytes (a build that measures its segment keeps the bytes to patch them), with external vectors when `hosted`
+    /// `from_image` over borrowed bytes (the tests read a segment from bytes that they keep), with external vectors when `hosted`
+    #[cfg(test)]
     pub(crate) fn from_image_ref(
         image: &[u8],
         path: &Path,
@@ -926,7 +972,7 @@ impl Segment {
                 };
                 Some(Sq8 {
                     mean,
-                    codes,
+                    codes: Rows::from_vec(dim, codes),
                     base,
                     delta,
                     norm,
@@ -1003,12 +1049,12 @@ impl Segment {
         } else if info.sq8_only {
             Vectors::Codes
         } else if info.fp16 {
-            Vectors::Half(HalfWords::Heap(half))
+            Vectors::Half(HalfWords::Heap(Rows::from_vec(dim, half)))
         } else {
             Vectors::Heap(vectors)
         };
         debug_assert!(match &vectors {
-            Vectors::Half(h) => h.len() == n * dim,
+            Vectors::Half(h) => h.rows(dim) == n,
             Vectors::External | Vectors::Codes => true,
             v => mapped || v.as_f32().is_some_and(|s| s.len() == n * dim),
         });
@@ -1038,14 +1084,13 @@ impl Segment {
     /// the fp32 row, in `buf` when it is widened from the fp16 copy (a widened element is exact, so a distance is the one of the widened path)
     pub(crate) fn row_into<'a>(&'a self, row: usize, buf: &'a mut Vec<f32>) -> &'a [f32] {
         let dim = self.info.dim;
-        let at = row * dim..(row + 1) * dim;
         match &self.vectors {
             Vectors::Half(h) => {
                 // exact, with the same bits on every CPU (F16C where it is there)
                 static WIDEN: OnceLock<Widen> = OnceLock::new();
                 let widen = *WIDEN.get_or_init(|| QuantKernel::detect().widen_f16);
                 buf.resize(dim, 0.0);
-                widen(&h[at], buf);
+                widen(h.row(row, dim), buf);
                 buf
             }
             Vectors::External => {
@@ -1056,13 +1101,13 @@ impl Segment {
                 let q = self.sq8.as_ref().expect("a codes-only segment has codes");
                 let (b, d) = (q.base[row], q.delta[row]);
                 buf.clear();
-                buf.extend(q.codes[at].iter().map(|&c| b + d * f32::from(c)));
+                buf.extend(q.codes.row(row).iter().map(|&c| b + d * f32::from(c)));
                 for (x, &m) in buf.iter_mut().zip(&q.mean) {
                     *x += m;
                 }
                 buf
             }
-            v => &v.as_f32().unwrap_or_default()[at],
+            v => &v.as_f32().unwrap_or_default()[row * dim..(row + 1) * dim],
         }
     }
 
@@ -1218,7 +1263,7 @@ mod tests {
             panic!("the fp16 copy is not held as half words");
         };
         let (n, dim) = (seg.info().n, seg.info().dim);
-        assert_eq!(words.len(), n * dim);
+        assert_eq!(words.rows(dim), n);
         assert_eq!(seg.vectors.heap_bytes(), 2 * n * dim);
         let layout = crate::tiered::layout::Layout::compact(true, true);
         assert_eq!(
@@ -1235,11 +1280,11 @@ mod tests {
             .iter()
             .map(|b| u16::from_le_bytes(*b))
             .collect();
-        assert_eq!(on_disk[..], words[..]);
+        assert_eq!(on_disk, words.to_vec(dim));
         // a row widens exactly
         for row in [0, 17, n - 1] {
             let wide = seg.row_vector(row);
-            for (x, w) in wide.iter().zip(&words[row * dim..(row + 1) * dim]) {
+            for (x, w) in wide.iter().zip(words.row(row, dim)) {
                 assert_eq!(x.to_bits(), f16_to_f32(*w).to_bits());
             }
         }
@@ -1262,7 +1307,8 @@ mod tests {
         let Vectors::Half(words) = &half.vectors else {
             panic!("the fp16 copy is not held as half words");
         };
-        wide.vectors = Vectors::Heap(words.iter().map(|&w| f16_to_f32(w)).collect());
+        let dim = half.info().dim;
+        wide.vectors = Vectors::Heap(words.to_vec(dim).iter().map(|&w| f16_to_f32(w)).collect());
         let mut checked = 0;
         for qid in 1000..1040 {
             let q = vector(qid);

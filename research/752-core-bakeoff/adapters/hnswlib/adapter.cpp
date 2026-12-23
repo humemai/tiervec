@@ -5,6 +5,10 @@
 // label is hnswlib's own update (the vector is replaced in place and the neighbours are re-linked), so native_update is true. A removed id that
 // is added again before its slot is reused is unmarked and updated in place: hnswlib's replace path would otherwise leave two slots with one
 // label and break its label table (checked in the conformance test "removed ids are never returned").
+// Threads: no "search_beside_write". The library's README says of add_items "Thread-safe with other `add_items` calls, but not with
+// `knn_query`", so `bakeoff beside` holds its lock around the calls.
+// Filtered search: hnswlib's own filter, a `BaseFilterFunctor` passed to `searchKnn` (hnswlib/hnswlib.h); the adapter keeps the tag of each
+// label for it.
 // Cosine: hnswlib has no cosine space; the adapter stores unit vectors and uses the inner-product space (distance 1 - dot).
 #include <algorithm>
 #include <atomic>
@@ -24,6 +28,7 @@
 #include <sstream>
 
 #include "../../include/bakeoff.h"
+#include "../common/tags.h"
 #include "hnswlib/hnswlib.h"
 
 #ifndef HNSWLIB_COMMIT
@@ -148,6 +153,7 @@ struct bk_index {
   bool touched = false;  // a row was added: build is then BK_E_STATE
   std::string err;
   std::vector<float> scratch;  // normalized copy for cosine
+  bk_common::Tags tags;        // for the filtered search
 };
 
 namespace {
@@ -230,6 +236,39 @@ int make(uint32_t dim, int metric, const char* params, uint32_t threads, bk_inde
 void grow_if_full(bk_index* h) {
   auto& g = *h->hnsw;
   if (g.cur_element_count >= g.max_elements_ && g.deleted_elements.empty()) g.resizeIndex(g.max_elements_ + g.max_elements_ / 2 + 16);
+}
+
+struct OwnerFilter : hnswlib::BaseFilterFunctor {
+  const bk_common::Tags* tags;
+  uint32_t tag;
+  OwnerFilter(const bk_common::Tags* t, uint32_t g) : tags(t), tag(g) {}
+  bool operator()(hnswlib::labeltype label) override { return tags->get(label) == tag; }
+};
+
+int search_rows(bk_index* h, const float* query, uint32_t k, double effort, hnswlib::BaseFilterFunctor* filter, uint64_t* out_ids,
+                float* out_distances, uint32_t* out_n) {
+  if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
+  GUARD_BEGIN
+  if (!query || !out_ids || !out_distances || !out_n) return fail(h, BK_E_ARG, "NULL argument");
+  if (k == 0) return fail(h, BK_E_ARG, "k must be >= 1");
+  if (!(effort > 0) || !std::isfinite(effort)) return fail(h, BK_E_ARG, "effort must be a positive number");
+  if (!finite_vec(query, h->dim)) return fail(h, BK_E_ARG, "the query has a non-finite component");
+  *out_n = 0;
+  if (!prepare(h, query, h->scratch.data())) return fail(h, BK_E_ARG, "a zero query under cosine");
+  h->hnsw->setEf(std::max<size_t>(effort >= 4294967295.0 ? (size_t)4294967295u : (size_t)effort, k));
+  auto res = h->hnsw->searchKnn(h->scratch.data(), k, filter);  // largest distance first
+  uint32_t n = 0;
+  std::vector<std::pair<float, hnswlib::labeltype>> v;
+  while (!res.empty()) { v.push_back(res.top()); res.pop(); }
+  // nothing is dropped here: hnswlib skips the rows marked deleted itself, and a row that it should not return has to be seen by the driver
+  for (size_t i = v.size(); i-- > 0 && n < k;) {
+    out_ids[n] = v[i].second;
+    out_distances[n] = v[i].first;
+    ++n;
+  }
+  *out_n = n;
+  return BK_OK;
+  GUARD_END(h)
 }
 
 }  // namespace
@@ -318,6 +357,7 @@ int bk_add(bk_index* h, uint64_t id, const float* vector) {
   if (!prepare(h, vector, h->scratch.data())) return fail(h, BK_E_ARG, "a zero vector under cosine");
   if (is_live(h, id)) return fail(h, BK_E_EXISTS, "id is live");
   h->touched = true;
+  h->tags.set(id, 0);
   if (in_table(h, id)) {
     // removed earlier and its slot not reused yet: bring the slot back and update it in place
     h->hnsw->unmarkDelete(id);
@@ -352,26 +392,31 @@ int bk_remove(bk_index* h, uint64_t id) {
 }
 
 int bk_search(bk_index* h, const float* query, uint32_t k, double effort, uint64_t* out_ids, float* out_distances, uint32_t* out_n) {
+  return search_rows(h, query, k, effort, nullptr, out_ids, out_distances, out_n);
+}
+
+int bk_search_filtered(bk_index* h, const float* query, uint32_t k, double effort, uint32_t tag, uint64_t* out_ids, float* out_distances,
+                       uint32_t* out_n) {
+  if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
+  OwnerFilter filter(&h->tags, tag);
+  return search_rows(h, query, k, effort, &filter, out_ids, out_distances, out_n);
+}
+
+int bk_build_tagged(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors, const uint32_t* tags) {
+  if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
+  if (n && !tags) return fail(h, BK_E_ARG, "tags is NULL");
+  GUARD_BEGIN
+  if (int rc = bk_build(h, n, ids, vectors); rc != BK_OK) return rc;
+  for (uint64_t i = 0; i < n; ++i) h->tags.set(ids[i], tags[i]);
+  return BK_OK;
+  GUARD_END(h)
+}
+
+int bk_add_tagged(bk_index* h, uint64_t id, const float* vector, uint32_t tag) {
   if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
   GUARD_BEGIN
-  if (!query || !out_ids || !out_distances || !out_n) return fail(h, BK_E_ARG, "NULL argument");
-  if (k == 0) return fail(h, BK_E_ARG, "k must be >= 1");
-  if (!(effort > 0) || !std::isfinite(effort)) return fail(h, BK_E_ARG, "effort must be a positive number");
-  if (!finite_vec(query, h->dim)) return fail(h, BK_E_ARG, "the query has a non-finite component");
-  *out_n = 0;
-  if (!prepare(h, query, h->scratch.data())) return fail(h, BK_E_ARG, "a zero query under cosine");
-  h->hnsw->setEf(std::max<size_t>(effort >= 4294967295.0 ? (size_t)4294967295u : (size_t)effort, k));
-  auto res = h->hnsw->searchKnn(h->scratch.data(), k);  // largest distance first
-  uint32_t n = 0;
-  std::vector<std::pair<float, hnswlib::labeltype>> v;
-  while (!res.empty()) { v.push_back(res.top()); res.pop(); }
-  // no filter here: hnswlib skips the rows marked deleted itself, and a row that it should not return has to be seen by the driver
-  for (size_t i = v.size(); i-- > 0 && n < k;) {
-    out_ids[n] = v[i].second;
-    out_distances[n] = v[i].first;
-    ++n;
-  }
-  *out_n = n;
+  if (int rc = bk_add(h, id, vector); rc != BK_OK) return rc;
+  h->tags.set(id, tag);
   return BK_OK;
   GUARD_END(h)
 }

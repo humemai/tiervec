@@ -1,7 +1,7 @@
-//! Peak memory of the in-memory tier's builds with an fp16 copy and codes (tiervec#642): a bulk load (`rebuild_from`) and one big merge, with
+//! Peak memory of the in-memory tier's builds with codes, beside an fp16 copy (tiervec#642) or alone (`graph.sq8Only`): a bulk load (`rebuild_from`) and one big merge, with
 //! recall@10 against an exact scan and the distances of each build. One JSON line per event. It times nothing that may be quoted.
 //!
-//! Arguments: `pool.bin queries.bin codes(sq8|rabitq4) mode(rebuild|insert) rows seed`. The pool and query files are `u32 n, u32 d`, then
+//! Arguments: `pool.bin queries.bin codes(sq8|rabitq4|sq8only|sq8only-centered) mode(rebuild|insert) rows seed`. The pool and query files are `u32 n, u32 d`, then
 //! `n * d` little-endian f32. Linux only: it reads `/proc/self/status`.
 
 #![allow(clippy::chunks_exact_to_as_chunks)]
@@ -183,7 +183,7 @@ fn measured(build: impl FnOnce()) -> String {
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let [pool_path, query_path, codes, mode, rows, seed] = &a[..] else {
-        panic!("pool queries sq8|rabitq4 rebuild|insert rows seed");
+        panic!("pool queries sq8|rabitq4|sq8only|sq8only-centered rebuild|insert rows seed");
     };
     let n: usize = rows.parse().unwrap();
     let pool = Pool::open(pool_path);
@@ -196,12 +196,19 @@ fn main() {
         })
         .collect();
     let mut cfg = Config::defaults();
+    cfg.graph.fp16 = true;
     match codes.as_str() {
         "sq8" => cfg.graph.sq8 = true,
         "rabitq4" => cfg.graph.rabitq_bits = 4,
+        // codes only (`graph.sq8Only`): no copy of the rows beside the 8-bit codes
+        "sq8only" | "sq8only-centered" => {
+            cfg.graph.sq8 = true;
+            cfg.graph.sq8_only = true;
+            cfg.graph.sq8_centered = Some(codes == "sq8only-centered");
+            cfg.graph.fp16 = false;
+        }
         other => panic!("codes {other}"),
     }
-    cfg.graph.fp16 = true;
     cfg.graph.seed = seed.parse().unwrap();
     cfg.build_threads = 3;
     cfg.merge_mode = match mode.as_str() {

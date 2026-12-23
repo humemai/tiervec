@@ -5,7 +5,7 @@ The bake-off compares vector index **libraries** (cores), not databases, at 1,00
 | Part | Where |
 | --- | --- |
 | The C interface, with the exact rules | [`include/bakeoff.h`](include/bakeoff.h) |
-| The driver (`gen`, `run`, `conformance`, `caps`) | [`src/`](src), Rust |
+| The driver (`gen`, `run`, `beside`, `filtered`, `conformance`, `caps`) | [`src/`](src), Rust |
 | The stream, the exact answers, the pacing, the scorer, the aging workload | [`../stream-common`](../stream-common), shared with the #723 harness (`../723-reuse/diskann3`), not copied |
 | Reference adapter, C++ | [`adapters/hnswlib`](adapters/hnswlib) |
 | Reference adapter, Rust: tiervec's own core, no SQLite | [`adapters/tiervec`](adapters/tiervec) |
@@ -15,6 +15,14 @@ The bake-off compares vector index **libraries** (cores), not databases, at 1,00
 | Adapter, Rust: DiskANN3's in-memory index | [`adapters/diskann3`](adapters/diskann3) |
 | FAISS, C++ (seven index kinds by `params`) | [`adapters/faiss`](adapters/faiss) |
 | Adapter, C++: Intel SVS (`DynamicVamana`) | [`adapters/svs`](adapters/svs) |
+| Adapter, C++: vsag (`HGraph`) | [`adapters/vsag`](adapters/vsag) |
+| Adapter, C++: NGT (`ANNG`) | [`adapters/ngt`](adapters/ngt) |
+| Adapter, C++: ScaNN (partition tree with 4-bit hashing; built with Bazel and Clang, no Python) | [`adapters/scann`](adapters/scann) |
+| Adapter, C++: RaBitQ-Library's HNSW (4-bit or 8-bit codes, no stored floats) | [`adapters/rabitq`](adapters/rabitq) |
+| Adapter, Rust: Qdrant's index, through `qdrant-edge` | [`adapters/qdrant`](adapters/qdrant) |
+| Adapter, Rust: Lance, IVF-HNSW-SQ | [`adapters/lance`](adapters/lance) |
+| The C boundary the Qdrant and Lance adapters share | [`adapters/rust-shim`](adapters/rust-shim) |
+| The results of the runs: tables ([`RESULTS.md`](RESULTS.md)), one file per run, and the scripts that add a run | [`results/`](results) |
 | End-to-end check at 100,000 vectors (and the smaller `aging` check) | [`run_check.sh`](run_check.sh) |
 
 ## What the driver does
@@ -30,7 +38,7 @@ The bake-off compares vector index **libraries** (cores), not databases, at 1,00
 
 1. **One memory-mapped vector file.** The pool file is mapped once. The initial rows are one contiguous run of it, handed to `bk_build` without a copy, and every add and update reads its vector from the same mapping. An adapter that says `borrows_vectors` may keep the pointers (a library that reads vectors from the file). The driver's own share is reported: `mem.driver_before_open` (resident memory before the adapter exists) and `mem.pool_mapping_rss_kib` (what of the shared file is resident at the end). **Nothing is subtracted** from the totals.
 2. **Memory of the process, split.** The sampler reads `/proc/self/status` every 20 ms and keeps the peak of anonymous (`RssAnon`), file-backed (`RssFile`) and total resident memory, separately for the load, for the save and effort sweep, and for the stream; the kernel's `VmHWM` is reset before the adapter opens, and then covers the whole process (the driver's own share included) from that moment. The adapter's own account (`bk_stats`) is stored beside it and never used for scoring.
-3. **Same threads, same CPUs.** `--threads` is the number of build threads given to every `bk_open`; `--cpus` pins the whole process to one CPU set before any adapter thread exists (threads inherit it); both are recorded in the result line (`threads`, `cpus_allowed`). An adapter may not change its threads' affinity.
+3. **Same threads, same CPUs.** `--threads` is the number of build threads given to every `bk_open`; `--cpus` pins the whole process to one CPU set before any adapter thread exists (threads inherit it); both are recorded in the result line (`threads`, `cpus_allowed`). An adapter may not change its threads' affinity. New runs name a whole core type (for example all fast cores) and limit the number of cores with a CPU quota; they do not name single cores. The quota covers the build threads and the driver's own thread (`--threads 3` with a quota of 4 cores). The screening runs up to 2026-12-23 were pinned to two or four chosen cores and finish that way, so that their rows stay comparable. A core number means another kind of core on another machine, and chosen cores stay reserved while a run does not use them.
 4. **The search effort is chosen by the driver**, after the build, the same way for every adapter: the least value of the adapter's `effort_grid` whose recall@10 reaches the target (0.97) on **tuning queries** (the last 1,000 of the query file, never scored; the scored ones are queries 0 to 99). The target is above the limit of 0.95 on purpose, the same margin for every adapter: the choice is made once, after the load, and the data changes afterwards. At 100,000 vectors two libraries that were tuned to 0.95 on 100 queries then scored 0.93 to 0.947, so they failed by chance and not by ability. The sweep and its recalls are in the result line (`sweep`). Options: `--effort <number>` runs a fixed value, `--effort auto` the library's own default (adapters with `effort_auto`).
 5. **The same maintenance contract.** An adapter that needs consolidation says so (`maintain`), and says whether it may run beside searches and writes (`maintain_concurrent`). Then the driver runs `bk_maintain` on a second thread (as the `tvt` arm of #723 does); otherwise it calls it after each write, on the driver thread, and the time counts in that write's latency.
 6. **Size on disk** is the bytes under the path of `bk_save`, after the load and at the end.
@@ -50,11 +58,25 @@ bash adapters/usearch/fetch.sh && make -C adapters/usearch         # adapters/us
 # FAISS and OpenBLAS: fetch at the pinned commits, build both under ~/build-scratch/bakeoff-third/faiss-adapter (no root; needs g++, make, cmake or uvx), then the adapter
 bash adapters/faiss/fetch.sh && bash adapters/faiss/build-deps.sh && make -C adapters/faiss   # adapters/faiss/build/libbk_faiss.so
 
+# ScaNN: fetch the source, Bazel and Clang 19 (about 1.6 GB of downloads) into ~/build-scratch/bakeoff-third/scann (no root; needs gcc, git, curl, and a python3 with its headers, the system one or one from `uv python install`), then build
+bash adapters/scann/fetch.sh && make -C adapters/scann           # adapters/scann/build/libbk_scann.so
+
+# RaBitQ-Library: fetch at the pinned commit, build the library (cmake from `uvx cmake` if missing) and the adapter
+bash adapters/rabitq/fetch.sh && make -C adapters/rabitq         # adapters/rabitq/build/libbk_rabitq.so
+
 # tiervec's core: a cdylib over ../../rust
 cargo build --release --manifest-path adapters/tiervec/Cargo.toml # adapters/tiervec/target/release/libbk_tiervec.so
 
+# vsag and NGT: fetch at the pinned commit, build the library (uvx cmake if cmake is missing), build the adapter
+bash adapters/vsag/fetch.sh && bash adapters/vsag/build-deps.sh && make -C adapters/vsag   # adapters/vsag/build/libbk_vsag.so
+bash adapters/ngt/fetch.sh && bash adapters/ngt/build-deps.sh && make -C adapters/ngt      # adapters/ngt/build/libbk_ngt.so
+
 # DiskANN3: cargo fetches the pinned commit (adapters/diskann3/PIN); no other tool is needed
 cargo build --release --manifest-path adapters/diskann3/Cargo.toml # adapters/diskann3/target/release/libbk_diskann3.so
+
+# Qdrant's index (qdrant-edge 0.10.0) and Lance 15.0.0: cargo fetches the pinned crates (PIN holds the version and checksum)
+cargo build --release --manifest-path adapters/qdrant/Cargo.toml  # adapters/qdrant/target/release/libbk_qdrant.so
+cargo build --release --manifest-path adapters/lance/Cargo.toml   # adapters/lance/target/release/libbk_lance.so
 
 ./target/release/bakeoff caps         --adapter <lib.so>
 ./target/release/bakeoff conformance  --adapter <lib.so> --work <scratch dir>
@@ -109,9 +131,76 @@ The original order has no drift (0.004 apart). The derived order drifts, but mod
 
 Plain file order would give an arrival of tiny blocks with no change of topic over time, which is the uniform case that hides trouble for partition-based indexes, so the derived order is used.
 
+## Searches beside writes (`beside`)
+
+`run` does everything on one thread, so a library whose search waits for a write looks like one whose search does not. `bakeoff beside` takes the same stream and gives its searches and its writes to two threads, each with its own schedule ([#800](https://github.com/humemai/tiervec/issues/800)). It reads the truth file that `run` reads (same `--n`, `--ops`, `--mix`, `--seed`, `--metric`), and picks the effort the same way.
+
+```bash
+./target/release/bakeoff beside --adapter <lib.so> --pool <pool.bin> --queries <queries.bin> --truth <truth.bin> \
+  --n 100000 --ops 20000 --mix write --metric cos --work <scratch dir> --out results.jsonl
+```
+
+Each of the ten checkpoint blocks has three phases on the same index:
+
+| Phase | Searches | Writes |
+| --- | --- | --- |
+| `quiet` | the list of the block | none |
+| `beside` | the same list | half of the block's writes |
+| `alone` | none | the other half |
+
+A `beside` sample counts when it was due while the other thread was still at work, also when its call started only after that: a search that queued up behind writes is what the test is after. A sample due later goes to `search_beside_tail` or `write_beside_tail`, which no ratio reads. `overlap` is the share of each side whose call started while the other thread was at work. A low share says that the side fell behind its schedule and ran much of its work on its own, so read a ratio with its overlap. A `quiet` or `beside` phase searches about half of the block's searches of the stream (as many as fit into the time of the writes that run in it). For an adapter that runs without the lock, the writer's own probe searches (every 20th write, about 9 a second at the default rates) run beside the measured searches. A run that passes the lag limit records that operation in `aborted_at_op`, keeps the phases of the block it was cut in, and counts only applied writes in `live_end`. Odd blocks run `quiet`, `beside`, `alone`, and even blocks run them backwards, so that growth does not look like contention. Recall is scored after each block, with nothing running. The rates are the shares of `--rate 200` in the mix (`write`: 22.2 searches and 177.8 writes a second), or `--search-rate` and `--write-rate`. Latency counts from the due time, and the work time (`work_*`, without the wait for the lock) is reported beside it. Background maintenance runs as in `run`, so a `quiet` phase can still share the machine with a merge that earlier writes started.
+
+**Who may overlap.** An adapter that says `search_beside_write` in its capabilities is called from both threads at once. For the others the driver holds one reader-writer lock around the calls, and the wait is in the latency. An adapter claims it only with a line of the library that says so:
+
+| Adapter | Claims it | The line |
+| --- | --- | --- |
+| tiervec | yes | `rust/src/tiered.rs`: "A search takes no lock and never waits for a writer" |
+| DiskANN3 | yes | `diskann-inmem/src/epoch.rs`: "read-heavy algorithms with a moderate level of concurrent writes", "Many threads can use this interface concurrently" |
+| vsag | yes | `hgraph_build.cpp` sets `SUPPORT_ADD_SEARCH_DELETE_CONCURRENT` on HGraph |
+| Qdrant | yes (from code, no sentence of documentation) | `qdrant-edge` `edge_shard/update.rs` writes under the shared side of the segment lock, which searches take; `segment_holder/locked.rs` keeps the update lock outside it "to allow read access to segments" |
+| hnswlib | no | README: `add_items` is "Thread-safe with other `add_items` calls, but not with `knn_query`" |
+| FAISS | no | wiki: functions that change the index "need to implement mutual exclusion" |
+| all other adapters | no | not looked at; the default |
+
+**What the line holds.** `search_quiet` and `search_beside` (latency records as in `run`), `write_alone` and `write_beside` (all writes, and each kind), `ratio` (p50, p99, and max from the due time: beside over quiet for searches, beside over alone for writes), `overlap` with `search_beside_tail` and `write_beside_tail`, the phases of every block, `lock`, `violations_deleted_returned` (an id whose delete had returned before the search started, an id that no write had started, or a repeat), and `probe_not_found` (every 20th write is searched for as soon as it returns). `meets_limits` uses recall, the search p99 beside writes, and the slowest operation. A broken adapter that fails only beside writes is in [`tests/broken_adapter.c`](tests/broken_adapter.c); `cargo test` checks that `conformance` and `beside` catch it (it needs a C compiler).
+
+## Search with a filter (`filtered`)
+
+A memory belongs to somebody, so a search asks for the nearest rows of one user. `bakeoff filtered` runs the stream of `run` with every row owned by one user and every search limited to one user ([#800](https://github.com/humemai/tiervec/issues/800)). It needs a truth file of its own, made by `gen --layout`; the stream and the files of `run` do not change.
+
+```bash
+./target/release/bakeoff gen --layout topic --pool <pool.bin> --queries <queries.bin> --n 100000 --ops 20000 --mix write --metric cos \
+  --out truth-topic.bin
+./target/release/bakeoff filtered --layout topic --adapter <lib.so> --pool <pool.bin> --queries <queries.bin> --truth truth-topic.bin \
+  --n 100000 --ops 20000 --mix write --metric cos --work <scratch dir> --out results.jsonl
+```
+
+**Users.** By share of all ids of the stream: ten users of 0.1 percent, five of 1 percent, two of 10 percent, and one of 50 percent. The rest belongs to nobody who is asked for. The searches take the four sizes in turn. A row keeps its owner through updates.
+
+**Layouts.** `random`: a user's rows are drawn at random. `topic`: the ids are ordered by the k-means blocks of the aging pool (over the vector each id was added with), and a user is one contiguous run, so its rows lie close together. An update moves a row to an unrelated vector and keeps its owner, so the topics wear off during the stream.
+
+**The filter.** An adapter that exports `bk_build_tagged`, `bk_add_tagged` and `bk_search_filtered` (`include/bakeoff.h`) is asked with its library's own filter:
+
+| Adapter | Filter |
+| --- | --- |
+| hnswlib | `BaseFilterFunctor` in `searchKnn` |
+| FAISS | `IDSelector` in the search parameters (HNSW: together with the dead rows) |
+| DiskANN3 | `Read::filtered` with a predicate, then `inline_filtered` with the adaptive beam (100 samples, at most 16 times L) |
+| Qdrant | payload filter on an integer payload index, made before the first row |
+| vsag | its `Filter` class in `KnnSearch`, with the share of rows that pass, and `skip_ratio` 0 (with vsag's default 0.2 the conformance test, where a row just written has to be found by its user, failed under L2 in 7 to 20 of 20 runs; with 0 in none) |
+| tiervec | `SearchParams::filter` with an `IdFilter` that knows how many ids pass |
+
+For any other adapter, and with `--filter post`, the driver asks `bk_search` for twice as many rows as hold ten of the user's on average (40 at 50 percent, 200 at 10, 2,000 at 1, 20,000 at 0.1; never more than there are) and drops the other users' rows. The result line says which (`filter`).
+
+**Effort.** One per size, by the rule of `run`: the least value of the grid (the adapter's own, then those of 1024, 1536, 2048, 3072, 4096, 6144, 8192, 12288, and 16384 that lie above it) whose recall@10 on the tuning queries, asked as users of that size, reaches `--target` (0.97). When none does, the best one, marked `target_met: false`.
+
+FAISS HNSW can need a very wide search for a small user. In a small check (10,000 rows), recall@10 for the 0.1 percent users was 0.86 to 0.87 on the loaded index at `efSearch` 2048, the end of its own grid; a direct FAISS program without the adapter, on the same rows and filter, returned the same ids for all 100 queries there and reached 1.000 at `efSearch` 10,000. With the wider grid the driver picked 4096 or 8192 for that size, at a recall@10 of 0.96 or more.
+
+**What the line holds.** Per size: the effort, the search latency beside the stream, the lowest recall@10 over the eleven checkpoints (hits over the size of the exact answer, so a user with fewer than ten rows can reach 1), and `returned_fewer_than_ten` of the searches whose user had ten rows or more. For the run: rows of another user or deleted rows that came back (both must be 0, else `meets_limits` is false), and `probe_not_found` (every 20th write of a user's row is searched for by that user). `summarize.py` prints one row per size, and no row of a run with such a row or a failed `bk_maintain` says that it meets the limits. `cargo test` checks that a broken adapter which returns another user's row is caught.
+
 ## The conformance test
 
-`bakeoff conformance --adapter <lib.so> --work <dir>` runs seven tests, for cosine and for L2 where the adapter supports them, on small synthetic data (32-d vectors of unequal length, 2,000 rows, no data file needed). **An adapter must pass all of them before it is measured.** Each test prints `RUN` first, so a crash shows where.
+`bakeoff conformance --adapter <lib.so> --work <dir>` runs nine tests (`--only <text>` picks by name; the counts of 14 in the adapter sections below are from the seven tests that existed when they were run, without "searches beside writes" and "filtered search"), for cosine and for L2 where the adapter supports them, on small synthetic data (32-d vectors of unequal length, 2,000 rows, no data file needed). **An adapter must pass all of them before it is measured.** Each test prints `RUN` first, so a crash shows where.
 
 | Test | What it checks |
 | --- | --- |
@@ -122,6 +211,8 @@ Plain file order would give an arrival of tiny blocks with no change of topic ov
 | save and load | the loaded index answers like the saved one; removed ids stay removed; live ids stay live (`BK_E_EXISTS`); it takes writes; a second save to the same path and a load of a missing path are errors |
 | errors instead of crashes on wrong input | NaN, infinity, zero vector under cosine, `k = 0`, NaN effort, NULL pointers and NULL handles, dim 0, unknown metric, broken JSON, duplicate id, build on a non-empty index, a too small stats buffer; the handle works afterwards |
 | two instances at once | two handles on two threads with different rows, neither sees the other's ids, closing one leaves the other working |
+| filtered search | for adapters with the optional symbols: only the asked owner's live rows come back, also a three-row owner is found; removed rows stay away, updates keep the owner, an id added again has its new owner, and unfiltered searches see every row |
+| searches beside writes | one thread adds and removes while another searches, under the driver lock unless the adapter claims `search_beside_write`: a row is found by a search that starts after its add returned, and no search that starts after a delete returned brings the row back |
 
 The test is only as good as its power to fail: mutants of the hnswlib adapter (a `bk_remove` that does not remove, a `bk_update` that does not update) fail it, as they must.
 
@@ -375,6 +466,157 @@ One run of each, 20,000 operations (`aging`: 10,000 rows, 40,000 operations at 3
 
 Not fitting: no update call; no incremental or budgeted cleanup; the vectors are copied into the heap (`borrows_vectors: false`); the on-disk format with NVQ and fused codes is read-only, so it is not the form measured here.
 
+## The vsag adapter (`adapters/vsag`)
+
+[vsag](https://github.com/antgroup/vsag) v1.1.0 (Apache-2.0, C++) at the commit in `adapters/vsag/PIN`, the newest 1.x version (v1.0.4 is a later patch of the older 1.0 line; both have the fix for a stale entry point after a force remove). `fetch.sh` clones it, `build-deps.sh` builds `libvsag.so` with vsag's own CMake, which downloads its dependencies and builds OpenBLAS without Fortran. No root is needed; Intel MKL and libaio are off. The adapter uses the C++ API, because at this release the C API has no remove.
+
+| Part | Choice |
+| --- | --- |
+| Index | `hgraph`, built by `Build` (graph type `nsw`, `alpha` default), `max_degree` 32 (the out-degree of the base layer; the layers above get half), `ef_construction` 200 |
+| Codes (`base`) | `sq8` (default) or `sq4`, trained per dimension on the rows of the build |
+| Exact copy (`rerank`) | `fp16` (default), `fp32`, or `none`. With a copy the graph is built on it, without one on the codes |
+| Delete | `FORCE_REMOVE` with `support_force_remove` and `use_reverse_edges`: the neighbours are pruned again, the last row moves into the hole, and the storage shrinks. One id per call by default; `remove_batch` N groups them (below) |
+| Update | none in the adapter (the driver removes and adds); vsag's `UpdateVector` does not do the delete repair |
+| Threads | vsag lets searches run beside adds, and a force remove takes an exclusive lock. `run` calls from one thread; `beside` and `conformance` search from a second one (`search_beside_write`). `maintain` is false |
+| Effort | `ef_search` |
+
+Seen in the source and in the checks:
+
+- A `FORCE_REMOVE` call ends with a shrink to the exact row count, so the next add resizes: new neighbour locks and visited lists for every row, about 13 ms at 1,000,000 rows. `{"remove_batch":N}` with N above 1 pays this once per N deletes. A delete then only marks the row (`MARK_REMOVE`: searches walk through it and never return it), and every N-th delete removes the N marked rows in one call, which holds the exclusive lock for N times the work.
+- vsag accepts a marked label in `FORCE_REMOVE` and accepts it again in `Add`, but the second row takes the label over, and a later `FORCE_REMOVE` of the label would take the new row. So an id that is added while its old row waits (every update) gets a fresh internal label that searches translate back; ids must be below 2^62 then. vsag does not save its marks, so `bk_save` first removes the pending rows and writes the fresh labels to `labels.txt`. The stats count `remove_batches`, `removes_pending` and `relabelled_adds`; `bytes_held` is vsag's own count and leaves out the adapter's label maps.
+- At 100,000 rows of the real data (write mix, 20,000 operations, `sq8` with `fp16`, one run each on a loaded laptop, so the times are hints), `remove_batch` 16 took the update p50 from 3.95 to 1.60 ms (an add alone: 1.57 ms), and the search p99 rose from 4.3 to 18.6 ms because a batch holds the lock. The search p99 was 62 ms at 64, and 194 ms at 256, which misses the limits. For 1,000,000 rows the choice is 16 (not yet run at that size): `{"base":"sq8","rerank":"fp16","remove_batch":16}`, or `"rerank":"none"` for codes only.
+- Use `sq8` and `sq4`, not `sq8_uniform` and `sq4_uniform`: without an exact copy and with cosine, the uniform forms reached a recall of 0.388 and 0.013 at 20,000 vectors (below).
+- `bakeoff conformance` passes 14 of 14 for `sq8` with `fp16`, `sq8` without a copy, and `sq4` with `fp16`. `sq4` without a copy passes 10: its recall on the 32-dimensional test rows is 0.73 to 0.79, below the 0.95 that the test asks.
+
+## The NGT adapter (`adapters/ngt`)
+
+[NGT](https://github.com/NGT-labs/NGT) v2.9.3 (Apache-2.0, C++) at the commit in `adapters/ngt/PIN`; `build-deps.sh` builds its static library with `NGT_QBG_DISABLED` (no BLAS, no LAPACK), `-march=native`. The index is an ANNG graph with NGT's tree for the start nodes. QG is a conversion of a finished graph and takes no add or delete. QBG has a remove (`lib/NGT/NGTQ/QuantizedBlobGraph.h`, `removeBody`: it searches for the blob of the row and writes that blob again), needs BLAS and LAPACK, and was not tried.
+
+| Part | Choice |
+| --- | --- |
+| Degree | `edges` 16 (`edgeSizeForCreation`): a new row links to 16 rows and they link back, so the mean degree is about 32. ANNG has no maximum degree and no build beam; the build effort is `epsilon_build` 0.1 |
+| Stored form (`object`) | `f16` (default), `qsuint8` (scalar 8 bit, one scale fixed from the rows of the build), or `f32`. No exact copy beside any of them |
+| Add | the row goes into the object repository and is inserted into graph and tree on its own (`createIndex` would scan every row for one add) |
+| Delete | `NGT::Index::remove`: unlinks the node, reconnects its neighbours, frees the object; NGT reuses the number, and the adapter keeps the id maps |
+| Effort | the search exploration coefficient (1 + epsilon), up to 20 |
+
+`bakeoff conformance` passes 14 of 14 with `f16`, `f32`, and `qsuint8`. With `qsuint8` this needs the upper values of the effort grid: the recall is limited by the codes (0.933 at the top of the grid at 20,000 vectors of the real data, below).
+
+## vsag and NGT at 20,000 vectors (a check that the program works, not a claim)
+
+One run of each, write mix, 20,000 operations, cosine, `--cpus 0-3`, 3 threads, on a laptop that ran other jobs.
+
+| Setting | Effort chosen | Recall min | Search p99 with wait (ms) | Deleted ids returned | Probes not found | Meets limits |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `vsag-sq8-fp16` | 80 | 0.962 | 2.3 | 0 | 0 of 711 | yes |
+| `vsag-sq8` | 1000 | 0.953 | 2.9 | 0 | 0 of 711 | yes |
+| `vsag-sq4-fp16` | 160 | 0.958 | 1.4 | 0 | 0 of 711 | yes |
+| `vsag-sq4` | 640 | 0.672 | 4.2 | 0 | 0 of 711 | no |
+| `ngt-qsuint8` | 20 | 0.933 | 6.1 | 0 | 0 of 711 | no |
+| `ngt-f16` | 1.08 | 0.968 | 1.3 | 0 | 1 of 711 | yes |
+
+The uniform forms were run with 4,000 operations: lowest recall 0.388 (`sq8_uniform`) and 0.013 (`sq4_uniform`), both without an exact copy.
+
+What a force remove costs did not grow with the size in this check: the work time of one delete of `vsag-sq8-fp16` was 0.44 ms at p50 and 2.6 ms at p99 at 20,000 vectors, and 0.54 ms and 2.6 ms at 200,000 (6,000 operations). At 200,000 vectors 4 of 210 probes did not find a new row at the chosen effort (1 of them was found at the highest effort). NGT with `f16` at 200,000 vectors: lowest recall 0.973 at effort 1.1, 0 of 210 probes not found.
+
+## The ScaNN adapter (`adapters/scann`)
+
+ScaNN (Apache-2.0, `google-research/scann`) at the commit in `adapters/scann/PIN`. No Python and no TensorFlow: the adapter links the C++ `ScannInterface` (`scann/scann_ops/cc/scann.h`), the class under the released package, and calls the same mutator as the package's `upsert` and `delete` (`scann/scann_ops/cc/scann_npy.cc`). `fetch.sh` downloads Bazel 7.7.1 and Clang 19.1.7 (GCC 15 does not compile the library's intrinsics code), both checked by SHA-256, and `make` adds the adapter to the fetched tree as a Bazel package.
+
+The index is the library's own autopilot configuration with `ONLINE_INCREMENTAL` mode: a partition tree, 4-bit asymmetric hashing and an exact reordering of 317 candidates on float32 (`params.reorder`: `float32`, `bfloat16`, `int8`). Effort is the number of partitions searched. Below about 8,400 rows at 768 dimensions autopilot uses exact brute force. Add, update and delete are native and visible at once; a delete moves the last row into the freed place, so nothing is left to reclaim and there is no filter in the adapter. The library splits, shrinks and reassigns partitions in `IncrementalMaintenance()`, which the adapter calls after each write on the driver's thread, as the Python wrapper does, so maintenance shows in write latency.
+
+`bakeoff conformance` passes 14 of 14 with the default `params`, and with a fixed tree (`{"leaves":20}`, which makes the 2,000-row tests use partitions). `reorder` `int8` cannot be mutated under L2 ("Mutation not supported for reordering helper of type FixedPointFloatSquaredL2Reordering"), so it is a cosine-only setting.
+
+One run of each at 100,000 vectors (20,000 operations; `aging` at 10,000 rows and 40,000 operations), cosine, `--cpus 0-3`, 3 threads, on the laptop while other jobs ran. It shows that the adapter works under the stream; it says nothing about the library at 1,000,000.
+
+| Setting | Mix | Effort chosen | Recall min | Search p99 with wait (ms) | Slowest op with its wait (ms) | Deleted ids returned | Probes not found | Meets limits | Load (s) | Peak anonymous memory in the stream (MB) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |
+| float32 reorder | write | 96 | 0.962 | 23.2 | 127 | 0 | 0 of 711 | yes | 15 | 1314 |
+| float32 reorder | read | 96 | 0.970 | 3.7 | 97 | 0 | 0 of 184 | yes | 15 | 1302 |
+| int8 reorder | write | 512 | 0.961 | 96.1 | 577 | 0 | 0 of 711 | yes | 29 | 1081 |
+| bfloat16 reorder | write | 192 | 0.965 | 29.0 | 164 | 0 | 0 of 711 | yes | 15 | 1149 |
+| float32 reorder | aging | 24 | 0.930 | 93.1 | 343 | 0 | 0 of 825 | no | 2 | 156 |
+
+- **The `aging` line misses the recall limit.** The effort is chosen once, after the load. Recall fell as the stream went on, to 0.930; at the end the aged index scored 0.930 and a fresh index over the same rows 0.937 at that effort, so most of the fall is harder data at the chosen effort, not age.
+- **Saving costs memory.** The driver saves after the load and at the end. The float32 `write` run has a stream peak of 1314 MB of anonymous memory; the same run with `--no-save` has 397 MB. At 1,000,000 vectors the save is likely the largest memory use of the run.
+- `int8` reordering needed almost every partition to reach the tuning target.
+- Latencies depend on what else the laptop ran: the float32 `write` run of the same build had a search p99 of 23 ms once and 148 ms, over the limit, another time.
+
+## The RaBitQ-Library adapter (`adapters/rabitq`)
+
+RaBitQ-Library v0.10.1 (Apache-2.0; it carries Eigen, MPL-2.0, and hnswlib headers) at the commit in `adapters/rabitq/PIN`, its own CMake build, static. The adapter uses the public `rabitqlib::HnswIndex`: codes of `nbits` bits (`params.nbits`, default 8; the runs use 4 and 8), no stored floats and no rerank, `M` 16 (32 base links), build beam 200, 16 centroids, the library's cosine. Dimensions below 64 are padded with zeros.
+
+- **Delete only marks.** The row keeps its codes, links and slot, the search walks through it, and no later add reuses it. At 10 percent marked rows `bk_maintain` builds the graph again from the live rows, on the maintenance thread with one build thread, while the old graph serves searches and writes; the writes made meanwhile are replayed before the swap.
+- **The rebuild needs the raw vectors,** which the library does not keep. The adapter keeps the pointers into the driver's mapped file (`borrows_vectors`), as an application would read them back from its own store. A rebuild also needs a temporary float32 copy of the live rows and both graphs at once. An index loaded from disk is never rebuilt.
+- **No update** (the driver removes and adds), and `add`, `remove` need exclusive access: the adapter has a read/write lock.
+- **Added rows are linked differently.** The first add links by exact distances; every later add links through the codes (the library's documentation, "How added points are linked").
+- The adapter reserves 1.5 n slots at the build (the library zero-fills them), so that the `write` stream does not make it double its capacity.
+
+`bakeoff conformance` passes 14 of 14 at 8 bits. At 4 bits 11 pass; the 3 that fail are recall floors on the 32-dimensional synthetic data (0.87 to 0.92 against 0.95 required), which codes without a rerank do not reach.
+
+One run of each at 100,000 vectors (20,000 operations; `aging` at 10,000 rows and 40,000 operations), cosine, `--cpus 0-3`, 3 threads, on the laptop while other jobs ran. It shows that the adapter works under the stream; it says nothing about the library at 1,000,000.
+
+| Setting | Mix | Effort chosen | Recall min | Search p99 with wait (ms) | Slowest op with its wait (ms) | Deleted ids returned | Probes not found | Meets limits | Load (s) | Peak anonymous memory in the stream (MB) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |
+| 8 bit | write | 120 | 0.963 | 11.6 | 54 | 0 | 2 of 711 | yes | 63 | 143 |
+| 8 bit | read | 160 | 0.980 | 5.2 | 40 | 0 | 2 of 184 | yes | 62 | 134 |
+| 4 bit | write | 4000 | 0.941 | 21.7 | 55 | 0 | 0 of 711 | no | 29 | 102 |
+| 8 bit | aging | 80 | 0.959 | 5.7 | 97 | 0 | 0 of 825 | yes | 2 | 172 |
+
+- 4-bit codes did not reach 0.95 even at the highest effort of the grid.
+- The `aging` run rebuilt 14 times under the stream; aged minus fresh recall at the end was -0.0026. The `write` check stopped below 10 percent marked rows and did not rebuild.
+- The `aging` result is close to the limit: an earlier run of the same build had a lowest recall of 0.949 (and a search p99 of 264 ms on a busier laptop), so it did not meet the limits that time.
+- A rebuild runs on one thread, as for the FAISS graphs, so at 1,000,000 rows one rebuild may last most of the stream.
+
+## The Qdrant adapter (`adapters/qdrant`)
+
+[`qdrant-edge`](https://crates.io/crates/qdrant-edge) 0.10.0 (Apache-2.0) is the segment, HNSW, quantization and optimizer code of the Qdrant server as an in-process library over a directory. The server's network layer and background workers are not in it: optimization runs when the caller calls `EdgeShard::optimize`, which is `bk_maintain`. The header of [`adapters/qdrant/src/lib.rs`](adapters/qdrant/src/lib.rs) says how it stores writes.
+
+- **Index**: HNSW, `m` 16 (32 links per row on the base layer: the library doubles `m` there), `ef_construct` 200, int8 scalar codes (`quantile` 0.99) pinned in memory, float32 originals in mapped files. `indexing_algorithm` is `hnsw`; the library's `auto` may build large segments with PiPNN, which does not take `ef_construct`.
+- **Writes**: an upsert goes into the appendable segment, which has no graph and is searched exactly, so it is visible at once. `bk_update` is an upsert.
+- **Delete**: the point is marked in every segment and searches skip it. The graph keeps the node. A segment is rebuilt (`vacuum`) when more than 0.2 of its points, and at least 1,000, are deleted.
+- **Maintenance**: `optimize` (index, merge, vacuum) until it has no plan, then `flush`, which removes the replaced files. It runs beside writes (proxy segments). The call takes no time budget, so `budget_us` is not honored.
+- **Not the server**: the write-ahead log is off (`wal`), as the other adapters have none. A bulk load is one upload and then one `optimize`, the documented bulk pattern.
+- **Effort**: `hnsw_ef`. With `rescore` (the default) the whole beam is rescored with the float32 vectors; `{"rescore":false}` ranks by codes only and leaves the originals out of memory.
+
+## The Lance adapter (`adapters/lance`)
+
+[Lance](https://github.com/lance-format/lance) 15.0.0 (Apache-2.0, without the cloud store features) with its IVF-HNSW-SQ index (one partition, `m` 16, so 32 links on level 0; `ef_construction` 200; 8-bit scalar codes) and a B-tree index on `id`, over a dataset in a directory. The header of [`adapters/lance/src/lib.rs`](adapters/lance/src/lib.rs) has the detail.
+
+- **Writes**: each one commits a new version of the dataset. An add appends a one-row fragment, an update is `merge_insert` on `id`, a delete is `Dataset::delete`, which writes a deletion file. Rows that no index covers yet are scanned exactly, so a write is visible when the call returns.
+- **Delete**: searches mask deleted rows. The space comes back when a compaction rewrites a fragment with more than 10 percent deleted rows.
+- **Maintenance**: `compact_files`, `optimize_indices`, `cleanup_old_versions`, once 100 writes are pending (`optimize_every`), beside writes. `optimize_indices` appends one delta index segment per call, and every search visits each, so past 8 (`max_deltas`) the deltas are merged into one. A step whose commit loses against the writes is tried again at the next call. The calls take no time budget, so `budget_us` is not honored.
+- **Effort**: `ef`, and with `rescore` (the default) `refine_factor` = `ef` / `k` rounded down, at least 1: `k` times that many candidates are rechecked.
+- **Not used**: the MemWAL write path, which buffers writes in memory tables; the library has no built-in job that folds them back into the table and its index.
+- Lance sizes its compute pool from the CPUs the process sees; set `LANCE_CPU_THREADS` to the number of build threads.
+
+### Settings to run at 1,000,000 vectors
+
+| `params` | What |
+| --- | --- |
+| `{}` | 8-bit codes with a recheck against float32 (both libraries) |
+| `{"rescore":false}` | 8-bit codes only (both libraries) |
+
+### Check at 100,000 vectors (not a claim about either library)
+
+One run of each, cosine, `--cpus 0-3`, 3 threads, on the laptop while it ran other jobs (load average 9 to 15), so the latencies say little. `write` and `read` are 100,000 rows and 20,000 operations at 200 per second; `aging` is 10,000 rows and 40,000 operations at 300 per second. A run that falls more than 30 s behind the stream stops.
+
+| Library | Setting | Mix | Operations done | Effort chosen | Recall min | Search p99 with wait (ms) | Slowest op with its wait (ms) | Deleted ids returned | Probes not found | Meets limits | Load (s) | Peak memory in the stream, anonymous + mapped files (MB) |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |
+| Qdrant | recheck | write | 20,000 of 20,000 | 96 | 0.966 | 523 | 834 | 0 | 0 of 711 | no | 15 | 275 + 1,689 |
+| Qdrant | recheck | read | 20,000 of 20,000 | 96 | 0.971 | 10 | 250 | 0 | 0 of 184 | yes | 17 | 139 + 626 |
+| Qdrant | codes only | read | 20,000 of 20,000 | 768 | 0.876 | 632 | 796 | 0 | 0 of 184 | no | 27 | 139 + 340 |
+| Qdrant | recheck | aging | 40,000 of 40,000 | 64 | 0.971 | 138 | 356 | 0 | 0 of 825 | no | 2 | 76 + 296 |
+| Lance | recheck | write | 19,190 of 20,000 | 96 | 0.978 | 29,161 | 30,006 | 0 | 0 of 684 | no | 20 | 3,761 + 428 |
+| Lance | recheck | read | 17,184 of 20,000 | 96 | 0.973 | 28,820 | 30,007 | 0 | 0 of 159 | no | 19 | 1,397 + 395 |
+| Lance | codes only | read | 9,132 of 20,000 | 768 | 0.961 | 29,270 | 30,004 | 0 | 0 of 79 | no | 26 | 1,193 + 387 |
+| Lance | recheck | aging | 7,526 of 40,000 | 64 | 0.978 | 28,980 | 30,247 | 0 | 0 of 146 | no | 2 | 2,513 + 133 |
+
+- Lance's working directory grew during the streams with most writes: 401 MB after the load and 1,817 MB at the end of `write`, 40 MB and 1,710 MB in `aging` (32 and 42 maintenance commits lost against the writes). `bk_save` cleans all of it up, so the size the driver reports does not show it.
+- Deleted ids came back in none of the runs, and no probe for a new row missed.
+- Qdrant with codes only stays below the 0.95 recall target: its `int8` codes use the values 0 to 127 with one scale for all dimensions. Without quantile clipping (`quantile` 1.0) the lowest recall was 0.880 against 0.876 with 0.99, one run each.
+- Lance did not keep up with the stream in any of these runs: every write is a commit of its own, and compaction and index optimization run beside the writes. How often to run them (`optimize_every`, `max_deltas`) I set after a few short runs on the same loaded laptop, so they may not be the best values.
+
 ## The candidates of #752
 
 Tier 1 is run; tier 2 is read in code and papers only (no full runs). "Fit" is a first reading of each library's public interface, to be confirmed by the feasibility step (a candidate that cannot run under the stream moves to tier 2). A candidate marked done below, and each of the two reference adapters, has its adapter in `adapters/` (usearch with `dtype` i8 passes the cosine conformance tests only, since i8 refuses L2).
@@ -388,19 +630,21 @@ Tier 1 is run; tier 2 is read in code and papers only (no full runs). "Fit" is a
 | DiskANN3 | Rust, the crate `diskann-inmem` of Microsoft's DiskANN at the commit in `adapters/diskann3/PIN` (`main` changed its interface after 0.64.0 under the same version number); `adapters/diskann3` (done), cdylib, cargo fetches the sources | MIT | the library's own in-memory provider `Index<_, u64>`, so no id map and no provider of ours; in-place delete (two-hop repair, 3 replacements) is native, the slot is reusable after `try_reclaim` (that is `bk_maintain`, concurrent); the library has no public sweep for the dangling edges, no update (the driver removes and adds) and no save; `params`: `repr` full, scalar (1, 2, 4, 8 bits), spherical (1, 2, 4), product, `rerank` f16 or none, `R`, `L_build`, `alpha`; effort is the search list size L |
 | Lucene | Java, JVM in the process, Maven jar; `adapters/lucene` (done, 14 of 14) | Apache-2.0 | HNSW float32 or scalar quantized (8, 4, 2, 1 bit) with float32 rescore (`Lucene104HnswScalarQuantizedVectorsFormat`); deletes by id term (live-docs bits, space back at merges); near-real-time refresh per write; merges by `ConcurrentMergeScheduler` |
 | JVector | Java, JVM in the process, Maven jars; `adapters/jvector` (done, 14 of 14) | Apache-2.0 | DiskANN-style graph with a hierarchy, walking float32, PQ or ASH codes; `GraphIndexBuilder` for the mutable graph, `markNodeDeleted` plus `cleanup`; no update call (a new ordinal plus a delete) |
-| ScaNN | C++ with Bazel; the Python wheel is the usual way in, there is no C API: the adapter links the C++ `ScannInterface` | Apache-2.0 | anisotropic quantization; to be checked: whether a build can take adds and deletes at all (otherwise tombstones plus rebuild in `bk_maintain`, or tier 2) |
+| ScaNN | C++ with Bazel and Clang; no C API: the adapter links the C++ `ScannInterface`; `adapters/scann` (done) | Apache-2.0 | native add, update and delete through the searcher's mutator, partitions maintained inline; anisotropic quantization, 4-bit hashing |
+| RaBitQ-Library HNSW | C++ with CMake and OpenMP; `adapters/rabitq` (done) | Apache-2.0 | 1 to 9 bit codes, no stored floats; `remove` only marks (rebuild in `bk_maintain`), no update; a read/write lock in the adapter |
 | Intel SVS | C++20 header-only; `adapters/svs` (done, 14 of 14), v0.5.1 pinned, built by `make` without cmake, AVX2 or AVX-512 kernels chosen at run time | Apache-2.0 | `ConcurrentDynamicVamana` (consolidate beside searches) or the plain `DynamicVamana`; delete marks the slot, `consolidate` frees it; no update; open forms float32, float16, scalar 8 bit (plain index only); LVQ and LeanVec exist in current releases only in Intel's binary-only library, so they are not a candidate and were not compared |
-| NGT | C++ with CMake; it has a C API (`Capi.h`) | Apache-2.0 | ONNG supports insert and remove; the quantized graph (QG) is built once and does not take updates: it may fit only as a static point |
-| Qdrant's index | Rust, the `segment` crate inside the qdrant workspace (large dependency tree, no stable API); a Rust cdylib adapter | Apache-2.0 | HNSW with scalar, PQ and binary codes, filtered search, deleted flags; the server itself is a database and is not a core candidate |
-| Lance | Rust (`lance`), async over a dataset; a Rust cdylib adapter with its own runtime | Apache-2.0 | IVF-PQ and IVF-HNSW-SQ on disk; writes are appended fragments plus deletion files, a new index version is needed for new rows to be indexed: expect `bk_maintain` to do index optimization, and visibility rules to be the hardest part |
+| NGT | C++ with CMake; `adapters/ngt` (done, ANNG), v2.9.3 | Apache-2.0 | ANNG takes add and remove; the quantized graph (QG) is built once and does not take updates |
+| vsag | C++ with CMake; `adapters/vsag` (done, HGraph), v1.1.0; added to tier 1 for its delete that repairs the graph | Apache-2.0 | `FORCE_REMOVE` from the C++ API (grouped with `remove_batch`); scalar codes with or without an fp16 copy |
+| Qdrant's index | Rust, the crate `qdrant-edge` 0.10.0 (the server's segment code in process); `adapters/qdrant` (done, 14 of 14), cdylib | Apache-2.0 | HNSW with int8 codes; native delete (a mark, space back at `vacuum`) and upsert; new rows in an unindexed segment until `optimize` |
+| Lance | Rust, the crate `lance` 15.0.0 over a dataset directory; `adapters/lance` (done, 14 of 14), cdylib with its own runtime | Apache-2.0 | IVF-HNSW-SQ; one dataset version per write, deletion files, `optimize_indices` and compaction in `bk_maintain` |
 
-Tier 2 (read only): pgvectorscale (StreamingDiskANN), Weaviate (rotational quantization), vsag, SPFresh and FreshDiskANN, extended RaBitQ.
+Tier 2 (read only): pgvectorscale (StreamingDiskANN), Weaviate (rotational quantization), SPFresh and FreshDiskANN.
 
 ## Where a real library will not fit
 
 These are the places where the interface asks something that a library may not give. Each is handled by an adapter rule, and the result line says so (capabilities and `bk_stats`).
 
-- **No delete** (FAISS HNSW, ScaNN, NGT-QG): the adapter filters, and rebuilds in `bk_maintain`. The cost of the rebuild is real and is counted, but the library does not "fit": `native_delete` is false.
+- **No delete** (FAISS HNSW, NGT-QG): the adapter filters, and rebuilds in `bk_maintain`. The cost of the rebuild is real and is counted, but the library does not "fit": `native_delete` is false. A library that only marks (hnswlib, RaBitQ-Library) filters itself and says `native_delete: true`; RaBitQ-Library also needs the rebuild to get the space back.
 - **Not visible at once** (Lucene needs a refresh, Lance needs a new version, DiskANN3-style systems fold updates in later): the adapter must make a write visible before it returns, and its latency shows the price.
 - **Training before use** (IVF, PQ, ScaNN): `add_before_build: false`; the build gets all rows and trains inside it. A stream that starts with an empty index would not work for these.
 - **More than one search knob** (nprobe and rerank factor; leaves and reorder; num candidates and overquery; search window and buffer): one number is mapped onto them by the adapter. The grid is the adapter's decision, and a poor mapping underrates the library.

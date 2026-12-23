@@ -80,11 +80,12 @@
 //! library never read them. `publish_merge` deletes them, four parts a transaction, after its own transaction has committed and only when the
 //! connection is idle (so every host gets it, not only `maintain`); the write lock is free between two transactions. Inside the host's
 //! transaction nothing is deleted (a rollback brings the segments back), and a crash between the publish and the cleanup leaves rows that the next
-//! staging deletes by its id rule. The merge also hands the new segment to the handle: the staging parses the image that the plan has in memory
-//! into a segment (a seal's staging too), and the publish keeps it with its `uid` where `segments` finds it, so the first search after the
-//! publish reads no image from the database. It is held apart from the cache, which a search on an older snapshot trims, it is taken only for
-//! the same `(id, uid)` (a rolled back publish leaves an entry that nothing matches), and the next publish of the same kind replaces what no
-//! search has taken. Other handles and processes read the image from the database as before.
+//! staging deletes by its id rule. A plan holds its new segments, not their images: the parts of an image are made from the segment one at a
+//! time as they are written (issue #773). The merge hands the segment to the handle: the publish of a staged plan (a seal's too) keeps it with
+//! its `uid` where `segments` finds it, so the first search after the publish reads no image from the database. It is held apart from the cache,
+//! which a search on an older snapshot trims, it is taken only for the same `(id, uid)` (a rolled back publish leaves an entry that nothing
+//! matches), and the next publish of the same kind replaces what no search has taken. Other handles and processes read the image from the
+//! database as before.
 //!
 //! # The marks stay few (issue #742)
 //!
@@ -120,7 +121,7 @@ use crate::config::BuildPrecision;
 use crate::config::Config;
 use crate::config::MergeMode;
 use crate::context::Freshness;
-use crate::effort::{measured_image, measured_image_on_codes};
+use crate::effort::{measured_segment, measured_segment_on_codes};
 use crate::error::Error;
 use crate::flat::FlatIndex;
 use crate::graph::{Hidden, Hit, Scratch, SearchParams};
@@ -693,11 +694,10 @@ pub struct SealPlan {
     /// host-column mode: the watermark that the plan read, and the one that it publishes
     watermark: i64,
     new_watermark: i64,
-    image: Vec<u8>,
-    /// set by `stage_seal`: the image is in the database already and `image` is empty
+    /// the built segment: the parts of its image are made from it as they are written
+    segment: Arc<Segment>,
+    /// set by `stage_seal`: the image is in the database already, and the publish hands `segment` to the handle (issue #745)
     staged: Option<Staged>,
-    /// set by `stage_seal`: the segment that the image makes, which the publish hands to the handle (issue #745)
-    segment: Option<Arc<Segment>>,
 }
 
 impl SealPlan {
@@ -1158,9 +1158,10 @@ impl SqliteIndex {
         g
     }
 
-    /// whether the rows are turned into codes as they are read, so that no array of fp32 rows is made (host rows, `Sq8Sym`)
+    /// whether the rows are turned into codes as they are read, so that no array of fp32 rows is made (`Sq8Sym`, over host rows or under
+    /// `graph.sq8Only`, issue #784)
     fn codes_on_read(&self) -> bool {
-        self.external()
+        (self.external() || self.cfg.graph.sq8_only)
             && self.cfg.graph.sq8
             && self.build_graph().build_precision == Some(BuildPrecision::Sq8Sym)
     }
@@ -1248,6 +1249,9 @@ impl SqliteIndex {
         cfg: Config,
     ) -> Result<SqliteIndex> {
         cfg.validate()?;
+        // a new index: an open `graph.sq8Centered` is decided here and stored in the fingerprint, which `open` reads it back from
+        let mut cfg = cfg;
+        cfg.graph.sq8_centered = Some(cfg.graph.decide_centered(metric, None));
         let fingerprint = cfg.fingerprint(dim, metric)?;
         // the same bounds as the flat index, so a dimension that the file format cannot hold is refused here and not at the first seal
         FlatIndex::new(dim, metric)?;
@@ -1571,6 +1575,10 @@ impl SqliteIndex {
         let metric = metric_of(code)?;
         let dim = usize::try_from(dim)
             .map_err(|_| Error::corrupt("MANIFEST", "the dimension is negative"))?;
+        // an open `graph.sq8Centered` is what the index was made with, which its fingerprint says (issue #779)
+        let held = stored.split(';').any(|p| p == "graph.sq8Centered=true");
+        let mut cfg = cfg;
+        cfg.graph.sq8_centered = Some(cfg.graph.decide_centered(metric, Some(held)));
         let wanted = cfg.fingerprint(dim, metric)?;
         if wanted.text != stored {
             return Err(Error::Mismatch(format!(
@@ -2032,10 +2040,10 @@ impl SqliteIndex {
         }
         let vers: Vec<i64> = rows.iter().map(|r| r.1).collect();
         // the builder keeps the rows in the order in which they were added, which is the order of `rows`
-        let image = if on_codes {
+        let segment = if on_codes && self.external() {
             // the exact scoring of the effort measurement reads the rows again here, after the read transaction (issue #747)
             let mut reread = self.reread(conn, &ids)?;
-            measured_image_on_codes(
+            measured_segment_on_codes(
                 builder.finish(),
                 self.dim,
                 self.metric,
@@ -2046,9 +2054,9 @@ impl SqliteIndex {
                 Some(&mut reread),
                 // a seal has no inputs to take an effort from
                 0,
-            )
+            )?
         } else {
-            measured_image(
+            measured_segment(
                 builder.finish(),
                 self.dim,
                 self.metric,
@@ -2057,7 +2065,7 @@ impl SqliteIndex {
                 self.external(),
                 self.order,
                 threads,
-            )
+            )?
         };
         crate::trim::give_back_freed();
         let new_watermark = rows
@@ -2074,9 +2082,8 @@ impl SqliteIndex {
             hashes,
             watermark,
             new_watermark,
-            image,
+            segment: Arc::new(segment),
             staged: None,
-            segment: None,
         }))
     }
 
@@ -2145,10 +2152,14 @@ impl SqliteIndex {
             })?;
         }
         // centered codes need the mean before the first row is coded: the rows are read once for it, in the same snapshot
-        if let (Some(h), true) = (codes.as_mut(), self.cfg.graph.sq8_centered) {
+        if let (Some(h), true) = (codes.as_mut(), self.cfg.graph.centered()) {
             let mut sum = MeanSum::new(self.dim);
             let mut st = conn.prepare(&sql)?;
-            let mut it = st.query([watermark])?; // codes are read on read over a host column only
+            let mut it = if self.host.is_some() {
+                st.query([watermark])?
+            } else {
+                st.query([])?
+            };
             let mut cache_base = cache_used(conn);
             let mut stepped = 0usize;
             while let Some(r) = it.next()? {
@@ -2303,7 +2314,7 @@ impl SqliteIndex {
             made = Some((seg, uid));
             kill_point!("seal.segment_row");
             if plan.staged.is_none() {
-                self.write_image(conn, seg, &plan.image, "seal")?;
+                self.write_image(conn, seg, &plan.segment, "seal")?;
             }
             if self.host.is_some() {
                 let moved = conn.execute(
@@ -2326,8 +2337,12 @@ impl SqliteIndex {
             kill_point!("seal.end");
             Ok(true)
         })?;
-        if published && let (Some((id, uid)), Some(segment)) = (made, &plan.segment) {
-            self.hand_over(false, vec![(id, uid, Arc::clone(segment))]);
+        // a publish that wrote the image itself leaves the segment to be read from the database
+        if published
+            && plan.staged.is_some()
+            && let Some((id, uid)) = made
+        {
+            self.hand_over(false, vec![(id, uid, Arc::clone(&plan.segment))]);
         }
         Ok(published)
     }
@@ -2562,19 +2577,25 @@ impl SqliteIndex {
 
     /// Writes the image of segment `seg` as parts of `(seg, part, bytes)`, in the caller's transaction. A part is at most `PART_BYTES` and at
     /// most half of the connection's `SQLITE_LIMIT_LENGTH`, so no value is longer than the limit whatever the size of the image.
-    fn write_image(&self, conn: &Connection, seg: i64, image: &[u8], step: &str) -> Result<()> {
-        self.write_parts(conn, seg, image, PART_BYTES, None, step)
+    fn write_image(
+        &self,
+        conn: &Connection,
+        seg: i64,
+        segment: &Segment,
+        step: &str,
+    ) -> Result<()> {
+        self.write_parts(conn, seg, segment, PART_BYTES, None, step)
             .map(|_| ())
     }
 
-    /// The parts of `write_image`, each at most `cap` bytes (and at most half of the connection's value limit); returns their number.
+    /// The parts of `write_image`, made from the segment one at a time (no image of the whole is held), each at most `cap` bytes (and at most half of the connection's value limit); returns their number.
     /// `staging` is `Some` for a staged image (written only while the manifest still has this handle's instance), holding the staged bytes
     /// since the last checkpoint of the staging (see `STAGE_CHECKPOINT_BYTES`). `step` names the kill points of the tests.
     fn write_parts(
         &self,
         conn: &Connection,
         seg: i64,
-        image: &[u8],
+        segment: &Segment,
         cap: usize,
         mut staging: Option<&mut usize>,
         _step: &str,
@@ -2596,16 +2617,17 @@ impl SqliteIndex {
             )
         })?;
         let mut parts = 0;
-        for (k, bytes) in image.chunks(part).enumerate() {
+        let mut put = |bytes: &[u8]| -> Result<()> {
+            let k = parts;
             if staging.is_some() {
-                if st.execute(params![seg, k as i64, bytes, self.instance])? != 1 {
+                if st.execute(params![seg, k, bytes, self.instance])? != 1 {
                     return Err(Error::Argument(
                         "this handle belongs to an index that was dropped and made again: open the index again".into(),
                     )
                     .into());
                 }
             } else {
-                st.execute(params![seg, k as i64, bytes])?;
+                st.execute(params![seg, k, bytes])?;
             }
             kill_point!("{_step}.image_part.{k}");
             parts += 1;
@@ -2618,6 +2640,24 @@ impl SqliteIndex {
                     *since_checkpoint = 0;
                 }
             }
+            Ok(())
+        };
+        // the bytes come in chunks of any length; a part is filled from them and written when it is full
+        let mut buf = Vec::with_capacity(part.min(segment.info().file_length as usize));
+        segment.emit_image(|mut chunk| {
+            while !chunk.is_empty() {
+                let (now, rest) = chunk.split_at(chunk.len().min(part - buf.len()));
+                buf.extend_from_slice(now);
+                chunk = rest;
+                if buf.len() == part {
+                    put(&buf)?;
+                    buf.clear();
+                }
+            }
+            Ok::<(), crate::sqlite::SqliteError>(())
+        })?;
+        if !buf.is_empty() {
+            put(&buf)?;
         }
         Ok(parts)
     }
@@ -2706,7 +2746,7 @@ impl SqliteIndex {
     /// Writes the image of `plan` to the database now, before `publish`, in transactions of at most `STAGE_BYTES` each, so that the publish
     /// transaction carries no image bytes (issue #735). The ids are taken first; a kill or a refused publish leaves rows that no segment
     /// names, which the next staging deletes, and a search never reads them. Then the WAL is checkpointed (PASSIVE) here, so that neither the
-    /// publish nor a commit of the host pays for it. The plan then holds no image bytes in memory.
+    /// publish nor a commit of the host pays for it. The parts are made from the plan's segment, so no image of the whole is held.
     ///
     /// Returns false, with nothing done, when the connection is inside a transaction (the staging would join it and be rolled back with
     /// it): `publish` then writes the image itself, as before. Call it outside a transaction.
@@ -2725,16 +2765,15 @@ impl SqliteIndex {
         let guard = NoAutoCheckpoint::new(conn)?;
         let (seg, live) = self.begin_stage(conn, 1)?;
         kill_point!("stage.reserved");
-        let parts = self.write_parts(conn, seg, &plan.image, STAGE_BYTES, Some(&mut 0), "stage")?;
+        let parts =
+            self.write_parts(conn, seg, &plan.segment, STAGE_BYTES, Some(&mut 0), "stage")?;
         kill_point!("stage.done");
         plan.staged = Some(Staged {
             seg,
             parts,
-            bytes: plan.image.len() as i64,
+            bytes: plan.segment.info().file_length as i64,
             _live: live,
         });
-        // the segment is built from the image that the plan has in memory, which the publish hands to the handle (issue #745)
-        plan.segment = self.parse_image(seg, std::mem::take(&mut plan.image)).ok();
         drop(guard);
         self.checkpoint_wal(conn)?;
         Ok(true)
@@ -2756,8 +2795,7 @@ impl SqliteIndex {
         let guard = NoAutoCheckpoint::new(conn)?;
         let (first, live) = self.begin_stage(conn, plan.outputs.len() as i64)?;
         kill_point!("stage.reserved");
-        // every image is kept until every output is staged: an error on a later output must leave the plan as it was, or a retry would
-        // stage an output whose image is gone
+        // no output is marked as staged until every one is: an error on a later output must leave the plan as it was
         let mut staged = Vec::with_capacity(plan.outputs.len());
         let mut since_checkpoint = 0;
         for (k, out) in plan.outputs.iter().enumerate() {
@@ -2765,7 +2803,7 @@ impl SqliteIndex {
             let parts = self.write_parts(
                 conn,
                 seg,
-                &out.image,
+                &out.segment,
                 STAGE_BYTES,
                 Some(&mut since_checkpoint),
                 "stage",
@@ -2773,16 +2811,11 @@ impl SqliteIndex {
             staged.push(Staged {
                 seg,
                 parts,
-                bytes: out.image.len() as i64,
+                bytes: out.segment.info().file_length as i64,
                 _live: Arc::clone(&live),
             });
         }
         for (out, st) in plan.outputs.iter_mut().zip(staged) {
-            // one output at a time: the image is parsed and freed before the next one is, so no more than one image and one segment of
-            // the new ones are held beside each other (issue #745)
-            out.segment = self
-                .parse_image(st.seg, std::mem::take(&mut out.image))
-                .ok();
             out.staged = Some(st);
         }
         kill_point!("stage.done");
@@ -3483,11 +3516,10 @@ impl VectorSource for HostRows<'_> {
 struct MergeOut {
     /// `(id, ver)` of each row of the image, in row order (host-column mode: `ver` 0)
     rows: Vec<(i64, i64)>,
-    image: Vec<u8>,
-    /// set by `stage_merge`: the image is in the database already and `image` is empty
+    /// the built segment: the parts of its image are made from it as they are written
+    segment: Arc<Segment>,
+    /// set by `stage_merge`: the image is in the database already, and the publish hands `segment` to the handle (issue #745)
     staged: Option<Staged>,
-    /// set by `stage_merge`: the segment that the image makes, which the publish hands to the handle (issue #745)
-    segment: Option<Arc<Segment>>,
 }
 
 /// What `prepare_merge` built: the live rows of the segments that the rules picked, as one segment image, or several when the rows do not
@@ -3850,10 +3882,10 @@ impl SqliteIndex {
                 }
             }
             let vers: Vec<i64> = part.iter().map(|r| r.1).collect();
-            let image = if matches!(stored, MergeRows::Codes(..)) {
+            let segment = if matches!(stored, MergeRows::Codes(..)) && self.external() {
                 // the exact scoring of the effort measurement reads the rows again here, after the read transaction (issue #747)
                 let mut reread = self.reread(conn, &ids)?;
-                measured_image_on_codes(
+                measured_segment_on_codes(
                     builder.finish(),
                     self.dim,
                     self.metric,
@@ -3863,9 +3895,9 @@ impl SqliteIndex {
                     threads,
                     Some(&mut reread),
                     inherited,
-                )
+                )?
             } else {
-                measured_image(
+                measured_segment(
                     builder.finish(),
                     self.dim,
                     self.metric,
@@ -3874,13 +3906,12 @@ impl SqliteIndex {
                     self.external(),
                     self.order,
                     threads,
-                )
+                )?
             };
             outputs.push(MergeOut {
                 rows: part.to_vec(),
-                image,
+                segment: Arc::new(segment),
                 staged: None,
-                segment: None,
             });
         }
         outputs.reverse();
@@ -3961,10 +3992,10 @@ impl SqliteIndex {
         let built = builder.finish();
         let by_id: HashMap<i64, i64> = rows.iter().copied().collect();
         let vers: Vec<i64> = built.ids.iter().map(|id| by_id[id]).collect();
-        let image = if on_codes {
+        let segment = if on_codes {
             let ids = built.ids.clone();
             let mut reread = self.reread(conn, &ids)?;
-            measured_image_on_codes(
+            measured_segment_on_codes(
                 built,
                 self.dim,
                 self.metric,
@@ -3974,9 +4005,9 @@ impl SqliteIndex {
                 threads,
                 Some(&mut reread),
                 inherited,
-            )
+            )?
         } else {
-            measured_image(
+            measured_segment(
                 built,
                 self.dim,
                 self.metric,
@@ -3985,13 +4016,12 @@ impl SqliteIndex {
                 self.external(),
                 self.order,
                 threads,
-            )
+            )?
         };
         let out = MergeOut {
             rows: rows.to_vec(),
-            image,
+            segment: Arc::new(segment),
             staged: None,
-            segment: None,
         };
         Ok((out, stats))
     }
@@ -4302,7 +4332,7 @@ impl SqliteIndex {
         pieces: usize,
     ) -> Result<Vec<f32>> {
         let mut means = Vec::new();
-        if !self.cfg.graph.sq8_centered {
+        if !self.cfg.graph.centered() {
             return Ok(means);
         }
         let mut row: Vec<f32> = Vec::with_capacity(self.dim);
@@ -4596,12 +4626,12 @@ impl SqliteIndex {
                 let Some(uid) = uid else {
                     return Ok(false);
                 };
-                if let Some(segment) = &out.segment {
-                    handoff.push((new_seg, uid, Arc::clone(segment)));
+                if out.staged.is_some() {
+                    handoff.push((new_seg, uid, Arc::clone(&out.segment)));
                 }
                 kill_point!("merge.segment_row.{k}");
                 if out.staged.is_none() {
-                    self.write_image(conn, new_seg, &out.image, "merge")?;
+                    self.write_image(conn, new_seg, &out.segment, "merge")?;
                 }
                 if self.host.is_none() {
                     let mut take = conn.prepare_cached(&format!(

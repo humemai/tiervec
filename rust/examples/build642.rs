@@ -308,13 +308,13 @@ mod driver {
         cfg.small_limit = 0;
         cfg.max_segments = 100;
         cfg.merge_rate_per_sec = 0;
-        cfg.tail_quant = Quant::None;
+        cfg.tail_quant = Some(Quant::None);
         cfg.build_threads = 1;
         cfg.graph.sq8 = rabitq_bits == 0;
         cfg.graph.rabitq_bits = rabitq_bits;
         cfg.graph.build_precision = Some(precision);
         cfg.graph.sq8_only = only;
-        cfg.graph.sq8_centered = centered;
+        cfg.graph.sq8_centered = Some(centered);
 
         let _ = fs::write("/proc/self/clear_refs", "5"); // the peak of the resident set starts here
         let before = status("VmRSS:");

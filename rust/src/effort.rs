@@ -12,10 +12,14 @@
 use crate::build::Built;
 use crate::config::GraphParams;
 use crate::crc32c::crc32c;
+use crate::error::Error;
 use crate::graph::{Hidden, Scratch, candidates_leaving_out, search_leaving_out};
 use crate::kernel::{Kernel, SumOrder};
+use crate::mapped::HalfWords;
+use crate::rows::Rows as Chunked;
 use crate::segment::{Metric, Segment, f16_to_f32};
 use crate::source::VectorSource;
+#[cfg(test)]
 use crate::writer::built_image_with;
 use std::path::Path;
 
@@ -64,7 +68,7 @@ struct BuildRows<'a> {
 /// what the build held of the rows when it ended
 enum Kept {
     F32(Vec<f32>),
-    Half(Vec<u16>),
+    Half(HalfWords),
 }
 
 impl BuildRows<'_> {
@@ -73,7 +77,7 @@ impl BuildRows<'_> {
         match self.kept {
             Kept::F32(v) => out.copy_from_slice(&v[row * dim..(row + 1) * dim]),
             Kept::Half(h) => {
-                for (o, &w) in out.iter_mut().zip(&h[row * dim..(row + 1) * dim]) {
+                for (o, &w) in out.iter_mut().zip(h.row(row, dim)) {
                     *o = f16_to_f32(w);
                 }
             }
@@ -517,12 +521,12 @@ fn set_effort(bytes: &mut [u8], effort: u32) {
     bytes[at + 20..at + 24].copy_from_slice(&crc.to_le_bytes());
 }
 
-/// `built_image_with`, and for a segment that is measured (see `wanted`) the measured effort in its footer. The rows of the build are the
-/// ones that the exact scan reads: fp32 from the build for a segment with external vectors, else what the segment holds (fp32, or the fp16
-/// copy widened). The walk's rescore is the one of a search: from the segment's own vectors, or from the build's rows standing in for the
-/// host's column. Peak memory is the image and the segment read from it, once each, for the time of the measurement.
+/// The segment of a build (`Segment::from_built`), and for a segment that is measured (see `wanted`) with its measured effort. The rows of the
+/// build are the ones that the exact scan reads: fp32 from the build for a segment with external vectors, else what the segment holds (fp32,
+/// or the fp16 copy widened). The walk's rescore is the one of a search: from the segment's own vectors, or from the build's rows standing in
+/// for the host's column. No file image is made: the measurement reads the segment that the caller gets.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn measured_image(
+pub(crate) fn measured_segment(
     mut built: Built,
     dim: usize,
     metric: Metric,
@@ -531,33 +535,48 @@ pub(crate) fn measured_image(
     external: bool,
     order: SumOrder,
     threads: usize,
-) -> Vec<u8> {
+) -> Result<Segment, Error> {
     let wanted = wanted(&built, &params);
     let kept = (wanted && external).then(|| {
         if built.vectors.is_empty() {
-            Kept::Half(std::mem::take(&mut built.half))
+            Kept::Half(std::mem::replace(
+                &mut built.half,
+                HalfWords::Heap(Chunked::new(dim)),
+            ))
         } else {
             Kept::F32(std::mem::take(&mut built.vectors))
         }
     });
-    let mut bytes = built_image_with(built, dim, metric, params, vers, external);
-    if !wanted {
-        return bytes;
+    let mut seg = Segment::from_built(built, dim, metric, params, vers, external, order)?;
+    if wanted {
+        let chosen = match &kept {
+            Some(kept) => {
+                let rows = BuildRows { seg: &seg, kept };
+                measure(&seg, &rows, Some(&rows), threads, false).chosen
+            }
+            None => measure(&seg, &OwnRows(&seg), None, threads, false).chosen,
+        };
+        seg.info.measured_effort = chosen as u32;
     }
-    let Ok(seg) = Segment::from_image_ref(&bytes, Path::new("<built segment>"), order, external)
-    else {
-        return bytes;
-    };
-    let chosen = match &kept {
-        Some(kept) => {
-            let rows = BuildRows { seg: &seg, kept };
-            measure(&seg, &rows, Some(&rows), threads, false).chosen
-        }
-        None => measure(&seg, &OwnRows(&seg), None, threads, false).chosen,
-    };
-    drop(seg);
-    set_effort(&mut bytes, chosen as u32);
-    bytes
+    Ok(seg)
+}
+
+/// the bytes of the file of `measured_segment`
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn measured_image(
+    built: Built,
+    dim: usize,
+    metric: Metric,
+    params: GraphParams,
+    vers: &[i64],
+    external: bool,
+    order: SumOrder,
+    threads: usize,
+) -> Vec<u8> {
+    measured_segment(built, dim, metric, params, vers, external, order, threads)
+        .expect("a segment")
+        .to_image()
 }
 
 /// Reads row `position` of a build on codes from the host, in graph form (normalized for cosine as the build does), into the buffer; false
@@ -595,7 +614,7 @@ fn exact_of(
             return false;
         }
         let (b, d, nn) = crate::sq8mean::quantize_about(&sq8.mean, metric, row, &mut codes);
-        let same = codes[..] == sq8.codes[at * dim..(at + 1) * dim]
+        let same = codes[..] == *sq8.codes.row(at)
             && b.to_bits() == sq8.base[at].to_bits()
             && d.to_bits() == sq8.delta[at].to_bits()
             && nn.to_bits() == sq8.norm[at].to_bits();
@@ -630,12 +649,42 @@ fn exact_of(
     Some(exact)
 }
 
-/// `built_image_with` for a build on codes over external vectors (issue #747), with the measured effort in its footer when the build is
-/// measured (see `wanted`) and `read` gives its rows back (see `exact_of`). The build kept no rows: the image is written without any, and the
-/// walk of the measurement reads the codes and the links of the segment alone. A row that changed or cannot be read is left out of the
-/// measurement (see `exact_of`). Without `read`, or when fewer than `MIN_SAMPLE` rows are left to use as queries, the segment is not measured
-/// and takes `inherited`, the largest effort that the segments it was merged from measured (0 for none: the default effort of a search).
+/// `measured_segment` for a build on codes over external vectors (issue #747), with the measured effort when the build is measured (see
+/// `wanted`) and `read` gives its rows back (see `exact_of`). The build kept no rows: the segment has none, and the walk of the measurement
+/// reads its codes and links alone. A row that changed or cannot be read is left out of the measurement (see `exact_of`). Without `read`, or
+/// when fewer than `MIN_SAMPLE` rows are left to use as queries, the segment is not measured and takes `inherited`, the largest effort that the
+/// segments it was merged from measured (0 for none: the default effort of a search).
 #[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // used by the SQLite adapter (and the unit tests) only
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn measured_segment_on_codes(
+    built: Built,
+    dim: usize,
+    metric: Metric,
+    params: GraphParams,
+    vers: &[i64],
+    order: SumOrder,
+    threads: usize,
+    read: Option<ReadRow<'_>>,
+    inherited: u32,
+) -> Result<Segment, Error> {
+    let is_wanted = wanted(&built, &params);
+    let exact = match read {
+        Some(read) if is_wanted => exact_of(&built, dim, metric, &params, order, threads, read),
+        _ => None,
+    };
+    let mut seg = Segment::from_built(built, dim, metric, params, vers, true, order)?;
+    match exact {
+        Some(exact) => {
+            seg.info.measured_effort = measure_codes(&seg, exact, threads, false).chosen as u32;
+        }
+        None if is_wanted && inherited > 0 => seg.info.measured_effort = inherited,
+        None => {}
+    }
+    Ok(seg)
+}
+
+/// the bytes of the file of `measured_segment_on_codes`
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn measured_image_on_codes(
     built: Built,
@@ -648,25 +697,11 @@ pub(crate) fn measured_image_on_codes(
     read: Option<ReadRow<'_>>,
     inherited: u32,
 ) -> Vec<u8> {
-    let is_wanted = wanted(&built, &params);
-    let exact = match read {
-        Some(read) if is_wanted => exact_of(&built, dim, metric, &params, order, threads, read),
-        _ => None,
-    };
-    let mut bytes = built_image_with(built, dim, metric, params, vers, true);
-    let Some(exact) = exact else {
-        if is_wanted && inherited > 0 {
-            set_effort(&mut bytes, inherited);
-        }
-        return bytes;
-    };
-    let Ok(seg) = Segment::from_image_ref(&bytes, Path::new("<built segment>"), order, true) else {
-        return bytes;
-    };
-    let chosen = measure_codes(&seg, exact, threads, false).chosen;
-    drop(seg);
-    set_effort(&mut bytes, chosen as u32);
-    bytes
+    measured_segment_on_codes(
+        built, dim, metric, params, vers, order, threads, read, inherited,
+    )
+    .expect("a segment")
+    .to_image()
 }
 
 /// whether a relayout to compact measures `seg` (a segment of fp32 rows that holds no number yet and is walked on SQ8 codes, not RaBitQ), which
@@ -771,8 +806,7 @@ pub fn probe(
     let mut built = b.finish();
     let vers = vec![0i64; n];
     let kept = external.then(|| Kept::F32(std::mem::take(&mut built.vectors)));
-    let bytes = built_image_with(built, dim, metric, graph, &vers, external);
-    let seg = Segment::from_image_ref(&bytes, Path::new("<probe>"), order, external)?;
+    let seg = Segment::from_built(built, dim, metric, graph, &vers, external, order)?;
     let build_secs = t0.elapsed().as_secs_f64();
     let t1 = std::time::Instant::now();
     let (leave_one_out, fp32): (Measured, Vec<f32>) = match &kept {
@@ -1035,7 +1069,7 @@ mod tests {
             .iter()
             .map(|&x| crate::segment::f32_to_f16(3.0 * x))
             .collect();
-        let kept = Kept::Half(half.clone());
+        let kept = Kept::Half(HalfWords::Heap(Chunked::from_vec(DIM, half.clone())));
         let rows = BuildRows {
             seg: &seg,
             kept: &kept,

@@ -4,7 +4,7 @@ The order of work follows the bar of the next release. Each item is a GitHub iss
 
 ## The core bake-off at 1M
 
-Decided 2026-12-21, in the milestone `Core bake-off at 1M` ([#752](https://github.com/humemai/tiervec/issues/752)). Before anything below, the bake-off compares the best existing vector index libraries and their code widths on one harness at 1,000,000 vectors and reads their implementations; the best pieces are ported into the tiervec core, and work continues on one core. 10M is only the confirmation run of the winner. The candidates, the harness, the limits, and the order are on the issue. #723 (DiskANN3 on SQLite at 100,000 vectors, and the survey in [REUSE-SURVEY-2026-12-18.md](REUSE-SURVEY-2026-12-18.md)) is reused, not repeated.
+Decided 2026-12-21, in the milestone `Core bake-off at 1M` ([#752](https://github.com/humemai/tiervec/issues/752)). Before anything below, the bake-off compares the best existing vector index libraries and their code widths on one harness at 1,000,000 vectors and reads their implementations. Then tiervec continues on one engine: its own graph, or DiskANN3 ([the rule](#how-the-engine-is-picked)). 10M is only the confirmation run of the winner. The candidates, the harness, the limits, and the order are on the issue. #723 (DiskANN3 on SQLite at 100,000 vectors, and the survey in [REUSE-SURVEY-2026-12-18.md](REUSE-SURVEY-2026-12-18.md)) is reused, not repeated.
 
 Until the bake-off picks the core, these wait: the 0.2.0 release, the ArcadeDB adapter and other adapters, the 10M and 100M gates, and the paper. The first timed runs started on 2026-12-22; the [first results](https://github.com/humemai/tiervec/issues/752#issuecomment-7957650185) are on the issue. There is no date: the order is kept, however long it takes. The milestone `Ready for HumemDB` continues. In the 1M update test of [#723](https://github.com/humemai/tiervec/issues/723), tiervec [met every limit](https://github.com/humemai/tiervec/issues/723#issuecomment-7947304770) in all four runs on 2026-12-22 (one run each). The bake-off decides whether tiervec keeps its own core, and after that the winner goes into HumemDB.
 
@@ -22,12 +22,26 @@ There is one algorithm because each has to be tested, kept safe through crashes,
 
 The expected design, to be confirmed or changed by the runs: codes and graph in memory, an fp16 copy on disk for the recheck (fp16 rounds an fp32 input, so the recheck is exact only for vectors given as fp16), immutable segments, and merges that keep the large graph. What it still needs, in this order:
 
-1. [#773](https://github.com/humemai/tiervec/issues/773): merges that insert into the large graph instead of building it again. In the first run with 4-bit codes, the memory peaked at 11.0 GiB and was 2.4 GiB at the end, and the merges are the likely cause. The core and the SQLite adapter can merge this way (`mergeMode` `INSERT`, off by default): in the adapter it took 0.19 times the distance calculations at 100,000 vectors, with the recall of a rebuild within 0.005. It does not lower the peak by itself, which needs #642. The comparison at 1,000,000 vectors is next.
+1. [#773](https://github.com/humemai/tiervec/issues/773): merges that insert into the large graph instead of building it again. In the first run with 4-bit codes, the memory peaked at 11.0 GiB and was 2.4 GiB at the end, and the merges are the likely cause. The core and the SQLite adapter can merge this way (`mergeMode` `INSERT`, off by default): in the adapter it took 0.19 times the distance calculations at 100,000 vectors, with the recall of a rebuild within 0.005. It does not lower the peak by itself: that needs #642 and a merge that holds no second copy, which is in work. Done when the peak is no higher than that of DiskANN3 with the same codes, links, and stream.
 2. [#642](https://github.com/humemai/tiervec/issues/642): builds that read only the codes, so that a build or a merge does not hold the vectors.
 3. [#646](https://github.com/humemai/tiervec/issues/646): the fp16 copy on disk. It can be set (`graph.fp16` with `vectorStorage` `MAPPED`); the comparison at 1,000,000 vectors is next, also under a tight memory limit.
-4. One version with the best of the three choices, run at 1M against the best other library, because the choices affect each other. Then ten large merges in a row and a collection that is renewed several times, for the aging of the graph. Then 10M.
+4. One version with the best of the three choices, run at 1M against the best other library, because the choices affect each other. Then the tests of the finalists, below.
 
 For 100 million vectors, 2-bit codes come first and a graph on disk ([#405](https://github.com/humemai/tiervec/issues/405)) after that.
+
+### How the libraries are tested
+
+Many libraries are screened once, and only the best two or three are tested in depth. All get the same data, stream, cores, limits, and rule for the search effort, and a table never mixes groups with different settings. The tests and who takes them are in the table of [#752](https://github.com/humemai/tiervec/issues/752).
+
+- **Screening:** mostly changes at 1,000,000 vectors. Those that pass also get the aging test (every row replaced about three times, at 100,000 vectors) and mostly searches.
+- **Finalists, alone on the machine and three times each,** with the same number of cores, on one core type and not on chosen cores: searches while writes run, search with a filter, a tight memory limit, and aging at 1,000,000 vectors. The driver does not have the first two yet.
+- **The winner and the best other library:** 10M.
+
+The test program stays as the standing benchmark of vector libraries in this repository ([#787](https://github.com/humemai/tiervec/issues/787)).
+
+### How the engine is picked
+
+The use decides: vector search for the memory of agents, inside an embedded database. So a library is judged with SQLite around it, with its transactions and crashes, and not only alone ([#723](https://github.com/humemai/tiervec/issues/723)). If one meets the limits there, aging included, it is used, and DiskANN3 is the closest candidate. tiervec keeps its own graph only if it is clearly better for this use, and only if its memory at the peak comes down to that of DiskANN3 with the same codes, links, and stream ([#773](https://github.com/humemai/tiervec/issues/773)). When the two are close, the library wins, because an engine of our own has to be maintained.
 
 ## The next release
 

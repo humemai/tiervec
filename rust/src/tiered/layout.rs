@@ -13,8 +13,6 @@ use crate::config::GraphParams;
 const CHUNK: u64 = 1024;
 /// a memory budget does not shrink the automatic segment limit below this many rows (`LEAST_AUTOMATIC_ROWS`)
 const LEAST_AUTOMATIC_ROWS: u64 = 100_000;
-/// a memory budget does not shrink the seal threshold below this (`MIN_TAIL`)
-const MIN_TAIL: usize = 64;
 
 /// How a segment is held: SQ8 codes on the heap (`sq8`), fp32 vectors in the mapped file (`mapped`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -268,18 +266,17 @@ impl TieredIndex {
     /// `smallestBytes`: the heap that the rows need in the smallest layout there is (compact, or fp32 on the heap without a directory), and one
     /// build of at most `part` rows beside them; the tail holds each vector once
     pub(super) fn smallest_bytes(&self, w: &Writer, part: u64, whole: bool) -> u64 {
-        let tails = (w.tail.live() + w.frozen.as_ref().map_or(0, TailWriter::live)) as u64;
         let segs: u64 = w.segs.iter().map(|p| p.rows() as u64).sum();
-        self.smallest_bytes_of(w, segs, tails, part, whole)
+        self.smallest_bytes_of(w, segs, Self::list_bytes(w), part, whole)
     }
 
-    /// `smallest_bytes` for `segs` rows in segments and `tails` rows in a tail, which are not those of `w` when a rebuild sizes its
+    /// `smallest_bytes` for `segs` rows in segments and tails of `lists` bytes, which are not those of `w` when a rebuild sizes its
     /// replacement; `w` gives the settings and whether the tier may map
     pub(super) fn smallest_bytes_of(
         &self,
         w: &Writer,
         segs: u64,
-        tails: u64,
+        lists: u64,
         part: u64,
         whole: bool,
     ) -> u64 {
@@ -294,7 +291,7 @@ impl TieredIndex {
         let (dim, m) = (self.dim as u64, u64::from(w.cfg.graph.m));
         let cap = self.row_cap(&w.cfg, small) as u64;
         segs * small.row_bytes(dim, m)
-            + tails * (4 * dim + 64)
+            + lists
             + small.build_bytes(if whole { part } else { part.min(cap) }, dim, m)
     }
 
@@ -443,11 +440,26 @@ impl TieredIndex {
     }
 
     /// what the segments and the tail rows hold, by arithmetic and without a lock (`heldBytesForLimit`): a tail row holds its vector, and the
-    /// id, the version, the live bit and the id map around it, 4 * dim + 64 bytes
-    pub(super) fn limit_held_by(w: &Writer, dim: usize) -> u64 {
-        let tails = w.tail.live() + w.frozen.as_ref().map_or(0, TailWriter::live);
-        tails as u64 * (4 * dim as u64 + 64)
-            + w.segs.iter().map(|p| p.heap_bytes() as u64).sum::<u64>()
+    /// id, the version, the live bit and the id map around it, and its codes if its list has them (`list_bytes`)
+    pub(super) fn limit_held_by(w: &Writer) -> u64 {
+        Self::list_bytes(w) + w.segs.iter().map(|p| p.heap_bytes() as u64).sum::<u64>()
+    }
+
+    /// the live rows of the active and of the frozen tail, each at what its own list holds per row (`tail::row_bytes`)
+    fn list_bytes(w: &Writer) -> u64 {
+        std::iter::once(&w.tail)
+            .chain(&w.frozen)
+            .map(|t| t.live() as u64 * t.row_bytes())
+            .sum()
+    }
+
+    /// the budget that a new list and its seal threshold are sized by: none for a tier that runs on its own
+    pub(super) fn list_budget(&self) -> u64 {
+        if self.hosted {
+            self.memory_budget()
+        } else {
+            u64::MAX
+        }
     }
 
     /// The seal threshold in force: `tail_limit`, or less when the budget of the host is small, about an eighth of it for the tail
@@ -456,18 +468,12 @@ impl TieredIndex {
         self.tail_limit_of(self.fixed.tail_limit as usize)
     }
 
-    /// `effective_tail_limit` for a `tail_limit` the caller has read (it takes no lock: a caller that holds the write lock can use it)
+    /// `effective_tail_limit` for a `tail_limit` the caller has read (it takes no lock: a caller that holds the write lock can use it). It is
+    /// that of the list that is filling, by what its rows hold.
     pub(super) fn tail_limit_of(&self, limit: usize) -> usize {
-        if !self.hosted {
-            return limit;
-        }
-        let budget = self.memory_budget();
-        if budget == u64::MAX {
-            return limit;
-        }
-        let per_row = 4 * self.dim as u64 + 64;
-        let by_budget = (budget / 8 / per_row).min(limit as u64) as usize;
-        by_budget.max(MIN_TAIL.min(limit))
+        let quant = self.view.load().tail.quant();
+        let per_row = crate::tail::row_bytes(self.dim, self.metric, quant);
+        crate::tail::seal_limit(limit, self.list_budget(), per_row)
     }
 
     /// the graph parameters of a build in `how`

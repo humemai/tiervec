@@ -255,9 +255,13 @@ pub fn read_truth_filter(path: &str, spec: &FilterSpec) -> Res<(Vec<u32>, Vec<An
     let answers = ids
         .chunks_exact(one)
         .map(|c| {
-            c.chunks_exact(NCK * K * 4)
+            c.as_chunks::<{ NCK * K * 4 }>()
+                .0
+                .iter()
                 .map(|size| {
-                    size.chunks_exact(K * 4)
+                    size.as_chunks::<{ K * 4 }>()
+                        .0
+                        .iter()
                         .map(|q| {
                             q.as_chunks::<4>()
                                 .0

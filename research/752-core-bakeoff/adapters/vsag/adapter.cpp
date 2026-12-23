@@ -20,6 +20,8 @@
 // SUPPORT_ADD_SEARCH_CONCURRENT and SUPPORT_ADD_SEARCH_DELETE_CONCURRENT (src/algorithm/hgraph/hgraph_build.cpp at the commit in PIN), and a
 // force remove takes its exclusive lock against searches. The adapter guards what it adds: the label maps and the error text.
 // Cosine: vsag's own "cosine" metric (distance 1 - cosine similarity), L2 is squared Euclidean.
+// Filtered search: vsag's own `Filter` class (include/vsag/filter.h) passed to `KnnSearch`, with `ValidRatio` set to the share of the live
+// rows that pass, which the library uses to choose how to search; the adapter keeps the tag of each id and the count of each tag.
 // Training: the codes need data, so bk_add before any bk_build is BK_E_STATE ("add_before_build": false).
 #include <algorithm>
 #include <atomic>
@@ -42,6 +44,7 @@
 #include <vsag/vsag.h>
 
 #include "../../include/bakeoff.h"
+#include "../common/tags.h"
 
 #ifndef VSAG_TAG
 #define VSAG_TAG "unknown"
@@ -202,6 +205,13 @@ struct bk_index {
   }
   // 2^62 and up are the fresh labels, once there can be any
   uint64_t id_limit() const { return prm.remove_batch > 1 || used_fresh || !label_by_id.empty() ? (uint64_t)kFreshLabel : 1ULL << 63; }
+  bk_common::Tags tags;                               // for the filtered search
+  std::unordered_map<uint32_t, uint64_t> tag_rows;    // live rows of each tag
+  void retag(uint64_t id, uint32_t tag) {
+    --tag_rows[tags.get(id)];
+    ++tag_rows[tag];
+    tags.set(id, tag);
+  }
   std::shared_mutex labels_mu;        // searches read the label maps while a write changes them
   std::atomic<bool> used_fresh{false};  // a fresh label was made or loaded: an unmapped one of 2^62 and up is not a row's id
 };
@@ -261,6 +271,26 @@ int flush_removes(bk_index* h) {
   h->pending_set.clear();
   return BK_OK;
 }
+
+class OwnerFilter : public vsag::Filter {
+ public:
+  OwnerFilter(bk_index* h, uint32_t tag, float ratio) : h_(h), tag_(tag), ratio_(ratio) {}
+  bool CheckValid(int64_t label) const override {
+    if (label >= kFreshLabel && h_->used_fresh) {
+      std::shared_lock<std::shared_mutex> lk(h_->labels_mu);
+      auto it = h_->id_by_label.find(label);
+      if (it == h_->id_by_label.end()) return false;
+      label = it->second;
+    }
+    return h_->tags.get((uint64_t)label) == tag_;
+  }
+  float ValidRatio() const override { return ratio_; }
+
+ private:
+  bk_index* h_;
+  uint32_t tag_;
+  float ratio_;
+};
 
 vsag::DatasetPtr rows(const bk_index* h, int64_t n, const int64_t* ids, const float* vectors) {
   auto d = vsag::Dataset::Make();
@@ -374,6 +404,7 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors)
   if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag build: " + r.error().message);
   if (!r.value().empty()) return fail(h, BK_E_INTERNAL, "vsag build rejected " + std::to_string(r.value().size()) + " rows");
   h->built = true;
+  h->tag_rows[0] += n;
   return BK_OK;
   GUARD_END(h)
 }
@@ -394,6 +425,8 @@ int bk_add(bk_index* h, uint64_t id, const float* vector) {
   auto r = h->index->Add(rows(h, 1, &label, vector));
   if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag add: " + r.error().message);
   if (!r.value().empty()) return fail(h, BK_E_INTERNAL, "vsag add rejected the row");
+  h->tags.set(id, 0);
+  ++h->tag_rows[0];
   if (fresh) {
     std::unique_lock<std::shared_mutex> lk(h->labels_mu);
     h->label_by_id[(int64_t)id] = label;
@@ -420,6 +453,7 @@ int bk_remove(bk_index* h, uint64_t id) {
   auto r = h->index->Remove(label, batched ? vsag::RemoveMode::MARK_REMOVE : vsag::RemoveMode::FORCE_REMOVE);
   if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag remove: " + r.error().message);
   if (r.value() != 1) return fail(h, BK_E_INTERNAL, "vsag removed " + std::to_string(r.value()) + " rows");
+  --h->tag_rows[h->tags.get(id)];
   if (label != (int64_t)id) {
     std::unique_lock<std::shared_mutex> lk(h->labels_mu);
     h->label_by_id.erase((int64_t)id);
@@ -436,7 +470,8 @@ int bk_remove(bk_index* h, uint64_t id) {
   GUARD_END(h)
 }
 
-int bk_search(bk_index* h, const float* query, uint32_t k, double effort, uint64_t* out_ids, float* out_distances, uint32_t* out_n) {
+static int search_rows(bk_index* h, const float* query, uint32_t k, double effort, const uint32_t* tag, uint64_t* out_ids, float* out_distances,
+                       uint32_t* out_n) {
   if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
   GUARD_BEGIN
   if (!query || !out_ids || !out_distances || !out_n) return fail(h, BK_E_ARG, "NULL argument");
@@ -449,7 +484,13 @@ int bk_search(bk_index* h, const float* query, uint32_t k, double effort, uint64
   size_t ef = std::max<size_t>((size_t)std::min(effort, 1e7), k);
   auto q = vsag::Dataset::Make();
   q->NumElements(1)->Dim(h->dim)->Float32Vectors(query)->Owner(false);
-  auto r = h->index->KnnSearch(q, k, "{\"hgraph\":{\"ef_search\":" + std::to_string(ef) + "}}");
+  const std::string how = "{\"hgraph\":{\"ef_search\":" + std::to_string(ef) + "}}";
+  auto search = [&]() {
+    if (!tag) return h->index->KnnSearch(q, k, how);
+    const float ratio = (float)h->tag_rows[*tag] / (float)std::max<int64_t>(1, h->index->GetNumElements());
+    return h->index->KnnSearch(q, k, how, std::make_shared<OwnerFilter>(h, *tag, std::min(ratio, 1.0f)));
+  };
+  auto r = search();
   if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag search: " + r.error().message);
   const auto& res = r.value();
   uint32_t n = (uint32_t)std::min<int64_t>(res->GetDim(), k);
@@ -467,6 +508,34 @@ int bk_search(bk_index* h, const float* query, uint32_t k, double effort, uint64
     ++kept;
   }
   *out_n = kept;
+  return BK_OK;
+  GUARD_END(h)
+}
+
+int bk_search(bk_index* h, const float* query, uint32_t k, double effort, uint64_t* out_ids, float* out_distances, uint32_t* out_n) {
+  return search_rows(h, query, k, effort, nullptr, out_ids, out_distances, out_n);
+}
+
+int bk_search_filtered(bk_index* h, const float* query, uint32_t k, double effort, uint32_t tag, uint64_t* out_ids, float* out_distances,
+                       uint32_t* out_n) {
+  return search_rows(h, query, k, effort, &tag, out_ids, out_distances, out_n);
+}
+
+int bk_build_tagged(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors, const uint32_t* tags) {
+  if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
+  if (n && !tags) return fail(h, BK_E_ARG, "tags is NULL");
+  GUARD_BEGIN
+  if (int rc = bk_build(h, n, ids, vectors); rc != BK_OK) return rc;
+  for (uint64_t i = 0; i < n; ++i) h->retag(ids[i], tags[i]);
+  return BK_OK;
+  GUARD_END(h)
+}
+
+int bk_add_tagged(bk_index* h, uint64_t id, const float* vector, uint32_t tag) {
+  if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
+  GUARD_BEGIN
+  if (int rc = bk_add(h, id, vector); rc != BK_OK) return rc;
+  h->retag(id, tag);
   return BK_OK;
   GUARD_END(h)
 }

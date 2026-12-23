@@ -18,9 +18,28 @@ use std::collections::{BTreeMap, HashSet};
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use tiervec::{Config, Error, IdVector, Metric, Scratch, SearchParams, TieredIndex};
+use std::sync::{Mutex, RwLock};
+use tiervec::{Config, Error, IdFilter, IdVector, Metric, Scratch, SearchParams, TieredIndex};
+
+#[path = "../../rust-shim/tags.rs"]
+mod tags;
+use tags::Tags;
+
+/// The library's own filter (`SearchParams::filter`, rust/src/graph.rs): it says which ids may be returned, and how many there are, which the
+/// library uses to scan instead of walking when they are few.
+struct Owner<'a> {
+    tags: &'a Tags,
+    tag: u32,
+}
+impl IdFilter for Owner<'_> {
+    fn allows(&self, id: i64) -> bool {
+        self.tags.get(id as u64) == self.tag
+    }
+    fn allowed_count(&self) -> Option<u64> {
+        Some(self.tags.rows(self.tag))
+    }
+}
 
 const OK: c_int = 0;
 const E_ARG: c_int = -1;
@@ -38,6 +57,8 @@ pub struct bk_index {
     cosine: bool,
     tier: TieredIndex,
     live: Mutex<HashSet<u64>>,
+    /// for the filtered search
+    tags: RwLock<Tags>,
     /// one scratch space per search that runs: two searches do not wait for each other
     scratch: Mutex<Vec<Scratch>>,
     touched: AtomicBool,
@@ -236,6 +257,7 @@ fn make(
         tier,
         touched: AtomicBool::new(load.is_some()),
         live: Mutex::new(live),
+        tags: RwLock::new(Tags::default()),
         scratch: Mutex::new(Vec::new()),
         threads,
         params: text,
@@ -312,12 +334,13 @@ pub unsafe extern "C" fn bk_load(
     })
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn bk_build(
+/// `tags` is NULL or one tag per row (all 0).
+unsafe fn build_rows(
     h: *mut bk_index,
     n: u64,
     ids: *const u64,
     vectors: *const f32,
+    tags: *const u32,
 ) -> c_int {
     guard(h, || {
         let ix = handle(h)?;
@@ -359,6 +382,18 @@ pub unsafe extern "C" fn bk_build(
                 v: v.to_vec(),
             });
         ix.tier.rebuild_from(recs).map_err(lib_err)?;
+        {
+            let mut t = ix.tags.write().unwrap_or_else(|e| e.into_inner());
+            for (i, id) in ids.iter().enumerate() {
+                // SAFETY: one tag per row (header)
+                let tag = if tags.is_null() {
+                    0
+                } else {
+                    unsafe { *tags.add(i) }
+                };
+                t.add(*id, tag);
+            }
+        }
         *ix.live.lock().unwrap_or_else(|e| e.into_inner()) = seen;
         ix.touched.store(true, Ordering::Release);
         Ok(())
@@ -366,7 +401,17 @@ pub unsafe extern "C" fn bk_build(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn bk_add(h: *mut bk_index, id: u64, vector: *const f32) -> c_int {
+pub unsafe extern "C" fn bk_build(
+    h: *mut bk_index,
+    n: u64,
+    ids: *const u64,
+    vectors: *const f32,
+) -> c_int {
+    // SAFETY: the pointers follow the header
+    unsafe { build_rows(h, n, ids, vectors, std::ptr::null()) }
+}
+
+unsafe fn add_row(h: *mut bk_index, id: u64, vector: *const f32, tag: u32) -> c_int {
     guard(h, || {
         let ix = handle(h)?;
         // SAFETY: dim floats (header)
@@ -379,11 +424,54 @@ pub unsafe extern "C" fn bk_add(h: *mut bk_index, id: u64, vector: *const f32) -
         if live.contains(&id) {
             return Err((E_EXISTS, "id is live".into()));
         }
-        ix.tier.add(id as i64, v).map_err(lib_err)?;
+        // before the row is there for a search to find
+        ix.tags
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .add(id, tag);
+        if let Err(e) = ix.tier.add(id as i64, v) {
+            ix.tags
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(id);
+            return Err(lib_err(e));
+        }
         live.insert(id);
         ix.touched.store(true, Ordering::Release);
         Ok(())
     })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bk_add(h: *mut bk_index, id: u64, vector: *const f32) -> c_int {
+    // SAFETY: the pointers follow the header
+    unsafe { add_row(h, id, vector, 0) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bk_build_tagged(
+    h: *mut bk_index,
+    n: u64,
+    ids: *const u64,
+    vectors: *const f32,
+    tags: *const u32,
+) -> c_int {
+    if n > 0 && tags.is_null() {
+        return fail(h, E_ARG, "tags is NULL");
+    }
+    // SAFETY: the pointers follow the header
+    unsafe { build_rows(h, n, ids, vectors, tags) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bk_add_tagged(
+    h: *mut bk_index,
+    id: u64,
+    vector: *const f32,
+    tag: u32,
+) -> c_int {
+    // SAFETY: the pointers follow the header
+    unsafe { add_row(h, id, vector, tag) }
 }
 
 #[unsafe(no_mangle)]
@@ -408,17 +496,23 @@ pub unsafe extern "C" fn bk_remove(h: *mut bk_index, id: u64) -> c_int {
             return Err((E_NOT_FOUND, "id is not live".into()));
         }
         ix.tier.delete(id as i64).map_err(lib_err)?;
+        ix.tags
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
         live.remove(&id);
         Ok(())
     })
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn bk_search(
+/// `tag`: only the rows of that owner.
+#[allow(clippy::too_many_arguments)]
+unsafe fn search_rows(
     h: *mut bk_index,
     query: *const f32,
     k: u32,
     effort: f64,
+    tag: Option<u32>,
     out_ids: *mut u64,
     out_distances: *mut f32,
     out_n: *mut u32,
@@ -447,7 +541,14 @@ pub unsafe extern "C" fn bk_search(
         };
         let pool = || ix.scratch.lock().unwrap_or_else(|e| e.into_inner());
         let mut sc = pool().pop().unwrap_or_default();
-        let hits = ix.tier.search(q, &params, &mut sc);
+        let hits = match tag {
+            None => ix.tier.search(q, &params, &mut sc),
+            Some(tag) => {
+                let tags = ix.tags.read().unwrap_or_else(|e| e.into_inner());
+                let owner = Owner { tags: &tags, tag };
+                ix.tier.search(q, &params.filter(&owner), &mut sc)
+            }
+        };
         pool().push(sc);
         let hits = hits.map_err(lib_err)?;
         let mut n = 0usize;
@@ -469,6 +570,46 @@ pub unsafe extern "C" fn bk_search(
         unsafe { *out_n = n as u32 };
         Ok(())
     })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bk_search(
+    h: *mut bk_index,
+    query: *const f32,
+    k: u32,
+    effort: f64,
+    out_ids: *mut u64,
+    out_distances: *mut f32,
+    out_n: *mut u32,
+) -> c_int {
+    // SAFETY: the pointers follow the header
+    unsafe { search_rows(h, query, k, effort, None, out_ids, out_distances, out_n) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bk_search_filtered(
+    h: *mut bk_index,
+    query: *const f32,
+    k: u32,
+    effort: f64,
+    tag: u32,
+    out_ids: *mut u64,
+    out_distances: *mut f32,
+    out_n: *mut u32,
+) -> c_int {
+    // SAFETY: the pointers follow the header
+    unsafe {
+        search_rows(
+            h,
+            query,
+            k,
+            effort,
+            Some(tag),
+            out_ids,
+            out_distances,
+            out_n,
+        )
+    }
 }
 
 #[unsafe(no_mangle)]

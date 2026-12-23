@@ -84,6 +84,15 @@
  * change the affinity of its threads and does not use more than `threads` for building. Search and updates may use any number a library needs;
  * say how many in "stats".
  *
+ * Filtered search (optional symbols, humemai/tiervec#800): an adapter whose library can search only the rows of one owner exports
+ * bk_build_tagged, bk_add_tagged and bk_search_filtered, all three or none, and then `bakeoff filtered` calls them; without them that
+ * test asks bk_search for more rows and drops the other owners' itself, and says so in its result. A tag is a small number; a row added by
+ * bk_build or bk_add has tag 0; bk_update keeps the tag of the id; an id added again after bk_remove has the tag of the new add.
+ * bk_search_filtered returns only live rows whose tag is `tag` (fewer than k, or none, when the library finds no more), and bk_search
+ * keeps searching all rows. The filter is the library's own (an id selector, a filter functor, a payload filter): the adapter says which
+ * in a comment beside it, and never searches without a filter to drop rows afterwards. The three are called like bk_build, bk_add and
+ * bk_search, never beside another call except bk_maintain. Tags need not survive bk_save and bk_load.
+ *
  * Persistence: bk_save(path) writes the whole index so that bk_load(path) gives the same answers (same ids for the same queries at the same
  * effort, up to ties). `path` is a path that does not exist yet (else BK_E_IO); the adapter creates a file or a directory there. The driver sums
  * the bytes under it as "size on disk". A library that locks its directory (tiervec, Lucene) may keep `path` locked until bk_close of the handle
@@ -175,6 +184,13 @@ int bk_remove(bk_index* h, uint64_t id);
 /* Searches for the k nearest live rows. out_ids and out_distances each have room for k entries; on success *out_n (<= k) entries are
  * written, nearest first. k >= 1 else BK_E_ARG. An empty index returns BK_OK and *out_n = 0. */
 int bk_search(bk_index* h, const float* query, uint32_t k, double effort, uint64_t* out_ids, float* out_distances, uint32_t* out_n);
+
+/* Optional, all three or none: see "Filtered search" above. The arguments and errors are those of bk_build, bk_add and bk_search; `tags` has
+ * one entry per row. */
+int bk_build_tagged(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors, const uint32_t* tags);
+int bk_add_tagged(bk_index* h, uint64_t id, const float* vector, uint32_t tag);
+int bk_search_filtered(bk_index* h, const float* query, uint32_t k, double effort, uint32_t tag, uint64_t* out_ids, float* out_distances,
+                       uint32_t* out_n);
 
 /* See "Threads" above. */
 int bk_maintain(bk_index* h, uint64_t budget_us, uint32_t* did_work);

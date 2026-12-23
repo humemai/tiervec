@@ -430,6 +430,7 @@ int bk_maintain(bk_index* h, uint64_t, uint32_t* did_work) {
   {
     Lock lk(h->mu);
     const Graph& g = h->g;
+    if (h->rebuilding) return BK_OK;  // one rebuild at a time, whoever calls
     const size_t stored = g.ext.size();
     if (stored < 1000 || g.live.empty() || (double)g.n_dead < h->prm.rebuild_dead_frac * (double)stored) return BK_OK;
     rows.reserve(g.live.size());

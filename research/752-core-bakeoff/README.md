@@ -477,13 +477,13 @@ One run of each at 100,000 vectors (20,000 operations; `aging` at 10,000 rows an
 
 | Setting | Mix | Effort chosen | Recall min | Search p99 with wait (ms) | Slowest op with its wait (ms) | Deleted ids returned | Probes not found | Meets limits | Load (s) | Peak anonymous memory in the stream (MB) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |
-| 8 bit | write | 120 | 0.968 | 11.9 | 50 | 0 | 1 of 711 | yes | 66 | 143 |
-| 8 bit | read | 120 | 0.965 | 11.5 | 64 | 0 | 2 of 184 | yes | 59 | 131 |
-| 4 bit | write | 4000 | 0.941 | 20.4 | 86 | 0 | 0 of 711 | no | 48 | 101 |
-| 8 bit | aging | 100 | 0.969 | 20.1 | 78 | 0 | 0 of 825 | yes | 5 | 169 |
+| 8 bit | write | 160 | 0.980 | 6.9 | 48 | 0 | 2 of 711 | yes | 47 | 143 |
+| 8 bit | read | 120 | 0.966 | 4.3 | 16 | 0 | 1 of 184 | yes | 35 | 134 |
+| 4 bit | write | 4000 | 0.940 | 36.3 | 51 | 0 | 0 of 711 | no | 29 | 102 |
+| 8 bit | aging | 100 | 0.969 | 7.6 | 61 | 0 | 0 of 825 | yes | 2 | 153 |
 
 - 4-bit codes did not reach 0.95 even at the highest effort of the grid.
-- The `aging` run rebuilt 13 times under the stream; aged minus fresh recall at the end was -0.0026. The `write` check stopped below 10 percent marked rows and did not rebuild.
+- The `aging` run rebuilt 14 times under the stream; aged minus fresh recall at the end was +0.0020. The `write` check stopped below 10 percent marked rows and did not rebuild.
 - A rebuild runs on one thread, as for the FAISS graphs, so at 1,000,000 rows one rebuild may last most of the stream.
 
 

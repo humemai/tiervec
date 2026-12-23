@@ -271,6 +271,7 @@ int make(uint32_t dim, int metric, const char* params, uint32_t threads, bk_inde
   h->dim = dim; h->metric = metric; h->cosine = metric == BK_METRIC_COSINE; h->threads = threads;
   if (!parse_params(params, &h->prm)) return fail(nullptr, BK_E_ARG, "params: broken JSON or a value out of range");
   if (load_path) {
+    size_t fresh_labels = 0;  // meta.txt says how many pairs labels.txt must hold
     std::ifstream meta(std::string(load_path) + "/meta.txt");
     std::string tag, base, rerank;
     uint32_t sdim = 0;
@@ -278,6 +279,7 @@ int make(uint32_t dim, int metric, const char* params, uint32_t threads, bk_inde
     size_t md = 0, ef = 0;
     if (!(meta >> tag >> sdim >> smetric >> base >> rerank >> md >> ef) || tag != "bk-vsag-1") return fail(nullptr, BK_E_IO, "no saved vsag index at this path");
     if (sdim != dim || smetric != metric) return fail(nullptr, BK_E_ARG, "the saved index has another dimension or metric");
+    if (!(meta >> fresh_labels)) fresh_labels = 0;
     h->prm = Params{base, rerank, md, ef, h->prm.remove_batch};  // the batch size is the caller's, not the saved index's
     if (!new_index(h.get())) return fail(nullptr, BK_E_IO, h->err);
     std::ifstream in(std::string(load_path) + "/index.vsag", std::ios::binary);
@@ -285,17 +287,13 @@ int make(uint32_t dim, int metric, const char* params, uint32_t threads, bk_inde
     auto r = h->index->Deserialize(in);
     if (!r.has_value()) return fail(nullptr, BK_E_IO, "vsag load: " + r.error().message);
     h->built = true;
-    std::ifstream labels(std::string(load_path) + "/labels.txt");  // only written when there are fresh labels
-    if (labels) {
-      size_t n = 0;
-      if (!(labels >> n)) return fail(nullptr, BK_E_IO, "broken labels.txt");
-      for (size_t i = 0; i < n; ++i) {
-        int64_t id = 0, label = 0;
-        if (!(labels >> id >> label)) return fail(nullptr, BK_E_IO, "labels.txt is short");
-        h->label_by_id[id] = label;
-        h->id_by_label[label] = id;
-        h->next_label = std::max(h->next_label, label + 1);
-      }
+    std::ifstream labels(std::string(load_path) + "/labels.txt");
+    for (size_t i = 0; i < fresh_labels; ++i) {
+      int64_t id = 0, label = 0;
+      if (!(labels >> id >> label)) return fail(nullptr, BK_E_IO, "labels.txt is missing or short");
+      h->label_by_id[id] = label;
+      h->id_by_label[label] = id;
+      h->next_label = std::max(h->next_label, label + 1);
     }
   } else if (!new_index(h.get())) {
     return fail(nullptr, BK_E_ARG, h->err);
@@ -490,11 +488,12 @@ int bk_save(bk_index* h, const char* path) {
     out.close();
     std::ofstream meta(std::string(path) + "/meta.txt");
     meta << "bk-vsag-1 " << h->dim << " " << h->metric << " " << h->prm.base << " " << h->prm.rerank << " " << h->prm.max_degree << " "
-         << h->prm.ef_construction << "\n";
+         << h->prm.ef_construction;
+    if (!h->label_by_id.empty()) meta << " " << h->label_by_id.size();
+    meta << "\n";
     meta.close();
     if (!h->label_by_id.empty()) {
       std::ofstream labels(std::string(path) + "/labels.txt");
-      labels << h->label_by_id.size() << "\n";
       for (const auto& [id, label] : h->label_by_id) labels << id << " " << label << "\n";
       labels.close();
       if (!labels) return fail(h, BK_E_IO, "cannot write the labels");

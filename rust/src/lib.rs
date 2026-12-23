@@ -73,6 +73,7 @@ mod pending;
 mod prefetch;
 mod quantkernel;
 mod rabitq;
+mod rows;
 mod segment;
 mod source;
 mod sq8mean;

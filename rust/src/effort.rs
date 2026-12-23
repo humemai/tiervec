@@ -8,6 +8,10 @@
 //! the same codes and the same rescore in fp32, so the number is what a search of that segment alone needs. Nothing here depends on the clock
 //! or on the number of threads: the sample is a function of the segment's seed and size, and the recall of each beam is a sum over the
 //! sample.
+//!
+//! The number in a footer is not always from a measurement of that segment: a merge that copies a graph carries the number of the graph's
+//! segment over until more than `REMEASURE_SHARE` of the rows have changed (`Carried`, issue #810), and a merge whose measurement cannot
+//! be made takes the largest number of its inputs.
 
 use crate::build::Built;
 use crate::config::GraphParams;
@@ -1006,7 +1010,6 @@ mod tests {
             .measured_effort
     }
 
-    /// issue #750: once `stop` says so, the exact scan ends within a block a thread, and the build of a segment gives `Error::Closed`
     /// issue #810: `file_length` is the length of the emitted image whether the footer holds the count of changed rows or not
     #[test]
     #[cfg_attr(miri, ignore = "builds graphs")]
@@ -1024,6 +1027,7 @@ mod tests {
         }
     }
 
+    /// issue #750: once `stop` says so, the exact scan ends within a block a thread, and the build of a segment gives `Error::Closed`
     #[test]
     #[cfg_attr(miri, ignore = "builds graphs")]
     fn a_stopped_measurement_ends_early() {

@@ -1,5 +1,6 @@
 //! Issue #746: a segment of the SQLite adapter that walks on codes and has at least `MEASURE_MIN_ROWS` rows keeps the effort that its build
-//! measured; a smaller one keeps none, and a merge measures the segment that it makes. Run with `--features sqlite-bundled`.
+//! measured; a smaller one keeps none. A merge that builds from all rows measures the segment that it makes, and a merge that keeps the
+//! graph carries the number over until enough rows have changed (issue #810). Run with `--features sqlite-bundled`.
 #![cfg(feature = "sqlite")]
 
 use rusqlite::Connection;

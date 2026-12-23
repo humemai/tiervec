@@ -24,6 +24,85 @@ The bake-off compares vector index **libraries** (cores), not databases, at 1,00
 | The C boundary the Qdrant and Lance adapters share | [`adapters/rust-shim`](adapters/rust-shim) |
 | The results of the runs: tables ([`RESULTS.md`](RESULTS.md)), one file per run, and the scripts that add a run | [`results/`](results) |
 | End-to-end check at 100,000 vectors (and the smaller `aging` check) | [`run_check.sh`](run_check.sh) |
+| The two kits of the fair round (tuning at 100,000, final at 1,000,000); [its rules](#the-fair-round-the-rules-written-before-its-runs) | [`kits/`](kits) |
+
+## The fair round: the rules, written before its runs
+
+The earlier 1,000,000-row runs cannot decide between libraries: tiervec could spread its 4 cores over 8 fast cores while the others sat on 4 chosen ones, other jobs ran beside them in varying amounts, each was run once, the libraries did not get the same number of settings, and some stopped at the highest effort below the target without the table saying so. The fair round is two kits.
+
+**Same for all six** (tiervec, FAISS, Qdrant, DiskANN3, vsag, RaBitQ-Library): six settings each; 8-bit codes only; at most 32 links at the bottom level; 3 build threads; a whole core type (performance) with a quota of 4 cores; one effort grid (10 to 2,000, in `config.env`) with the same target of 0.97.
+
+| Setting | What | Source |
+| --- | --- | --- |
+| **tiervec** | Every setting: `graph.sq8` and `graph.sq8Only`, M 16 (32 bottom links). | [`sq8Only`](https://github.com/humemai/tiervec/blob/49b1863285ed1087496eef884d6f873c83e35404/rust/src/config.rs#L69) |
+| s1 | Defaults: efConstruction 200, tail 2,000, 2 segments, rebuild merge. | [defaults](https://github.com/humemai/tiervec/blob/49b1863285ed1087496eef884d6f873c83e35404/rust/src/config.rs#L92) |
+| s2 | efConstruction 100: half the default. | [default 200](https://github.com/humemai/tiervec/blob/49b1863285ed1087496eef884d6f873c83e35404/rust/src/config.rs#L92) |
+| s3 | efConstruction 400: twice the default. | [default 200](https://github.com/humemai/tiervec/blob/49b1863285ed1087496eef884d6f873c83e35404/rust/src/config.rs#L92) |
+| s4 | `mergeMode` INSERT, the other merge mode. | [default REBUILD](https://github.com/humemai/tiervec/blob/49b1863285ed1087496eef884d6f873c83e35404/rust/src/config.rs#L235), [tier policy](../../docs/TIER-POLICY.md) |
+| s5 | `maxSegments` 1: one graph. | [default 2](https://github.com/humemai/tiervec/blob/49b1863285ed1087496eef884d6f873c83e35404/rust/src/config.rs#L225) |
+| s6 | `tailLimit` 5,000: fewer, larger merges. | [default 2,000](https://github.com/humemai/tiervec/blob/49b1863285ed1087496eef884d6f873c83e35404/rust/src/config.rs#L222) |
+| **faiss** | Every setting: `hnswsq` (8-bit), M 16, no rescore. | [adapter](adapters/faiss/adapter.cpp) |
+| s1 | efConstruction 40, the library's default. | [HNSW.h](https://github.com/facebookresearch/faiss/blob/44f29b1cbd60a48af764a37d2eacf3fbe3bd004f/faiss/impl/HNSW.h#L141) |
+| s2, s3, s4 | efConstruction 100, 200, 400. | [HNSW.h](https://github.com/facebookresearch/faiss/blob/44f29b1cbd60a48af764a37d2eacf3fbe3bd004f/faiss/impl/HNSW.h#L141) |
+| s5, s6 | efConstruction 200; the adapter rebuilds at 5 or 20 percent dead rows (its default is 10). | FAISS HNSW has no delete: [adapter](adapters/faiss/adapter.cpp) |
+| **qdrant** | Every setting: m 16, no rescore. | [quantization](https://qdrant.tech/documentation/manage-data/quantization/) |
+| s1 | ef_construct 100, the library's default; quantile 0.99. | [types.rs](https://docs.rs/crate/qdrant-edge/0.10.0/source/src/segment/types.rs) (`DEFAULT_HNSW_EF_CONSTRUCT`) |
+| s2, s3 | ef_construct 200, 400. | [types.rs](https://docs.rs/crate/qdrant-edge/0.10.0/source/src/segment/types.rs) |
+| s4, s5 | quantile 1.0 (no value clipped), 0.95. | [quantization](https://qdrant.tech/documentation/manage-data/quantization/) |
+| s6 | 4 segments, one for each core of the claim. | [optimizing](https://qdrant.tech/documentation/ops-optimization/optimize/) |
+| **diskann3** | Every setting: 8-bit scalar, no rerank, pruned degree 28 with a maximum of 32. | [the library's stream example](https://github.com/microsoft/DiskANN/blob/b5030451cabbba0bd66cc3f7155a0d99051317ce/diskann-benchmark/example/inmem2-stream.json#L10-L17) |
+| s1 | L_build 100, alpha 1.2, scalar range 2.0 standard deviations. | [example](https://github.com/microsoft/DiskANN/blob/b5030451cabbba0bd66cc3f7155a0d99051317ce/diskann-benchmark/example/inmem2-stream.json#L10-L17), ["a good starting value is generally 2.0"](https://github.com/microsoft/DiskANN/blob/b5030451cabbba0bd66cc3f7155a0d99051317ce/diskann-quantization/src/scalar/train.rs#L36) |
+| s2, s3 | L_build 200, 400. | [example](https://github.com/microsoft/DiskANN/blob/b5030451cabbba0bd66cc3f7155a0d99051317ce/diskann-benchmark/example/inmem2-stream.json#L10-L17) |
+| s4, s5 | scalar range 1.5 (the adapter's old default), 3.0. | [train.rs](https://github.com/microsoft/DiskANN/blob/b5030451cabbba0bd66cc3f7155a0d99051317ce/diskann-quantization/src/scalar/train.rs#L36) |
+| s6 | alpha 1.4. | [default 1.2](https://github.com/microsoft/DiskANN/blob/b5030451cabbba0bd66cc3f7155a0d99051317ce/diskann/src/graph/config/defaults.rs#L27-L31) |
+| **vsag** | Every setting: HGraph, `sq8`, no rerank, max_degree 32. | [hgraph.md](https://github.com/antgroup/vsag/blob/e18db3eb05b645b26a122c34196bd1af58a1c778/docs/docs/en/src/indexes/hgraph.md#L68-L70) |
+| s1 | ef_construction 400, the library's default. | [hgraph.md](https://github.com/antgroup/vsag/blob/e18db3eb05b645b26a122c34196bd1af58a1c778/docs/docs/en/src/indexes/hgraph.md#L68-L70) |
+| s2, s3 | ef_construction 200, 100. | [hgraph.md](https://github.com/antgroup/vsag/blob/e18db3eb05b645b26a122c34196bd1af58a1c778/docs/docs/en/src/indexes/hgraph.md#L68-L70) |
+| s4, s5 | ef_construction 400; deletes removed 16 or 64 at a time. | [`remove_batch`](#the-vsag-adapter-adaptersvsag), the adapter's |
+| s6 | ef_construction 200, 16 at a time. | [`remove_batch`](#the-vsag-adapter-adaptersvsag) |
+| **rabitq** | Every setting: 8 bits, M 16. | [hnsw.md](https://github.com/VectorDB-NTU/RaBitQ-Library/blob/68724b362c34fa9e27bab00708735a5195024845/docs/docs/index/hnsw.md#L73-L75) |
+| s1 | ef_construction 200, 16 centroids: the defaults. | [hnsw.md](https://github.com/VectorDB-NTU/RaBitQ-Library/blob/68724b362c34fa9e27bab00708735a5195024845/docs/docs/index/hnsw.md#L73-L75) |
+| s2, s3 | ef_construction 100, 400. | [hnsw.md](https://github.com/VectorDB-NTU/RaBitQ-Library/blob/68724b362c34fa9e27bab00708735a5195024845/docs/docs/index/hnsw.md#L73-L75) |
+| s4, s5 | 64, 256 centroids. | [hnsw.md](https://github.com/VectorDB-NTU/RaBitQ-Library/blob/68724b362c34fa9e27bab00708735a5195024845/docs/docs/index/hnsw.md#L73-L75) |
+| s6 | the adapter rebuilds at 20 percent marked rows (its default is 10). | the library never frees a removed row: [adapter](adapters/rabitq/adapter.cpp) |
+
+The exact params are in [`settings.tsv`](kits/fair-752-tune-100k-20261224/settings.tsv).
+
+**Tuning** (`fair-752-tune-100k-20261224`): the 36 settings at 100,000 vectors and 60,000 operations of the write stream, seed 2, so that the final's stream (seed 1) is not the one that was tuned on. [`results/pick.py`](results/pick.py) then picks one setting of each library by one rule:
+
+1. eligible: the run was not stopped, met the limits (recall@10 at least 0.95 at every checkpoint, search p99 at most 100 ms, slowest operation at most 1 s), reached the tuning target, and returned no deleted row;
+2. among the eligible, the lowest CPU time per 1,000 operations;
+3. of those within 5 percent of the lowest, the lowest peak anonymous memory;
+4. of equals, the one listed first.
+
+A library with no eligible setting still enters the final, with the setting that returned no deleted row, was not stopped, and has the highest lowest recall. Its rows say that it misses.
+
+**Final** (`fair-752-1m-20261224`): the picked settings at 1,000,000 vectors and 600,000 operations, seed 1, three rounds. The kit refuses another order:
+
+| Round | Order |
+| --- | --- |
+| 1 | tiervec, faiss, qdrant, diskann3, vsag, rabitq |
+| 2 | diskann3, rabitq, faiss, vsag, tiervec, qdrant |
+| 3 | vsag, qdrant, rabitq, tiervec, diskann3, faiss |
+
+Each kit makes the exact answers of its own stream (`truth`). All three rounds are reported. No run that counted is run again.
+
+**Other programs.** Before a timed run the kit measures 60 seconds of the host's busy CPU time less its own, and refuses to start above 0.5 cores. It measures the same during the run, and a run with more than 0.5 cores on average, or more than 2 cores in any minute, does not count and is run again. `env.txt` has the figures and the load average before and after.
+
+**What stays unequal**
+
+| What | Why it stays |
+| --- | --- |
+| tiervec was developed against this stream and this data, and some of its defaults were chosen on them ([#820](https://github.com/humemai/tiervec/issues/820)). The others' defaults were not. | The budget of six settings cannot remove it. |
+| "8-bit codes only" is not one format: the libraries differ in the scale (per vector, per dimension, or global), and RaBitQ also keeps centroids. Qdrant keeps the float32 vectors in its files, though no search reads them. | These are the libraries' designs. The tables show the size on disk and, where known, its full vectors. |
+| The effort grid has steps, so a library can land well above the target and pay for it. One step of effort also costs differently in each library. | The same grid and target for all is the fairest rule we have. |
+| Some knobs are the adapter's and not the library's: FAISS and RaBitQ rebuild after deletes, and vsag groups its removes. | The libraries have no delete, or a slow one. Without these knobs they could not run the stream. |
+| A library may size its pools from the CPUs that it sees (all the performance cores), while the quota gives it 4 cores. | Cores are not pinned one by one. It is the same for all. |
+| DiskANN3's adapter cannot save, so it has no size on disk. | The library's in-memory index has no save that this adapter can call. |
+| FAISS, vsag, and tiervec full-vector bytes are computed from row counts; Qdrant's are read from its files. `write_bytes` counts pages made dirty, not writes of the device. | What can be measured from inside the process. |
+| The claim holds 4 cores; it does not stop another job from starting on the others. | The kit detects it and voids the run. |
+
+The DiskANN3 rows of the earlier rounds had degree 32 with the library's default slack, which let a node keep more than 32 links, and a scalar range of 1.5 standard deviations. Both differ here.
 
 ## What the driver does
 
@@ -41,7 +120,9 @@ The bake-off compares vector index **libraries** (cores), not databases, at 1,00
 3. **Same threads, same CPUs.** `--threads` is the number of build threads given to every `bk_open`; `--cpus` pins the whole process to one CPU set before any adapter thread exists (threads inherit it); both are recorded in the result line (`threads`, `cpus_allowed`). An adapter may not change its threads' affinity. New runs name a whole core type (for example all fast cores) and limit the number of cores with a CPU quota; they do not name single cores. The quota covers the build threads and the driver's own thread (`--threads 3` with a quota of 4 cores). The screening runs up to 2026-12-23 were pinned to two or four chosen cores and finish that way, so that their rows stay comparable. A core number means another kind of core on another machine, and chosen cores stay reserved while a run does not use them.
 4. **The search effort is chosen by the driver**, after the build, the same way for every adapter: the least value of the adapter's `effort_grid` whose recall@10 reaches the target (0.97) on **tuning queries** (the last 1,000 of the query file, never scored; the scored ones are queries 0 to 99). The target is above the limit of 0.95 on purpose, the same margin for every adapter: the choice is made once, after the load, and the data changes afterwards. At 100,000 vectors two libraries that were tuned to 0.95 on 100 queries then scored 0.93 to 0.947, so they failed by chance and not by ability. The sweep and its recalls are in the result line (`sweep`). Options: `--effort <number>` runs a fixed value, `--effort auto` the library's own default (adapters with `effort_auto`).
 5. **The same maintenance contract.** An adapter that needs consolidation says so (`maintain`), and says whether it may run beside searches and writes (`maintain_concurrent`). Then the driver runs `bk_maintain` on a second thread (as the `tvt` arm of #723 does); otherwise it calls it after each write, on the driver thread, and the time counts in that write's latency.
-6. **Size on disk** is the bytes under the path of `bk_save`, after the load and at the end.
+6. **Size on disk** is the bytes under the path of `bk_save`, after the load and at the end. Where an adapter can tell, the part of it that is full-precision vectors is beside it (`size_after_load_full_vector_bytes`, `size_end_full_vector_bytes`).
+7. **Bytes written** are `write_bytes` and `cancelled_write_bytes` of `/proc/self/io`, for the load, for the save and effort sweep, for the stream, and for the last save (`disk_io`). The driver writes no file inside these windows.
+8. **The effort says when it says little.** `effort_at_grid_top` and `target_met` are in the line, and the tables mark such a row: its latencies are those of the highest effort, not of the target recall. `--effort-grid "10,20,40"` gives every adapter the same grid.
 
 ## Build and run
 
@@ -85,7 +166,7 @@ cargo build --release --manifest-path adapters/lance/Cargo.toml   # adapters/lan
                      --mix write --metric cos --threads 3 --cpus 0-3 --work <scratch dir> --out results.jsonl
 ```
 
-`run` options: `--rate 200`, `--seed 1`, `--target 0.97` (the recall at which the effort is chosen; the limit that is judged stays 0.95), `--params '{"M":16}'` (the adapter's own settings, see its capabilities and source), `--effort tune|auto|<n>`, `--label <name>` (the `arm` of the result line, for several settings of one library), `--rep`, `--tune-queries 1000`, `--max-lag-s 30`, `--no-save`. The pool file is a big-ann style file (u32 n, u32 d, then n times d float32): the 768-d Wikipedia Cohere prefix of tiervec#338. It must hold the rows to load plus the fresh rows of the stream (about 1.43 million rows for 1,000,000 and 600,000 operations).
+`run` options: `--rate 200`, `--seed 1`, `--target 0.97` (the recall at which the effort is chosen; the limit that is judged stays 0.95), `--effort-grid 10,20,40` (instead of the adapter's own grid), `--params '{"M":16}'` (the adapter's own settings, see its capabilities and source), `--effort tune|auto|<n>`, `--label <name>` (the `arm` of the result line, for several settings of one library), `--rep`, `--tune-queries 1000`, `--max-lag-s 30`, `--no-save`. The pool file is a big-ann style file (u32 n, u32 d, then n times d float32): the 768-d Wikipedia Cohere prefix of tiervec#338. It must hold the rows to load plus the fresh rows of the stream (about 1.43 million rows for 1,000,000 and 600,000 operations).
 
 `run_check.sh` runs `gen` and then `run` for each adapter and mix at 100,000 vectors and 20,000 operations. Its numbers show that the program works.
 

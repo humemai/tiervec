@@ -171,6 +171,28 @@ fn point(id: u64, v: &[f32], owner: Option<u32>) -> PointStructPersisted {
     }
 }
 
+/// Bytes of the files of the full vectors under a shard directory: those below a `vector_storage*` directory whose name (and whose
+/// directories below it) do not say `quantized` (the library writes the codes into the same directory as the originals).
+fn original_bytes(dir: &Path, in_storage: bool) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let storage = in_storage || name.starts_with("vector_storage");
+            match e.metadata() {
+                // not the codes, and not the flags of deleted rows
+                Ok(_) if name.contains("quantized") || name == "deleted" => 0,
+                Ok(m) if m.is_dir() => original_bytes(&e.path(), storage),
+                Ok(m) if in_storage => m.len(),
+                _ => 0,
+            }
+        })
+        .sum()
+}
+
 fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir(to)?;
     for e in std::fs::read_dir(from)? {
@@ -444,6 +466,8 @@ impl Backend for Qdrant {
             "ef_construct": self.set.ef_construct, "wal": self.set.wal, "vectors_cold": self.set.vectors_cold,
             "optimizes": self.optimizes.load(Ordering::Relaxed), "optimize_ms": self.optimize_ms.load(Ordering::Relaxed),
             "flush_ms": self.flush_ms.load(Ordering::Relaxed), "dir_bytes": shim::dir_bytes(self.dir.path()),
+            // the originals on disk, which `save` copies: every file of a vector_storage directory that is not of the quantized codes
+            "saved_full_vector_bytes": original_bytes(self.dir.path(), false),
         })
     }
 

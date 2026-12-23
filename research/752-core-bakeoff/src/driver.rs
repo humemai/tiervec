@@ -3,7 +3,7 @@
 //! one JSON line in the shape of the #723 result line, with the memory split and the adapter's own stats added.
 use crate::Args;
 use crate::ffi::{Adapter, Index};
-use crate::memstat::{self, Sampler};
+use crate::memstat::{self, DiskIo, Sampler};
 use bakeoff_stream::Res;
 use bakeoff_stream::aging::{Aging, AgingSpec, SCORED, read_truth_aging, slope};
 use bakeoff_stream::data::{Bin, K, NCK, Op, Workload, check_ops, exact, read_queries, read_truth};
@@ -229,6 +229,42 @@ pub(crate) fn as_json(s: &str) -> Value {
     serde_json::from_str(s).unwrap_or_else(|_| Value::String(s.to_string()))
 }
 
+/// The disk writes of one window, or null when the kernel does not say.
+fn io_json(a: Option<DiskIo>) -> Value {
+    a.map_or(
+        Value::Null,
+        |x| json!({"write_bytes": x.write_bytes, "cancelled_write_bytes": x.cancelled_write_bytes}),
+    )
+}
+fn io_since(start: Option<DiskIo>) -> Option<DiskIo> {
+    Some(DiskIo::read()?.since(start?))
+}
+
+/// The optional stat of an adapter that can tell how much of what `bk_save` writes is full-precision vectors (include/bakeoff.h).
+fn saved_full_vector_bytes(stats: &Value) -> Value {
+    stats["saved_full_vector_bytes"]
+        .as_u64()
+        .map_or(Value::Null, |b| json!(b))
+}
+
+/// `--effort-grid 10,20,40`: ascending efforts above 0, in place of the adapter's grid, so that a round can give every library the same one.
+fn parse_grid(s: &str) -> Result<Vec<f64>, String> {
+    let g: Vec<f64> = s
+        .split(',')
+        .map(|x| x.trim().parse::<f64>())
+        .collect::<Result<_, _>>()
+        .map_err(|_| format!("--effort-grid {s}: not a list of numbers"))?;
+    if g.iter().any(|x| !x.is_finite() || *x <= 0.0) || !g.is_sorted_by(|a, b| a < b) {
+        return Err(format!("--effort-grid {s}: ascending numbers above 0"));
+    }
+    Ok(g)
+}
+
+/// Whether the chosen effort is the highest of the grid: a library that stops there may have missed the target only because the grid ends.
+fn at_grid_top(effort: f64, grid: &[f64]) -> bool {
+    grid.last().is_some_and(|top| effort >= *top)
+}
+
 /// The search effort: the least of the adapter's grid whose recall@10 on the tuning queries reaches `target`, or `fixed`. Returns the
 /// effort, whether the target is met, and the sweep for the result line.
 pub(crate) fn tune_effort(
@@ -237,11 +273,11 @@ pub(crate) fn tune_effort(
     tune_truth: &[Vec<u32>],
     fixed_effort: Option<f64>,
     target: f64,
+    grid: &[f64],
 ) -> Res<(f64, bool, Vec<Value>)> {
-    let caps = idx.caps();
     let mut sweep = Vec::new();
     let mut recalls = Vec::new();
-    for &e in &caps.effort_grid {
+    for &e in grid {
         let (r, mut lat) = recall_on(idx, tune, tune_truth, e, 2)?;
         sweep.push(json!({"setting": e, "tune_recall": r, "p50_us": pct(&mut lat, 0.5), "p99_us": pct(&mut lat, 0.99)}));
         recalls.push((e, r));
@@ -305,6 +341,10 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     if auto_effort && !caps.effort_auto {
         return Err(format!("{} has no default effort (effort_auto is false)", caps.name).into());
     }
+    let grid = match a.get("effort-grid") {
+        Some(s) => parse_grid(&s)?,
+        None => caps.effort_grid.clone(),
+    };
     let cpus_req = a.get("cpus");
     if let Some(c) = &cpus_req {
         memstat::pin_cpus(c)?;
@@ -396,6 +436,9 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let load1 = fs::read_to_string("/proc/loadavg").unwrap_or_default();
 
     // ---- open and build
+    // disk writes are read around each phase. The driver itself writes no file inside a window: what it prints is printed after the
+    // reading, and the saved index that it removes is removed between two readings (its cancelled bytes are counted apart).
+    let io0 = DiskIo::read();
     let idx = Arc::new(adapter.open(dim as u32, metric, &pj.to_string(), threads)?);
     let t0 = Instant::now();
     idx.build(&ids0, pool.rows_from(0, n))?;
@@ -403,25 +446,34 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let (b_anon, b_file, b_total) = sampler.peak(0);
     let hwm_load = status("VmHWM:");
     let stats_load = as_json(&idx.stats()?);
+    let io_load = io_since(io0);
+    let io1 = DiskIo::read();
     sampler.set_phase(1); // the save of the loaded index and the effort sweep: their own phase, not the stream's
     let mut size_after_load = 0u64;
+    let mut full_after_load = Value::Null;
+    let (mut io_save, mut io_removed) = (None, Some(DiskIo::default()));
+    let mut io2 = io1;
     if a.get("no-save").is_none() && caps.persist {
         let p = work.join(format!("{label}-{mix}-{n}-r{rep}.load.idx"));
         let _ = fs::remove_dir_all(&p);
         let _ = fs::remove_file(&p);
         let t = Instant::now();
         idx.save(p.to_str().unwrap())?;
+        let save_s = t.elapsed().as_secs_f64();
         size_after_load = memstat::size_under(&p);
-        eprintln!(
-            "saved after the load: {size_after_load} bytes in {:.1}s",
-            t.elapsed().as_secs_f64()
-        );
+        full_after_load = saved_full_vector_bytes(&as_json(&idx.stats()?));
+        io_save = io_since(io1);
+        let r = DiskIo::read();
         let _ = fs::remove_dir_all(&p);
         let _ = fs::remove_file(&p);
+        io_removed = io_since(r);
+        io2 = DiskIo::read();
+        eprintln!("saved after the load: {size_after_load} bytes in {save_s:.1}s");
     }
 
     // ---- the effort: the least of the grid whose recall@10 on the tuning queries reaches the target (never scored)
-    let (effort, target_met, sweep) = tune_effort(&idx, &tune, &tune_truth, fixed_effort, target)?;
+    let (effort, target_met, sweep) =
+        tune_effort(&idx, &tune, &tune_truth, fixed_effort, target, &grid)?;
     // the first checkpoint, scored (not used for the choice)
     let (r0, mut lat0) = recall_on(&idx, &qs[..nsc], &truth[0], effort, 3)?;
     let mut ckpt0 = json!({"ckpt": 0, "op": 0, "live": w.len(), "recall": r0, "idle_p50_us": pct(&mut lat0, 0.5), "idle_p99_us": pct(&mut lat0, 0.99)});
@@ -433,7 +485,15 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         ckpt0["adapter_stats"] = as_json(&idx.stats()?);
     }
 
+    let io_tune = io_since(io2);
+    let io_save_and_tune = match io2 {
+        // no save: the window began at the end of the load and holds the tuning alone
+        _ if io_save.is_none() => io_tune,
+        _ => io_save.zip(io_tune).map(|(a, b)| a.plus(b)),
+    };
+
     // ---- the stream
+    let io3 = DiskIo::read();
     let stop = Arc::new(AtomicBool::new(false));
     let maint_calls = Arc::new(AtomicU64::new(0));
     let maint_busy_us = Arc::new(AtomicU64::new(0));
@@ -568,7 +628,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             {
                 notfound += 1;
                 // a lost row, or a row that the graph cannot reach at this effort? Search once more at the highest effort of the grid (untimed).
-                let top = caps.effort_grid.last().copied().unwrap_or(effort);
+                let top = grid.last().copied().unwrap_or(effort);
                 if idx.search(pool.row(pi), K, top)?.0.contains(&(id as u64)) {
                     notfound_at_top_found += 1;
                 }
@@ -605,6 +665,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     if let Some(m) = maint_thread {
         m.stop_and_join();
     }
+    let io_stream = io_since(io3);
     let maint_failed = maint_err.lock().unwrap().clone();
     let (r_anon, r_file, r_total) = sampler.peak(2);
     let (t_anon, t_file, t_total) = sampler.peak(1);
@@ -615,14 +676,21 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     };
     let stats_end = as_json(&idx.stats()?);
     let mut size_end = 0u64;
+    let mut full_end = Value::Null;
+    let mut io_save_end = None;
     if a.get("no-save").is_none() && caps.persist {
         let p = work.join(format!("{label}-{mix}-{n}-r{rep}.end.idx"));
         let _ = fs::remove_dir_all(&p);
         let _ = fs::remove_file(&p);
+        let io4 = DiskIo::read();
         idx.save(p.to_str().unwrap())?;
         size_end = memstat::size_under(&p);
+        full_end = saved_full_vector_bytes(&as_json(&idx.stats()?));
+        io_save_end = io_since(io4);
+        let r = DiskIo::read();
         let _ = fs::remove_dir_all(&p);
         let _ = fs::remove_file(&p);
+        io_removed = io_removed.zip(io_since(r)).map(|(a, b)| a.plus(b));
     }
     let load2 = fs::read_to_string("/proc/loadavg").unwrap_or_default();
     let recall_min = ck
@@ -652,7 +720,9 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         "mix": mix, "rate": rate, "n": n, "ops": ops, "seed": seed, "rep": rep, "threads": threads,
         "setting": effort, "effort_rule": if fixed_effort.is_some() { "fixed" } else { "least effort with tune recall@10 >= target" },
         "target_met": target_met, "target": target, "tune_queries": tune_n,
+        "effort_grid": grid, "effort_at_grid_top": at_grid_top(effort, &grid),
         "load_s": load_s, "size_after_load": size_after_load, "size_end": size_end, "live_end": w.len(),
+        "size_after_load_full_vector_bytes": full_after_load, "size_end_full_vector_bytes": full_end,
         "stream_s": stream_s, "achieved_ops_s": (done - skipped) as f64 / (stream_s - pace.shift().as_secs_f64()).max(1e-9),
         "violations_deleted_returned": viol, "probe_checked": checked, "probe_not_found": notfound, "probe_not_found_but_found_at_top_effort": notfound_at_top_found,
         "vmhwm_load_kib": hwm_load, "vmhwm_end_kib": status("VmHWM:"), "rss_max_stream_kib": rss_max,
@@ -666,6 +736,11 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             "note": "nothing is subtracted; driver_before_open is the driver's own share (queries, truth, stream state) before the adapter exists; the pool mapping is shared with the adapter"
         },
         "loadavg_start": load1.trim(), "loadavg_end": load2.trim(), "cpus_allowed": cpus_allowed, "cpus_requested": cpus_req,
+        "disk_io": {
+            "load": io_json(io_load), "save_and_tune": io_json(io_save_and_tune), "stream": io_json(io_stream), "save_end": io_json(io_save_end),
+            "driver_removing_saved_indexes": io_json(io_removed),
+            "note": "bytes of /proc/self/io of the whole process; the driver writes no file inside a window, and what its removal of a saved index cancels is in driver_removing_saved_indexes only",
+        },
         "sweep": sweep, "checkpoints": ck, "adapter_stats_load": stats_load, "adapter_stats_end": stats_end,
         "maintain": {"mode": if caps.maintain_concurrent {"thread"} else if caps.maintain {"inline"} else {"none"}, "calls_with_work": maint_calls.load(Relaxed), "busy_ms": maint_busy_us.load(Relaxed) / 1000, "error": maint_failed},
         "search_by_tenth": by_tenth, "search": sj, "add": aj, "update": uj, "delete": dj,

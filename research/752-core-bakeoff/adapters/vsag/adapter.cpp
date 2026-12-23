@@ -554,7 +554,10 @@ int bk_stats(bk_index* h, char* buf, size_t cap, size_t* needed) {
   if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
   GUARD_BEGIN
   const int bits = h->prm.base.rfind("sq8", 0) == 0 ? 8 : h->prm.base.rfind("sq4", 0) == 0 ? 4 : h->prm.base == "fp16" ? 16 : 32;
-  std::string s = "{\"code_bits\":" + std::to_string(bits) + ",\"base\":\"" + h->prm.base + "\",\"rerank\":\"" + h->prm.rerank +
+  // the full-precision rows that bk_save writes: the exact copy (params rerank), and the walked rows themselves with base fp16 or fp32
+  const uint64_t width = (h->prm.rerank == "fp32" ? 4 : h->prm.rerank == "fp16" ? 2 : 0) + (h->prm.base == "fp32" ? 4 : h->prm.base == "fp16" ? 2 : 0);
+  const uint64_t full = (h->built ? (uint64_t)h->index->GetNumElements() : 0) * h->dim * width;
+  std::string s = "{\"saved_full_vector_bytes\":" + std::to_string(full) + ",\"code_bits\":" + std::to_string(bits) + ",\"base\":\"" + h->prm.base + "\",\"rerank\":\"" + h->prm.rerank +
                   "\",\"elements\":" + std::to_string(h->built ? h->index->GetNumElements() : 0) +
                   ",\"max_degree\":" + std::to_string(h->prm.max_degree) + ",\"ef_construction\":" + std::to_string(h->prm.ef_construction) +
                   ",\"force_removes\":" + std::to_string(h->force_removes) + ",\"remove_batch\":" + std::to_string(h->prm.remove_batch) +

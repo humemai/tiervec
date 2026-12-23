@@ -1,5 +1,6 @@
 """Tests of make_tables.py and import_run.py (humemai/tiervec#799): uv run --no-project python research/752-core-bakeoff/results/test_make_tables.py"""
 
+import json
 import sys
 from pathlib import Path
 
@@ -7,6 +8,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import import_run  # noqa: E402
 import make_tables as m  # noqa: E402
+import pick  # noqa: E402
 
 
 def test_stored_form_comes_from_params_and_adapter_defaults():
@@ -38,6 +40,29 @@ def test_paths_are_made_neutral():
     assert import_run.neutral(given) == {"a": ["<path>/mapped"], "b": '{"dir":"<path>/y"}'}
 
 
+def test_a_field_that_an_old_run_lacks_is_not_measured():
+    old = {"setting": 64, "target_met": True, "adapter": {"effort_grid": [32, 64, 128]}}
+    assert m.effort(old) == "64"
+    assert m.written(old, "load") == m.full_vectors(old) == "not measured"
+    assert m.effort(old | {"setting": 128, "target_met": False}) == "128 (top of the grid, tuning target missed)"
+
+
+def test_new_fields_are_shown():
+    new = {"setting": 2000, "target_met": False, "effort_at_grid_top": True, "size_end_full_vector_bytes": 1024**3}
+    new["disk_io"] = {"load": {"write_bytes": 2 * 1024**3, "cancelled_write_bytes": 1024**3}, "stream": None}
+    assert m.effort(new) == "2000 (top of the grid, tuning target missed)"
+    assert m.written(new, "load") == "2.00 (1.00 cancelled)"
+    assert m.written(new, "stream") == "not measured"
+    assert m.full_vectors(new) == "1.00"
+    assert m.full_vectors(new | {"size_end_full_vector_bytes": 0}) == "0.00"
+
+
+def test_a_run_of_the_final_round_is_a_write_run_of_the_picked_setting():
+    kit = Path("k")
+    assert import_run.run_parts("faiss-r2", kit) == ("faiss", "write", "faiss-r2-write", kit / "results/pick/picked.tsv")
+    assert import_run.run_parts("tv-sq8-lean-write", kit) == ("tv-sq8-lean", "write", "tv-sq8-lean-write", kit / "settings.tsv")
+
+
 def test_every_run_file_has_the_status_that_its_figures_give():
     runs = m.load()
     assert runs
@@ -54,6 +79,45 @@ def test_no_table_mixes_stored_forms_or_cores():
     text = m.render(m.load())
     forms = {(r["test"], m.stored_form(r["adapter"], r["params"]), r["cores"]) for r in m.load()}
     assert text.count("| Library | Run and settings |") == len(forms)
+
+
+def result(cpu, anon, recall=0.96, aborted=0, met=True, target=True, deleted=0):
+    peak = {"anon_kib": anon}
+    r = {"cpu_s_per_1000_ops": cpu, "mem": {"peak_load": peak, "peak_stream": {"anon_kib": 1}}, "recall_min": recall}
+    return r | {"aborted_at_op": aborted, "meets_limits": met, "target_met": target, "violations_deleted_returned": deleted}
+
+
+def test_the_picked_setting_is_the_cheapest_and_near_ties_go_to_memory_then_order():
+    assert pick.pick([("a", result(2.0, 10)), ("b", result(1.0, 90))])[0] == "b"
+    assert pick.pick([("a", result(1.04, 10)), ("b", result(1.0, 90))])[0] == "a"
+    assert pick.pick([("a", result(1.06, 10)), ("b", result(1.0, 90))])[0] == "b"
+    assert pick.pick([("a", result(1.0, 10)), ("b", result(1.0, 10))])[0] == "a"
+
+
+def test_a_setting_that_misses_is_not_picked_while_another_is_eligible():
+    misses = [result(0.1, 1, met=False), result(0.1, 1, target=False), result(0.1, 1, deleted=1), result(0.1, 1, aborted=5), None]
+    for bad in misses:
+        assert pick.pick([("bad", bad), ("good", result(9.0, 900))])[0] == "good"
+
+
+def test_a_library_without_an_eligible_setting_enters_with_its_best_recall():
+    runs = [("a", result(1, 1, recall=0.99, aborted=5, met=False)), ("b", result(9, 1, recall=0.93, met=False))]
+    runs.append(("c", result(1, 1, recall=0.94, met=False)))
+    setting, why = pick.pick(runs)
+    assert setting == "c" and why.startswith("NONE ELIGIBLE")
+
+
+def test_the_two_kits_share_the_script_and_the_settings():
+    kits = Path(__file__).resolve().parents[1] / "kits"
+    tune, final = kits / "fair-752-tune-100k-20261224", kits / "fair-752-1m-20261224"
+    for name in ("run_ab.sh", "settings.tsv"):
+        assert (tune / name).read_bytes() == (final / name).read_bytes(), name
+    rows = [line.split("\t") for line in (tune / "settings.tsv").read_text().splitlines()]
+    assert len({r[0] for r in rows}) == 36
+    for library in ("tiervec", "faiss", "qdrant", "diskann3", "vsag", "rabitq"):
+        mine = [r[2] for r in rows if r[1] == library]
+        assert len(mine) == len(set(mine)) == 6, library
+        assert all(m.stored_form(library, json.loads(p)) == "8-bit codes only" for p in mine), library
 
 
 if __name__ == "__main__":

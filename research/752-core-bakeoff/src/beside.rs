@@ -486,8 +486,14 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
     idx.build(&ids0, pool.rows_from(0, n))?;
     let load_s = t0.elapsed().as_secs_f64();
     sampler.set_phase(1);
-    let (effort, target_met, sweep) =
-        driver::tune_effort(&idx, &tune, &tune_truth, fixed_effort, target)?;
+    let (effort, target_met, sweep) = driver::tune_effort(
+        &idx,
+        &tune,
+        &tune_truth,
+        fixed_effort,
+        target,
+        &idx.caps().effort_grid,
+    )?;
     let score = |c: usize, live: usize| -> Res<Value> {
         let (r, mut lat) = recall_on(&idx, &qs[..NCK], &truth[c], effort, 3)?;
         Ok(

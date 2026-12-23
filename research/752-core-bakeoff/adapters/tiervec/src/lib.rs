@@ -64,6 +64,8 @@ pub struct bk_index {
     touched: AtomicBool,
     threads: u32,
     params: String,
+    /// bytes per component of the full vectors that a sealed segment writes: 4, 2 (`graph.fp16`), or 0 (`graph.sq8Only`)
+    sealed_full_width: u64,
     /// the directory that this index made under `mappedDir`, `None` without one (and for a loaded index, whose home is the saved path)
     home: Option<PathBuf>,
 }
@@ -211,6 +213,11 @@ fn make(
     }
     let (metric, cosine) = metric_of(metric)?;
     let (cfg, text, mapped_dir) = config_of(params, threads)?;
+    let sealed_full_width = match (cfg.graph.sq8_only, cfg.graph.fp16) {
+        (true, _) => 0,
+        (false, true) => 2,
+        (false, false) => 4,
+    };
     let mut home = None;
     let (tier, live) = match load {
         None => {
@@ -261,6 +268,7 @@ fn make(
         scratch: Mutex::new(Vec::new()),
         threads,
         params: text,
+        sealed_full_width,
         home,
     });
     // SAFETY: out is writable
@@ -645,7 +653,13 @@ pub unsafe extern "C" fn bk_stats(
         let ix = handle(h)?;
         let st = ix.tier.stats();
         let sq8 = ix.tier.segments_sq8().iter().filter(|b| **b).count();
+        // what a checkpoint writes as full vectors, from the row counts: the sealed rows (hidden ones too) in fp32 or fp16, none with
+        // graph.sq8Only, and the rows of the tail in fp32 (docs/SEGMENT-FORMAT.md)
+        let sealed: u64 = st.segment_sizes.iter().map(|n| *n as u64).sum();
+        let saved_full =
+            sealed * ix.dim as u64 * ix.sealed_full_width + st.tail_size as u64 * ix.dim as u64 * 4;
         let v = serde_json::json!({
+            "saved_full_vector_bytes": saved_full,
             "bytes_held": st.bytes_held, "live": st.live, "segments": st.segments, "segment_sizes": st.segment_sizes, "tail_size": st.tail_size,
             "seals": st.seals, "merges": st.merges, "big_merges": st.big_merges, "seal_ms": st.seal_millis, "merge_ms": st.merge_millis,
             "max_seal_ms": st.max_seal_millis, "max_merge_ms": st.max_merge_millis, "floor_entries": st.floor_entries, "failures": st.failures,

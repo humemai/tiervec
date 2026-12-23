@@ -122,6 +122,45 @@ impl Drop for Sampler {
     }
 }
 
+/// What the process (all its threads) has caused to be written to storage so far, from /proc/self/io: `write_bytes` counts a page when it is
+/// dirtied, `cancelled_write_bytes` the dirtied bytes that never reached the disk because the file was truncated or removed first. Writes to a
+/// memory file system are not counted, so the work directory has to be on a disk.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DiskIo {
+    pub write_bytes: u64,
+    pub cancelled_write_bytes: u64,
+}
+impl DiskIo {
+    /// `None` when the kernel does not give the figures.
+    pub fn read() -> Option<DiskIo> {
+        DiskIo::parse(&fs::read_to_string("/proc/self/io").ok()?)
+    }
+    fn parse(s: &str) -> Option<DiskIo> {
+        let get = |k: &str| {
+            s.lines()
+                .find_map(|l| l.strip_prefix(k)?.trim().parse::<u64>().ok())
+        };
+        Some(DiskIo {
+            write_bytes: get("write_bytes:")?,
+            cancelled_write_bytes: get("cancelled_write_bytes:")?,
+        })
+    }
+    pub fn since(self, start: DiskIo) -> DiskIo {
+        DiskIo {
+            write_bytes: self.write_bytes.saturating_sub(start.write_bytes),
+            cancelled_write_bytes: self
+                .cancelled_write_bytes
+                .saturating_sub(start.cancelled_write_bytes),
+        }
+    }
+    pub fn plus(self, o: DiskIo) -> DiskIo {
+        DiskIo {
+            write_bytes: self.write_bytes + o.write_bytes,
+            cancelled_write_bytes: self.cancelled_write_bytes + o.cancelled_write_bytes,
+        }
+    }
+}
+
 /// Bytes of a file, or of everything under a directory.
 pub fn size_under(p: &std::path::Path) -> u64 {
     match fs::symlink_metadata(p) {
@@ -179,6 +218,20 @@ mod tests {
             "anon peak {anon} kB should include the 64 MiB vector {}",
             v[5]
         );
+    }
+    #[test]
+    fn disk_io_reads_and_subtracts() {
+        let a = DiskIo::parse("rchar: 9\nwrite_bytes: 100\ncancelled_write_bytes: 40\n").unwrap();
+        let b = DiskIo::parse("write_bytes: 350\ncancelled_write_bytes: 40\n").unwrap();
+        assert_eq!(
+            b.since(a),
+            DiskIo {
+                write_bytes: 250,
+                cancelled_write_bytes: 0
+            }
+        );
+        assert_eq!(a.plus(a).write_bytes, 200);
+        assert_eq!(DiskIo::parse("rchar: 9\n"), None);
     }
     #[test]
     fn cpu_list_parses_and_rejects() {

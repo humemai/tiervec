@@ -30,12 +30,25 @@ def neutral(value):
     return value
 
 
+def run_parts(folder, kit):
+    """(setting, test, name of the run, settings file) of a run folder: `<setting>-<test>`, or `<library>-r<round>` of the final round,
+    which is a run of the write mix whose setting the kit's `pick` label wrote."""
+    final = re.fullmatch(r"(\w+)-r(\d+)", folder)
+    if final:
+        return final.group(1), "write", f"{folder}-write", kit / "results" / "pick" / "picked.tsv"
+    name, test = folder.rsplit("-", 1)
+    return name, test, folder, kit / "settings.tsv"
+
+
 def build(folder, reason=None, version=None, cores=None, note=None, replaced_by=None):
     folder = Path(folder).resolve()
     kit = folder.parents[1]
     env = (folder / "env.txt").read_text().splitlines()
     label = next(line for line in env if line.startswith("label "))
     cpus = label.split(" cpus ")[1].strip()
+    quota = re.search(r" quota (\d+) ", label)
+    if quota and cores is None:
+        cores = int(quota.group(1))
     allowed = []
     for part in cpus.split(","):
         a, _, b = part.partition("-")
@@ -44,10 +57,8 @@ def build(folder, reason=None, version=None, cores=None, note=None, replaced_by=
         if len(allowed) > 4:
             raise SystemExit(f"{len(allowed)} CPUs allowed ({cpus}): give the CPU quota with --cores")
         cores = len(allowed)
-    name, test = folder.name.rsplit("-", 1)
-    settings = dict(
-        (s[0], s) for s in (line.split("\t") for line in (kit / "settings.tsv").read_text().splitlines()) if len(s) == 3
-    )
+    name, test, run_name, table = run_parts(folder.name, kit)
+    settings = dict((s[0], s) for s in (line.split("\t") for line in table.read_text().splitlines()) if len(s) == 3)
     sha = re.search(r"^TIERVEC_SHA=(\w+)", (kit / "config.env").read_text(), re.M).group(1)
     path = folder / "result.jsonl"
     lines = path.read_text().strip().splitlines() if path.exists() else []
@@ -67,7 +78,7 @@ def build(folder, reason=None, version=None, cores=None, note=None, replaced_by=
         threads = 3
     run = {
         "kit": kit.name,
-        "run": folder.name,
+        "run": run_name,
         "test": test,
         "started": env[0],
         "adapter": adapter,

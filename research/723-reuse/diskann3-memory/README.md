@@ -69,6 +69,13 @@ The number form passed the cosine tests with N = 100 ([`results/test-cos-upto100
 - In `commit` mode, a caller that forgets `committed()` leaves rows in the list until the next call or the next open.
 - A blob of the wrong size makes a build fail. Applied later, it is left out and counted.
 - No filters, no many small collections.
+- Found by a review after the runs, read from the code and not fixed, so that the code stays the one that was measured. A product would need them fixed:
+  - A search can return fewer than `k` rows when many rows near the query were changed and are not in the graph yet: they are hidden after the graph search, and no more are fetched.
+  - With `apply` as a number, a small commit may wait for the thread, so it is not always in the graph when `committed()` returns.
+  - A snapshot that is written while more than 256 changes wait can hold changes newer than its anchor. After a power loss or a restored backup that lost those changes, rows can be missing from the index.
+  - Below 1,000 rows there is no graph, and `dk_log` is not trimmed.
+  - A snapshot that fails (a full disk) is tried again after every batch.
+  - A vector of the wrong size makes searches fail until it is applied.
 
 ## Run
 

@@ -1,0 +1,22 @@
+// The pinned crate is the file PIN ("version checksum"); Cargo.lock must hold the same, or the build stops.
+fn main() {
+    println!("cargo:rerun-if-changed=PIN");
+    println!("cargo:rerun-if-changed=Cargo.lock");
+    let pin = std::fs::read_to_string("PIN").expect("PIN");
+    let (version, sum) = pin
+        .trim()
+        .split_once(' ')
+        .expect("PIN is `version checksum`");
+    let lock = std::fs::read_to_string("Cargo.lock").expect("Cargo.lock");
+    let ok = lock.split("[[package]]").any(|p| {
+        p.contains("name = \"lance\"")
+            && p.contains(&format!("version = \"{version}\""))
+            && p.contains(&format!("checksum = \"{sum}\""))
+    });
+    assert!(
+        ok,
+        "Cargo.lock does not hold lance {version} with the checksum in PIN"
+    );
+    println!("cargo:rustc-env=LANCE_VERSION={version}");
+    println!("cargo:rustc-env=LANCE_CHECKSUM={sum}");
+}

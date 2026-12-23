@@ -1,0 +1,30 @@
+[package]
+name = "bk-lance"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.98"
+license = "Apache-2.0"
+publish = false
+description = "Lance (Apache-2.0): an IVF-HNSW-SQ index over a Lance dataset behind the C interface of the core bake-off (humemai/tiervec#752)"
+
+# its own workspace: not a member of rust/
+[workspace]
+
+[lib]
+name = "bk_lance"
+crate-type = ["cdylib"]
+
+# Pinned by version; the file PIN holds the crate's checksum, which build.rs compares with Cargo.lock. The sources are fetched by cargo, never copied.
+# default-features = false leaves out the cloud object stores (aws, azure, gcp, ...) and geo, which a local directory does not use.
+[dependencies]
+lance = { version = "=15.0.0", default-features = false }
+lance-index = "=15.0.0"
+lance-linalg = "=15.0.0"
+arrow-array = "59.2.0"
+arrow-schema = "59.2.0"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+serde_json = "1.0.149"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+
+[profile.release]
+debug = "line-tables-only"

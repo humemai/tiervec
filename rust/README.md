@@ -116,9 +116,8 @@ The type stubs are `rust/py/python/tiervec/_tiervec.pyi`.
 
 ## What it leaves out (so far)
 
-- **Merge and compaction** (phase 5), and **the seal by itself**. `seal_now` is the only way to seal: there is no `tailLimit`, no worker, no `hardTailFactor` back pressure. The graph build uses one thread whatever `build_threads` says, and refuses `outside_draws` above 0. A sealed segment is in memory unless `vectorStorage` is `MAPPED` (below).
 - **The directory, as built in phase 4** ([#434](https://github.com/humemai/tiervec/issues/434)). `TieredIndex::open` reads the newest valid generation with its tail and hidden rows, takes the `LOCK` of the directory and deletes the files of older generations; `checkpoint` writes segments, the tombstone file, the tail file and the manifest in the eight steps of [SEGMENT-FORMAT.md](../docs/SEGMENT-FORMAT.md) and writes no new generation when nothing changed. Every filesystem call goes through the `Fs` trait, so the crash tests cut the power at each step (`tests/crash.rs`). A second `open` of a directory in the same process is refused.
-- **The directory lock, in the read path.** Nothing is written or deleted, and `SealedIndex::open` and `TieredIndex::open` do not take `LOCK` (`DirectoryLock` does, see below). `checkpoint` and `open` delete the files of older generations, so do not read a directory that another process can write to: an open can then fail on a file that is gone. A host that needs both takes the lock first with `DirectoryLock::try_acquire` ([one process per directory](../docs/SEGMENT-FORMAT.md#one-process-per-directory)).
+- **The directory lock, in the read path.** `SealedIndex::open` writes and deletes nothing and does not take `LOCK` (`DirectoryLock` does). `checkpoint` and `TieredIndex::open` delete the files of older generations, so do not read a directory that another process can write to: an open can then fail on a file that is gone. A host that needs both takes the lock first with `DirectoryLock::try_acquire` ([one process per directory](../docs/SEGMENT-FORMAT.md#one-process-per-directory)).
 - `SealedIndex::search` does not split the beam between segments; `TieredIndex::search` does, as `splitBeam` says.
 
 It refuses a few damaged files at load: a row number or an offset in a graph section that is out of range is an error at `open` here, so that a search cannot panic.
@@ -159,4 +158,4 @@ uv run ../scripts/parity.py
 
 ## Speed
 
-Not measured on Rust yet; the measurements are planned with the release gates ([#321](https://github.com/humemai/tiervec/issues/321)).
+The timed results are in [docs/BENCHMARKS.md](../docs/BENCHMARKS.md). The release gates are not run on Rust yet ([#321](https://github.com/humemai/tiervec/issues/321)).

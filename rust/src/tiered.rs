@@ -6,13 +6,11 @@
 //! of its changes and stores one view: a search sees all of the batch or none of it. A search takes no lock and never waits for a writer.
 //!
 //! `seal_now` turns the tail into a segment (docs/DESIGN.md, "Sealed HNSW segments"): the tail is frozen under the write lock, the graph is
-//! built off it while searches and writes go on (a search reads both tails), and one swap publishes the segment. Nothing seals by itself yet.
+//! built off it while searches and writes go on (a search reads both tails), and one swap publishes the segment. A worker thread or a host task
+//! also seals when the tail is full or old (see `tiered/maintain.rs`).
 //!
 //! `checkpoint` writes the tier to a directory as a generation (docs/SEGMENT-FORMAT.md, "Publish"), `open` reads one back, with its tail, and a
 //! tier that has a directory holds its lock until it is closed or dropped (see `persist.rs`).
-//!
-//! Left to later phases (docs/RUST-PARITY.md): the worker that seals when the tail is full or old (until then a caller that wants a bound counts
-//! `pending_tail` and calls `seal_now`), back pressure, merge.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -766,7 +764,8 @@ impl TieredIndex {
 
     /// Sets the memory budget: the most bytes that the tier should own (see `docs/RUST-WRITE-PATH-DESIGN.md`, "Memory budget"). A seal or a
     /// merge whose build would take the tier above it is refused with [`Error::BuildRefused`] (a merge that is only due waits instead), and
-    /// writes are never refused. `u64::MAX` is no limit, the default. This stands for `HostEnv.memoryBudgetBytes` until phase 6 builds `HostEnv`.
+    /// writes are never refused. `u64::MAX` is no limit, the default. The budget of a host
+    /// (`HostEnv::memory_budget_bytes`) applies too, and the smaller of the two counts.
     pub fn set_memory_budget(&self, bytes: u64) {
         self.budget.store(bytes, Ordering::Release);
     }
@@ -1174,8 +1173,8 @@ impl TieredIndex {
         self.seal_rate.load(Ordering::Acquire)
     }
 
-    /// `setSealRatePerSec`: a rate of 0 or below is no cap. It applies to the builds that start after the call. Java paces a build thread at
-    /// every 128th insert and divides the rate between its threads; this build has one thread and paces at every 32nd insert, as it does a merge.
+    /// `setSealRatePerSec`: a rate of 0 or below is no cap. It applies to the builds that start after the call. Each build thread is paced at
+    /// every 32nd insert, and the threads divide the rate between them, as in a merge.
     pub fn set_seal_rate_per_sec(&self, per_sec: i32) {
         self.seal_rate
             .store(per_sec.max(0) as u32, Ordering::Release);

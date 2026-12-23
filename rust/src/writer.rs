@@ -1,4 +1,4 @@
-//! The writer of a segment file (`docs/SEGMENT-FORMAT.md`, "Segment file"): the bytes that Java's `SegmentWriter` writes for the same graph.
+//! The writer of a segment file (`docs/SEGMENT-FORMAT.md`, "Segment file"): the bytes that Java's `SegmentWriter` wrote for the same graph.
 //!
 //! The bytes come in order, a chunk at a time: the header block, the sections each at a multiple of 4096, the footer with the checksum of
 //! every section, and the locator last. A segment that a build made takes its arrays from the build as they are (`Segment::from_built`): no file

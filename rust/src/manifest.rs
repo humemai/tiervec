@@ -1,4 +1,4 @@
-//! The generation file of an index directory, read as the Java `Manifest` reads it: one file `manifest-<generation>.tvm` that holds the
+//! The generation file of an index directory, read as the Java `Manifest` read it: one file `manifest-<generation>.tvm` that holds the
 //! manifest, then the tombstones, then the tail rows (format major 3; there is no reader for the older layout with a file for each).
 
 use std::collections::HashSet;

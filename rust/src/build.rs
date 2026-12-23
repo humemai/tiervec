@@ -2,9 +2,9 @@
 //!
 //! This is the sequential build of the Java `GraphIndex` as the specification states it: the level of a row from the seed and the number of the
 //! row, the beam search of the insert, the neighbor selection with the alpha prune, the reverse links with their prune, the repair of a row
-//! that no list leads to. Every choice that the specification leaves to the order of events is made as Java makes it, down to the order of
-//! equal keys in the heap, so that one thread gives the graph that Java gives with `buildThreads` 1, bit for bit. (Java uses more threads for
-//! a build above 256 rows, and so does `add_many` with `buildThreads` above 1; then the graph depends on thread scheduling and no build can
+//! that no list leads to. Every choice that the specification leaves to the order of events is made as the Java build made it, down to the order
+//! of equal keys in the heap, so that one thread gives the graph that it gave with `buildThreads` 1, bit for bit. (With more threads, as
+//! `add_many` uses above 256 rows when `build_threads` is above 1, the graph depends on thread scheduling and no build can
 //! reproduce it, only its recall: `docs/CONFORMANCE.md`.)
 
 use crate::config::{BuildPrecision, GraphParams};

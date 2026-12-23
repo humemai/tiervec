@@ -1,4 +1,4 @@
-//! The background merge worker: the thread that Java's worker is for merges (`TieredIndex` worker, "one worker" in `docs/DESIGN.md`).
+//! The background merge worker: the Rust form of the Java build's merge worker (`TieredIndex` worker, "one worker" in `docs/DESIGN.md`).
 //!
 //! It wakes every `period`, or at once when the host calls [`MergeWorker::wake`] (after a seal), and runs [`TieredIndex::merge_if_due`], then
 //! asks again while a merge ran, so a list that needs several merges gets them one after the other. A merge that is due and does not fit the

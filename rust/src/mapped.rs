@@ -1,12 +1,12 @@
 //! The full-precision vectors of a segment (fp32, or the fp16 copy), on the heap or mapped from the segment file (`SealedVectors.OnHeap` and
 //! `SealedVectors.Mapped` of the Java build, `vectorStorage MAPPED`, docs/SEGMENT-FORMAT.md, "Mapped vectors").
 //!
-//! A mapped segment reads its rows straight from the pages of the file, so a distance reads the mapping with no copy (Java copies a row into
-//! an array first). The section has the alignment of the format (4096), so the rows are aligned for `f32` and for `u16`. The mapping is read-only and the
-//! file is never written again: a tier writes a segment file once, under a name that no other file has, and removes it only after the last
-//! view that reads the segment is gone (the file belongs to a [`crate::pending::PendingFile`], which is dropped after the mapping). Something else that
-//! changes the file while it is mapped is outside what the library can guard against, as in Java: the directory lock keeps other tiers out, and
-//! the checksum is read once, at the map.
+//! A mapped segment reads its rows straight from the pages of the file, so a distance reads the mapping with no copy (the Java build copied a
+//! row into an array first). The section has the alignment of the format (4096), so the rows are aligned for `f32` and for `u16`. The mapping is
+//! read-only and the file is never written again: a tier writes a segment file once, under a name that no other file has, and removes it only
+//! after the last view that reads the segment is gone (the file belongs to a [`crate::pending::PendingFile`], which is dropped after the
+//! mapping). Something else that changes the file while it is mapped is outside what the library can guard against, as in the Java build: the
+//! directory lock keeps other tiers out, and the checksum is read once, at the map.
 
 use std::fs::File;
 use std::path::Path;

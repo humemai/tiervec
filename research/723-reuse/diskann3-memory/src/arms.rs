@@ -59,7 +59,7 @@ fn fast_busy(n: i32) -> bool {
     std::thread::sleep(std::time::Duration::from_micros(250));
     n < 240_000
 }
-fn open_db(p: &Path) -> Res<Connection> {
+pub fn open_db(p: &Path) -> Res<Connection> {
     let mut c = Connection::open(p)?;
     c.execute_batch(&format!(
         "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-{}; PRAGMA mmap_size={};",
@@ -74,7 +74,10 @@ pub fn bytes_of(v: &[f32]) -> Vec<u8> {
 }
 
 /// diskann-wide's runtime pick (the same tests as its `arch_number`, as in the old harness).
-pub fn kernel_of(_kind: &str) -> (String, bool) {
+pub fn kernel_of(kind: &str) -> (String, bool) {
+    if crate::tv::KINDS.contains(&kind) {
+        return crate::tv::kernel();
+    }
     #[cfg(target_arch = "x86_64")]
     let (level, ok) = {
         use std::arch::is_x86_feature_detected as f;
@@ -138,7 +141,7 @@ fn by_tenth(v: &[u32]) -> String {
     format!("[{}]", parts.join(","))
 }
 
-fn tx<T>(c: &Connection, f: impl FnOnce() -> Res<T>) -> Res<T> {
+pub fn tx<T>(c: &Connection, f: impl FnOnce() -> Res<T>) -> Res<T> {
     let t = Instant::now();
     c.execute_batch("BEGIN IMMEDIATE")?;
     WAIT_LOCK_US.fetch_add(t.elapsed().as_micros() as u64, Ordering::Relaxed);
@@ -296,8 +299,11 @@ impl Arm for DkmArm {
 }
 
 pub fn make(kind: &str, db: &Path, _n: usize) -> Res<Box<dyn Arm>> {
+    if let Some(k) = crate::tv::KINDS.iter().find(|k| **k == kind) {
+        return Ok(Box::new(crate::tv::TvArm::new(k, db)?));
+    }
     if kind != "dkm" {
-        return Err("the only arm of this folder is dkm".into());
+        return Err("the arms of this folder are dkm, tv-segments and tv-onegraph-t5000".into());
     }
     // the database of an earlier run at this path was removed by the harness; its snapshot goes too
     let _ = std::fs::remove_file(format!("{}.dkindex", db.display()));
@@ -313,6 +319,9 @@ pub fn make(kind: &str, db: &Path, _n: usize) -> Res<Box<dyn Arm>> {
 /// `opentime --db F`: the time to open the database that a run left (the snapshot and the log after it), and the memory then.
 pub fn opentime_cmd(a: &Args) -> Res<()> {
     let db = PathBuf::from(a.req("db"));
+    if let Some(k) = a.get("arm").filter(|k| k != "dkm") {
+        return crate::tv::opentime(&k, &db);
+    }
     let c = open_db(&db)?;
     let bytes: i64 = c.query_row("SELECT length(v) FROM base LIMIT 1", [], |r| r.get(0))?;
     let mut o = options(bytes as usize / 4);

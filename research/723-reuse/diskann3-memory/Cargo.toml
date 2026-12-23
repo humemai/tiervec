@@ -17,6 +17,8 @@ diskann-vector = "=0.64.0"
 diskann-quantization = { version = "=0.64.0", default-features = false }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 crc32fast = "1"
+# the arms tv-segments and tv-onegraph-t5000 (src/tv.rs): tiervec's own SQLite adapter, on the same SQLite as the arm dkm
+tiervec = { path = "../../../rust", features = ["sqlite-bundled"] }
 bakeoff-stream = { path = "../../stream-common" }
 
 [profile.release]

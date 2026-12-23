@@ -47,6 +47,18 @@ The number form passed the cosine tests with N = 100 ([`results/test-cos-upto100
 - A blob of the wrong size makes a build fail. Applied later, it is left out and counted.
 - No filters, no many small collections.
 
+## tiervec's own adapter on the same stream
+
+The arms `tv-segments` and `tv-onegraph-t5000` ([`src/tv.rs`](src/tv.rs)) run tiervec's `SqliteIndex` over the same `base` table: 8-bit codes alone, centred, `mergeMode` INSERT, 32 links, with the default segments or with one graph (`maxSegments` 1, `tailLimit` 5000). The kit is [`kit-sqlmem/`](kit-sqlmem); it has not run on a benchmark host. The stream, the truth files, the effort rule and the SQLite settings are those of the arm `dkm`. What cannot be made equal:
+
+| | `dkm` (DiskANN3) | `tv-*` (tiervec) |
+|---|---|---|
+| exact vectors in a search | the 40 nearest candidates are reranked with the fp32 rows of `base` | none for a sealed row (`graph.sq8Only`); only the rows that no segment holds are read from `base` |
+| maintenance | one thread, applies each committed row | two threads: one seals at `tailLimit` rows, one merges; a merge builds on up to `buildThreads` threads |
+| index on disk | a snapshot file beside the database | segment images inside the database |
+| close and open | the open loads the file and replays the log | the open reads the manifest, the first search reads the segments; both are in `open_ms` |
+| graph | alpha 1.2, up to 41 links with slack | alpha 1.0, 32 links in layer 0, upper layers |
+
 ## Run
 
 ```bash

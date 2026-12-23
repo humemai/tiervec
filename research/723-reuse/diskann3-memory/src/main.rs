@@ -1,6 +1,6 @@
 //! The #723 update test for the adapter of this folder, and its tests. The stream, the pacing, the scorer and the result line are the
 //! harness of `../diskann3` itself (its `run.rs` and `data.rs`, included by path): only the arm (`arms.rs`) is new.
-//! Subcommands: `gen`, `stream` (arm `dkm`), `opentime`, `test`, `killer`, `metriccheck`.
+//! Subcommands: `gen`, `stream` (arm `dkm`, and tiervec's own adapter as `tv-segments` and `tv-onegraph-t5000`, `tv.rs`), `opentime`, `test`, `killer`, `metriccheck`.
 extern crate self as diskann3_sqlite_proto;
 
 mod arms;
@@ -18,6 +18,7 @@ mod memprobe {
 #[path = "../../diskann3/src/run.rs"]
 mod run;
 mod tests;
+mod tv;
 
 use std::error::Error;
 /// the pin of the kit that this program was built for (`dev` outside a kit)

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # The update test of humemai/tiervec#723 for tiervec's own SQLite adapter (research/723-reuse/diskann3-memory, src/tv.rs), on the stream
-# of the DiskANN3 kit dkmem-723-20261223b. The Worker starts it as `bash ./run_ab.sh` with OUT=<label>.
+# of the DiskANN3 kit dkmem-723-20261223c. The Worker starts it as `bash ./run_ab.sh` with OUT=<label>.
 #   build                  clone at the pin, check that the stream code is that of the DiskANN3 kit, and build the program (untimed)
-#   smoke                  the write mix at 20,000 rows for both settings: every operation done, no deleted row returned, new rows found,
+#   smoke                  the write mix at 20,000 rows for the four settings: every operation done, no deleted row returned, new rows found,
 #                          recall above 0, at least one seal and one merge, the open time after a close (untimed)
 #   truth-<size>-<mix>     the exact answers of one stream, compared byte for byte with those of the DiskANN3 kit (untimed)
 #   <size>-<mix>-<setting> one run: load, choice of the effort, the stream at 200 operations per second, then the open time of the
 #                          database it leaves; with a quota of 4 cores on the cores that the Worker gives (timed). size 100k 1m, mix write
-#                          read, setting segments or onegraph
+#                          read, setting segments, onegraph (codes only), segments-recheck or onegraph-recheck (codes, rescored from base)
 #   summary                one table of every run of this kit and of the DiskANN3 kit
 # Results: results/$OUT/{result.jsonl, open.json, console.txt, env.txt}.
 # Exit: 0 ran (the table says whether the limits are met), 2 usage or SHA256SUMS, 3 the program failed, 4 precondition, 5 cpus.
@@ -22,6 +22,8 @@ case "$OUT" in
     build | smoke | summary | truth-100k-write | truth-100k-read | truth-1m-write | truth-1m-read) ;;
     100k-write-segments | 100k-read-segments | 1m-write-segments | 1m-read-segments) ;;
     100k-write-onegraph | 100k-read-onegraph | 1m-write-onegraph | 1m-read-onegraph) ;;
+    100k-write-segments-recheck | 100k-read-segments-recheck | 1m-write-segments-recheck | 1m-read-segments-recheck) ;;
+    100k-write-onegraph-recheck | 100k-read-onegraph-recheck | 1m-write-onegraph-recheck | 1m-read-onegraph-recheck) ;;
     *) echo "unknown OUT $OUT" >&2; exit 2 ;;
 esac
 R="$HERE/results/$OUT"; mkdir -p "$R" "$WORK/tmp"
@@ -60,7 +62,15 @@ run() { # n ops mix truth arm outdir; the database stays in $w until the open ti
         --work "$w" --out "$6/result.jsonl" >> "$R/console.txt" 2>&1 &&
         "$BIN" opentime --arm "$5" --metric "$METRIC" --db "$w/$5-$3-$1-r1.db" 2>> "$R/console.txt" >> "$6/open.json"
 }
-arm_of() { if [ "$1" = segments ]; then echo tv-segments; else echo tv-onegraph-t5000; fi; }
+arm_of() {
+    case "$1" in
+        segments) echo tv-segments ;;
+        onegraph) echo tv-onegraph-t5000 ;;
+        segments-recheck) echo tv-segments-recheck ;;
+        onegraph-recheck) echo tv-onegraph-t5000-recheck ;;
+        *) return 1 ;;
+    esac
+}
 case "$OUT" in
     truth-*)
         x="${OUT#truth-}"; size="${x%-*}"; mix="${x#*-}"; name="$(truth_name "$size" "$mix")"; t="$WORK/$name"
@@ -76,14 +86,14 @@ case "$OUT" in
     smoke)
         w="$WORK/run/smoke"; rm -rf "$w"; mkdir -p "$w"; : > "$R/result.jsonl"; : > "$R/open.json"
         gen "$SMOKE_N" "$SMOKE_OPS" write "$w/truth.bin" || fail "smoke truth"
-        for s in segments onegraph; do
+        for s in segments onegraph segments-recheck onegraph-recheck; do
             run "$SMOKE_N" "$SMOKE_OPS" write "$w/truth.bin" "$(arm_of "$s")" "$R" || fail "smoke $s"
         done
         uv run --no-project python -I "$C/kit-sqlmem/summarize.py" --smoke "$SMOKE_OPS" "$R" | tee -a "$R/console.txt" || fail smoke
         rm -rf "$w" ;;
     summary)
         compgen -G "$DKMEM_KIT/results/*/result.jsonl" > /dev/null || fail "no DiskANN3 results under $DKMEM_KIT" 4
-        uv run --no-project python -I "$C/kit-sqlmem/summarize.py" "$HERE"/results/*-segments "$HERE"/results/*-onegraph \
+        uv run --no-project python -I "$C/kit-sqlmem/summarize.py" "$HERE"/results/*-segments "$HERE"/results/*-onegraph "$HERE"/results/*-recheck \
             "$DKMEM_KIT"/results/*-commit "$DKMEM_KIT"/results/*-background > "$R/table.md" || fail summary
         cat "$R/table.md" ;;
     *)

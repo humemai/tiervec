@@ -303,7 +303,7 @@ pub fn make(kind: &str, db: &Path, _n: usize) -> Res<Box<dyn Arm>> {
         return Ok(Box::new(crate::tv::TvArm::new(k, db)?));
     }
     if kind != "dkm" {
-        return Err("the arms of this folder are dkm, tv-segments and tv-onegraph-t5000".into());
+        return Err("the arms of this folder are dkm and the tv- arms of tv.rs".into());
     }
     // the database of an earlier run at this path was removed by the harness; its snapshot goes too
     let _ = std::fs::remove_file(format!("{}.dkindex", db.display()));

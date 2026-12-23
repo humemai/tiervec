@@ -1,7 +1,9 @@
-//! The arms `tv-segments` and `tv-onegraph-t5000`: tiervec's own SQLite adapter (`SqliteIndex`) over the same `base(id, v)` table, behind the
-//! same harness as the arm `dkm`. Host-column mode (the vectors are only in `base`), 8-bit codes alone in the segments (`graph.sq8Only`),
-//! centred, `mergeMode` INSERT, `graph.M` 16 (32 links in layer 0): the settings `tv-c-segments` and `tv-c-onegraph-t5000` of the bake-off
-//! (research/752-core-bakeoff). Writes are plain SQL on `base`; the triggers of the adapter note them. Maintenance runs on two threads, each
+//! The arms `tv-segments`, `tv-onegraph-t5000`, and both with `-recheck`: tiervec's own SQLite adapter (`SqliteIndex`) over the same
+//! `base(id, v)` table, behind the same harness as the arm `dkm`. Host-column mode (the vectors are only in `base`), 8-bit codes in the
+//! segments, centred, `mergeMode` INSERT, `graph.M` 16 (32 links in layer 0), `buildThreads` 3. Without `-recheck` the codes are all that a
+//! sealed row is scored on (`graph.sq8Only`): the settings `tv-c-segments` and `tv-c-onegraph-t5000` of the bake-off
+//! (research/752-core-bakeoff). With `-recheck`, `graph.sq8Only` is off: a search rescores its candidates from `base`, as the arm `dkm` does
+//! (as many rows as the effort, where `dkm` rescores at most 40), and the segments still hold no copy of the vectors. Writes are plain SQL on `base`; the triggers of the adapter note them. Maintenance runs on two threads, each
 //! with its own connection, as the module comment of `rust/src/sqlite.rs` says a host does: one seals and settles, one merges.
 //! The connections have the database settings of the arm `dkm`: the writer as its writer, the maintenance ones as its index's own
 //! connection (WAL, synchronous NORMAL, SQLite's default page cache).
@@ -16,21 +18,23 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use tiervec::{BuildPrecision, Config, MergeMode, Metric, Scratch, SearchParams, SqliteIndex};
 
-pub const KINDS: [&str; 2] = ["tv-segments", "tv-onegraph-t5000"];
-
-fn threads() -> u32 {
-    // the threads of a build, as the arm `dkm`: what the quota and the allowed cores give
-    std::thread::available_parallelism().map_or(1, |n| n.get()) as u32
-}
+pub const KINDS: [&str; 4] = [
+    "tv-segments",
+    "tv-onegraph-t5000",
+    "tv-segments-recheck",
+    "tv-onegraph-t5000-recheck",
+];
+/// the threads of a build, as in the bake-off: named, so that it does not depend on the quota
+const BUILD_THREADS: u32 = 3;
 
 pub fn config(kind: &str) -> Config {
     let mut c = Config::defaults();
     c.graph.sq8 = true;
-    c.graph.sq8_only = true;
+    c.graph.sq8_only = !kind.ends_with("-recheck");
     c.graph.sq8_centered = Some(true);
     c.merge_mode = MergeMode::Insert;
-    c.build_threads = threads();
-    if kind == "tv-onegraph-t5000" {
+    c.build_threads = BUILD_THREADS;
+    if kind.starts_with("tv-onegraph-t5000") {
         c.max_segments = 1;
         c.tail_limit = 5000;
     }
@@ -327,8 +331,9 @@ impl Arm for TvArm {
             .unwrap()
             .replace(|c: char| c == '"' || c == '\\' || c.is_control(), "'");
         format!(
-            "{{\"setting\":\"{}\",\"build_threads\":{},\"tail_limit\":{},\"max_segments\":{},\"seals\":{},\"merges\":{},\"settles\":{},\"refused\":{},\"seal_ms_max\":{:.0},\"merge_ms_max\":{:.0},\"errors\":{},\"dead_threads\":{stopped},\"last_error\":\"{clean}\",\"shape\":{}}}",
+            "{{\"setting\":\"{}\",\"sq8_only\":{},\"build_threads\":{},\"tail_limit\":{},\"max_segments\":{},\"seals\":{},\"merges\":{},\"settles\":{},\"refused\":{},\"seal_ms_max\":{:.0},\"merge_ms_max\":{:.0},\"errors\":{},\"dead_threads\":{stopped},\"last_error\":\"{clean}\",\"shape\":{}}}",
             self.kind,
+            cfg.graph.sq8_only,
             cfg.build_threads,
             cfg.tail_limit,
             cfg.max_segments,

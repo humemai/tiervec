@@ -3,7 +3,7 @@
 
 `call` is the time of the call; `due` is from the moment the operation was due (the limits of #723 are on `due`: recall@10 at least 0.95
 at every checkpoint, search p99 at most 100 ms, slowest operation at most 1 s, no deleted row returned, every probed new row found, the
-whole stream done). `peak MiB` is VmHWM of the whole process, the load included. With --smoke the runs are also checked, and the program
+whole stream done). `group` says what a sealed row is scored on: only compare rows of one group. `peak MiB` is VmHWM of the whole process, the load included. With --smoke the runs are also checked, and the program
 exits 1 when a check fails."""
 import json
 import pathlib
@@ -15,7 +15,7 @@ if args and args[0] == "--smoke":
     smoke_ops, args = int(args[1]), args[2:]
 
 HEAD = [
-    "index", "run", "rows", "ops", "lowest recall@10", "meets limits", "effort", "search p50/p99 ms call", "search p50/p99 ms due",
+    "index", "group", "run", "rows", "ops", "lowest recall@10", "meets limits", "effort", "search p50/p99 ms call", "search p50/p99 ms due",
     "add p50/p99 ms call", "update p50/p99 ms call", "delete p50/p99 ms call", "slowest op ms due", "load s", "peak MiB load",
     "peak MiB", "end anon MiB", "CPU s per 1,000 ops", "open s", "peak MiB open", "log rows replayed (DiskANN3) or tail rows (tiervec) at open", "database MB",
     "index in the database MB", "snapshot file MB", "total MB", "SQLite cache MiB",
@@ -48,7 +48,8 @@ for d in map(pathlib.Path, args):
         db = o["db_bytes"] / 1e6
         side = 0.0 if tv else o["snapshot_bytes"] / 1e6
         rows.append([
-            f"tiervec {r['kind'][3:]}" if tv else "DiskANN3", d.name, str(r["n"]), str(r["ops"]), f"{recall:.3f}", "yes" if ok else "no",
+            f"tiervec {r['kind'][3:]}" if tv else "DiskANN3",
+            "codes only" if tv and bg["sq8_only"] else "codes + recheck from the host table", d.name, str(r["n"]), str(r["ops"]), f"{recall:.3f}", "yes" if ok else "no",
             f"{r['setting']:g}",
             f"{ms(r['search']['p50_us'])}/{ms(r['search']['p99_us'])}",
             f"{ms(r['search']['sched_p50_us'])}/{ms(r['search']['sched_p99_us'])}",
@@ -70,8 +71,10 @@ for d in map(pathlib.Path, args):
             }
             problems += [f"{r['kind']}: failed: {k}" for k, v in checks.items() if not v]
 
-if smoke_ops is not None and sorted(seen) != ["tv-onegraph-t5000", "tv-segments"]:
-    problems.append(f"the smoke has the runs {seen}, not both settings")
+if smoke_ops is not None and sorted(seen) != [
+    "tv-onegraph-t5000", "tv-onegraph-t5000-recheck", "tv-segments", "tv-segments-recheck",
+]:
+    problems.append(f"the smoke has the runs {seen}, not the four settings")
 print("| " + " | ".join(HEAD) + " |")
 print("|" + "---|" * len(HEAD))
 for row in rows:

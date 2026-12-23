@@ -13,7 +13,7 @@ use crate::graph::Heap;
 use crate::kernel::Kernel;
 use crate::mapped::{HalfWords, Vectors};
 use crate::quantkernel::QuantKernel;
-use crate::rows::Rows;
+use crate::rows::{CHUNK_ROWS, Rows};
 use crate::segment::{Metric, Segment, Sq8, f16_to_f32, f32_to_f16};
 use crate::sq8mean::{MeanSum, mean_of, quantize_about};
 use crate::writer::StoredVectors;
@@ -148,23 +148,22 @@ impl Packed {
         let mean = sum.mean();
         let n = self.half.len() / dim;
         self.codes = vec![0; n * dim];
-        self.base = Vec::with_capacity(n);
-        self.delta = Vec::with_capacity(n);
-        self.norm = Vec::with_capacity(n);
-        for (r, (half, codes)) in self
-            .half
-            .chunks_exact(dim)
-            .zip(self.codes.chunks_exact_mut(dim))
-            .enumerate()
-        {
-            widen(&mut row, half, self.span.get(r));
-            let (base, delta, norm) = quantize_about(&mean, metric, &row, codes);
-            self.base.push(base);
-            self.delta.push(delta);
-            self.norm.push(norm);
+        self.base = vec![0.0; n];
+        self.delta = vec![0.0; n];
+        self.norm = vec![0.0; n];
+        // From the last row to the first: with `codes_only` the 16-bit copy gives its memory back from its end as the codes take theirs, so that
+        // they overlap by one block of `CHUNK_ROWS` rows at most (as in `Rows::from_vec`)
+        for r in (0..n).rev() {
+            let at = r * dim..(r + 1) * dim;
+            widen(&mut row, &self.half[at.clone()], self.span.get(r));
+            (self.base[r], self.delta[r], self.norm[r]) =
+                quantize_about(&mean, metric, &row, &mut self.codes[at.clone()]);
+            if self.codes_only && r.is_multiple_of(CHUNK_ROWS) {
+                self.half.truncate(at.start);
+                self.half.shrink_to_fit();
+            }
         }
         if self.codes_only {
-            self.half = Vec::new();
             self.span = Vec::new();
         }
         mean

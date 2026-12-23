@@ -3,8 +3,9 @@
 //! A slot is written once. The writer fills a slot and then publishes a view that says how many slots it holds; a search reads only the
 //! slots below the count of its view, so it never looks at a slot that is being written. A replace or a delete does not touch the slot of
 //! the old copy except for one number, its `retired` mark: the version at which it went, 0 while it lives. A search as of version `at`
-//! looks at a slot unless its mark is not 0 and at most `at`. Everything is safe Rust but one read of a frozen tail (`FrozenRows`): the numbers are atomics, written with `Relaxed` before
-//! the publish (the swap of the view is the release) and the marks with `Release`, which a search reads with `Acquire`.
+//! looks at a slot unless its mark is not 0 and at most `at`. Everything is safe Rust but one read, of the vector of a published slot where it lies (`Chunk::in_place`): the numbers are atomics,
+//! written with `Relaxed` before the publish (the swap of the view is the release) and the marks with `Release`, which a search reads with
+//! `Acquire`.
 //!
 //! With `tailQuant` SQ8 a slot also holds the SQ8 codes of its vector, their scale, and for L2 the squared norm (what `FlatIndex` of Java keeps
 //! for a quantized scan). A search then scans the codes for `RERANK * k` candidates and rescores them in fp32, unless `RERANK * k` reaches the
@@ -155,13 +156,8 @@ impl FrozenRows {
             .map(|i| {
                 let (c, off) = self.spots[i];
                 let chunk = &self.chunks[c as usize];
-                let at = off as usize * self.dim;
-                // SAFETY: `AtomicU32` has the layout of `u32` (and `f32::from_bits` is a bit cast), the slice is inside `chunk.vecs` (`off` is
-                // a slot of the chunk and a slot holds `dim` words), and nothing writes these words (see the type): the only accesses are
-                // loads, by this slice and by searches, which are not a race. The chunk lives as long as `self`.
-                let floats = unsafe {
-                    std::slice::from_raw_parts(chunk.vecs.as_ptr().add(at) as *const f32, self.dim)
-                };
+                // SAFETY: the slot was written before the tail was frozen, and a frozen tail takes no writes (see the type)
+                let floats = unsafe { chunk.in_place(off as usize, self.dim) };
                 (self.ids[i], self.vers[i], floats)
             })
             .collect()
@@ -442,7 +438,7 @@ impl TailRef {
                 return Vec::new(); // the caller sees the stop in the scratch
             }
             let mut top = TopK::new(want);
-            let mut row = vec![0.0f32; scan.dim];
+            let mut buf = Vec::new();
             // the candidates in the order of the heap, as `rerankInto` of Java reads them
             for i in 0..cs.s.len() {
                 if poll.poll_before(scan.context, 1) {
@@ -452,8 +448,8 @@ impl TailRef {
                 let (c, start) = locate(slot, self.max);
                 let chunk = &self.chunks[c];
                 let off = slot - start;
-                chunk.load_row(off, &mut row);
-                top.offer(scan.exact(query, &row), cs.id[i], slot);
+                let row = chunk.row(off, scan.dim, &mut buf);
+                top.offer(scan.exact(query, row), cs.id[i], slot);
             }
             top.drain_sorted()
         } else {
@@ -491,8 +487,9 @@ impl TailRef {
             0.0
         };
         let mut code = vec![0i8; if coded { dim } else { 0 }];
-        // the fp32 slots wait here until four of them can be scored in one pass of the four-row kernel (issue #722): the offers keep slot order
-        let mut rows: [Vec<f32>; 4] = std::array::from_fn(|_| vec![0.0f32; dim]);
+        // the fp32 slots wait here until four of them can be scored in one pass of the four-row kernel (issue #722): the offers keep slot order.
+        // The buffers are used by the model-checked builds only, which cannot read a row where it lies
+        let mut rows: [Vec<f32>; 4] = Default::default();
         let mut waiting: Vec<(usize, i64)> = Vec::with_capacity(4);
         for chunk in self.chunks.iter() {
             if chunk.start >= self.slots {
@@ -550,12 +547,35 @@ impl TailRef {
 }
 
 impl Chunk {
-    /// the stored vector of a slot
-    fn load_row(&self, off: usize, row: &mut [f32]) {
-        let dim = row.len();
-        for (j, x) in row.iter_mut().enumerate() {
-            *x = f32::from_bits(self.vecs[off * dim + j].load(Ordering::Relaxed));
-        }
+    /// The stored vector of a slot, where it lies. A copy of it, one load a float, cost several times the kernel that scores it (issue #722).
+    ///
+    /// # Safety
+    ///
+    /// The slot must be written and published to the caller: a slot below the count of a view that the caller holds, or a slot of a frozen
+    /// tail. A slot is written once, so nothing writes its words after that.
+    #[cfg(not(any(loom, shuttle)))]
+    unsafe fn in_place(&self, off: usize, dim: usize) -> &[f32] {
+        let words = &self.vecs[off * dim..(off + 1) * dim];
+        // SAFETY: `AtomicU32` has the layout of `u32` (and `f32::from_bits` is a bit cast), the slice is inside `vecs`, and by the contract
+        // of this function nothing writes these words while the slice lives: the only accesses are reads, which are not a race.
+        unsafe { std::slice::from_raw_parts(words.as_ptr().cast::<f32>(), words.len()) }
+    }
+
+    /// the vector of a slot that the caller's view holds; `_buf` is for the model-checked builds
+    #[cfg(not(any(loom, shuttle)))]
+    fn row<'a>(&'a self, off: usize, dim: usize, _buf: &'a mut Vec<f32>) -> &'a [f32] {
+        // SAFETY: every caller reads slots below the count of the view that it searches
+        unsafe { self.in_place(off, dim) }
+    }
+
+    /// as above, copied into `buf`: the atomics of loom and shuttle have no plain layout
+    #[cfg(any(loom, shuttle))]
+    fn row<'a>(&'a self, off: usize, dim: usize, buf: &'a mut Vec<f32>) -> &'a [f32] {
+        buf.clear();
+        buf.extend(
+            (0..dim).map(|j| f32::from_bits(self.vecs[off * dim + j].load(Ordering::Relaxed))),
+        );
+        buf
     }
 }
 
@@ -570,17 +590,23 @@ impl Scan<'_> {
         top: &mut TopK,
     ) {
         if waiting.len() == 4 {
-            for (row, &(off, _)) in rows.iter_mut().zip(waiting.iter()) {
-                chunk.load_row(off, row);
-            }
-            let scores = self.exact4(query, [&rows[0], &rows[1], &rows[2], &rows[3]]);
+            let [a, b, c, d] = rows;
+            let scores = self.exact4(
+                query,
+                [
+                    chunk.row(waiting[0].0, self.dim, a),
+                    chunk.row(waiting[1].0, self.dim, b),
+                    chunk.row(waiting[2].0, self.dim, c),
+                    chunk.row(waiting[3].0, self.dim, d),
+                ],
+            );
             for (&(off, id), score) in waiting.iter().zip(scores) {
                 top.offer(score, id, chunk.start + off);
             }
         } else {
             for &(off, id) in waiting.iter() {
-                chunk.load_row(off, &mut rows[0]);
-                top.offer(self.exact(query, &rows[0]), id, chunk.start + off);
+                let row = chunk.row(off, self.dim, &mut rows[0]);
+                top.offer(self.exact(query, row), id, chunk.start + off);
             }
         }
         waiting.clear();
@@ -817,6 +843,34 @@ mod tests {
         // the view reads every row through the chunks of that size
         let snap = w.snapshot();
         assert_eq!(snap.rows(), rows as usize);
+    }
+
+    /// issue #722: a search reads the rows of its snapshot where they lie while the writer fills later slots of the same chunk; the answer is
+    /// that of the snapshot. Miri checks that the two do not race.
+    #[cfg(not(any(loom, shuttle)))]
+    #[test]
+    fn a_search_reads_rows_in_place_beside_a_writer() {
+        let dim = 8;
+        for quant in [Quant::None, Quant::Sq8] {
+            let (mut w, kernel) = filled(quant, Metric::L2, 41, dim);
+            let snap = w.snapshot();
+            let query = row(3, dim);
+            let search = || {
+                let scan = scan_of(&kernel, Metric::L2, dim, 41);
+                snap.search(&scan, &query, 5, &mut crate::graph::Scratch::new())
+            };
+            let before = search();
+            assert_eq!(before[0].id, 3);
+            std::thread::scope(|scope| {
+                let beside = scope.spawn(search);
+                for id in 41..56 {
+                    w.put(id, &row(id, dim), id as u64 + 1);
+                }
+                w.remove(3, 100); // after the version of the snapshot
+                assert_eq!(beside.join().unwrap(), before);
+            });
+            assert_eq!(search(), before);
+        }
     }
 
     /// issue #703: the rows of a frozen tail are read where they lie, in the chunks, and equal the copy of `live_rows`

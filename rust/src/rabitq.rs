@@ -823,31 +823,70 @@ pub(crate) struct Records {
 }
 
 impl Records {
+    #[cfg(test)]
     pub(crate) fn new(rq: &Rabitq, codes: &RabitqCodes) -> Records {
         assert_eq!(rq.bits, 1);
+        let mut records = Records::empty(rq, codes.len());
+        for (code, f) in codes.codes.chunks_exact(records.cb).zip(&codes.factors) {
+            records.push(rq.metric, code, f);
+        }
+        records
+    }
+
+    fn empty(rq: &Rabitq, rows: usize) -> Records {
         let cb = rq.code_bytes();
         let stride = cb + 12;
-        let mut data = Vec::with_capacity(stride * codes.len());
-        for (code, f) in codes.codes.chunks_exact(cb).zip(&codes.factors) {
-            data.extend_from_slice(code);
-            let add = match rq.metric {
-                Metric::L2 => f.nr * f.nr,
-                Metric::Dot | Metric::Cosine => f.rc,
-            };
-            for v in [add, f.nr * f.inv_kappa, f.nr * f.err] {
-                data.extend_from_slice(&v.to_le_bytes());
-            }
-        }
         #[cfg(target_arch = "x86_64")]
         let avx2 = std::arch::is_x86_feature_detected!("avx2");
         #[cfg(not(target_arch = "x86_64"))]
         let avx2 = false;
         Records {
-            data,
+            data: Vec::with_capacity(stride * rows),
             stride,
             cb,
             avx2,
         }
+    }
+
+    fn push(&mut self, metric: Metric, code: &[u8], f: &RowFactors) {
+        self.data.extend_from_slice(code);
+        let add = match metric {
+            Metric::L2 => f.nr * f.nr,
+            Metric::Dot | Metric::Cosine => f.rc,
+        };
+        for v in [add, f.nr * f.inv_kappa, f.nr * f.err] {
+            self.data.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+
+    /// the quantizer and the records of `n` rows that `row` writes one at a time: the centroid and the codes of `encode_rows`, without the
+    /// rows side by side in memory and without codes kept apart
+    pub(crate) fn from_rows(
+        dim: usize,
+        metric: Metric,
+        seed: u64,
+        n: usize,
+        mut row: impl FnMut(usize, &mut [f32]),
+    ) -> Result<(Rabitq, Records), Error> {
+        let mut v = vec![0.0f32; dim];
+        let mut sum = vec![0.0f64; dim];
+        for i in 0..n {
+            row(i, &mut v);
+            add_to(&mut sum, &v);
+        }
+        let rq = Rabitq::new(dim, 1, metric, Some(&average(&sum, n)), seed)?;
+        let mut records = Records::empty(&rq, n);
+        let mut code = Vec::new();
+        for i in 0..n {
+            row(i, &mut v);
+            let f = rq.encode(&v, &mut code);
+            records.push(metric, &code, &f);
+        }
+        Ok((rq, records))
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        self.data.len()
     }
 
     #[inline(always)]
@@ -1216,6 +1255,11 @@ mod records_test {
                     .collect();
                 let (rq, codes) = Rabitq::encode_rows(&v, dim, 1, metric, 1).unwrap();
                 let rec = Records::new(&rq, &codes);
+                let (_, streamed) = Records::from_rows(dim, metric, 1, 40, |i, out| {
+                    out.copy_from_slice(&v[i * dim..(i + 1) * dim]);
+                })
+                .unwrap();
+                assert!(streamed.data == rec.data, "{dim} {metric:?}");
                 let q = RabitqQuery::new(&rq, &v[dim..2 * dim]);
                 for base in (0..40u32).step_by(4) {
                     let four = rec.estimate4(&rq, &q, [base, base + 1, base + 2, base + 3]);

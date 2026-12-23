@@ -440,6 +440,12 @@ pub mod proto {
     pub fn variant(v: usize) {
         V.store(v, Relaxed);
     }
+    pub(super) static RECORD_BYTES: AtomicU64 = AtomicU64::new(0);
+    pub(super) static RECORD_US: AtomicU64 = AtomicU64::new(0);
+    /// the bytes of the records that were made last, and the microseconds that making them took
+    pub fn records() -> (u64, u64) {
+        (RECORD_BYTES.load(Relaxed), RECORD_US.load(Relaxed))
+    }
     pub(super) static EST: AtomicU64 = AtomicU64::new(0);
     pub(super) static D8: AtomicU64 = AtomicU64::new(0);
     pub fn set(r: usize, scale: f32) {
@@ -836,6 +842,25 @@ impl Search<'_> {
         (visited + 1, false)
     }
 
+    /// PROTOTYPE (#803): one record a row, made from the decoded rows by the first search that asks
+    fn records(&self) -> (crate::rabitq::Rabitq, crate::rabitq::Records) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let t = std::time::Instant::now();
+        let (n, dim) = (self.seg.info.n, self.seg.info.dim);
+        let mut buf = Vec::new();
+        let made = crate::rabitq::Records::from_rows(
+            dim,
+            self.seg.info.metric,
+            crate::segment::RABITQ_SEED,
+            n,
+            |row, out| out.copy_from_slice(self.seg.row_into(row, &mut buf)),
+        )
+        .unwrap();
+        proto::RECORD_BYTES.store(made.1.bytes() as u64, Relaxed);
+        proto::RECORD_US.store(t.elapsed().as_micros() as u64, Relaxed);
+        made
+    }
+
     /// PROTOTYPE (#803): `beam_onebit` with the parts of `proto::V`
     fn beam_records(
         &self,
@@ -847,15 +872,11 @@ impl Search<'_> {
         v: usize,
     ) -> (usize, bool) {
         use std::sync::atomic::Ordering::Relaxed;
-        let one = self.onebit();
-        let rec = self
-            .seg
-            .records
-            .get_or_init(|| crate::rabitq::Records::new(&one.rq, &one.codes));
+        let (rq, rec) = self.seg.records.get_or_init(|| self.records());
         let q = if v >= 4 {
-            RabitqQuery::new_wide(&one.rq, &s.query)
+            RabitqQuery::new_wide(rq, &s.query)
         } else {
-            RabitqQuery::new(&one.rq, &s.query)
+            RabitqQuery::new(rq, &s.query)
         };
         let scale = f32::from_bits(proto::SCALE.load(Relaxed));
         let cosine = self.seg.info.metric == Metric::Cosine;
@@ -872,7 +893,7 @@ impl Search<'_> {
         let mut found = std::mem::take(&mut s.found);
         let (mut visited, mut ests, mut d8) = (0usize, 0u64, 0u64);
         s.stamp[entry] = s.walk;
-        let first = distance(rec.estimate(&one.rq, &q, entry)).0;
+        let first = distance(rec.estimate(rq, &q, entry)).0;
         if sorted {
             linear.insert(first, entry as u32);
         } else {
@@ -910,15 +931,15 @@ impl Search<'_> {
             if v >= 2 {
                 let (quads, rest) = pick.as_chunks::<4>();
                 for &g in quads {
-                    found.extend(rec.estimate4(&one.rq, &q, g).map(distance));
+                    found.extend(rec.estimate4(rq, &q, g).map(distance));
                 }
                 for &x in rest {
-                    found.push(distance(rec.estimate(&one.rq, &q, x as usize)));
+                    found.push(distance(rec.estimate(rq, &q, x as usize)));
                 }
             } else {
                 found.extend(
                     pick.iter()
-                        .map(|&x| distance(rec.estimate(&one.rq, &q, x as usize))),
+                        .map(|&x| distance(rec.estimate(rq, &q, x as usize))),
                 );
             }
             ests += pick.len() as u64;

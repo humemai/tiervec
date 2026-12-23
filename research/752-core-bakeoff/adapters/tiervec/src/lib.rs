@@ -38,8 +38,8 @@ pub struct bk_index {
     cosine: bool,
     tier: TieredIndex,
     live: Mutex<HashSet<u64>>,
-    scratch: Mutex<Scratch>,
-    err: Mutex<CString>,
+    /// one scratch space per search that runs: two searches do not wait for each other
+    scratch: Mutex<Vec<Scratch>>,
     touched: AtomicBool,
     threads: u32,
     params: String,
@@ -62,19 +62,15 @@ fn new_home(parent: &Path) -> R<PathBuf> {
 }
 
 thread_local! {
-    static TLS_ERR: std::cell::RefCell<CString> = std::cell::RefCell::new(CString::default());
+    // the handle (0 for open and load) and the text of this thread's last failure: a search and a write may fail at the same time
+    static TLS_ERR: std::cell::RefCell<(usize, CString)> = std::cell::RefCell::new((0, CString::default()));
 }
 
 fn cstring(s: &str) -> CString {
     CString::new(s.replace('\0', " ")).unwrap_or_default()
 }
 fn fail(h: *const bk_index, code: c_int, msg: &str) -> c_int {
-    if h.is_null() {
-        TLS_ERR.with(|e| *e.borrow_mut() = cstring(msg));
-    } else {
-        // SAFETY: a non-null handle is one that bk_open returned
-        *unsafe { &*h }.err.lock().unwrap_or_else(|e| e.into_inner()) = cstring(msg);
-    }
+    TLS_ERR.with(|e| *e.borrow_mut() = (h as usize, cstring(msg)));
     code
 }
 fn guard(h: *const bk_index, f: impl FnOnce() -> Result<(), (c_int, String)>) -> c_int {
@@ -240,8 +236,7 @@ fn make(
         tier,
         touched: AtomicBool::new(load.is_some()),
         live: Mutex::new(live),
-        scratch: Mutex::new(Scratch::new()),
-        err: Mutex::new(CString::default()),
+        scratch: Mutex::new(Vec::new()),
         threads,
         params: text,
         home,
@@ -268,6 +263,9 @@ pub extern "C" fn bk_capabilities() -> *const c_char {
             "vectors": "ram", "borrows_vectors": false,
             "native_update": false, "native_delete": true,
             "delete_note": "delete hides the row with a tombstone mark at once; space comes back when the segment is merged or compacted (deadFraction)",
+            // the library's own words, rust/src/tiered.rs (module documentation): "A search takes no lock and never waits for a writer";
+            // rust/README.md, "How it works": a search takes the view that is there, a write stores the next one
+            "search_beside_write": true,
             "filters": true, "maintain": true, "maintain_concurrent": true, "persist": true,
             "effort_name": "ef (beam of a segment search; compact beam equal)",
             "effort_grid": [20, 40, 80, 120, 160, 240, 320, 480, 640], "effort_auto": true, "abi": 1
@@ -447,10 +445,11 @@ pub unsafe extern "C" fn bk_search(
             let ef = effort as usize;
             SearchParams::new(k as usize, ef).compact_ef(ef)
         };
-        let hits = {
-            let mut sc = ix.scratch.lock().unwrap_or_else(|e| e.into_inner());
-            ix.tier.search(q, &params, &mut sc).map_err(lib_err)?
-        };
+        let pool = || ix.scratch.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sc = pool().pop().unwrap_or_default();
+        let hits = ix.tier.search(q, &params, &mut sc);
+        pool().push(sc);
+        let hits = hits.map_err(lib_err)?;
         let mut n = 0usize;
         // no filter here: the library hides a deleted row itself, and a row that it should not return has to be seen by the driver
         for hit in hits.iter().take(k as usize) {
@@ -586,12 +585,15 @@ fn copy_files(from: &Path, to: &Path) -> std::io::Result<()> {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn bk_last_error(h: *mut bk_index) -> *const c_char {
-    // SAFETY: NULL or a live handle
-    match unsafe { h.as_ref() } {
-        // the pointer stays valid until the next call on the handle (header): the CString is replaced only by `fail`
-        Some(ix) => ix.err.lock().unwrap_or_else(|e| e.into_inner()).as_ptr(),
-        None => TLS_ERR.with(|e| e.borrow().as_ptr()),
-    }
+    TLS_ERR.with(|e| {
+        let e = e.borrow();
+        // valid until the next failure on this thread
+        if e.0 == h as usize {
+            e.1.as_ptr()
+        } else {
+            c"".as_ptr()
+        }
+    })
 }
 
 #[unsafe(no_mangle)]

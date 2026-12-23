@@ -131,11 +131,11 @@ pub struct Handle<B: Backend> {
     live: Mutex<HashSet<u64>>,
     /// whether a row was ever added: bk_build is refused from then on, also when every row has been removed again
     used: std::sync::atomic::AtomicBool,
-    err: Mutex<CString>,
 }
 
 thread_local! {
-    static TLS_ERR: std::cell::RefCell<CString> = std::cell::RefCell::new(CString::default());
+    // the handle (0 for open and load) and the text of this thread's last failure: a search and a write may fail at the same time
+    static TLS_ERR: std::cell::RefCell<(usize, CString)> = std::cell::RefCell::new((0, CString::default()));
 }
 pub fn cstring(s: &str) -> CString {
     CString::new(s.replace('\0', " ")).unwrap_or_default()
@@ -159,10 +159,8 @@ fn guard<B: Backend>(h: Option<&Handle<B>>, f: impl FnOnce() -> R<()>) -> c_int 
             )
         }
     };
-    match h {
-        Some(h) => *lock(&h.err) = cstring(&msg),
-        None => TLS_ERR.with(|e| *e.borrow_mut() = cstring(&msg)),
-    }
+    let at = h.map_or(0, |h| std::ptr::from_ref(h) as usize);
+    TLS_ERR.with(|e| *e.borrow_mut() = (at, cstring(&msg)));
     code
 }
 
@@ -263,7 +261,6 @@ unsafe fn put<B: Backend>(
             cosine,
             used: std::sync::atomic::AtomicBool::new(!ids.is_empty()),
             live: Mutex::new(ids.into_iter().collect()),
-            err: Mutex::new(CString::default()),
         });
         // SAFETY: out is writable
         unsafe { *out = Box::into_raw(h) };
@@ -497,11 +494,15 @@ pub unsafe fn save<B: Backend>(h: *mut Handle<B>, path: *const c_char) -> c_int 
 }
 
 pub unsafe fn last_error<B: Backend>(h: *mut Handle<B>) -> *const c_char {
-    // SAFETY: NULL or a live handle
-    match unsafe { h.as_ref() } {
-        Some(h) => lock(&h.err).as_ptr(),
-        None => TLS_ERR.with(|e| e.borrow().as_ptr()),
-    }
+    TLS_ERR.with(|e| {
+        let e = e.borrow();
+        // valid until the next failure on this thread
+        if e.0 == h as usize {
+            e.1.as_ptr()
+        } else {
+            c"".as_ptr()
+        }
+    })
 }
 
 pub unsafe fn close<B: Backend>(h: *mut Handle<B>) -> c_int {

@@ -5,6 +5,8 @@
 // label is hnswlib's own update (the vector is replaced in place and the neighbours are re-linked), so native_update is true. A removed id that
 // is added again before its slot is reused is unmarked and updated in place: hnswlib's replace path would otherwise leave two slots with one
 // label and break its label table (checked in the conformance test "removed ids are never returned").
+// Threads: no "search_beside_write". The library's README says of add_items "Thread-safe with other `add_items` calls, but not with
+// `knn_query`", so `bakeoff beside` holds its lock around the calls.
 // Cosine: hnswlib has no cosine space; the adapter stores unit vectors and uses the inner-product space (distance 1 - dot).
 #include <algorithm>
 #include <atomic>

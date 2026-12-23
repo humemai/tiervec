@@ -23,6 +23,9 @@
 // Training. IVF centroids, PQ codebooks and SQ8 ranges are trained inside bk_build on `train_n` rows (default 64 * nlist, spread over the
 // build rows), so `add_before_build` is false. Cosine: the adapter normalizes and uses L2 on unit vectors (distance / 2 = 1 - cosine).
 // Threads: bk_build uses `threads` OpenMP threads; every other call uses one (OMP_NUM_THREADS of the process is not read).
+// No "search_beside_write": the FAISS wiki ("Threads and asynchronous calls") says "Faiss CPU indices are thread-safe for concurrent searches,
+// and other operations that do not change the index. A multithreaded use of functions that change the index needs to implement mutual
+// exclusion", so `bakeoff beside` holds its lock around the calls.
 // BLAS: FAISS needs a BLAS and LAPACK for k-means; build-deps.sh builds OpenBLAS (pinned, OpenMP, no Fortran) next to it and links it dynamically.
 //
 // Settings worth running at 1,000,000 x 768 (params; all other keys default; sources: faiss/IndexIVF*.h, the FAISS wiki "Guidelines to choose an index"

@@ -181,23 +181,18 @@ pub struct bk_index {
     capacity: AtomicUsize,
     live: Mutex<HashSet<u64>>,
     reclaimed: AtomicUsize,
-    err: Mutex<CString>,
     params_text: String,
 }
 
 thread_local! {
-    static TLS_ERR: std::cell::RefCell<CString> = std::cell::RefCell::new(CString::default());
+    // the handle (0 for open and load) and the text of this thread's last failure: a search and a write may fail at the same time
+    static TLS_ERR: std::cell::RefCell<(usize, CString)> = std::cell::RefCell::new((0, CString::default()));
 }
 fn cstring(s: &str) -> CString {
     CString::new(s.replace('\0', " ")).unwrap_or_default()
 }
 fn fail(h: *const bk_index, code: c_int, msg: &str) -> c_int {
-    if h.is_null() {
-        TLS_ERR.with(|e| *e.borrow_mut() = cstring(msg));
-    } else {
-        // SAFETY: a non-null handle is one that bk_open returned
-        *unsafe { &*h }.err.lock().unwrap_or_else(|e| e.into_inner()) = cstring(msg);
-    }
+    TLS_ERR.with(|e| *e.borrow_mut() = (h as usize, cstring(msg)));
     code
 }
 fn guard(h: *const bk_index, f: impl FnOnce() -> R<()>) -> c_int {
@@ -430,6 +425,9 @@ pub extern "C" fn bk_capabilities() -> *const c_char {
             "vectors": "ram", "borrows_vectors": false,
             "native_update": false, "native_delete": true,
             "delete_note": "Write::delete: the library's in-place two-hop repair with 3 replacements, the slot is retired at once and reusable after an epoch advance (bk_maintain = Index::try_reclaim); edges into a deleted slot that the repair did not reach stay (diskann-inmem has no public consolidation sweep); capacity is fixed at open",
+            // the library's own words at the pinned commit, diskann-inmem/src/epoch.rs: epoch-based reclamation implements "read-heavy algorithms
+            // with a moderate level of concurrent writes", and "Many threads can use this interface concurrently" (read_guard and write_guard)
+            "search_beside_write": true,
             "filters": true, "add_before_build": true, "maintain": true, "maintain_concurrent": true, "persist": false,
             "effort_name": "search_L (Knn::new(L, beam=1); at least k)",
             "effort_grid": [10, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768], "effort_auto": false, "abi": 1
@@ -475,7 +473,6 @@ pub unsafe extern "C" fn bk_open(
             core: OnceLock::new(),
             live: Mutex::new(HashSet::new()),
             reclaimed: AtomicUsize::new(0),
-            err: Mutex::new(CString::default()),
             params_text: text,
         });
         // SAFETY: out is writable
@@ -787,12 +784,15 @@ pub unsafe extern "C" fn bk_save(h: *mut bk_index, _path: *const c_char) -> c_in
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn bk_last_error(h: *mut bk_index) -> *const c_char {
-    // SAFETY: NULL or a live handle
-    match unsafe { h.as_ref() } {
-        // valid until the next call on the handle (header): the CString is replaced only by `fail`
-        Some(ix) => ix.err.lock().unwrap_or_else(|e| e.into_inner()).as_ptr(),
-        None => TLS_ERR.with(|e| e.borrow().as_ptr()),
-    }
+    TLS_ERR.with(|e| {
+        let e = e.borrow();
+        // valid until the next failure on this thread
+        if e.0 == h as usize {
+            e.1.as_ptr()
+        } else {
+            c"".as_ptr()
+        }
+    })
 }
 
 #[unsafe(no_mangle)]

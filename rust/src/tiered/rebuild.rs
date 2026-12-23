@@ -233,15 +233,20 @@ impl TieredIndex {
                         + input
                         + self.smallest_bytes_of(&w, n as u64, 0, n as u64, true);
                     let room = self.memory_room();
-                    if needed > room {
+                    // the 1-bit records of the old state are the first thing left out (issue #803)
+                    if needed - Self::one_bit_held(&w) > room {
                         return Err(Error::BuildRefused {
                             what: format!("a rebuild of {n} rows"),
                             needed,
                             room,
                         });
                     }
+                    if needed > room {
+                        self.drop_one_bit(&w);
+                    }
                 }
-                let extra = self.estimate_in(n, &pinned, how) + input;
+                let extra =
+                    self.estimate_in(n, &pinned, how) + input + self.one_bit_extra(&pinned, n);
                 let permit = self.permit(BuildKind::Rebuild, extra, "a rebuild", n)?;
                 // the versions of the rows lie above the counter of now and are taken at the swap, so a rebuild that fails leaves the counter alone
                 (pinned, how, permit, w.counter)

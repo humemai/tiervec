@@ -7,6 +7,7 @@
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
+use std::sync::Arc;
 
 use crate::build::Built;
 use crate::config::GraphParams;
@@ -14,6 +15,7 @@ use crate::crc32c::{Crc32c, crc32c};
 use crate::error::Error;
 use crate::kernel::{Kernel, SumOrder};
 use crate::mapped::{HalfWords, Vectors};
+use crate::rabitq::records::OneBit;
 use crate::rows::Rows;
 use crate::segment::{
     BYID, ENDIAN_PROBE, ENTRY_LEN, HEADER_BLOCK, HEADER_LEN, IDS, L0_EDGES, L0_OFF, LEVEL,
@@ -22,6 +24,7 @@ use crate::segment::{
     UP_EDGES, UP_IDX, UP_OFF, VEC, VEC16, VERS,
 };
 use crate::sq8mean::{MeanSum, quantize_about};
+use crate::sync::Cell;
 
 const ALIGN: u64 = 4096;
 
@@ -519,6 +522,7 @@ impl Segment {
             mut sq8,
             entry_row,
             max_level,
+            one_bit,
         } = built;
         if external {
             vectors = Vec::new();
@@ -613,6 +617,10 @@ impl Segment {
         } else {
             Vectors::Heap(vectors)
         };
+        // the 1-bit records, when the caller asked for them (issue #803): before the segment is measured or published
+        let one_bit = one_bit
+            .zip(sq8.as_ref().filter(|_| params.sq8_only))
+            .and_then(|(plan, q)| OneBit::make(q, dim, metric, plan, &|| false));
         Ok(Segment {
             info,
             kernel: Kernel::of(order),
@@ -628,6 +636,7 @@ impl Segment {
             up_edges,
             sq8,
             rabitq,
+            one_bit: Cell::new(Arc::new(one_bit.map(Arc::new))),
             dropped_code_bytes: 0,
         })
     }

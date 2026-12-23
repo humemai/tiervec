@@ -292,6 +292,8 @@ pub struct Scratch {
     /// list order)
     pick: Vec<u32>,
     dist: Vec<f32>,
+    /// the lists of the walk on 1-bit records (`onebit.rs`)
+    one_bit: onebit::Lists,
 }
 
 impl Scratch {
@@ -381,6 +383,8 @@ impl Scratch {
         }
     }
 }
+
+mod onebit;
 
 /// The size of the SQ8 codes of a segment (rows times dimensions, in bytes) from which the walk asks for the rows of the neighbors before it
 /// scores them (issue #607, item 1); below it the walk does not, since the prefetch costs more than it saves when the codes sit in the cache.
@@ -1233,7 +1237,15 @@ fn walk_leaving_out<'a>(
     }
     s.start_walk(n);
     s.stamp[left_out] = s.walk; // seen before the walk starts: never scored, never expanded, never a result
-    let (seen, _) = search.beam(s, current, current_distance, ef.max(k), 0);
+    // the walk that a search of this segment uses (issue #803)
+    let one = seg.one_bit.load();
+    let seen = match one.as_ref().as_ref() {
+        // no budget and no sample: it never asks for the scan
+        Some(one) if search.q8 => search
+            .beam_one_bit(s, one, current, current_distance, (ef.max(k), k), 0, 0.0)
+            .unwrap_or(n),
+        _ => search.beam(s, current, current_distance, ef.max(k), 0).0,
+    };
     (search, seen)
 }
 
@@ -1360,7 +1372,17 @@ fn search_with(
     } else {
         0
     };
-    let (seen, exhausted) = if walk_first {
+    // a segment with 1-bit records walks on them (issue #803)
+    let one = seg.one_bit.load();
+    let (seen, exhausted) = if let Some(one) = one.as_ref().as_ref().filter(|_| search.q8) {
+        let below = if walk_first { params.scan_below } else { 0.0 };
+        let walked = search.beam_one_bit(s, one, current, current_distance, (ef, k), budget, below);
+        match walked {
+            Some(seen) => (seen, false),
+            None if s.poll_stopped() => return Found::Hits(Vec::new()),
+            None => return search.scan(s, k, defer),
+        }
+    } else if walk_first {
         match search.walk_first(s, current, current_distance, ef, budget, params.scan_below) {
             Some(seen) => (seen, false),
             None if s.poll_stopped() => return Found::Hits(Vec::new()),

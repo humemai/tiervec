@@ -12,7 +12,7 @@ use crate::config::GraphParams;
 /// the slots that the graph builder of Java allocates at a time (`GraphIndex.CHUNK`)
 const CHUNK: u64 = 1024;
 /// a memory budget does not shrink the automatic segment limit below this many rows (`LEAST_AUTOMATIC_ROWS`)
-const LEAST_AUTOMATIC_ROWS: u64 = 100_000;
+pub(super) const LEAST_AUTOMATIC_ROWS: u64 = 100_000;
 
 /// How a segment is held: SQ8 codes on the heap (`sq8`), fp32 vectors in the mapped file (`mapped`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

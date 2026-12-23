@@ -698,6 +698,7 @@ impl TieredIndex {
         // the holder of the write lock is not waited for (the commit hook runs here)
         match self.locked_due(self.ready(RELAYOUT), self.ready(MERGE)) {
             Some(true) => self.submit(),
+            Some(false) if self.one_bit_due() => self.submit(),
             Some(false) => {}
             // a writer looks again after its batch, but a reader (`config`, `bytes_held`) calls no hook: the host timer looks again
             None => self.ask_cut_timer(),
@@ -989,6 +990,10 @@ impl TieredIndex {
                 }
                 Err(e) => return Err(e),
             }
+        }
+        // the 1-bit records that segments lack (a tier after `open`); not on a thread that waits with a deadline
+        if inline_deadline().is_none() {
+            self.tend_one_bit();
         }
         refused.map_or(Ok(None), Err)
     }

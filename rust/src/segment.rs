@@ -6,7 +6,7 @@
 use std::fs::File;
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use crate::crc32c::{Crc32c, crc32c};
 use crate::error::Error;
@@ -14,7 +14,9 @@ use crate::graph::{self, Hit, Scratch, SearchParams};
 use crate::kernel::{Kernel, SumOrder};
 use crate::mapped::{HalfWords, Map, Mapping, Vectors};
 use crate::quantkernel::{QuantKernel, Widen};
+use crate::rabitq::records::OneBit;
 use crate::rows::Rows;
+use crate::sync::Cell;
 
 pub(crate) const MAGIC: &[u8; 8] = b"TVSEG001";
 pub(crate) const LOCATOR_MAGIC: &[u8; 8] = b"TVSEGEND";
@@ -715,6 +717,9 @@ pub struct Segment {
     pub(crate) sq8: Option<Sq8>,
     /// the RaBitQ codes, when the segment has them (`info.rabitq_bits`): the walk runs on them instead of on the SQ8 codes
     pub(crate) rabitq: Option<RabitqSeg>,
+    /// the 1-bit records that the walk of a codes-only segment runs on (issue #803): derived from the SQ8 codes, in memory only, and set
+    /// and dropped while searches run
+    pub(crate) one_bit: Cell<Option<Arc<OneBit>>>,
     /// the bytes of the SQ8 sections that an open dropped from the file's segment in place: the file still holds them, the segment does not
     pub(crate) dropped_code_bytes: u64,
 }
@@ -781,6 +786,16 @@ impl Segment {
             + self.rabitq.as_ref().map_or(0, |r| {
                 r.codes.code_bytes().len() + 4 * (5 * r.codes.len() + r.rq.centroid().len())
             })
+            + self.one_bit_bytes()
+    }
+
+    /// the bytes of the 1-bit records, 0 when the segment has none
+    pub(crate) fn one_bit_bytes(&self) -> usize {
+        self.one_bit
+            .load()
+            .as_ref()
+            .as_ref()
+            .map_or(0, |r| r.held_bytes())
     }
 
     /// Checks the CRC32C of the mapped vectors (`VEC` or `VEC16`) against the file's section table. A segment whose vectors are on the heap checked it when it was
@@ -1073,6 +1088,7 @@ impl Segment {
             up_edges,
             sq8,
             rabitq,
+            one_bit: Cell::new(Arc::new(None)),
             dropped_code_bytes: 0,
         })
     }

@@ -128,6 +128,9 @@ fn mapping_of(cfg: &Config) -> Mapping {
 mod kept_mean_tests;
 mod maintain;
 pub(crate) mod merge;
+mod onebit;
+#[cfg(all(test, not(any(loom, shuttle))))]
+mod onebit_tests;
 #[cfg(all(test, not(any(loom, shuttle))))]
 mod packed_tests;
 mod persist;
@@ -320,6 +323,8 @@ pub struct TieredIndex {
     /// what the segments and the tail rows hold, by the arithmetic of the segment limit (`heldBytesForLimit`), kept at each publish so that a
     /// reader of the limit takes no lock
     limit_held: AtomicU64,
+    /// the part of `limit_held` that is 1-bit records: the segment limit leaves it out, as the records are the first thing to go
+    records_held: AtomicU64,
     /// what this tier reports to `heap_share` (`HeapShare.Part`)
     share: crate::heap_share::Part,
     /// whether the segments are the ones that the last report counted (`sharedSegs` of Java), so that a change of segments is always reported
@@ -731,6 +736,7 @@ impl TieredIndex {
             search_stats,
             env,
             limit_held: AtomicU64::new(0),
+            records_held: AtomicU64::new(0),
             share: crate::heap_share::Part::new(),
             shared_segs: Mutex::new(0),
             fixed,
@@ -822,7 +828,7 @@ impl TieredIndex {
             codes_only: cfg.graph.sq8_only,
             from_codes: layout::builds_from_codes(&cfg.graph),
         };
-        self.estimate_in(rows, cfg, how)
+        self.estimate_in(rows, cfg, how) + self.one_bit_estimate(cfg, rows)
     }
 
     /// the estimate of a build in the layout `how`
@@ -886,6 +892,20 @@ impl TieredIndex {
         what: &str,
         kind: Build,
     ) -> Result<u64, Error> {
+        let extra = self.check_budget_without_records(w, rows, cfg, how, what, kind)?;
+        // the host is asked for the records too, but no build is refused on their account (issue #803)
+        Ok(extra + self.one_bit_extra(cfg, rows))
+    }
+
+    fn check_budget_without_records(
+        &self,
+        w: &Writer,
+        rows: usize,
+        cfg: &Config,
+        how: Layout,
+        what: &str,
+        kind: Build,
+    ) -> Result<u64, Error> {
         // the bytes that the build adds to what the tier holds: what the host is asked for (`permitBytes`)
         let extra = if Self::automatic(cfg) {
             let (dim, m) = (self.dim as u64, u64::from(cfg.graph.m));
@@ -932,6 +952,11 @@ impl TieredIndex {
         // a merge that builds (its permit is held) and a seal beside it are both in the budget
         let needed = Self::held_by(w) + extra + self.maint.merge_reserved.load(Ordering::Acquire);
         if needed > budget {
+            // the 1-bit records are the first thing left out: they go before a build is refused (issue #803)
+            if needed - Self::one_bit_held(w) <= budget {
+                self.drop_one_bit(w);
+                return Ok(extra);
+            }
             return Err(refuse(needed, budget));
         }
         Ok(extra)
@@ -1036,6 +1061,8 @@ impl TieredIndex {
     /// caller has finished the writes that took those versions.
     fn publish(&self, w: &Writer) {
         self.maint.note_tail(w.tail.live() == 0);
+        self.records_held
+            .store(Self::one_bit_held(w), Ordering::Release);
         self.limit_held
             .store(Self::limit_held_by(w), Ordering::Release);
         self.frozen_held
@@ -1366,7 +1393,9 @@ impl TieredIndex {
         match cfg.max_segment_rows {
             0 => self.automatic_row_cap(
                 self.memory_room(),
-                self.limit_held.load(Ordering::Acquire),
+                self.limit_held
+                    .load(Ordering::Acquire)
+                    .saturating_sub(self.records_held.load(Ordering::Acquire)),
                 how,
                 cfg,
             ),
@@ -1455,6 +1484,7 @@ impl TieredIndex {
             if !graph.sq8 {
                 built.sq8 = None; // the temporary codes of a build for a RaBitQ index
             }
+            built.one_bit = self.one_bit_plan(&graph, built.ids.len(), threads, None);
             // a segment that walks on codes and has enough rows measures its own effort here, and the footer keeps it (`effort.rs`)
             let segment = measured_segment(
                 built,
@@ -1530,6 +1560,13 @@ impl TieredIndex {
             built.sq8 = None; // the temporary codes of a build for a RaBitQ index
         }
         let by_row: Vec<i64> = built.ids.iter().map(|id| vers[id]).collect();
+        let base = seg.one_bit.load().as_ref().clone();
+        built.one_bit = self.one_bit_plan(
+            &params,
+            built.ids.len(),
+            threads,
+            base.map(|b| (b, seen.to_vec())),
+        );
         let spill = if how.mapped {
             {
                 let w = lock(&self.write);

@@ -198,6 +198,10 @@ pub struct Config {
     pub max_segment_rows: u32,
     /// the beam of a segment that walks on SQ8 codes when a search names none
     pub compact_ef_search: u32,
+    /// Whether a segment that holds SQ8 codes alone (`graph.sq8Only`) is walked on 1-bit records derived from them (`oneBitWalk`, issue
+    /// #803): `true` is `AUTO`, the default, which does it for a large enough segment when the memory budget has room for the records;
+    /// `false` never does. It changes no file and is not part of the fingerprint
+    pub one_bit_walk: bool,
 }
 
 /// the beam of a segment that walks on SQ8 codes when a search names none
@@ -207,6 +211,7 @@ const EF_SEARCH: &str = "graph.efSearch";
 const SQ8_CENTERED: &str = "graph.sq8Centered";
 const SPLIT_BEAM: &str = "splitBeam";
 const COMPACT_EF: &str = "compactEfSearch";
+const ONE_BIT_WALK: &str = "oneBitWalk";
 
 impl Default for Config {
     fn default() -> Config {
@@ -236,6 +241,7 @@ impl Config {
             vector_storage: VectorStorage::Auto,
             max_segment_rows: 0,
             compact_ef_search: DEFAULT_COMPACT_EF_SEARCH,
+            one_bit_walk: true,
         }
     }
 
@@ -356,6 +362,10 @@ impl Config {
         );
         put("maxSegmentRows", self.max_segment_rows.to_string());
         put(COMPACT_EF, self.compact_ef_search.to_string());
+        put(
+            ONE_BIT_WALK,
+            if self.one_bit_walk { "AUTO" } else { "false" }.into(),
+        );
         m
     }
 
@@ -537,7 +547,13 @@ fn read<K: AsRef<str>, V: AsRef<str>>(
         _ => return Err(bad(&m, "tailQuant", "one of [AUTO, NONE, SQ8, BINARY]")),
     };
     let int = i32::MAX as i64;
+    let one_bit_walk = match m[ONE_BIT_WALK].as_str() {
+        "AUTO" => true,
+        "false" => false,
+        _ => return Err(bad(&m, ONE_BIT_WALK, "AUTO or false")),
+    };
     let config = Config {
+        one_bit_walk,
         tail_limit: whole(&m, "tailLimit", 1, int)? as u32,
         // tailAgeMs and mergeRatePerSec take any number: 0 and below mean "never by age" and "no cap"
         tail_age_ms: whole(&m, "tailAgeMs", i64::MIN, i64::MAX)?,
@@ -796,7 +812,7 @@ mod tests {
             "the order of Java, not a sorted one"
         );
         let m: BTreeMap<&str, String> = ordered.into_iter().collect();
-        assert_eq!(m.len(), 27, "the 17 components, the graph as 11 keys");
+        assert_eq!(m.len(), 28, "the 18 components, the graph as 11 keys");
         assert_eq!(m["graph.M"], "16");
         assert_eq!(m["deadFraction"], "0.3");
         assert_eq!(m["graph.alpha"], "1.0");

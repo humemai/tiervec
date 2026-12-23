@@ -2,7 +2,30 @@
 
 A research prototype for one question: can DiskANN3's in-memory graph be the engine under my own transaction and durability layer in SQLite, for an agent memory where rows are added, changed, and deleted all the time? The earlier prototype in [`../diskann3`](../diskann3) kept the graph in SQLite and was too slow. Here the graph is a cache in memory.
 
-Status: the correctness tests pass with cosine and with L2, with the graph update in the background thread ([cosine](results/test-cos-background.txt), [L2](results/test-l2-background.txt)) and at the commit ([cosine](results/test-cos-commit.txt), [L2](results/test-l2-commit.txt)). **Speed, memory, and disk use are not measured**: the kit in [`kit/`](kit) has not run on a benchmark host.
+Status: the correctness tests pass with cosine and with L2, with the graph update in the background thread ([cosine](results/test-cos-background.txt), [L2](results/test-l2-background.txt)) and at the commit ([cosine](results/test-cos-commit.txt), [L2](results/test-l2-commit.txt)). The kit in [`kit/`](kit) ran the write mix at 100,000 and 1,000,000 vectors ([results](#results)). The read mix has not run.
+
+## Results
+
+The write mix of #723: mostly changes, 200 operations per second, cosine, 768 dimensions, a quota of 4 cores. The limits are a recall@10 of at least 0.95 at every checkpoint, a search p99 of at most 100 ms, and no operation over 1 second. Times count from the moment an operation was due.
+
+|  | 100,000, background | 100,000, commit | 1,000,000, background | 1,000,000, commit |
+|---|---|---|---|---|
+| Lowest recall@10 | 0.935 | 0.940 | 0.961 | 0.961 |
+| Search p50 / p99, ms | 0.8 / 1.5 | 0.8 / 44.3 | 1.5 / 6.0 | 1.7 / 5,344.5 |
+| Add p50 / p99, ms | 0.2 / 8.4 | 1.2 / 42.5 | 0.2 / 9.9 | 2.2 / 5,416.7 |
+| Slowest operation, ms | 31 | 302 | 33 | 10,812 |
+| Load, s | 13 | 12 | 261 | 304 |
+| Peak memory, MiB | 488 | 443 | 1,879 | 1,859 |
+| Written per changed row, kB | 39 | 39 | 37 | 37 |
+| CPU s per 1,000 operations | 1.29 | 1.18 | 1.92 | 2.10 |
+| Open after the run, s | 0.3 | 0.4 | 57.3 | 56.6 |
+| Meets the limits | no | no | yes | no |
+
+One run of each, with other jobs on the other cores of the machine (EX63), so small differences mean nothing. No deleted row came back, and every new row that was probed was found. The full table is [`results/kit-20261223c.md`](results/kit-20261223c.md).
+
+- **With the graph updated in the background, it meets every limit at 1,000,000 vectors.** At 100,000 it misses the recall limit: the effort of 60 that the load chose for a target of 0.95 leaves no margin once rows change.
+- **With the graph updated at the commit, single writes wait for up to 11 seconds** at 1,000,000 vectors. The writer then pays for the cleanup of edges to deleted rows and for the snapshot. That this is the cause is read from the code, not measured.
+- **An open after the run takes about 57 seconds** at 1,000,000 vectors, because the last snapshot was 101,555 changed rows old and they are inserted again. More snapshots would make it shorter, at about 1.1 GB written for each.
 
 ## How it works
 

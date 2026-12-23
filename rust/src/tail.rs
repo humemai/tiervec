@@ -3,18 +3,26 @@
 //! A slot is written once. The writer fills a slot and then publishes a view that says how many slots it holds; a search reads only the
 //! slots below the count of its view, so it never looks at a slot that is being written. A replace or a delete does not touch the slot of
 //! the old copy except for one number, its `retired` mark: the version at which it went, 0 while it lives. A search as of version `at`
-//! looks at a slot unless its mark is not 0 and at most `at`. Everything is safe Rust but one read, of the vector of a published slot where it lies (`Chunk::in_place`): the numbers are atomics,
+//! looks at a slot unless its mark is not 0 and at most `at`. Everything is safe Rust but the reads of a
+//! published slot where it lies, of its vector (`Chunk::in_place`) and of its codes (`Chunk::codes_in_place`): the numbers are atomics,
 //! written with `Relaxed` before the publish (the swap of the view is the release) and the marks with `Release`, which a search reads with
 //! `Acquire`.
 //!
 //! With `tailQuant` SQ8 a slot also holds the SQ8 codes of its vector, their scale, and for L2 the squared norm (what `FlatIndex` of Java keeps
 //! for a quantized scan). A search then scans the codes for `RERANK * k` candidates and rescores them in fp32, unless `RERANK * k` reaches the
 //! live rows of its view, when it scans fp32 (`FlatIndex.search` of Java).
+//!
+//! The codes give each row an interval that its score lies in (`CODE_SIGMAS`), and every row whose upper end reaches the k-th best lower
+//! end is scored in fp32, so the hits are those of the fp32 scan unless a code errs by more than the interval. A fixed number of candidates
+//! did not do that: among rows that differ by little against their length, recall@10 of 5 * k candidates was 0.29 at 5,000 rows.
+//!
+//! An unset `tailQuant` leaves the choice to the tail (issue #722): an index with `graph.sq8` keeps codes and reads them from
+//! `AUTO_CODED_VALUES / dim` rows on; below, fp32 is as fast and exact.
 
 use std::collections::HashMap;
 
-use crate::config::Quant;
-use crate::flat::{dot_f8_scalar, encode_sq8};
+use crate::config::{Config, Quant};
+use crate::flat::encode_sq8;
 use crate::graph::{Hit, IdFilter};
 use crate::kernel::Kernel;
 use crate::segment::Metric;
@@ -39,8 +47,16 @@ fn cap_of(i: usize, max: usize) -> usize {
     (FIRST << i.min((max / FIRST).trailing_zeros() as usize)).min(max)
 }
 
-/// the candidates that an SQ8 search keeps for each hit that it returns (`FlatIndex.rerank`, the default of SQ8 in Java)
+/// an SQ8 search reads the codes only from more than this many rows per hit on; up to there the fp32 scan is cheaper
 pub(crate) const RERANK: usize = 5;
+
+/// Half the width of the interval of a code estimate, in standard deviations of its error. The rounding of a code is off by at most half a
+/// step (`scale`) in each dimension, so the error of `q.x` over many dimensions has a standard deviation near `scale * |q| / sqrt(12)`.
+const CODE_SIGMAS: f32 = 4.0;
+
+/// A tail that chose its codes itself scans them from this many values (rows times dimensions) on: 4 MiB of fp32. Measured with 10 hits,
+/// codes against fp32 were the faster from about 800 rows of 768 dimensions and about level from 5,000 rows of 128 (issue #722).
+pub(crate) const AUTO_CODED_VALUES: usize = 1 << 20;
 
 /// the number of the chunk of a slot, and the first slot of that chunk, when the largest chunk holds `max`
 fn locate(slot: usize, max: usize) -> (usize, usize) {
@@ -89,12 +105,6 @@ impl Chunk {
                 .map(|_| AtomicU32::new(0))
                 .collect(),
         }
-    }
-
-    /// the code of dimension `j` of a slot
-    fn code(&self, off: usize, cw: usize, j: usize) -> i8 {
-        let word = self.codes[off * cw + j / 4].load(Ordering::Relaxed);
-        (word >> (8 * (j % 4))) as u8 as i8
     }
 }
 
@@ -184,6 +194,8 @@ pub(crate) struct TailWriter {
     dim: usize,
     metric: Metric,
     quant: Quant,
+    /// SQ8: the rows from which a search reads the codes
+    min_coded: usize,
     /// the kernel that gives the squared norm of a stored vector, as `FlatIndex` of Java does for an SQ8 scan of L2
     kernel: Kernel,
     /// the slots of the largest chunk (`max_chunk` of `dim`)
@@ -205,6 +217,7 @@ impl TailWriter {
             dim,
             metric,
             quant,
+            min_coded: 0,
             kernel,
             max: max_chunk(dim),
             chunks: Vec::new(),
@@ -212,6 +225,24 @@ impl TailWriter {
             used: 0,
             slot_of: HashMap::new(),
             slot_ver: Vec::new(),
+        }
+    }
+
+    /// The tail of an index with `cfg`: an explicit `tailQuant` as named, an unset one as the module text says.
+    pub(crate) fn configured(
+        dim: usize,
+        metric: Metric,
+        cfg: &Config,
+        kernel: Kernel,
+    ) -> TailWriter {
+        let (quant, min_coded) = match cfg.tail_quant {
+            Some(quant) => (quant, 0),
+            None if cfg.graph.sq8 => (Quant::Sq8, AUTO_CODED_VALUES.div_ceil(dim.max(1))),
+            None => (Quant::None, 0),
+        };
+        TailWriter {
+            min_coded,
+            ..TailWriter::new(dim, metric, quant, kernel)
         }
     }
 
@@ -368,6 +399,7 @@ impl TailWriter {
             chunks: Arc::clone(&self.list),
             max: self.max,
             quant: self.quant,
+            min_coded: self.min_coded,
             slots: self.used,
             rows: self.slot_of.len(),
         }
@@ -392,6 +424,7 @@ pub(crate) struct TailRef {
     /// the slots of the largest chunk
     max: usize,
     quant: Quant,
+    min_coded: usize,
     slots: usize,
     /// the live rows at the version of the view
     rows: usize,
@@ -403,6 +436,7 @@ impl TailRef {
             chunks: Arc::new(Vec::new()),
             max: FIRST,
             quant: Quant::None,
+            min_coded: 0,
             slots: 0,
             rows: 0,
         }
@@ -412,14 +446,17 @@ impl TailRef {
         self.rows
     }
 
-    /// `tailQuant` of the tier that wrote this tail
-    pub(crate) fn quant(&self) -> Quant {
-        self.quant
+    /// whether a search for `k` hits reads the codes of this tail, and so may miss a row
+    pub(crate) fn coded(&self, k: usize) -> bool {
+        self.quant == Quant::Sq8
+            && RERANK.saturating_mul(k.min(self.slots)) < self.rows
+            && self.rows >= self.min_coded
     }
 
     /// The top `k` of the slots that were live at version `scan.at`, best first (`FlatIndex.searchAt`). `query` is in stored form (normalized
-    /// for cosine). With SQ8 and `RERANK * min(k, slots)` below the rows of this view, the scan reads the codes for that many candidates and
-    /// rescores them in fp32, so the scores that come back are exact; otherwise it scans fp32 and equals brute force.
+    /// for cosine). When `coded(k)`, the scan reads the codes and
+    /// every row that may be among the best is then scored in fp32 (the module text), so the scores that come back are exact; otherwise it
+    /// scans fp32 and equals brute force.
     pub(crate) fn search(
         &self,
         scan: &Scan<'_>,
@@ -431,65 +468,83 @@ impl TailRef {
             return Vec::new();
         }
         let want = k.min(self.slots);
-        let cand = RERANK.saturating_mul(want);
-        if self.quant == Quant::Sq8 && cand < self.rows {
-            let mut cs = TopK::new(cand);
-            if self.scan(scan, query, &mut cs, true, poll) {
+        if self.coded(k) {
+            // every row gets an interval that its score lies in (`CODE_SIGMAS`); `floor` keeps the k best lower ends
+            let mut floor = TopK::new(want);
+            let mut kept: Vec<Candidate> = Vec::new();
+            if self.scan(scan, query, &mut floor, Some(&mut kept), poll) {
                 return Vec::new(); // the caller sees the stop in the scratch
             }
+            // a row whose upper end is below k lower ends is not among the k best; every other one is scored in fp32
+            let least = floor.least().unwrap_or(f32::NEG_INFINITY);
+            kept.retain(|&(upper, ..)| upper >= least);
             let mut top = TopK::new(want);
-            let mut buf = Vec::new();
-            // the candidates in the order of the heap, as `rerankInto` of Java reads them
-            for i in 0..cs.s.len() {
-                if poll.poll_before(scan.context, 1) {
+            let mut bufs: [Vec<f32>; 4] = Default::default();
+            let at = |slot: usize| {
+                let (c, start) = locate(slot, self.max);
+                (&self.chunks[c], slot - start)
+            };
+            for group in kept.chunks(4) {
+                if poll.poll_before(scan.context, group.len()) {
                     return Vec::new();
                 }
-                let slot = cs.slot[i];
-                let (c, start) = locate(slot, self.max);
-                let chunk = &self.chunks[c];
-                let off = slot - start;
-                let row = chunk.row(off, scan.dim, &mut buf);
-                top.offer(scan.exact(query, row), cs.id[i], slot);
+                if let [a, b, c, d] = group {
+                    let [w, x, y, z] = &mut bufs;
+                    let rows = [(a, w), (b, x), (c, y), (d, z)].map(|(&(_, slot, _), buf)| {
+                        let (chunk, off) = at(slot);
+                        chunk.row(off, scan.dim, buf)
+                    });
+                    for (&(_, slot, id), score) in group.iter().zip(scan.exact4(query, rows)) {
+                        top.offer(score, id, slot);
+                    }
+                } else {
+                    for &(_, slot, id) in group {
+                        let (chunk, off) = at(slot);
+                        let row = chunk.row(off, scan.dim, &mut bufs[0]);
+                        top.offer(scan.exact(query, row), id, slot);
+                    }
+                }
             }
             top.drain_sorted()
         } else {
             let mut top = TopK::new(want);
-            if self.scan(scan, query, &mut top, false, poll) {
+            if self.scan(scan, query, &mut top, None, poll) {
                 return Vec::new();
             }
             top.drain_sorted()
         }
     }
 
-    /// Offers every slot that this version can see and the filter allows to `top`, scored on the codes or in fp32. True when the context said
-    /// stop.
+    /// Offers every slot that this version can see and the filter allows to `top`, scored in fp32. With `kept` it scores on the codes: `top`
+    /// gets the lower end of each slot's interval, and `kept` every slot whose upper end reached the k-th of them when it came. True when the
+    /// context said stop.
     fn scan(
         &self,
         scan: &Scan<'_>,
         query: &[f32],
         top: &mut TopK,
-        coded: bool,
+        mut kept: Option<&mut Vec<Candidate>>,
         poll: &mut crate::graph::Scratch,
     ) -> bool {
         let Scan {
-            dim,
-            metric,
             kernel,
             filter,
             at,
             context,
+            ..
         } = *scan;
-        let cw = dim.div_ceil(4);
-        let l2 = metric == Metric::L2;
-        let qn2 = if coded {
+        let qn2 = if kept.is_some() {
             (kernel.flat_dot)(query, query)
         } else {
             0.0
         };
-        let mut code = vec![0i8; if coded { dim } else { 0 }];
-        // the fp32 slots wait here until four of them can be scored in one pass of the four-row kernel (issue #722): the offers keep slot order.
-        // The buffers are used by the model-checked builds only, which cannot read a row where it lies
+        // times the scale of a row, half the width of its interval; a squared distance has twice the error of `q.x`
+        let twice = if scan.metric == Metric::L2 { 2.0 } else { 1.0 };
+        let spread = twice * CODE_SIGMAS * (qn2 / 12.0).sqrt();
+        // the slots wait here until four of them can be scored in one pass of a four-row kernel (issue #722): the offers keep slot order.
+        // The buffers are used by the builds that cannot read a slot where it lies (loom, shuttle, and for codes a big-endian target)
         let mut rows: [Vec<f32>; 4] = Default::default();
+        let mut codes: [Vec<i8>; 4] = Default::default();
         let mut waiting: Vec<(usize, i64)> = Vec::with_capacity(4);
         for chunk in self.chunks.iter() {
             if chunk.start >= self.slots {
@@ -499,7 +554,21 @@ impl TailRef {
             for off in 0..lim {
                 // counted by the word of 64 slots, as `FlatIndex.scan` of Java does: the slots of the word that this version can see
                 if off % 64 == 0 {
-                    scan.offer_waiting(query, chunk, &mut waiting, &mut rows, top);
+                    match kept.as_deref_mut() {
+                        Some(kept) => {
+                            let bound = (qn2, spread);
+                            scan.offer_coded(
+                                query,
+                                bound,
+                                chunk,
+                                &mut waiting,
+                                &mut codes,
+                                top,
+                                kept,
+                            )
+                        }
+                        None => scan.offer_waiting(query, chunk, &mut waiting, &mut rows, top),
+                    }
                     let visible = (off..lim.min(off + 64))
                         .filter(|&o| {
                             let retired = chunk.retired[o].load(Ordering::Acquire);
@@ -518,29 +587,32 @@ impl TailRef {
                 if filter.is_some_and(|f| !f.allows(id)) {
                     continue;
                 }
-                if !coded {
-                    waiting.push((off, id));
-                    if waiting.len() == 4 {
-                        scan.offer_waiting(query, chunk, &mut waiting, &mut rows, top);
+                waiting.push((off, id));
+                if waiting.len() == 4 {
+                    match kept.as_deref_mut() {
+                        Some(kept) => {
+                            let bound = (qn2, spread);
+                            scan.offer_coded(
+                                query,
+                                bound,
+                                chunk,
+                                &mut waiting,
+                                &mut codes,
+                                top,
+                                kept,
+                            )
+                        }
+                        None => scan.offer_waiting(query, chunk, &mut waiting, &mut rows, top),
                     }
-                    continue;
                 }
-                let score = {
-                    for (j, x) in code.iter_mut().enumerate() {
-                        *x = chunk.code(off, cw, j);
-                    }
-                    let scale = f32::from_bits(chunk.scale[off].load(Ordering::Relaxed));
-                    let a = dot_f8_scalar(query, &code) * scale;
-                    if l2 {
-                        let nn = f32::from_bits(chunk.norm[off].load(Ordering::Relaxed));
-                        -((qn2 - 2.0 * a) + nn)
-                    } else {
-                        a
-                    }
-                };
-                top.offer(score, id, chunk.start + off);
             }
-            scan.offer_waiting(query, chunk, &mut waiting, &mut rows, top);
+            match kept.as_deref_mut() {
+                Some(kept) => {
+                    let bound = (qn2, spread);
+                    scan.offer_coded(query, bound, chunk, &mut waiting, &mut codes, top, kept)
+                }
+                None => scan.offer_waiting(query, chunk, &mut waiting, &mut rows, top),
+            }
         }
         false
     }
@@ -579,7 +651,104 @@ impl Chunk {
     }
 }
 
+impl Chunk {
+    /// The SQ8 codes of a slot, where they lie: `dim` bytes of its `dim.div_ceil(4)` words.
+    ///
+    /// # Safety
+    ///
+    /// As `in_place`: the slot must be written and published to the caller.
+    #[cfg(all(not(any(loom, shuttle)), target_endian = "little"))]
+    unsafe fn codes_in_place(&self, off: usize, dim: usize) -> &[i8] {
+        let cw = dim.div_ceil(4);
+        let words = &self.codes[off * cw..(off + 1) * cw];
+        // SAFETY: `AtomicU32` has the layout of `u32`, `4 * cw >= dim` bytes of the slice are read and `i8` has alignment 1. On a
+        // little-endian target byte `j % 4` of word `j / 4` is the code of dimension `j`, as `put` packs it. By the contract of this function
+        // nothing writes these words while the slice lives.
+        unsafe { std::slice::from_raw_parts(words.as_ptr().cast::<i8>(), dim) }
+    }
+
+    /// the codes of a slot that the caller's view holds; `_buf` is for the builds that copy
+    #[cfg(all(not(any(loom, shuttle)), target_endian = "little"))]
+    fn codes<'a>(&'a self, off: usize, dim: usize, _buf: &'a mut Vec<i8>) -> &'a [i8] {
+        // SAFETY: every caller reads slots below the count of the view that it searches
+        unsafe { self.codes_in_place(off, dim) }
+    }
+
+    /// as above, copied into `buf`
+    #[cfg(any(loom, shuttle, target_endian = "big"))]
+    fn codes<'a>(&'a self, off: usize, dim: usize, buf: &'a mut Vec<i8>) -> &'a [i8] {
+        let cw = dim.div_ceil(4);
+        buf.clear();
+        buf.extend((0..dim).map(|j| {
+            let word = self.codes[off * cw + j / 4].load(Ordering::Relaxed);
+            (word >> (8 * (j % 4))) as u8 as i8
+        }));
+        buf
+    }
+}
+
 impl Scan<'_> {
+    /// `offer_waiting` for a scan on the codes (`TailRef::scan` with `kept`); `bound` is `|q|^2` and the half width per unit of scale
+    #[allow(clippy::too_many_arguments)]
+    fn offer_coded(
+        &self,
+        query: &[f32],
+        bound: (f32, f32),
+        chunk: &Chunk,
+        waiting: &mut Vec<(usize, i64)>,
+        codes: &mut [Vec<i8>; 4],
+        top: &mut TopK,
+        kept: &mut Vec<Candidate>,
+    ) {
+        if waiting.len() == 4 {
+            let [a, b, c, d] = codes;
+            let dots = (self.kernel.dot_q8_4)(
+                query,
+                [
+                    chunk.codes(waiting[0].0, self.dim, a),
+                    chunk.codes(waiting[1].0, self.dim, b),
+                    chunk.codes(waiting[2].0, self.dim, c),
+                    chunk.codes(waiting[3].0, self.dim, d),
+                ],
+            );
+            for (&(off, id), dot) in waiting.iter().zip(dots) {
+                self.keep(chunk, (off, id), bound, dot, top, kept);
+            }
+        } else {
+            for &(off, id) in waiting.iter() {
+                let dot = (self.kernel.dot_q8)(query, chunk.codes(off, self.dim, &mut codes[0]));
+                self.keep(chunk, (off, id), bound, dot, top, kept);
+            }
+        }
+        waiting.clear();
+    }
+
+    /// the interval of a slot's score from the dot of the query with its codes, and what the scan keeps of it
+    fn keep(
+        &self,
+        chunk: &Chunk,
+        (off, id): (usize, i64),
+        (qn2, spread): (f32, f32),
+        dot: f32,
+        top: &mut TopK,
+        kept: &mut Vec<Candidate>,
+    ) {
+        let scale = f32::from_bits(chunk.scale[off].load(Ordering::Relaxed));
+        let a = dot * scale;
+        let estimate = if self.metric == Metric::L2 {
+            let nn = f32::from_bits(chunk.norm[off].load(Ordering::Relaxed));
+            -((qn2 - 2.0 * a) + nn)
+        } else {
+            a
+        };
+        let (half, slot) = (spread * scale, chunk.start + off);
+        // the k-th lower end only rises, so a slot below it now stays below
+        if top.least().is_none_or(|least| estimate + half >= least) {
+            kept.push((estimate + half, slot, id));
+            top.offer(estimate - half, id, slot);
+        }
+    }
+
     /// scores the fp32 slots that wait (at most four, of `chunk`) and offers them to `top` in their order; four go through the four-row kernel
     fn offer_waiting(
         &self,
@@ -628,6 +797,9 @@ impl Scan<'_> {
         }
     }
 }
+
+/// a slot that a coded scan keeps: the upper end of its score's interval, the slot, and the id
+type Candidate = (f32, usize, i64);
 
 /// `TopK` of the Java build: the best `cap` entries, higher score first, ties by the smaller id; the root of the heap is the worst kept.
 struct TopK {
@@ -699,6 +871,11 @@ impl TopK {
         self.s[i] = sc;
         self.id[i] = ident;
         self.slot[i] = sl;
+    }
+
+    /// the worst score that is kept, once `cap` entries are
+    fn least(&self) -> Option<f32> {
+        (self.s.len() == self.cap).then(|| self.s[0])
     }
 
     /// empties the heap; the entries best first
@@ -843,6 +1020,75 @@ mod tests {
         // the view reads every row through the chunks of that size
         let snap = w.snapshot();
         assert_eq!(snap.rows(), rows as usize);
+    }
+
+    /// issue #722: rows that differ by little against their length. Their codes cannot order them, and a fixed number of candidates lost
+    /// most of the best ones; every row whose interval reaches the k-th best is scored in fp32, so the hits are those of the fp32 scan.
+    #[test]
+    fn a_coded_tail_answers_as_fp32_for_rows_that_differ_by_little() {
+        let (rows, queries): (i64, i64) = if cfg!(miri) { (60, 1) } else { (2_000, 20) };
+        let dim = 32;
+        let near = |id: i64| -> Vec<f32> {
+            let centre = row(id % 4, dim);
+            let small = row(100 + id, dim);
+            (0..dim)
+                .map(|j| 4.0 + centre[j] + 0.002 * small[j])
+                .collect()
+        };
+        for metric in [Metric::L2, Metric::Cosine, Metric::Dot] {
+            let kernel = Kernel::of(SumOrder::jvm_default());
+            let [coded, plain] = [Quant::Sq8, Quant::None].map(|quant| {
+                let mut w = TailWriter::new(dim, metric, quant, kernel);
+                for id in 0..rows {
+                    let v = crate::view::stored_form(&kernel, metric, &near(id));
+                    w.put(id, &v, id as u64 + 1);
+                }
+                w.snapshot()
+            });
+            assert!(coded.coded(5) && !plain.coded(5));
+            let scan = scan_of(&kernel, metric, dim, rows as u64);
+            let mut s = crate::graph::Scratch::new();
+            for qi in 0..queries {
+                let q = crate::view::stored_form(&kernel, metric, &near(10_000 + qi));
+                for k in [1, 5] {
+                    assert_eq!(
+                        coded.search(&scan, &q, k, &mut s),
+                        plain.search(&scan, &q, k, &mut s),
+                        "{metric:?} query {qi} k {k}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// issue #722: an unset `tailQuant` codes the list of an index with `graph.sq8`, and reads the codes from a size on
+    #[test]
+    #[cfg_attr(miri, ignore = "millions of atomics; it reads no slot")]
+    fn an_unset_tail_quant_follows_the_index() {
+        let dim = 4096; // codes are read from 256 rows on
+        let from = AUTO_CODED_VALUES.div_ceil(dim);
+        let kernel = Kernel::of(SumOrder::jvm_default());
+        let cases = [
+            (false, None, Quant::None, false, false),
+            (true, None, Quant::Sq8, false, true),
+            (true, Some(Quant::None), Quant::None, false, false),
+            (false, Some(Quant::Sq8), Quant::Sq8, true, true),
+        ];
+        for (sq8, set, quant, short, long) in cases {
+            let mut cfg = Config::defaults();
+            cfg.graph.sq8 = sq8;
+            cfg.tail_quant = set;
+            let mut w = TailWriter::configured(dim, Metric::Dot, &cfg, kernel);
+            assert_eq!(w.quant, quant);
+            let v = row(1, dim);
+            for id in 0..from as i64 {
+                if id == from as i64 - 1 {
+                    assert_eq!(w.snapshot().coded(5), short, "{sq8} {set:?}");
+                }
+                w.put(id, &v, id as u64 + 1);
+            }
+            assert_eq!(w.snapshot().coded(5), long, "{sq8} {set:?}");
+        }
     }
 
     /// issue #722: a search reads the rows of its snapshot where they lie while the writer fills later slots of the same chunk; the answer is

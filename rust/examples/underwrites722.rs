@@ -11,7 +11,8 @@
 //! ```
 //! `FILE.bin` is two little-endian u32 (rows, dim) and then the fp32 rows. The queries are the rows from `--query-from` (900,000) on, so the
 //! file holds at least that many and `--queries` more; `--busy` also needs 520,000 rows. `--tails` is in rising order. `--busy` builds another index on `--busy` threads while the
-//! searches run (what a merge does to the cores and caches); `--pace-us` sleeps between two searches; `--tail-quant SQ8` sets `tailQuant`.
+//! searches run (what a merge does to the cores and caches); `--pace-us` sleeps between two searches, or with `--spin 1` busy-waits that long;
+//! `--tail-quant` sets `tailQuant` (`AUTO` by default).
 
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
@@ -115,6 +116,7 @@ fn measure(
     passes: usize,
     pace: Duration,
 ) -> Measured {
+    let spin = arg("--spin", "0") == "1";
     let params = SearchParams::new(10, ef)
         .compact_ef(ef)
         .freshness(freshness);
@@ -134,7 +136,12 @@ fn measure(
     for pass in 0..passes {
         let before = s.distance_work();
         for q in queries.chunks_exact(dim) {
-            if !pace.is_zero() {
+            if spin {
+                let waited = Instant::now();
+                while waited.elapsed() < pace {
+                    std::hint::spin_loop();
+                }
+            } else if !pace.is_zero() {
                 std::thread::sleep(pace);
             }
             let t = Instant::now();
@@ -194,7 +201,7 @@ fn main() {
     let busy: usize = arg("--busy", "0").parse().unwrap();
     let threads: usize = arg("--threads", "4").parse().unwrap();
     let delete: usize = arg("--delete", "0").parse().unwrap();
-    let tail_quant = arg("--tail-quant", "NONE");
+    let tail_quant = arg("--tail-quant", "AUTO");
     let want_recall = arg("--recall", "1") == "1";
 
     let from: usize = arg("--query-from", "900000").parse().unwrap();
@@ -235,7 +242,7 @@ fn main() {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&source, &identity).unwrap();
         let t = Instant::now();
-        let tier = TieredIndex::create(dim, Metric::Cosine, config("NONE", threads)).unwrap();
+        let tier = TieredIndex::create(dim, Metric::Cosine, config("AUTO", threads)).unwrap();
         tier.rebuild_from((0..n).map(|i| IdVector {
             id: i as i64,
             v: row(i).to_vec(),
@@ -251,7 +258,7 @@ fn main() {
         let (_, other) = rows(&data, 500_000, 20_000);
         std::thread::spawn(move || {
             while !stop.load(Ordering::Relaxed) {
-                let tier = TieredIndex::create(dim, Metric::Cosine, config("NONE", busy)).unwrap();
+                let tier = TieredIndex::create(dim, Metric::Cosine, config("AUTO", busy)).unwrap();
                 tier.rebuild_from(other.chunks_exact(dim).enumerate().map(|(i, v)| IdVector {
                     id: i as i64,
                     v: v.to_vec(),

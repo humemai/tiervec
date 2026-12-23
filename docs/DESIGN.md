@@ -117,7 +117,7 @@ IVF has no serialization, and it is not used by `TieredIndex`.
 
 ### Exact tail
 
-`add` puts the vector into the active tail, a flat index (fp32 or SQ8), and nowhere else: the tail holds each vector once. A seal and a checkpoint read the rows back from the slots of that index, which hold the vector as the index uses it (normalized under `COSINE`). The vector is visible to the next search in any thread before `add` returns. `delete` removes it from the tails and hides every segment copy at once. `apply` does both for a whole batch (see Batches).
+`add` puts the vector into the active tail, a flat index (fp32, with SQ8 codes beside it when `tailQuant` says so), and nowhere else: the tail holds each vector once. A seal and a checkpoint read the rows back from the slots of that index, which hold the vector as the index uses it (normalized under `COSINE`). The vector is visible to the next search in any thread before `add` returns. `delete` removes it from the tails and hides every segment copy at once. `apply` does both for a whole batch (see Batches).
 
 ### Sealed HNSW segments
 
@@ -309,7 +309,7 @@ The tests compare a SIMD form with the portable form (`rust/src/kernel.rs` and t
 | `deadFraction` | 0.3 | Compact (merge) a segment when this share of it is hidden. |
 | `mergeRatePerSec` | 50000 | Insert rate cap of the merge builder. 0 means unlimited. |
 | `hardTailFactor` | 4 | Back pressure: writers wait when the active tail holds this factor times `max(tailLimit, smallLimit)` vectors. |
-| `tailQuant` | `NONE` | Tail kernel: `NONE` scans fp32, `SQ8` scans int8 codes and reranks the best 5 times `k` candidates in fp32. |
+| `tailQuant` | `AUTO` | Tail kernel: `NONE` scans fp32. `SQ8` scans int8 codes and scores in fp32 every row whose estimate, within four standard deviations of the code error, may be among the best `k`. `AUTO` (Rust) is `SQ8` from 4 MiB of fp32 rows on for an index with `graph.sq8`, else `NONE`; the codes take `dim` bytes and 4 more per row (8 under `L2`). |
 | `graph` | `GraphParams::defaults()` | Segment graph parameters: `M` 16, `efConstruction` 200, `efSearch` 200 (the search beam of a segment that keeps fp32 in memory), `alpha` 1.0, `sq8` false, `seed` 42, `outsideDraws` 0 (off, see [The outside slot](#the-outside-slot)). |
 | `compactEfSearch` | 80 | The search beam of a segment that walks on SQ8 codes (the compact layout), and the least number of candidates that the tier rescores for them in fp32 (the list is as long as the widest beam of any segment, a measured one included). A compact segment needs a shorter beam than an in-memory fp32 segment: the tier walks every compact segment with the whole beam and rescores the best of all of them once, so the beam of 100 that a heap segment needs cost 5.8 ms where 1.97 ms was before and failed the pace of the writes at 1,000,000 rows and 1,536 dimensions (issue #321). A segment of at least 50,000 rows measures the beam it needs when it is built, and a search that names none uses the larger of this number and that one (see "Measured effort"). It is 80 since issue #736 (see the changelog; it was 70 since issue #627, and 60 before it): at 10,000,000 rows and 768 dimensions the gate's recall after the load sat on the bar at 60 (0.9499 to 0.9521 over three runs). A search that names its `ef` uses it in every segment. |
 | `buildThreads` | `max(1, min(4, cpus - 1))` | Threads of one seal or merge build. |

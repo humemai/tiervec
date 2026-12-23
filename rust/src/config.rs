@@ -3,7 +3,7 @@
 //! configuration that one build wrote is read by the other.
 //!
 //! In this phase the tier keeps everything in memory, so only the settings of the tail and the search-time knobs act:
-//! `tail_quant` (NONE or SQ8), `split_beam`, `compact_ef_search`, `graph.ef_search` (the beam of a search that names none). The
+//! `tail_quant` (AUTO, NONE or SQ8), `split_beam`, `compact_ef_search`, `graph.ef_search` (the beam of a search that names none). The
 //! rest is held, validated and written out, for the phases that seal, merge and checkpoint.
 
 use std::collections::BTreeMap;
@@ -170,7 +170,9 @@ pub struct Config {
     /// merge builder insert rate cap; 0 and below: unlimited
     pub merge_rate_per_sec: i32,
     pub hard_tail_factor: u32,
-    pub tail_quant: Quant,
+    /// `None` (`AUTO`), the default, lets the exact list of new rows choose: SQ8 from a size on when the index has `graph.sq8`, fp32
+    /// otherwise (`tail.rs`, issue #722). A named quantization is used as named.
+    pub tail_quant: Option<Quant>,
     pub graph: GraphParams,
     pub build_threads: u32,
     /// the beam of a segment is `max(k, ceil(ef * rows / rows of all searched segments))`; off: the full beam in every segment
@@ -211,7 +213,7 @@ impl Config {
             dead_fraction: 0.3,
             merge_rate_per_sec: 50_000,
             hard_tail_factor: 4,
-            tail_quant: Quant::None,
+            tail_quant: None,
             graph: GraphParams::defaults(),
             build_threads: cpus.saturating_sub(1).clamp(1, 4) as u32,
             split_beam: true,
@@ -266,7 +268,7 @@ impl Config {
         if !ok {
             return Err(Error::Argument("bad config".into()));
         }
-        if self.tail_quant == Quant::Binary {
+        if self.tail_quant == Some(Quant::Binary) {
             return Err(Error::Argument("tail quant must be NONE or SQ8".into()));
         }
         Ok(())
@@ -288,9 +290,10 @@ impl Config {
         put(
             "tailQuant",
             match self.tail_quant {
-                Quant::None => "NONE",
-                Quant::Sq8 => "SQ8",
-                Quant::Binary => "BINARY",
+                None => "AUTO",
+                Some(Quant::None) => "NONE",
+                Some(Quant::Sq8) => "SQ8",
+                Some(Quant::Binary) => "BINARY",
             }
             .into(),
         );
@@ -501,10 +504,11 @@ fn read<K: AsRef<str>, V: AsRef<str>>(
         build_precision: None,
     };
     let tail_quant = match m["tailQuant"].as_str() {
-        "NONE" => Quant::None,
-        "SQ8" => Quant::Sq8,
-        "BINARY" => return Err(bad(&m, "tailQuant", "NONE or SQ8")),
-        _ => return Err(bad(&m, "tailQuant", "one of [NONE, SQ8, BINARY]")),
+        "AUTO" => None,
+        "NONE" => Some(Quant::None),
+        "SQ8" => Some(Quant::Sq8),
+        "BINARY" => return Err(bad(&m, "tailQuant", "AUTO, NONE or SQ8")),
+        _ => return Err(bad(&m, "tailQuant", "one of [AUTO, NONE, SQ8, BINARY]")),
     };
     let int = i32::MAX as i64;
     let config = Config {
@@ -770,7 +774,7 @@ mod tests {
         assert_eq!(m["graph.M"], "16");
         assert_eq!(m["deadFraction"], "0.3");
         assert_eq!(m["graph.alpha"], "1.0");
-        assert_eq!(m["tailQuant"], "NONE");
+        assert_eq!(m["tailQuant"], "AUTO");
         assert_eq!(m["vectorStorage"], "AUTO");
         assert_eq!(Config::from_map(&m).unwrap(), c);
         let none: [(&str, &str); 0] = [];

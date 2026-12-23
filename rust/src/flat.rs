@@ -123,6 +123,7 @@ pub(crate) fn encode_sq8(src: &[f32], out: &mut [i8], stride: usize) -> f32 {
     }
     m / 127.0f32
 }
+
 fn encode_bin(src: &[f32], thr: &[f32], out: &mut [u64]) {
     for (w, slot) in out.iter_mut().enumerate() {
         let mut b = 0u64;
@@ -1152,6 +1153,8 @@ mod tests {
         assert_eq!(encode_sq8(&[1.0, -127.0, 0.0], &mut out, 1), 1.0);
         assert_eq!(out, [1, -127, 0]);
         assert_eq!(encode_sq8(&[-0.0, 0.0, -0.0], &mut out, 1), 0.0);
+        assert_eq!(out, [0; 3]);
+        out = [9; 3];
         assert!(encode_sq8(&[1.0, -f32::NAN, 2.0], &mut out, 1).is_nan());
         assert_eq!(out, [0; 3]);
     }

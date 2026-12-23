@@ -215,10 +215,13 @@ fn main() {
     // a checkpoint is reused only for the data file that it was built from
     let base = dir.join(format!("base-{n}"));
     let source = dir.join(format!("base-{n}.data"));
+    let meta = std::fs::metadata(&data).unwrap();
+    // path, length and time of the last change: a file that was written again is another file
     let identity = format!(
-        "{} {}",
+        "{} {} {:?}",
         std::fs::canonicalize(&data).unwrap().display(),
-        std::fs::metadata(&data).unwrap().len()
+        meta.len(),
+        meta.modified().unwrap()
     );
     if base.exists() {
         let built_from = std::fs::read_to_string(&source).unwrap_or_default();
@@ -229,6 +232,7 @@ fn main() {
             base.display()
         );
     } else {
+        std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&source, &identity).unwrap();
         let t = Instant::now();
         let tier = TieredIndex::create(dim, Metric::Cosine, config("NONE", threads)).unwrap();

@@ -187,7 +187,7 @@ A memory belongs to somebody, so a search asks for the nearest rows of one user.
 | FAISS | `IDSelector` in the search parameters (HNSW: together with the dead rows) |
 | DiskANN3 | `Read::filtered` with a predicate, then `inline_filtered` with the adaptive beam (100 samples, at most 16 times L) |
 | Qdrant | payload filter on an integer payload index, made before the first row |
-| vsag | its `Filter` class in `KnnSearch`, with the share of rows that pass |
+| vsag | its `Filter` class in `KnnSearch`, with the share of rows that pass, and `skip_ratio` 0 (with vsag's default 0.2 a row just written was sometimes not found by its user) |
 | tiervec | `SearchParams::filter` with an `IdFilter` that knows how many ids pass |
 
 For any other adapter, and with `--filter post`, the driver asks `bk_search` for twice as many rows as hold ten of the user's on average (40 at 50 percent, 200 at 10, 2,000 at 1, 20,000 at 0.1; never more than there are) and drops the other users' rows. The result line says which (`filter`).

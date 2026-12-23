@@ -22,6 +22,8 @@
 // Cosine: vsag's own "cosine" metric (distance 1 - cosine similarity), L2 is squared Euclidean.
 // Filtered search: vsag's own `Filter` class (include/vsag/filter.h) passed to `KnnSearch`, with `ValidRatio` set to the share of the live
 // rows that pass, which the library uses to choose how to search; the adapter keeps the tag of each id and the count of each tag.
+// `skip_ratio` is 0, not vsag's default 0.2: with the default the filtered walk passes over some rejected neighbors, and a row that had just been
+// written was then not found by its owner (the "filtered search" conformance test failed under L2 in 7 to 14 of 20 runs, and in 0 of 20 with 0).
 // Training: the codes need data, so bk_add before any bk_build is BK_E_STATE ("add_before_build": false).
 #include <algorithm>
 #include <atomic>
@@ -484,7 +486,7 @@ static int search_rows(bk_index* h, const float* query, uint32_t k, double effor
   size_t ef = std::max<size_t>((size_t)std::min(effort, 1e7), k);
   auto q = vsag::Dataset::Make();
   q->NumElements(1)->Dim(h->dim)->Float32Vectors(query)->Owner(false);
-  const std::string how = "{\"hgraph\":{\"ef_search\":" + std::to_string(ef) + "}}";
+  const std::string how = "{\"hgraph\":{\"ef_search\":" + std::to_string(ef) + (tag ? ",\"skip_ratio\":0}}" : "}}");
   auto search = [&]() {
     if (!tag) return h->index->KnnSearch(q, k, how);
     const float ratio = (float)h->tag_rows[*tag] / (float)std::max<int64_t>(1, h->index->GetNumElements());

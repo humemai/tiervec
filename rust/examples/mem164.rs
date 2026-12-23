@@ -43,7 +43,10 @@ fn config(arm: &str, threads: u32) -> Result<Config, String> {
     cfg.max_segments = 1000;
     match arm {
         "store-once" | "own" => {}
-        "store-once-sq8only" => cfg.graph.sq8_only = true,
+        "store-once-sq8only" => {
+            cfg.graph.sq8_only = true;
+            cfg.graph.sq8_centered = Some(false); // as in the published runs, not the default of a new cosine index (#779)
+        }
         _ => return Err("arm is store-once, store-once-sq8only, or own".into()),
     }
     Ok(cfg)

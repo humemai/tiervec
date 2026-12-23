@@ -13,7 +13,7 @@ check-pin:
 	@test -f $(VSAG_LIB)/libvsag.so || { echo "run fetch.sh and build-deps.sh first (VSAG_ROOT=$(VSAG_ROOT))" >&2; exit 1; }
 	@test "$$(git -C $(VSAG_ROOT)/vsag rev-parse HEAD)" = "$(VSAG_COMMIT)" || { echo "VSAG_ROOT/vsag is not at the pinned commit $(VSAG_COMMIT)" >&2; exit 1; }
 
-build/libbk_vsag.so: adapter.cpp ../../include/bakeoff.h PIN check-pin
+build/libbk_vsag.so: adapter.cpp ../common/tags.h ../../include/bakeoff.h PIN check-pin
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -isystem $(VSAG_ROOT)/vsag/include -shared -o $@ adapter.cpp -L$(VSAG_LIB) -lvsag -Wl,-rpath,$(VSAG_LIB) -pthread
 

@@ -5,7 +5,7 @@ The bake-off compares vector index **libraries** (cores), not databases, at 1,00
 | Part | Where |
 | --- | --- |
 | The C interface, with the exact rules | [`include/bakeoff.h`](include/bakeoff.h) |
-| The driver (`gen`, `run`, `beside`, `conformance`, `caps`) | [`src/`](src), Rust |
+| The driver (`gen`, `run`, `beside`, `filtered`, `conformance`, `caps`) | [`src/`](src), Rust |
 | The stream, the exact answers, the pacing, the scorer, the aging workload | [`../stream-common`](../stream-common), shared with the #723 harness (`../723-reuse/diskann3`), not copied |
 | Reference adapter, C++ | [`adapters/hnswlib`](adapters/hnswlib) |
 | Reference adapter, Rust: tiervec's own core, no SQLite | [`adapters/tiervec`](adapters/tiervec) |
@@ -164,9 +164,43 @@ A `beside` sample counts when it was due while the other thread was still at wor
 
 **What the line holds.** `search_quiet` and `search_beside` (latency records as in `run`), `write_alone` and `write_beside` (all writes, and each kind), `ratio` (p50, p99, and max from the due time: beside over quiet for searches, beside over alone for writes), `overlap` with `search_beside_tail` and `write_beside_tail`, the phases of every block, `lock`, `violations_deleted_returned` (an id whose delete had returned before the search started, an id that no write had started, or a repeat), and `probe_not_found` (every 20th write is searched for as soon as it returns). `meets_limits` uses recall, the search p99 beside writes, and the slowest operation. A broken adapter that fails only beside writes is in [`tests/broken_adapter.c`](tests/broken_adapter.c); `cargo test` checks that `conformance` and `beside` catch it (it needs a C compiler).
 
+## Search with a filter (`filtered`)
+
+A memory belongs to somebody, so a search asks for the nearest rows of one user. `bakeoff filtered` runs the stream of `run` with every row owned by one user and every search limited to one user ([#800](https://github.com/humemai/tiervec/issues/800)). It needs a truth file of its own, made by `gen --layout`; the stream and the files of `run` do not change.
+
+```bash
+./target/release/bakeoff gen --layout topic --pool <pool.bin> --queries <queries.bin> --n 100000 --ops 20000 --mix write --metric cos \
+  --out truth-topic.bin
+./target/release/bakeoff filtered --layout topic --adapter <lib.so> --pool <pool.bin> --queries <queries.bin> --truth truth-topic.bin \
+  --n 100000 --ops 20000 --mix write --metric cos --work <scratch dir> --out results.jsonl
+```
+
+**Users.** By share of all ids of the stream: ten users of 0.1 percent, five of 1 percent, two of 10 percent, and one of 50 percent. The rest belongs to nobody who is asked for. The searches take the four sizes in turn. A row keeps its owner through updates.
+
+**Layouts.** `random`: a user's rows are drawn at random. `topic`: the ids are ordered by the k-means blocks of the aging pool (over the vector each id was added with), and a user is one contiguous run, so its rows lie close together. An update moves a row to an unrelated vector and keeps its owner, so the topics wear off during the stream.
+
+**The filter.** An adapter that exports `bk_build_tagged`, `bk_add_tagged` and `bk_search_filtered` (`include/bakeoff.h`) is asked with its library's own filter:
+
+| Adapter | Filter |
+| --- | --- |
+| hnswlib | `BaseFilterFunctor` in `searchKnn` |
+| FAISS | `IDSelector` in the search parameters (HNSW: together with the dead rows) |
+| DiskANN3 | `Read::filtered` with a predicate, then `inline_filtered` with the adaptive beam (100 samples, at most 16 times L) |
+| Qdrant | payload filter on an integer payload index, made before the first row |
+| vsag | its `Filter` class in `KnnSearch`, with the share of rows that pass, and `skip_ratio` 0 (with vsag's default 0.2 the conformance test, where a row just written has to be found by its user, failed under L2 in 7 to 20 of 20 runs; with 0 in none) |
+| tiervec | `SearchParams::filter` with an `IdFilter` that knows how many ids pass |
+
+For any other adapter, and with `--filter post`, the driver asks `bk_search` for twice as many rows as hold ten of the user's on average (40 at 50 percent, 200 at 10, 2,000 at 1, 20,000 at 0.1; never more than there are) and drops the other users' rows. The result line says which (`filter`).
+
+**Effort.** One per size, by the rule of `run`: the least value of the grid (the adapter's own, then those of 1024, 1536, 2048, 3072, 4096, 6144, 8192, 12288, and 16384 that lie above it) whose recall@10 on the tuning queries, asked as users of that size, reaches `--target` (0.97). When none does, the best one, marked `target_met: false`.
+
+FAISS HNSW can need a very wide search for a small user. In a small check (10,000 rows), recall@10 for the 0.1 percent users was 0.86 to 0.87 on the loaded index at `efSearch` 2048, the end of its own grid; a direct FAISS program without the adapter, on the same rows and filter, returned the same ids for all 100 queries there and reached 1.000 at `efSearch` 10,000. With the wider grid the driver picked 4096 or 8192 for that size, at a recall@10 of 0.96 or more.
+
+**What the line holds.** Per size: the effort, the search latency beside the stream, the lowest recall@10 over the eleven checkpoints (hits over the size of the exact answer, so a user with fewer than ten rows can reach 1), and `returned_fewer_than_ten` of the searches whose user had ten rows or more. For the run: rows of another user or deleted rows that came back (both must be 0, else `meets_limits` is false), and `probe_not_found` (every 20th write of a user's row is searched for by that user). `summarize.py` prints one row per size, and no row of a run with such a row or a failed `bk_maintain` says that it meets the limits. `cargo test` checks that a broken adapter which returns another user's row is caught.
+
 ## The conformance test
 
-`bakeoff conformance --adapter <lib.so> --work <dir>` runs eight tests (`--only <text>` picks by name; the counts of 14 in the adapter sections below are from the seven tests that existed when they were run, without "searches beside writes"), for cosine and for L2 where the adapter supports them, on small synthetic data (32-d vectors of unequal length, 2,000 rows, no data file needed). **An adapter must pass all of them before it is measured.** Each test prints `RUN` first, so a crash shows where.
+`bakeoff conformance --adapter <lib.so> --work <dir>` runs nine tests (`--only <text>` picks by name; the counts of 14 in the adapter sections below are from the seven tests that existed when they were run, without "searches beside writes" and "filtered search"), for cosine and for L2 where the adapter supports them, on small synthetic data (32-d vectors of unequal length, 2,000 rows, no data file needed). **An adapter must pass all of them before it is measured.** Each test prints `RUN` first, so a crash shows where.
 
 | Test | What it checks |
 | --- | --- |
@@ -177,6 +211,7 @@ A `beside` sample counts when it was due while the other thread was still at wor
 | save and load | the loaded index answers like the saved one; removed ids stay removed; live ids stay live (`BK_E_EXISTS`); it takes writes; a second save to the same path and a load of a missing path are errors |
 | errors instead of crashes on wrong input | NaN, infinity, zero vector under cosine, `k = 0`, NaN effort, NULL pointers and NULL handles, dim 0, unknown metric, broken JSON, duplicate id, build on a non-empty index, a too small stats buffer; the handle works afterwards |
 | two instances at once | two handles on two threads with different rows, neither sees the other's ids, closing one leaves the other working |
+| filtered search | for adapters with the optional symbols: only the asked owner's live rows come back, also a three-row owner is found; removed rows stay away, updates keep the owner, an id added again has its new owner, and unfiltered searches see every row |
 | searches beside writes | one thread adds and removes while another searches, under the driver lock unless the adapter claims `search_beside_write`: a row is found by a search that starts after its add returned, and no search that starts after a delete returned brings the row back |
 
 The test is only as good as its power to fail: mutants of the hnswlib adapter (a `bk_remove` that does not remove, a `bk_update` that does not update) fail it, as they must.

@@ -1249,6 +1249,9 @@ impl SqliteIndex {
         cfg: Config,
     ) -> Result<SqliteIndex> {
         cfg.validate()?;
+        // a new index: an open `graph.sq8Centered` is decided here and stored in the fingerprint, which `open` reads it back from
+        let mut cfg = cfg;
+        cfg.graph.sq8_centered = Some(cfg.graph.decide_centered(metric, None));
         let fingerprint = cfg.fingerprint(dim, metric)?;
         // the same bounds as the flat index, so a dimension that the file format cannot hold is refused here and not at the first seal
         FlatIndex::new(dim, metric)?;
@@ -1572,6 +1575,10 @@ impl SqliteIndex {
         let metric = metric_of(code)?;
         let dim = usize::try_from(dim)
             .map_err(|_| Error::corrupt("MANIFEST", "the dimension is negative"))?;
+        // an open `graph.sq8Centered` is what the index was made with, which its fingerprint says (issue #779)
+        let held = stored.split(';').any(|p| p == "graph.sq8Centered=true");
+        let mut cfg = cfg;
+        cfg.graph.sq8_centered = Some(cfg.graph.decide_centered(metric, Some(held)));
         let wanted = cfg.fingerprint(dim, metric)?;
         if wanted.text != stored {
             return Err(Error::Mismatch(format!(
@@ -2145,7 +2152,7 @@ impl SqliteIndex {
             })?;
         }
         // centered codes need the mean before the first row is coded: the rows are read once for it, in the same snapshot
-        if let (Some(h), true) = (codes.as_mut(), self.cfg.graph.sq8_centered) {
+        if let (Some(h), true) = (codes.as_mut(), self.cfg.graph.centered()) {
             let mut sum = MeanSum::new(self.dim);
             let mut st = conn.prepare(&sql)?;
             let mut it = if self.host.is_some() {
@@ -4313,7 +4320,7 @@ impl SqliteIndex {
         pieces: usize,
     ) -> Result<Vec<f32>> {
         let mut means = Vec::new();
-        if !self.cfg.graph.sq8_centered {
+        if !self.cfg.graph.centered() {
             return Ok(means);
         }
         let mut row: Vec<f32> = Vec::with_capacity(self.dim);

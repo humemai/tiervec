@@ -6,6 +6,7 @@
  *   "lost_new"  a row added while a search runs is never found
  * "slow_writes" is no fault of the results: every write takes 4 ms, more than the schedule of the test gives it. "locking_writes": the
  * same 4 ms with the mutex held, so that searches queue up behind the writes.
+ * It also has the filtered search; "other_user" makes that one ignore the owner for every fifth row.
  * Not an adapter to copy: it checks no arguments, has no cosine, and no save.
  */
 #include <pthread.h>
@@ -20,11 +21,12 @@ typedef struct {
   uint64_t id;
   float* v;
   int live, searchable;
+  uint32_t tag;
 } row;
 
 struct bk_index {
   uint32_t dim;
-  int fault_deleted, fault_lost, slow_writes, locking_writes;
+  int fault_deleted, fault_lost, slow_writes, locking_writes, fault_other;
   atomic_int searching;
   pthread_mutex_t mu;
   row* rows;
@@ -49,6 +51,7 @@ int bk_open(uint32_t dim, int metric, const char* params, uint32_t threads, bk_i
   h->fault_lost = params && strstr(params, "\"fault\":\"lost_new\"");
   h->slow_writes = params && strstr(params, "\"fault\":\"slow_writes\"");
   h->locking_writes = params && strstr(params, "\"fault\":\"locking_writes\"");
+  h->fault_other = params && strstr(params, "\"fault\":\"other_user\"");
   pthread_mutex_init(&h->mu, NULL);
   *out = h;
   return BK_OK;
@@ -71,6 +74,7 @@ static void append(bk_index* h, uint64_t id, const float* v, int searchable) {
   memcpy(r->v, v, h->dim * sizeof(float));
   r->live = 1;
   r->searchable = searchable;
+  r->tag = 0;
 }
 
 int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors) {
@@ -111,14 +115,15 @@ int bk_remove(bk_index* h, uint64_t id) {
   return r ? BK_OK : BK_E_NOT_FOUND;
 }
 
-int bk_search(bk_index* h, const float* q, uint32_t k, double effort, uint64_t* out_ids, float* out_d, uint32_t* out_n) {
-  (void)effort;
+/* tag < 0: every row */
+static int search(bk_index* h, const float* q, uint32_t k, int64_t tag, uint64_t* out_ids, float* out_d, uint32_t* out_n) {
   atomic_fetch_add(&h->searching, 1);
   usleep(2000); /* a search that takes a while, so that writes run beside it */
   pthread_mutex_lock(&h->mu);
   uint32_t n = 0;
   for (size_t i = 0; i < h->n; ++i) {
     if (!h->rows[i].searchable) continue;
+    if (tag >= 0 && h->rows[i].tag != (uint32_t)tag && !(h->fault_other && i % 5 == 0)) continue;
     float d = 0;
     for (uint32_t j = 0; j < h->dim; ++j) d += (q[j] - h->rows[i].v[j]) * (q[j] - h->rows[i].v[j]);
     if (n == k && d >= out_d[n - 1]) continue;
@@ -131,6 +136,36 @@ int bk_search(bk_index* h, const float* q, uint32_t k, double effort, uint64_t* 
   atomic_fetch_sub(&h->searching, 1);
   *out_n = n;
   return BK_OK;
+}
+
+int bk_search(bk_index* h, const float* q, uint32_t k, double effort, uint64_t* out_ids, float* out_d, uint32_t* out_n) {
+  (void)effort;
+  return search(h, q, k, -1, out_ids, out_d, out_n);
+}
+
+int bk_search_filtered(bk_index* h, const float* q, uint32_t k, double effort, uint32_t tag, uint64_t* out_ids, float* out_d,
+                       uint32_t* out_n) {
+  (void)effort;
+  return search(h, q, k, tag, out_ids, out_d, out_n);
+}
+
+static void set_tag(bk_index* h, uint64_t id, uint32_t tag) {
+  pthread_mutex_lock(&h->mu);
+  row* r = find(h, id);
+  if (r) r->tag = tag;
+  pthread_mutex_unlock(&h->mu);
+}
+
+int bk_build_tagged(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors, const uint32_t* tags) {
+  int rc = bk_build(h, n, ids, vectors);
+  for (uint64_t i = 0; rc == BK_OK && i < n; ++i) set_tag(h, ids[i], tags[i]);
+  return rc;
+}
+
+int bk_add_tagged(bk_index* h, uint64_t id, const float* vector, uint32_t tag) {
+  int rc = bk_add(h, id, vector);
+  if (rc == BK_OK) set_tag(h, id, tag);
+  return rc;
 }
 
 int bk_maintain(bk_index* h, uint64_t budget_us, uint32_t* did_work) {

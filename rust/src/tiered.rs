@@ -73,6 +73,8 @@ struct Start {
     persist: Option<persist::Persist>,
     /// the host, or `None` for a tier that runs on its own
     env: Option<std::sync::Arc<dyn HostEnv>>,
+    /// whether the codes of the directory that was read are centered, decided; `None` for a new tier
+    centered: Option<bool>,
 }
 
 /// A tail row is the only visible copy of its id and the newest one: the tail holds an id once, every copy of that id in a segment is older and
@@ -544,13 +546,21 @@ impl TieredIndex {
                 cfg.graph.sq8_only
             )));
         }
+        // An open `graph.sq8Centered` keeps what the segments were built with (issue #779): centered when all that have codes have a mean.
+        // A directory with no codes yet says nothing, and is decided as a new index
+        let held = parts
+            .iter()
+            .filter_map(|p| p.segment.sq8.as_ref())
+            .map(|q| !q.mean.is_empty())
+            .reduce(|a, b| a && b);
+        let centered = cfg.graph.decide_centered(m.metric, held);
         if automatic {
             for p in &mut parts {
                 // as `inOtherLayout` and relayout: compact makes codes for an fp32 segment only, AUTO does not map an fp16 copy and codes beside it grow the heap
                 let codes = (compact && !p.segment.info().fp16) || cfg.graph.sq8;
                 if codes && p.segment.sq8.is_none() {
                     // the file lacks the codes: they are made in memory from its vectors, as `g.as(g.vectors, true)` of Java does
-                    p.segment.sq8 = Some(p.segment.quantized(cfg.graph.sq8_centered));
+                    p.segment.sq8 = Some(p.segment.quantized(centered));
                     p.segment.info.sq8 = true; // the graph walks them, as `walks_on_codes` asks
                 } else if !codes && p.segment.sq8.is_some() {
                     // the file of a segment that came back from the compact layout still holds its codes; the tier does not ask for them, so they
@@ -633,6 +643,7 @@ impl TieredIndex {
                 epoch,
                 persist: None,
                 env,
+                centered: Some(centered),
             },
             m,
         ))
@@ -653,9 +664,13 @@ impl TieredIndex {
             epoch,
             persist,
             env,
+            centered,
         } = from;
         let env = env.unwrap_or_else(crate::host::standalone);
         cfg.validate()?;
+        // every build of this tier reads the decided value
+        let mut cfg = cfg;
+        cfg.graph.sq8_centered = Some(cfg.graph.decide_centered(metric, centered));
         let kernel = Kernel::of(order);
         // as `list_budget`: a tier on a host has no budget of the caller yet
         let budget = if env.is_standalone() {

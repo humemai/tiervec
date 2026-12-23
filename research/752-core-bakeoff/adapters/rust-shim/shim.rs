@@ -124,6 +124,15 @@ pub trait Backend: Send + Sync + Sized {
     fn save(&self, path: &Path) -> R<()>;
 }
 
+/// The optional filtered search of include/bakeoff.h, for a library with a filter of its own.
+#[allow(dead_code)]
+pub trait Filtered: Backend {
+    fn build_tagged(&self, ids: &[u64], vectors: &[f32], tags: &[u32]) -> R<()>;
+    fn add_tagged(&self, id: u64, v: &[f32], tag: u32) -> R<()>;
+    /// Nearest first among the rows of `tag`, at most `k`.
+    fn search_filtered(&self, q: &[f32], k: usize, effort: usize, tag: u32) -> R<Vec<(u64, f32)>>;
+}
+
 pub struct Handle<B: Backend> {
     pub ix: B,
     pub dim: usize,
@@ -318,11 +327,12 @@ unsafe fn path_of(path: *const c_char) -> R<std::path::PathBuf> {
         .into())
 }
 
-pub unsafe fn build<B: Backend>(
+unsafe fn build_with<B: Backend>(
     h: *mut Handle<B>,
     n: u64,
     ids: *const u64,
     vectors: *const f32,
+    put: impl FnOnce(&B, &[u64], &[f32]) -> R<()>,
 ) -> c_int {
     // SAFETY: the pointers follow the header
     unsafe {
@@ -348,7 +358,7 @@ pub unsafe fn build<B: Backend>(
                     return Err((E_EXISTS, format!("id {id} twice")));
                 }
             }
-            h.ix.build(ids, vectors)?;
+            put(&h.ix, ids, vectors)?;
             *live = set;
             h.used.store(true, Ordering::Relaxed);
             Ok(())
@@ -356,7 +366,26 @@ pub unsafe fn build<B: Backend>(
     }
 }
 
-pub unsafe fn add<B: Backend>(h: *mut Handle<B>, id: u64, v: *const f32) -> c_int {
+pub unsafe fn build<B: Backend>(
+    h: *mut Handle<B>,
+    n: u64,
+    ids: *const u64,
+    vectors: *const f32,
+) -> c_int {
+    // SAFETY: the pointers follow the header
+    unsafe {
+        build_with(h, n, ids, vectors, |ix, ids, vectors| {
+            ix.build(ids, vectors)
+        })
+    }
+}
+
+unsafe fn add_with<B: Backend>(
+    h: *mut Handle<B>,
+    id: u64,
+    v: *const f32,
+    put: impl FnOnce(&B, u64, &[f32]) -> R<()>,
+) -> c_int {
     // SAFETY: the pointers follow the header
     unsafe {
         with(h, |h| {
@@ -365,12 +394,47 @@ pub unsafe fn add<B: Backend>(h: *mut Handle<B>, id: u64, v: *const f32) -> c_in
             if lock(&h.live).contains(&id) {
                 return Err((E_EXISTS, format!("id {id} is live")));
             }
-            h.ix.add(id, v)?;
+            put(&h.ix, id, v)?;
             lock(&h.live).insert(id);
             h.used.store(true, Ordering::Relaxed);
             Ok(())
         })
     }
+}
+
+pub unsafe fn add<B: Backend>(h: *mut Handle<B>, id: u64, v: *const f32) -> c_int {
+    // SAFETY: the pointers follow the header
+    unsafe { add_with(h, id, v, |ix, id, v| ix.add(id, v)) }
+}
+
+#[allow(dead_code)] // only an adapter with a filter exports these
+pub unsafe fn build_tagged<B: Filtered>(
+    h: *mut Handle<B>,
+    n: u64,
+    ids: *const u64,
+    vectors: *const f32,
+    tags: *const u32,
+) -> c_int {
+    // SAFETY: the pointers follow the header
+    unsafe {
+        build_with(h, n, ids, vectors, |ix, ids, vectors| {
+            if tags.is_null() {
+                return arg("tags is NULL");
+            }
+            ix.build_tagged(ids, vectors, std::slice::from_raw_parts(tags, ids.len()))
+        })
+    }
+}
+
+#[allow(dead_code)]
+pub unsafe fn add_tagged<B: Filtered>(
+    h: *mut Handle<B>,
+    id: u64,
+    v: *const f32,
+    tag: u32,
+) -> c_int {
+    // SAFETY: the pointers follow the header
+    unsafe { add_with(h, id, v, |ix, id, v| ix.add_tagged(id, v, tag)) }
 }
 
 pub unsafe fn update<B: Backend>(h: *mut Handle<B>, id: u64, v: *const f32) -> c_int {
@@ -403,7 +467,7 @@ pub unsafe fn remove<B: Backend>(h: *mut Handle<B>, id: u64) -> c_int {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub unsafe fn search<B: Backend>(
+unsafe fn search_with<B: Backend>(
     h: *mut Handle<B>,
     query: *const f32,
     k: u32,
@@ -411,6 +475,7 @@ pub unsafe fn search<B: Backend>(
     out_ids: *mut u64,
     out_distances: *mut f32,
     out_n: *mut u32,
+    run: impl FnOnce(&B, &[f32], usize, usize) -> R<Vec<(u64, f32)>>,
 ) -> c_int {
     // SAFETY: the pointers follow the header
     unsafe {
@@ -429,7 +494,7 @@ pub unsafe fn search<B: Backend>(
             if lock(&h.live).is_empty() {
                 return Ok(());
             }
-            let got = h.ix.search(q, k as usize, effort as usize)?;
+            let got = run(&h.ix, q, k as usize, effort as usize)?;
             let n = got.len().min(k as usize);
             for (i, (id, d)) in got.into_iter().take(n).enumerate() {
                 *out_ids.add(i) = id;
@@ -438,6 +503,57 @@ pub unsafe fn search<B: Backend>(
             *out_n = n as u32;
             Ok(())
         })
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn search<B: Backend>(
+    h: *mut Handle<B>,
+    query: *const f32,
+    k: u32,
+    effort: f64,
+    out_ids: *mut u64,
+    out_distances: *mut f32,
+    out_n: *mut u32,
+) -> c_int {
+    // SAFETY: the pointers follow the header
+    unsafe {
+        search_with(
+            h,
+            query,
+            k,
+            effort,
+            out_ids,
+            out_distances,
+            out_n,
+            |ix, q, k, ef| ix.search(q, k, ef),
+        )
+    }
+}
+
+#[allow(dead_code, clippy::too_many_arguments)]
+pub unsafe fn search_filtered<B: Filtered>(
+    h: *mut Handle<B>,
+    query: *const f32,
+    k: u32,
+    effort: f64,
+    tag: u32,
+    out_ids: *mut u64,
+    out_distances: *mut f32,
+    out_n: *mut u32,
+) -> c_int {
+    // SAFETY: the pointers follow the header
+    unsafe {
+        search_with(
+            h,
+            query,
+            k,
+            effort,
+            out_ids,
+            out_distances,
+            out_n,
+            |ix, q, k, ef| ix.search_filtered(q, k, ef, tag),
+        )
     }
 }
 
@@ -563,5 +679,15 @@ macro_rules! export_fn {
             // SAFETY: passed through
             unsafe { shim::$f($($a),*) }
         }
+    };
+}
+
+/// Defines the three functions of the filtered search, for one [`Filtered`] adapter (after `export!`).
+#[macro_export]
+macro_rules! export_filtered {
+    () => {
+        $crate::export_fn!(bk_build_tagged, build_tagged, (h: *mut bk_index, n: u64, ids: *const u64, vectors: *const f32, tags: *const u32));
+        $crate::export_fn!(bk_add_tagged, add_tagged, (h: *mut bk_index, id: u64, v: *const f32, tag: u32));
+        $crate::export_fn!(bk_search_filtered, search_filtered, (h: *mut bk_index, q: *const f32, k: u32, effort: f64, tag: u32, ids: *mut u64, d: *mut f32, n: *mut u32));
     };
 }

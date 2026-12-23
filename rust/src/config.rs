@@ -269,7 +269,9 @@ impl Config {
             return Err(Error::Argument("bad config".into()));
         }
         if self.tail_quant == Some(Quant::Binary) {
-            return Err(Error::Argument("tail quant must be NONE or SQ8".into()));
+            return Err(Error::Argument(
+                "tail quant must be AUTO (unset), NONE or SQ8".into(),
+            ));
         }
         Ok(())
     }

@@ -10,6 +10,8 @@
 //! ```text
 //! cargo run --release --example tailcodes722 -- --cohere FILE.bin --sift vectors.f32 --evict 67108864
 //! ```
+//! With `--rising 1` the rows of the list are written in order of rising similarity to the first query, and every query is that one with a
+//! little noise: each row then beats the k-th best so far when a scan reaches it.
 //! `--cohere` is two little-endian u32 (rows, dim) and then the fp32 rows; `--sift` is fp32 rows of 128 dimensions with no header. A data
 //! set whose flag is missing is left out; the clustered one is made here, `--noise` wide around its `--centres` centres.
 
@@ -63,6 +65,29 @@ fn clustered(rows: usize, dim: usize, centres_of: usize, noise: f32) -> Vec<f32>
         out.extend((0..dim).map(|j| centres[c * dim + j] + noise * unit()));
     }
     out
+}
+
+/// `list` in order of rising similarity to `q`, and `QUERIES` queries near `q`
+fn rising(metric: Metric, dim: usize, list: &[f32], q: &[f32]) -> (Vec<f32>, Vec<f32>) {
+    let score = |v: &[f32]| -> f32 {
+        let dot: f32 = v.iter().zip(q).map(|(a, b)| a * b).sum();
+        match metric {
+            Metric::Dot => dot,
+            Metric::Cosine => dot / v.iter().map(|x| x * x).sum::<f32>().sqrt(),
+            Metric::L2 => -v.iter().zip(q).map(|(a, b)| (a - b) * (a - b)).sum::<f32>(),
+        }
+    };
+    let mut rows: Vec<(f32, &[f32])> = list.chunks_exact(dim).map(|v| (score(v), v)).collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let queries = (0..QUERIES)
+        .flat_map(|i| {
+            q.iter()
+                .enumerate()
+                .map(move |(j, &x)| x * (1.0 + 0.001 * ((i * 7 + j * 13) % 11) as f32))
+        })
+        .collect();
+    let rows = rows.iter().flat_map(|r| r.1).copied().collect();
+    (rows, queries)
 }
 
 fn tier(dim: usize, metric: Metric, quant: &str, seal: usize, rows: &[f32]) -> TieredIndex {
@@ -150,6 +175,7 @@ fn main() {
     let rounds: usize = arg("--rounds", "5").parse().unwrap();
     let evict = vec![1u64; arg("--evict", "0").parse::<usize>().unwrap() / 8];
     let seal: usize = arg("--seal", "200").parse().unwrap();
+    let in_rising_order = arg("--rising", "0") == "1";
     let noise: f32 = arg("--noise", "0.1").parse().unwrap();
     let centres: usize = arg("--centres", "20").parse().unwrap();
     let most = seal + *sizes.iter().max().unwrap();
@@ -195,8 +221,16 @@ fn main() {
             (Metric::Dot, "dot"),
         ] {
             for &n in &sizes {
-                let tiers = ["NONE", "AUTO", "SQ8"]
-                    .map(|q| tier(*dim, metric, q, seal, &rows[..(seal + n) * dim]));
+                let mut rows = rows[..(seal + n) * dim].to_vec();
+                let mut near = None;
+                if in_rising_order {
+                    let (list, q) = rising(metric, *dim, &rows[seal * dim..], &queries[..*dim]);
+                    rows.truncate(seal * dim);
+                    rows.extend(list);
+                    near = Some(q);
+                }
+                let queries = near.as_ref().unwrap_or(queries);
+                let tiers = ["NONE", "AUTO", "SQ8"].map(|q| tier(*dim, metric, q, seal, &rows));
                 for &k in &ks {
                     let exact = hits(&tiers[0], queries, *dim, k, seal);
                     let recall = |t: &TieredIndex| {

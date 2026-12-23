@@ -21,8 +21,9 @@
 //! recall@10 of 5 * k candidates was 0.29 at 5,000 rows.
 //!
 //! An unset `tailQuant` leaves the choice to the tail (issue #722): an index with `graph.sq8` keeps codes and reads them from
-//! `AUTO_CODED_VALUES / dim` rows on; below, fp32 is as fast and exact. Where that size is above `tailLimit`, at which a list is sealed,
-//! it keeps no codes.
+//! `AUTO_CODED_VALUES / dim` rows on; below, fp32 is as fast and exact. A list that does not reach that size keeps no codes: its size is the
+//! seal threshold in force with the codes (`seal_limit`), or `smallLimit`, below which no seal is due, when that is larger. `quant_of` decides
+//! this when the list is made, and the codes stay as they are while it lives.
 
 use std::collections::HashMap;
 
@@ -56,9 +57,13 @@ fn cap_of(i: usize, max: usize) -> usize {
 pub(crate) const RERANK: usize = 5;
 
 /// A coded scan that keeps more than half of the rows that it has scored, once it keeps this many and has scored `GIVE_UP_HITS` rows per
-/// hit, gives the codes up and scans fp32: when nearly every row has to be scored in fp32 anyway, reading the codes first cost 1.5 to 1.6
-/// times the fp32 scan.
+/// hit, drops the rows that the k-th best lower end has passed since they came. If it still keeps this many and more than half, it gives the
+/// codes up and scans fp32: when nearly every row has to be scored in fp32 anyway, reading the codes first cost 1.5 to 1.6 times the fp32
+/// scan. Without the drop, rows written in order of rising similarity to the query were all kept, though few of them had to be rescored.
 const GIVE_UP_FROM: usize = 256;
+
+/// a memory budget does not shrink the seal threshold below this (`MIN_TAIL`)
+const MIN_TAIL: usize = 64;
 
 /// The first rows of a scan are all kept until it has `k` of them, and after `m * k` rows about `k * (1 + ln m)` are: the share falls below a
 /// half only near `m` = 5, so it is judged from 8 rows per hit on.
@@ -258,14 +263,16 @@ impl TailWriter {
         }
     }
 
-    /// The tail of an index with `cfg`: an explicit `tailQuant` as named, an unset one as the module text says.
+    /// The tail of an index with `cfg` under a memory budget of `budget` bytes (`u64::MAX`: none): an explicit `tailQuant` as named, an
+    /// unset one as the module text says.
     pub(crate) fn configured(
         dim: usize,
         metric: Metric,
         cfg: &Config,
+        budget: u64,
         kernel: Kernel,
     ) -> TailWriter {
-        let quant = quant_of(cfg, dim);
+        let quant = quant_of(cfg, dim, metric, budget);
         let min_coded = if cfg.tail_quant.is_none() && quant == Quant::Sq8 {
             AUTO_CODED_VALUES.div_ceil(dim.max(1))
         } else {
@@ -349,6 +356,11 @@ impl TailWriter {
     /// the live rows
     pub(crate) fn live(&self) -> usize {
         self.slot_of.len()
+    }
+
+    /// what the estimates count for one row of this list (`row_bytes`)
+    pub(crate) fn row_bytes(&self) -> u64 {
+        row_bytes(self.dim, self.metric, self.quant)
     }
 
     pub(crate) fn contains(&self, id: i64) -> bool {
@@ -484,6 +496,10 @@ impl TailRef {
         self.rows
     }
 
+    pub(crate) fn quant(&self) -> Quant {
+        self.quant
+    }
+
     /// whether a search for `k` hits reads the codes of this tail, and so may miss a row
     pub(crate) fn coded(&self, k: usize) -> bool {
         self.quant == Quant::Sq8
@@ -595,6 +611,8 @@ impl TailRef {
         };
         // the rows that this scan has scored: the ones that pass the filter among those that the version sees
         let mut offered = 0usize;
+        // the kept rows from which the codes are judged; after a judgement twice what it left, so that the drops cost as much as the keeps
+        let mut judge_from = GIVE_UP_FROM;
         // the slots wait here until four of them can be scored in one pass of a four-row kernel (issue #722): the offers keep slot order.
         // The buffers are used by the builds that cannot read a slot where it lies (loom, shuttle, and for codes a big-endian target)
         let mut rows: [Vec<f32>; 4] = Default::default();
@@ -629,12 +647,18 @@ impl TailRef {
                     if poll.poll_before(context, visible) {
                         return Scanned::Stopped;
                     }
-                    if kept.as_deref().is_some_and(|k| {
-                        k.len() >= GIVE_UP_FROM
-                            && offered >= GIVE_UP_HITS.saturating_mul(top.cap)
-                            && 2 * k.len() > offered
-                    }) {
-                        return Scanned::Undecided;
+                    if let Some(kept) = kept.as_deref_mut()
+                        && kept.len() >= judge_from
+                        && offered >= GIVE_UP_HITS.saturating_mul(top.cap)
+                        && 2 * kept.len() > offered
+                    {
+                        // as `rescore` does at the end: `top` only rises, so these rows cannot be among the best
+                        let least = top.least().unwrap_or(f32::NEG_INFINITY);
+                        kept.retain(|&(upper, ..)| upper >= least);
+                        if kept.len() >= GIVE_UP_FROM && 2 * kept.len() > offered {
+                            return Scanned::Undecided;
+                        }
+                        judge_from = GIVE_UP_FROM.max(2 * kept.len());
                     }
                 }
                 let retired = chunk.retired[off].load(Ordering::Acquire);
@@ -871,16 +895,35 @@ pub(crate) fn code_bytes(dim: usize, metric: Metric, quant: Quant) -> usize {
     }
 }
 
-/// The quantization of the list of an index of `dim` dimensions with `cfg`. An unset one codes the list of an index with `graph.sq8`, unless
-/// the size from which its codes would be read is above `tail_limit`, at which the list is sealed.
-pub(crate) fn quant_of(cfg: &Config, dim: usize) -> Quant {
-    cfg.tail_quant.unwrap_or(
-        if cfg.graph.sq8 && AUTO_CODED_VALUES.div_ceil(dim.max(1)) <= cfg.tail_limit as usize {
+/// What one row of a list of `quant` holds: 4 * dim + 64 bytes, and its codes. Every estimate of a list uses this.
+pub(crate) fn row_bytes(dim: usize, metric: Metric, quant: Quant) -> u64 {
+    4 * dim as u64 + 64 + code_bytes(dim, metric, quant) as u64
+}
+
+/// The rows at which a list whose rows take `row_bytes` is sealed: `limit`, or less when the memory budget is small, about an eighth of it
+/// for the list. `u64::MAX` is no budget.
+pub(crate) fn seal_limit(limit: usize, budget: u64, row_bytes: u64) -> usize {
+    if budget == u64::MAX {
+        return limit;
+    }
+    let by_budget = (budget / 8 / row_bytes).min(limit as u64) as usize;
+    by_budget.max(MIN_TAIL.min(limit))
+}
+
+/// The quantization of a new list of an index of `dim` dimensions with `cfg` under `budget`: the one place that decides it. An unset
+/// `tailQuant` codes the list of an index with `graph.sq8` if the list, with its codes, reaches the size from which they are read (module
+/// text).
+pub(crate) fn quant_of(cfg: &Config, dim: usize, metric: Metric, budget: u64) -> Quant {
+    cfg.tail_quant.unwrap_or_else(|| {
+        let coded = row_bytes(dim, metric, Quant::Sq8);
+        let reached =
+            seal_limit(cfg.tail_limit as usize, budget, coded).max(cfg.small_limit as usize);
+        if cfg.graph.sq8 && reached >= AUTO_CODED_VALUES.div_ceil(dim.max(1)) {
             Quant::Sq8
         } else {
             Quant::None
-        },
-    )
+        }
+    })
 }
 
 /// what a coded scan needs of the query
@@ -1249,7 +1292,7 @@ mod tests {
             let mut cfg = Config::defaults();
             cfg.graph.sq8 = sq8;
             cfg.tail_quant = set;
-            let mut w = TailWriter::configured(dim, Metric::Dot, &cfg, kernel);
+            let mut w = TailWriter::configured(dim, Metric::Dot, &cfg, u64::MAX, kernel);
             assert_eq!(w.quant, quant);
             let v = row(1, dim);
             for id in 0..from as i64 {
@@ -1260,13 +1303,22 @@ mod tests {
             }
             assert_eq!(w.snapshot().coded(5), long, "{sq8} {set:?}");
         }
-        // 128 dimensions would read codes from 8,192 rows on, past the size at which the list is sealed: no codes are kept
+        // 128 dimensions would read codes from 8,192 rows on, past the size that the list reaches: no codes are kept
         let mut cfg = Config::defaults();
         cfg.graph.sq8 = true;
-        assert_eq!(quant_of(&cfg, 128), Quant::None);
-        assert_eq!(quant_of(&cfg, 768), Quant::Sq8);
+        let of = |cfg: &Config, dim, budget| quant_of(cfg, dim, Metric::Dot, budget);
+        assert_eq!(of(&cfg, 128, u64::MAX), Quant::None);
+        assert_eq!(of(&cfg, 768, u64::MAX), Quant::Sq8);
         cfg.tail_limit = 10_000;
-        assert_eq!(quant_of(&cfg, 128), Quant::Sq8);
+        assert_eq!(of(&cfg, 128, u64::MAX), Quant::Sq8);
+        // a budget that seals the list below that size, and `smallLimit`, below which no seal is due
+        assert_eq!(of(&cfg, 768, 16 << 20), Quant::None);
+        cfg.small_limit = 1366;
+        assert_eq!(of(&cfg, 768, 16 << 20), Quant::Sq8);
+        cfg.tail_limit = 1000;
+        assert_eq!(of(&cfg, 768, u64::MAX), Quant::Sq8);
+        cfg.small_limit = 1365;
+        assert_eq!(of(&cfg, 768, u64::MAX), Quant::None);
     }
 
     /// whether a coded scan of `n` rows gives the codes up
@@ -1322,6 +1374,43 @@ mod tests {
         let dim = 32;
         let far = |id: i64| -> Vec<f32> { row(id, dim) };
         assert!(!gives_up(6_000, 300, None, &far, &row(10_007, dim)));
+    }
+
+    /// Rows written in order of rising similarity to the query: each passes the k-th lower end when it comes, and few of them still do at the
+    /// end. The scan prunes what it keeps before it judges the codes, so it does not give them up, and its hits are those of fp32
+    #[cfg(not(any(loom, shuttle, miri)))]
+    #[test]
+    fn a_coded_scan_of_rows_in_rising_order_keeps_the_codes() {
+        let (dim, n) = (32, 4_000i64);
+        let rising = |id: i64| -> Vec<f32> {
+            let small = row(100 + id, dim);
+            let mut v: Vec<f32> = (0..dim).map(|j| 0.001 * small[j]).collect();
+            v[0] = id as f32 / n as f32;
+            v[1] = 1.0;
+            v
+        };
+        let mut q = vec![0.0f32; dim];
+        q[0] = 1.0;
+        for k in [1, 5, 40] {
+            assert!(!gives_up(n, k, None, &rising, &q), "k {k}");
+        }
+        let kernel = Kernel::of(SumOrder::Scalar);
+        let [coded, plain] = [Quant::Sq8, Quant::None].map(|quant| {
+            let mut w = TailWriter::new(dim, Metric::Dot, quant, kernel);
+            for id in 0..n {
+                w.put(id, &rising(id), id as u64 + 1);
+            }
+            w.snapshot()
+        });
+        let scan = scan_of(&kernel, Metric::Dot, dim, n as u64);
+        let mut s = crate::graph::Scratch::new();
+        for k in [1, 5, 40] {
+            assert_eq!(
+                coded.search(&scan, &q, k, &mut s),
+                plain.search(&scan, &q, k, &mut s),
+                "k {k}"
+            );
+        }
     }
 
     #[test]

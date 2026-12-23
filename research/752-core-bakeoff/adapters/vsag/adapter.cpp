@@ -1,13 +1,20 @@
 // vsag (HGraph) behind the C interface of bakeoff.h (humemai/tiervec#752). C++ adapter over vsag's C++ API at the release in PIN (Apache-2.0); the source is
 // fetched by fetch.sh and built by build-deps.sh, never copied here. The C API of vsag is not used: its remove takes no mode and only marks.
 //
-// params: {"base":"sq8"|"sq4"|"sq8_uniform"|"sq4_uniform"|"fp16"|"fp32", "rerank":"fp16"|"fp32"|"none", "max_degree":32, "ef_construction":200}.
+// params: {"base":"sq8"|"sq4"|"sq8_uniform"|"sq4_uniform"|"fp16"|"fp32", "rerank":"fp16"|"fp32"|"none", "max_degree":32, "ef_construction":200, "remove_batch":1}.
 //   base       the codes the graph walk reads (sq8 and sq4 are trained per dimension, once, in bk_build)
 //   rerank     the exact copy that the final candidates are scored with again ("use_reorder"); "none": the codes are all that is stored
 //   max_degree out-degree of the base layer (the layers above get max_degree / 2), the same meaning as R of DiskANN3 and 2*M of hnswlib and FAISS
+//   remove_batch  deletes per FORCE_REMOVE call, 1..100000 (below)
 // The graph is built on the exact copy when there is one, else on the codes (vsag's default, build_by_base false).
 // Deletes: FORCE_REMOVE, one id per call, with "support_force_remove" and "use_reverse_edges" set: the neighbours of the row are pruned again, the last
 // row moves into the hole, and every call shrinks the storage (whole blocks are returned). Nothing is marked, so nothing can come back after a load.
+// The shrink leaves the capacity at the exact row count, so the next Add resizes (new neighbour locks and visited lists for every row: about 13 ms
+// at 1,000,000 rows). With remove_batch N > 1 a delete only marks the row (MARK_REMOVE: searches walk through it and never return it), and every
+// N-th delete removes the N marked rows with one FORCE_REMOVE call, so one shrink; that call is N times the work under the exclusive lock.
+// vsag adds a marked label again as a second row under the same label, and FORCE_REMOVE of that label would then take the new row. So an id that is
+// added while its old row waits gets a fresh internal label (from 2^62 up; ids must be below 2^62 when N > 1) that searches translate back.
+// vsag does not save its marks, so bk_save first removes the pending rows (a save changes the graph) and writes the fresh labels to labels.txt.
 // Updates: no call here; the driver removes and adds (vsag's UpdateVector rewrites the vector without this repair, so it is not used).
 // Threads: vsag lets searches run beside adds, and a force remove takes an exclusive lock. The driver calls from one thread, so no two calls overlap.
 // Cosine: vsag's own "cosine" metric (distance 1 - cosine similarity), L2 is squared Euclidean.
@@ -20,6 +27,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -43,8 +51,10 @@ thread_local std::string tls_error;
 
 struct Params {
   std::string base = "sq8", rerank = "fp16";
-  size_t max_degree = 32, ef_construction = 200;
+  size_t max_degree = 32, ef_construction = 200, remove_batch = 1;
 };
+
+constexpr int64_t kFreshLabel = 1LL << 62;
 
 // ---- a parser for a flat JSON object (numbers, strings, booleans, null; nested values skipped); the value is kept as text
 struct Json {
@@ -157,6 +167,7 @@ bool parse_params(const char* json, Params* prm) {
       if (it->second == a) { *to = a; return; }
     bad = true;
   };
+  if (num(kv, "remove_batch", 1, 100000, &v, &bad)) prm->remove_batch = (size_t)v;
   pick("base", &prm->base, {"sq8", "sq4", "sq8_uniform", "sq4_uniform", "fp16", "fp32"});
   pick("rerank", &prm->rerank, {"fp16", "fp32", "none"});
   return !bad && prm->max_degree <= prm->ef_construction;
@@ -172,7 +183,18 @@ struct bk_index {
   Params prm;
   vsag::IndexPtr index;
   bool built = false;
-  uint64_t force_removes = 0;
+  uint64_t force_removes = 0, remove_batches = 0, relabelled_adds = 0;
+  std::vector<int64_t> pending;               // labels marked, not yet force removed
+  std::unordered_set<int64_t> pending_set;    // the same labels
+  std::unordered_map<int64_t, int64_t> label_by_id, id_by_label;  // live rows whose label is not their id
+  int64_t next_label = kFreshLabel;
+
+  int64_t label_of(uint64_t id) const {
+    auto it = label_by_id.find((int64_t)id);
+    return it == label_by_id.end() ? (int64_t)id : it->second;
+  }
+  // 2^62 and up are the fresh labels, once there can be any
+  uint64_t id_limit() const { return prm.remove_batch > 1 || !label_by_id.empty() ? (uint64_t)kFreshLabel : 1ULL << 63; }
   std::string err;
 };
 
@@ -217,6 +239,20 @@ bool new_index(bk_index* h) {
   return true;
 }
 
+// one FORCE_REMOVE call, so one shrink, for every pending label
+int flush_removes(bk_index* h) {
+  if (h->pending.empty()) return BK_OK;
+  auto r = h->index->Remove(h->pending, vsag::RemoveMode::FORCE_REMOVE);
+  if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag remove: " + r.error().message);
+  if (r.value() != h->pending.size())
+    return fail(h, BK_E_INTERNAL, "vsag removed " + std::to_string(r.value()) + " of " + std::to_string(h->pending.size()) + " rows");
+  h->force_removes += r.value();
+  ++h->remove_batches;
+  h->pending.clear();
+  h->pending_set.clear();
+  return BK_OK;
+}
+
 vsag::DatasetPtr rows(const bk_index* h, int64_t n, const int64_t* ids, const float* vectors) {
   auto d = vsag::Dataset::Make();
   d->NumElements(n)->Dim(h->dim)->Ids(ids)->Float32Vectors(vectors)->Owner(false);
@@ -242,13 +278,25 @@ int make(uint32_t dim, int metric, const char* params, uint32_t threads, bk_inde
     size_t md = 0, ef = 0;
     if (!(meta >> tag >> sdim >> smetric >> base >> rerank >> md >> ef) || tag != "bk-vsag-1") return fail(nullptr, BK_E_IO, "no saved vsag index at this path");
     if (sdim != dim || smetric != metric) return fail(nullptr, BK_E_ARG, "the saved index has another dimension or metric");
-    h->prm = Params{base, rerank, md, ef};
+    h->prm = Params{base, rerank, md, ef, h->prm.remove_batch};  // the batch size is the caller's, not the saved index's
     if (!new_index(h.get())) return fail(nullptr, BK_E_IO, h->err);
     std::ifstream in(std::string(load_path) + "/index.vsag", std::ios::binary);
     if (!in) return fail(nullptr, BK_E_IO, "no index.vsag at this path");
     auto r = h->index->Deserialize(in);
     if (!r.has_value()) return fail(nullptr, BK_E_IO, "vsag load: " + r.error().message);
     h->built = true;
+    std::ifstream labels(std::string(load_path) + "/labels.txt");  // only written when there are fresh labels
+    if (labels) {
+      size_t n = 0;
+      if (!(labels >> n)) return fail(nullptr, BK_E_IO, "broken labels.txt");
+      for (size_t i = 0; i < n; ++i) {
+        int64_t id = 0, label = 0;
+        if (!(labels >> id >> label)) return fail(nullptr, BK_E_IO, "labels.txt is short");
+        h->label_by_id[id] = label;
+        h->id_by_label[label] = id;
+        h->next_label = std::max(h->next_label, label + 1);
+      }
+    }
   } else if (!new_index(h.get())) {
     return fail(nullptr, BK_E_ARG, h->err);
   }
@@ -267,7 +315,9 @@ const char* bk_capabilities(void) {
          "\"metrics\":[\"l2\",\"cosine\"],\"code_widths\":[4,8,16,32],\"code_note\":\"HGraph; scalar codes trained per dimension\","
          "\"rerank\":\"a float16 (or float32) copy in ram, or none: by params\",\"vectors\":\"ram\",\"borrows_vectors\":false,"
          "\"native_update\":false,\"native_delete\":true,"
-         "\"delete_note\":\"FORCE_REMOVE: neighbours are pruned again, the last row moves into the hole, storage shrinks on every call\","
+         "\"delete_note\":\"FORCE_REMOVE: neighbours are pruned again, the last row moves into the hole, storage shrinks on every call. "
+         "With remove_batch N > 1 (default 1): a delete only marks (never returned by a search), and every N-th delete force removes the N "
+         "marked rows in one call\","
          "\"filters\":true,\"add_before_build\":false,\"maintain\":false,\"maintain_concurrent\":false,\"persist\":true,"
          "\"effort_name\":\"ef_search\",\"effort_grid\":[10,20,30,40,60,80,100,120,160,200,240,320,400,480,640,800,1000],\"effort_auto\":false,\"abi\":1}";
 }
@@ -300,7 +350,7 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors)
     std::unordered_set<uint64_t> seen;
     seen.reserve(n * 2);
     for (uint64_t i = 0; i < n; ++i) {
-      if (ids[i] >= (1ULL << 63)) return fail(h, BK_E_ARG, "id must be below 2^63");
+      if (ids[i] >= h->id_limit()) return fail(h, BK_E_ARG, "id too large (below 2^63; below 2^62 with remove_batch > 1)");
       if (!seen.insert(ids[i]).second) return fail(h, BK_E_ARG, "duplicate id in bk_build");
       labels[i] = (int64_t)ids[i];
     }
@@ -322,15 +372,23 @@ int bk_add(bk_index* h, uint64_t id, const float* vector) {
   if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
   GUARD_BEGIN
   if (!vector) return fail(h, BK_E_ARG, "vector is NULL");
-  if (id >= (1ULL << 63)) return fail(h, BK_E_ARG, "id must be below 2^63");
+  if (id >= h->id_limit()) return fail(h, BK_E_ARG, "id too large (below 2^63; below 2^62 with remove_batch > 1)");
   if (!finite_vec(vector, h->dim)) return fail(h, BK_E_ARG, "a vector has a non-finite component");
   if (h->cosine && !has_length(vector, h->dim)) return fail(h, BK_E_ARG, "a zero vector under cosine");
   if (!h->built) return fail(h, BK_E_STATE, "the codes are trained in bk_build: add before build is not supported");
-  const int64_t label = (int64_t)id;
-  if (h->index->CheckIdExist(label)) return fail(h, BK_E_EXISTS, "id is live");
+  if (h->index->CheckIdExist(h->label_of(id))) return fail(h, BK_E_EXISTS, "id is live");
+  // the id's own label is taken while its old row waits for its batch
+  const bool fresh = h->pending_set.count((int64_t)id) != 0;
+  const int64_t label = fresh ? h->next_label : (int64_t)id;
   auto r = h->index->Add(rows(h, 1, &label, vector));
   if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag add: " + r.error().message);
   if (!r.value().empty()) return fail(h, BK_E_INTERNAL, "vsag add rejected the row");
+  if (fresh) {
+    h->label_by_id[(int64_t)id] = label;
+    h->id_by_label[label] = (int64_t)id;
+    ++h->next_label;
+    ++h->relabelled_adds;
+  }
   return BK_OK;
   GUARD_END(h)
 }
@@ -343,13 +401,25 @@ int bk_update(bk_index* h, uint64_t, const float*) {
 int bk_remove(bk_index* h, uint64_t id) {
   if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
   GUARD_BEGIN
-  if (id >= (1ULL << 63)) return fail(h, BK_E_ARG, "id must be below 2^63");
-  if (!h->built || !h->index->CheckIdExist((int64_t)id)) return fail(h, BK_E_NOT_FOUND, "id is not live");
-  auto r = h->index->Remove((int64_t)id, vsag::RemoveMode::FORCE_REMOVE);
+  if (id >= h->id_limit()) return fail(h, BK_E_ARG, "id too large (below 2^63; below 2^62 with remove_batch > 1)");
+  const int64_t label = h->label_of(id);
+  if (!h->built || !h->index->CheckIdExist(label)) return fail(h, BK_E_NOT_FOUND, "id is not live");
+  const bool batched = h->prm.remove_batch > 1;
+  auto r = h->index->Remove(label, batched ? vsag::RemoveMode::MARK_REMOVE : vsag::RemoveMode::FORCE_REMOVE);
   if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag remove: " + r.error().message);
   if (r.value() != 1) return fail(h, BK_E_INTERNAL, "vsag removed " + std::to_string(r.value()) + " rows");
-  ++h->force_removes;
-  return BK_OK;
+  if (label != (int64_t)id) {
+    h->label_by_id.erase((int64_t)id);
+    h->id_by_label.erase(label);
+  }
+  if (!batched) {
+    ++h->force_removes;
+    ++h->remove_batches;
+    return BK_OK;
+  }
+  h->pending.push_back(label);
+  h->pending_set.insert(label);
+  return h->pending.size() >= h->prm.remove_batch ? flush_removes(h) : BK_OK;
   GUARD_END(h)
 }
 
@@ -371,7 +441,8 @@ int bk_search(bk_index* h, const float* query, uint32_t k, double effort, uint64
   const auto& res = r.value();
   uint32_t n = (uint32_t)std::min<int64_t>(res->GetDim(), k);
   for (uint32_t i = 0; i < n; ++i) {
-    out_ids[i] = (uint64_t)res->GetIds()[i];
+    const int64_t label = res->GetIds()[i];
+    out_ids[i] = (uint64_t)(label >= kFreshLabel && !h->id_by_label.empty() ? h->id_by_label.at(label) : label);
     out_distances[i] = res->GetDistances()[i];
   }
   *out_n = n;
@@ -393,7 +464,9 @@ int bk_stats(bk_index* h, char* buf, size_t cap, size_t* needed) {
   std::string s = "{\"code_bits\":" + std::to_string(bits) + ",\"base\":\"" + h->prm.base + "\",\"rerank\":\"" + h->prm.rerank +
                   "\",\"elements\":" + std::to_string(h->built ? h->index->GetNumElements() : 0) +
                   ",\"max_degree\":" + std::to_string(h->prm.max_degree) + ",\"ef_construction\":" + std::to_string(h->prm.ef_construction) +
-                  ",\"force_removes\":" + std::to_string(h->force_removes) +
+                  ",\"force_removes\":" + std::to_string(h->force_removes) + ",\"remove_batch\":" + std::to_string(h->prm.remove_batch) +
+                  ",\"remove_batches\":" + std::to_string(h->remove_batches) + ",\"removes_pending\":" + std::to_string(h->pending.size()) +
+                  ",\"relabelled_adds\":" + std::to_string(h->relabelled_adds) +
                   ",\"bytes_held\":" + std::to_string(h->built ? h->index->GetMemoryUsage() : 0) +
                   ",\"threads_build\":" + std::to_string(h->threads) + "}";
   if (needed) *needed = s.size() + 1;
@@ -409,6 +482,7 @@ int bk_save(bk_index* h, const char* path) {
   if (access(path, F_OK) == 0) return fail(h, BK_E_IO, "path exists already");
   if (!h->built) return fail(h, BK_E_STATE, "nothing to save before bk_build");
   try {
+    if (int rc = flush_removes(h); rc != BK_OK) return rc;  // vsag does not save its marks: the rows would come back
     if (mkdir(path, 0777) != 0) return fail(h, BK_E_IO, "cannot create the directory");
     std::ofstream out(std::string(path) + "/index.vsag", std::ios::binary);
     auto r = h->index->Serialize(out);
@@ -418,6 +492,13 @@ int bk_save(bk_index* h, const char* path) {
     meta << "bk-vsag-1 " << h->dim << " " << h->metric << " " << h->prm.base << " " << h->prm.rerank << " " << h->prm.max_degree << " "
          << h->prm.ef_construction << "\n";
     meta.close();
+    if (!h->label_by_id.empty()) {
+      std::ofstream labels(std::string(path) + "/labels.txt");
+      labels << h->label_by_id.size() << "\n";
+      for (const auto& [id, label] : h->label_by_id) labels << id << " " << label << "\n";
+      labels.close();
+      if (!labels) return fail(h, BK_E_IO, "cannot write the labels");
+    }
     if (!out || !meta) return fail(h, BK_E_IO, "cannot write the index");
     return BK_OK;
   } catch (const std::exception& e) {

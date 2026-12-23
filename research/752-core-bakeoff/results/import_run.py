@@ -100,6 +100,22 @@ def build(folder, reason=None, version=None, cores=None, note=None, replaced_by=
     return run
 
 
+def build_side(folder, cores=None):
+    """The result line of a `beside` or `filtered` run as it is (paths made neutral), with the run's CPU quota and the
+    host's 1-minute load average at its start from env.txt; None for any other run."""
+    folder = Path(folder).resolve()
+    path = folder / "result.jsonl"
+    lines = path.read_text().strip().splitlines() if path.exists() else []
+    result = json.loads(lines[-1]) if lines else {}
+    if result.get("kind") not in ("beside", "filtered"):
+        return None
+    env = (folder / "env.txt").read_text().splitlines()
+    at = next(i for i, line in enumerate(env) if line.startswith("label "))
+    if cores is None:
+        raise SystemExit("a beside or filtered run needs --cores: its env.txt does not hold the CPU quota")
+    return neutral(result) | {"cores": cores, "env_loadavg": float(env[at + 1].split()[0])}
+
+
 def dump(run):
     """One line per key, and one per key of the result line."""
     compact = lambda v: json.dumps(v, separators=(",", ":"))  # noqa: E731
@@ -122,6 +138,14 @@ def main():
     ap.add_argument("--note", help="one sentence that the table shows with the status")
     ap.add_argument("--replaced-by", help="<kit>/<run> of the repeat that replaces this run")
     a = ap.parse_args()
+    line = build_side(a.folder, a.cores)
+    if line:
+        folder = Path(a.folder).resolve()
+        out = HERE / folder.parents[1].name / f"{folder.name}.jsonl"
+        out.parent.mkdir(exist_ok=True)
+        out.write_text(json.dumps(line, separators=(",", ":")) + "\n")
+        print(f"wrote {out}")
+        return make_tables.main([])
     run = build(a.folder, a.reason, a.version, a.cores, a.note, a.replaced_by)
     out = HERE / run["kit"] / f"{run['run']}.json"
     out.parent.mkdir(exist_ok=True)

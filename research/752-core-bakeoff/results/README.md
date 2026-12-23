@@ -8,6 +8,6 @@ To add a run, copy its kit folder from the study host (`config.env`, `settings.t
 uv run --no-project python research/752-core-bakeoff/results/import_run.py <copy of the kit>/results/<run>
 ```
 
-It writes the file and `RESULTS.md`. A run without a result line also needs `--reason`, and `--version` unless it is tiervec. `--note`, `--replaced-by`, and `--cores` (when a CPU quota limits the cores) are optional. `make_tables.py --check` fails when `RESULTS.md` is not up to date.
+It writes the file and `RESULTS.md`. A `beside` or `filtered` run is kept as its result line, in `<kit>/<run>.jsonl`, with two keys added: `cores` (give it with `--cores`) and `env_loadavg` (the load average of the host at the start, from `env.txt`). A run without a result line also needs `--reason`, and `--version` unless it is tiervec. `--note`, `--replaced-by`, and `--cores` (when a CPU quota limits the cores) are optional. `make_tables.py --check` fails when `RESULTS.md` is not up to date.
 
 Each file holds the kit, the params, the library version, the cores, the build threads, the status, and the whole last result line of the run (`result`, `null` when there is none). Absolute paths are replaced by `<path>/<last part>`. Host names are not stored. Left out of the kits: build, smoke, and exact-answer (`truth`) folders, console logs, and environment files.

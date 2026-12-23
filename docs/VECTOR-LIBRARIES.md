@@ -134,6 +134,16 @@ With float32 rows of 6 KB, a graph walk mostly waits for memory ([measured](http
 - On a fresh tiervec index of 1,000,000 vectors a search took 0.68 ms at the median and 0.90 ms at p99. During 200 operations per second it took 1.84 ms and 5.07 ms (8-bit codes only, 2 cores) ([measured](https://github.com/humemai/tiervec/issues/722#issuecomment-7985539187)).
 - One part was the list of new rows: each search copied every row before it scored it. Reading the rows where they lie cut the cost of 5,000 rows from about 2.5 ms to about 0.6 ms (100,000 vectors) ([measured](https://github.com/humemai/tiervec/issues/722#issuecomment-7987167565)). The rest is not explained yet.
 - In other libraries the stalls come from maintenance that holds a lock or runs on the writer's thread: JVector's `cleanup` (up to 5.9 s), SVS's `consolidate` on the single-writer index (about 4 to 6 s), and vsag's batched remove (search p99 from 4.3 ms to 18.6 ms at batches of 16, and 194 ms at 256), all at 100,000 vectors ([measured](../research/752-core-bakeoff/README.md)).
+- With one thread searching while a second one writes, the search p99 from the moment due was 1.0 to 7.8 ms across six libraries, and 0.8 to 1.8 ms with writes stopped. All six met the limits (100,000 vectors, one run each, a busy host) ([measured](../research/752-core-bakeoff/RESULTS.md#searches-beside-writes)).
+
+### Searches limited to one user's rows
+
+Six libraries, each with its own filter, at 100,000 vectors, with 0.1% to 50% of the rows belonging to the user ([measured](../research/752-core-bakeoff/RESULTS.md#searches-limited-to-one-users-rows)). One run each on a busy host.
+
+- Where the users' rows lie close together (by topic), two shares fell under recall 0.95: DiskANN3 at 0.1% (0.945) and Qdrant at 50% (0.931).
+- There FAISS HNSW could not keep up: a call took 1.3 to 125.7 ms at the median, and from the moment due the median was about 17 s. One thread asks all shares in turn, so the slow shares delayed the fast ones too.
+- In every other case the search p99 from the moment due was at most 76.4 ms.
+- A host can also scan the rows of a very small group exactly. This test does not do that.
 
 ### A short exact list of new rows
 
@@ -294,9 +304,10 @@ Searching new rows exactly until they are indexed makes every write visible at o
 - **Add, update, delete:** delete marks, `consolidate` unlinks, adds reuse slots ([code](https://github.com/intel/ScalableVectorSearch/blob/919925a56218da10ee4ae0cb8a2124ee96fdf3fd/include/svs/index/vamana/dynamic_index.h#L740-L750)). The concurrent index runs search, add, delete, and consolidate together; `compact` blocks everything ([code](https://github.com/intel/ScalableVectorSearch/blob/919925a56218da10ee4ae0cb8a2124ee96fdf3fd/include/svs/concurrent/README.md?plain=1#L80-L85)).
 - **Memory and disk:** all in memory; storage in 1 GiB blocks.
 - **Surprises:** the single-writer index stalls for seconds in `consolidate` and missed the limits; the 8-bit form did not reach recall 0.95 at the largest window tried. A concurrent graph build with scalar codes did not compile on a commit of `main` ([measured](../research/752-core-bakeoff/README.md#the-svs-adapter-adapterssvs)).
-- **Result at 1,000,000 vectors** ([measured](../research/752-core-bakeoff/RESULTS.md)): one run each, float16, 64 links, build beam 200. Recall is the lowest of any checkpoint; peak is own (anonymous) memory, the higher of load and stream, with about 0.1 GiB of the test program in it.
-- *4 cores:* recall 0.949, search p99 0.88 ms, peak 8.9 GiB (7.2 GiB at the end), load 1,053 s. Misses the limits: lowest recall 0.949, and the limit is 0.95. The effort that reached 0.97 in the tuning was 60, so a higher one may pass.
-- *2 cores:* the load was not done after 90 minutes, and no result was written. The 3 build threads of SVS wait by spinning, and 84% of the CPU samples were in that wait.
+- **Result at 1,000,000 vectors** ([measured](../research/752-core-bakeoff/RESULTS.md)): one run each, 64 links, build beam 200. Recall is the lowest of any checkpoint; peak is own (anonymous) memory, the higher of load and stream, with about 0.1 GiB of the test program in it.
+- *4 cores, float16:* recall 0.949, search p99 0.88 ms, peak 8.9 GiB (7.2 GiB at the end), load 1,053 s. Misses the limits: lowest recall 0.949, and the limit is 0.95. The effort that reached 0.97 in the tuning was 60, so a higher one may pass.
+- *4 cores, float32:* recall 0.955, search p99 1.18 ms, peak 10.3 GiB (8.9 GiB at the end), load 1,604 s. Meets the limits.
+- *2 cores, float16:* the load was not done after 90 minutes, and no result was written. The 3 build threads of SVS wait by spinning, and 84% of the CPU samples were in that wait.
 - **Worth borrowing:** the LVQ idea (subtract a mean, then a range per vector) is close to what tiervec now does ([#779](https://github.com/humemai/tiervec/issues/779)), found by tiervec's own measurement. No code is taken.
 
 ### NGT
@@ -390,9 +401,9 @@ No code from these libraries is copied into the tiervec library. States are as o
 
 ## What is not known yet
 
-- **Some libraries at 1,000,000 vectors.** JVector's one run with a result ended at its first cleanup, SVS missed the recall limit by 0.001, and Lance did not keep up in either form. Other libraries have only one or two settings ([RESULTS.md](../research/752-core-bakeoff/RESULTS.md) has the current state, and [#752](https://github.com/humemai/tiervec/issues/752) the plan).
+- **Some libraries at 1,000,000 vectors.** JVector's one run with a result ended at its first cleanup, SVS met the limits with float32 and missed the recall limit by 0.001 with float16, and Lance did not keep up in either form. Other libraries have only one or two settings ([RESULTS.md](../research/752-core-bakeoff/RESULTS.md) has the current state, and [#752](https://github.com/humemai/tiervec/issues/752) the plan).
 - **Repeat runs.** The figures above are single runs. Close results are not a ranking.
-- **Searches at the same moment as writes, filtered search, tight memory limits, and 10,000,000 vectors** are planned and not run.
+- **Searches at the same moment as writes, and filtered search, above 100,000 vectors**, tight memory limits, and 10,000,000 vectors are not measured.
 - **Age at 1,000,000 vectors**, and age at 100,000 for usearch, Lucene, JVector, and SVS.
 - **Skew.** The aging test drifts its topics only modestly ([measured](../research/752-core-bakeoff/README.md#is-the-pool-file-clustered)).
 - **One data family.** Almost everything uses Cohere Wikipedia embeddings. The coding results already differ on a second data set.

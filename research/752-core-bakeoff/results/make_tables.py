@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write ../RESULTS.md from the run files results/<kit>/<run>.json (humemai/tiervec#799). Standard library only.
+"""Write ../RESULTS.md from the run files results/<kit>/<run>.json and the lines results/<kit>/<run>.jsonl (humemai/tiervec#799). Standard library only.
 
     uv run --no-project python research/752-core-bakeoff/results/make_tables.py          # write RESULTS.md
     uv run --no-project python research/752-core-bakeoff/results/make_tables.py --check  # fail when it is not up to date
@@ -12,6 +12,9 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+import summarize  # noqa: E402  (the rows of `beside` and `filtered` lines are made there)
+
 OUT = HERE.parent / "RESULTS.md"
 
 # The order of the stored-form tables. A form that is not listed here is added at the end.
@@ -347,7 +350,111 @@ def size(r):
     return (r.get("result") or {}).get("n") or r.get("n") or MAIN_N[r["test"]]
 
 
-def render(runs):
+def side_library(r):
+    """(library with its version, stored form) of a `beside` or `filtered` line."""
+    lib = {"version": r["adapter"]["version"], "commit": r["adapter"]["commit"]}
+    return [library({"adapter": r["arm"], "library": lib}), stored_form(r["arm"], r["params"])]
+
+
+def markdown(cols, rows):
+    head = ["| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
+    return head + ["| " + " | ".join(r) + " |" for r in rows] + [""]
+
+
+def one_of(lines, key):
+    values = {r[key] for r in lines}
+    if len(values) != 1:
+        raise ValueError(f"the lines differ in {key}: {values}")
+    return values.pop()
+
+
+def setup(lines):
+    """What every line of a section has in common, and what else ran on the host."""
+    loads = [r["env_loadavg"] for r in lines]
+    return (
+        f"One run of each library, {one_of(lines, 'n'):,} vectors, {one_of(lines, 'ops'):,} operations of the write mix, "
+        f"{one_of(lines, 'cores')} cores. The host was not quiet: its 1-minute load average at the start of these runs was "
+        f"{min(loads):.0f} to {max(loads):.0f}. Times count from the moment a search was due."
+    )
+
+
+def beside_section(lines):
+    picked = {
+        "Effort": "effort",
+        "Lowest recall@10": "lowest recall@10",
+        "Lock": "lock",
+        "Search p50 / p99 / max ms, writes stopped": "search p50 / p99 / max ms, writes stopped",
+        "Search p50 / p99 / max ms, beside writes": "search p50 / p99 / max ms, beside writes",
+        "Write p99 ms alone": "write p99 ms alone",
+        "Write p99 ms beside searches": "write p99 ms beside searches",
+        "Overlap searches / writes": "overlap searches / writes",
+        "Deleted returned / probes missed": "deleted returned / probes missed",
+        "Meets the limits": "meets limits",
+    }
+    rows = []
+    for r in sorted(lines, key=lambda r: r["arm"]):
+        cells = dict(zip(summarize.BESIDE_HEAD, summarize.beside_row(r), strict=True))
+        row = side_library(r) + [cells[c] for c in picked.values()]
+        s = r["search_beside"]
+        row.insert(7, f"{ms(s['work_p50_us'])} / {ms(s['work_p99_us'])}")
+        rows.append(row)
+    cols = ["Library", "Stored form", *picked]
+    cols.insert(7, "Beside writes without the wait, p50 / p99 ms")
+    out = ["\n## Searches beside writes\n"]
+    out.append(
+        setup(lines) + " One thread searches while a second one writes. Under \"driver lock\" the test program lets only one "
+        "of the two call the library at a time ([README](README.md#searches-beside-writes-beside)).\n"
+    )
+    return out + markdown(cols, rows)
+
+
+def filtered_section(lines):
+    at = summarize.FILTERED_HEAD.index
+    out = ["\n## Searches limited to one user's rows\n"]
+    out.append(
+        setup(lines) + " Every row belongs to one user, and every search asks for the ten nearest rows of one user, with the "
+        "library's own filter ([README](README.md#search-with-a-filter-filtered)). The column names give the share of all rows "
+        "that the user has. One thread asks all four shares in turn, so a slow share also makes the p99 of the other shares "
+        "worse, and the p50 too when the thread cannot keep up. Where the time from the due moment is much higher than the time "
+        "of the call, the second is in brackets (no wait). A host can also scan the rows of a very small group exactly, which "
+        "this test does not do.\n"
+    )
+    if any(r["filter"] != "the library's own" for r in lines):
+        raise ValueError("a filtered line without the library's own filter: the text does not say that")
+    returned = sum(r[f"violations_{k}"] for r in lines for k in ("other_user_returned", "deleted_returned", "repeated"))
+    out.append(f"Rows of another user, deleted rows, or repeated rows returned, over these runs: {returned:,}.\n")
+    for layout, title in (("random", "Users' rows drawn at random"), ("topic", "Users' rows close together (by topic)")):
+        here = sorted((r for r in lines if r["layout"] == layout), key=lambda r: r["arm"])
+        if not here:
+            continue
+        shares = [f"{s['percent']:g}%" for s in here[0]["sizes"]]
+        cols = ["Library", "Stored form"]
+        for share in shares:
+            cols += [f"{share}: effort", f"{share}: lowest recall", f"{share}: p50 / p99 ms"]
+        rows, notes = [], []
+        for r in here:
+            row = side_library(r)
+            for s, cells in zip(r["sizes"], summarize.filtered_rows(r), strict=True):
+                q = s["search"]
+                time = cells[at("search p50 / p99 ms")]
+                if any("(due " in lat(q, p) for p in ("p50", "p99")):
+                    time += f" (no wait {ms(q['work_p50_us'])} / {ms(q['work_p99_us'])})"
+                row += [cells[at("effort")], cells[at("lowest recall@10")], time]
+                who = f"{row[0]} at {cells[at('rows of the user')]}"
+                if s["recall_min"] < 0.95:
+                    notes.append(f"{who}: lowest recall {s['recall_min']:.3f}, under the limit of 0.95.")
+                if s["returned_fewer_than_ten"]:
+                    notes.append(f"{who}: fewer than ten rows in {cells[at('fewer than ten')]} searches.")
+                if q["sched_p99_us"] > 100_000:
+                    notes.append(f"{who}: p99 from the due moment over the limit of 100 ms.")
+            rows.append(row)
+        out.append(f"\n### {title}\n")
+        out += markdown(cols, rows)
+        out += [f"- {n}" for n in notes] + ([""] if notes else [])
+    return out
+
+
+def render(runs, side=()):
     out = [INTRO]
     returned = sum(r["result"]["violations_deleted_returned"] for r in runs if r.get("result"))
     out.append(f"Deleted rows that a search returned, over all runs: {returned:,}.\n")
@@ -382,6 +489,12 @@ def render(runs):
                 out.append("|" + "---|" * len(cols))
                 out += ["| " + " | ".join(row(r, test)) + " |" for r in group]
                 out.append("")
+    for kind, section in (("beside", beside_section), ("filtered", filtered_section)):
+        lines = [r for r in side if r["kind"] == kind]
+        if len({(r["arm"], r.get("layout")) for r in lines}) != len(lines):
+            raise ValueError(f"two `{kind}` lines of one library: the section shows one run each")
+        if lines:
+            out += section(lines)
     return "\n".join(out).rstrip() + "\n"
 
 
@@ -389,8 +502,13 @@ def load(folder=HERE):
     return [json.loads(f.read_text()) for f in sorted(folder.glob("*/*.json"))]
 
 
+def load_side(folder=HERE):
+    """The result lines of `beside` and `filtered` runs."""
+    return [json.loads(f.read_text()) for f in sorted(folder.glob("*/*.jsonl"))]
+
+
 def main(argv):
-    text = render(load())
+    text = render(load(), load_side())
     if "--check" in argv:
         if not OUT.exists() or OUT.read_text() != text:
             print(f"{OUT.name} is not up to date: run research/752-core-bakeoff/results/make_tables.py")

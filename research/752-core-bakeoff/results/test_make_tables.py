@@ -157,6 +157,29 @@ def test_the_two_kits_share_the_script_and_the_settings():
         assert all(m.stored_form(library, json.loads(p)) == "8-bit codes only" for p in mine), library
 
 
+def test_searches_beside_writes_and_with_a_filter_have_a_row_per_library():
+    side = m.load_side()
+    text = m.render([], side)
+    beside, filtered = text.split("## Searches beside writes")[1].split("## Searches limited to one user's rows")
+    libraries = {r["arm"] for r in side}
+    assert len(libraries) == 6
+    random, topic = filtered.split("### Users' rows close together")
+    for part in (beside, random, topic):
+        rows = [line for line in part.splitlines() if line.startswith("| ")]
+        assert len(rows) == 1 + len(libraries)
+        assert len({line.count(" | ") for line in rows}) == 1
+    assert "0.1%: effort | 0.1%: lowest recall | 0.1%: p50 / p99 ms | 1%: effort" in random
+
+
+def test_a_call_that_waited_shows_its_own_time_too():
+    line = next(r for r in m.load_side() if r["kind"] == "filtered")
+    line = json.loads(json.dumps(line))
+    line["sizes"][0]["search"] |= {"sched_p50_us": 9_000_000, "sched_p99_us": 9_000_000, "work_p50_us": 2000, "work_p99_us": 3000}
+    text = "\n".join(m.filtered_section([line]))
+    assert "9,000" not in text and "9000.0 / 9000.0 (no wait 2.00 / 3.00)" in text
+    assert "p99 from the due moment over the limit" in text
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

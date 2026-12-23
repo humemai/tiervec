@@ -2206,7 +2206,13 @@ impl GraphBuilder {
         }
         let mut level = vec![0u8; n];
         let mut off0 = vec![0u32; n + 1];
-        let mut edges0: Vec<u32> = Vec::new();
+        // counted first: an array that doubles as it fills leaves its smaller copies behind in the allocator
+        let links0 = self
+            .links
+            .iter_mut()
+            .map(|l| l.get_mut().unwrap_or_else(PoisonError::into_inner)[0].len())
+            .sum();
+        let mut edges0: Vec<u32> = Vec::with_capacity(links0);
         let mut up_idx = vec![-1i32; n];
         let mut up_off: Vec<u32> = Vec::new();
         let mut up_edges: Vec<u32> = Vec::new();

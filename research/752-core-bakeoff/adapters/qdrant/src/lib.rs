@@ -12,7 +12,7 @@
 //! The adapter adds no filter of its own: an id that the library returned after its delete would reach the driver.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use qdrant_edge::{
@@ -48,8 +48,9 @@ struct Settings {
 }
 
 pub struct Qdrant {
-    shard: Option<EdgeShard>,
-    dir: PathBuf,
+    // the shard is closed before its directory is removed: fields drop in this order
+    shard: EdgeShard,
+    dir: shim::WorkDir,
     cosine: bool,
     set: Settings,
     /// writes so far, and the value of it at the last optimize that found nothing to do
@@ -165,15 +166,9 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 impl Qdrant {
-    fn shard(&self) -> R<&EdgeShard> {
-        self.shard
-            .as_ref()
-            .ok_or((shim::E_INTERNAL, "closed".into()))
-    }
-
-    fn wrap(shard: EdgeShard, dir: PathBuf, cosine: bool, set: Settings) -> Self {
+    fn wrap(shard: EdgeShard, dir: shim::WorkDir, cosine: bool, set: Settings) -> Self {
         Qdrant {
-            shard: Some(shard),
+            shard,
             dir,
             cosine,
             set,
@@ -189,19 +184,19 @@ impl Qdrant {
         let op = UpdateOperation::PointOperation(PointOperations::UpsertPoints(
             PointInsertOperations::PointsList(points),
         ));
-        self.shard()?.update(op).map_err(internal("upsert"))?;
+        self.shard.update(op).map_err(internal("upsert"))?;
         self.writes.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 
-    /// The library's optimizers until none has a plan, then a flush, which also removes the replaced segment files.
+    /// The library's optimizers until none has a plan (it has no time budget, so `bk_maintain`'s is not kept: it runs on the second thread), then a flush, which also removes the replaced segment files.
     fn optimize(&self) -> R<bool> {
         let seen = self.writes.load(Ordering::SeqCst);
         if self.idle_at.load(Ordering::SeqCst) == seen {
             return Ok(false);
         }
         let t = std::time::Instant::now();
-        let did = self.shard()?.optimize().map_err(internal("optimize"))?;
+        let did = self.shard.optimize().map_err(internal("optimize"))?;
         if !did {
             self.idle_at.store(seen, Ordering::SeqCst);
             return Ok(false);
@@ -215,18 +210,10 @@ impl Qdrant {
 
     fn flush(&self) -> R<()> {
         let t = std::time::Instant::now();
-        self.shard()?.flush().map_err(internal("flush"))?;
+        self.shard.flush().map_err(internal("flush"))?;
         self.flush_ms
             .fetch_add(t.elapsed().as_millis() as u64, Ordering::Relaxed);
         Ok(())
-    }
-}
-
-impl Drop for Qdrant {
-    fn drop(&mut self) {
-        // the shard is closed before its directory, which this adapter made, is removed
-        self.shard = None;
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -250,8 +237,8 @@ impl Backend for Qdrant {
 
     fn open(dim: usize, cosine: bool, o: &Params, threads: usize) -> R<Self> {
         let set = settings(o)?;
-        let dir = shim::work_dir(o, "bk-qdrant")?;
-        let shard = EdgeShard::new(&dir, config(dim, cosine, &set, threads))
+        let dir = shim::WorkDir::new(o, "bk-qdrant")?;
+        let shard = EdgeShard::new(dir.path(), config(dim, cosine, &set, threads))
             .map_err(internal("EdgeShard::new"))?;
         Ok(Self::wrap(shard, dir, cosine, set))
     }
@@ -264,8 +251,8 @@ impl Backend for Qdrant {
         _threads: usize,
     ) -> R<(Self, Vec<u64>)> {
         let set = settings(o)?;
-        let dir = shim::work_dir(o, "bk-qdrant")?;
-        let data = dir.join("shard");
+        let dir = shim::WorkDir::new(o, "bk-qdrant")?;
+        let data = dir.path().join("shard");
         copy_tree(path, &data).map_err(|e| (E_IO, format!("copy {}: {e}", path.display())))?;
         let shard = EdgeShard::load(&data, None).map_err(|e| (E_IO, format!("load: {e}")))?;
         {
@@ -332,7 +319,7 @@ impl Backend for Qdrant {
         let op = UpdateOperation::PointOperation(PointOperations::DeletePoints {
             ids: vec![PointId::NumId(id)],
         });
-        self.shard()?.update(op).map_err(internal("delete"))?;
+        self.shard.update(op).map_err(internal("delete"))?;
         self.writes.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
@@ -358,7 +345,7 @@ impl Backend for Qdrant {
             quantization,
             ..Default::default()
         });
-        let hits = self.shard()?.search(req).map_err(internal("search"))?;
+        let hits = self.shard.search(req).map_err(internal("search"))?;
         hits.into_iter()
             .map(|h| {
                 let PointId::NumId(id) = h.id else {
@@ -381,7 +368,7 @@ impl Backend for Qdrant {
     }
 
     fn stats(&self) -> serde_json::Value {
-        let info = self.shard().ok().and_then(|s| s.info().ok());
+        let info = self.shard.info().ok();
         serde_json::json!({
             "segments": info.as_ref().map(|i| i.segments_count),
             "points": info.as_ref().map(|i| i.points_count),
@@ -389,13 +376,13 @@ impl Backend for Qdrant {
             "code_bits": if self.set.sq8 { 8 } else { 32 }, "rescore": self.set.rescore, "m": self.set.m, "m0": self.set.m * 2,
             "ef_construct": self.set.ef_construct, "wal": self.set.wal, "vectors_cold": self.set.vectors_cold,
             "optimizes": self.optimizes.load(Ordering::Relaxed), "optimize_ms": self.optimize_ms.load(Ordering::Relaxed),
-            "flush_ms": self.flush_ms.load(Ordering::Relaxed), "dir_bytes": shim::dir_bytes(&self.dir),
+            "flush_ms": self.flush_ms.load(Ordering::Relaxed), "dir_bytes": shim::dir_bytes(self.dir.path()),
         })
     }
 
     fn save(&self, path: &Path) -> R<()> {
         self.flush()?;
-        copy_tree(self.shard()?.path(), path).map_err(|e| (E_IO, format!("copy: {e}")))
+        copy_tree(self.shard.path(), path).map_err(|e| (E_IO, format!("copy: {e}")))
     }
 }
 

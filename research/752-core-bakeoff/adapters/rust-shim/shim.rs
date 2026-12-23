@@ -7,6 +7,7 @@ use std::ffi::{CStr, CString, c_char, c_int};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::Ordering;
 
 pub const OK: c_int = 0;
 pub const E_ARG: c_int = -1;
@@ -47,19 +48,33 @@ pub fn flag(o: &Params, k: &str, default: bool) -> R<bool> {
     }
 }
 
-/// A new directory of this process under `TMPDIR` (or under `params.dir`), for a library that works in files.
-pub fn work_dir(o: &Params, prefix: &str) -> R<std::path::PathBuf> {
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let base = text(o, "dir", "")?;
-    let base = if base.is_empty() {
-        std::env::temp_dir()
-    } else {
-        base.into()
-    };
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = base.join(format!("{prefix}-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&dir).map_err(|e| (E_IO, format!("{}: {e}", dir.display())))?;
-    Ok(dir)
+/// A new directory of this process under `TMPDIR` (or under `params.dir`), for a library that works in files. Removed when dropped, so that a failed
+/// open or load leaves nothing behind.
+pub struct WorkDir(std::path::PathBuf);
+
+impl WorkDir {
+    pub fn new(o: &Params, prefix: &str) -> R<Self> {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let base = text(o, "dir", "")?;
+        let base = if base.is_empty() {
+            std::env::temp_dir()
+        } else {
+            base.into()
+        };
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = base.join(format!("{prefix}-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(|e| (E_IO, format!("{}: {e}", dir.display())))?;
+        Ok(WorkDir(dir))
+    }
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for WorkDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 /// Bytes of the regular files under a directory, for the adapter's own stats.
@@ -106,6 +121,8 @@ pub struct Handle<B: Backend> {
     pub dim: usize,
     pub cosine: bool,
     live: Mutex<HashSet<u64>>,
+    /// whether a row was ever added: bk_build is refused from then on, also when every row has been removed again
+    used: std::sync::atomic::AtomicBool,
     err: Mutex<CString>,
 }
 
@@ -236,6 +253,7 @@ unsafe fn put<B: Backend>(
             ix,
             dim,
             cosine,
+            used: std::sync::atomic::AtomicBool::new(!ids.is_empty()),
             live: Mutex::new(ids.into_iter().collect()),
             err: Mutex::new(CString::default()),
         });
@@ -305,8 +323,8 @@ pub unsafe fn build<B: Backend>(
     unsafe {
         with(h, |h| {
             let mut live = lock(&h.live);
-            if !live.is_empty() {
-                return Err((E_STATE, "bk_build on an index that holds rows".into()));
+            if h.used.load(Ordering::Relaxed) {
+                return Err((E_STATE, "bk_build on an index that has had rows".into()));
             }
             if n == 0 {
                 return Ok(());
@@ -327,6 +345,7 @@ pub unsafe fn build<B: Backend>(
             }
             h.ix.build(ids, vectors)?;
             *live = set;
+            h.used.store(true, Ordering::Relaxed);
             Ok(())
         })
     }
@@ -343,6 +362,7 @@ pub unsafe fn add<B: Backend>(h: *mut Handle<B>, id: u64, v: *const f32) -> c_in
             }
             h.ix.add(id, v)?;
             lock(&h.live).insert(id);
+            h.used.store(true, Ordering::Relaxed);
             Ok(())
         })
     }

@@ -11,17 +11,19 @@
 //! of old versions, here those older than `keep_versions_s`). It runs once `optimize_every` writes are pending (default 100: LanceDB advises optimizing after 20 changing operations or 100,000 changed
 //! rows, and a check at 100,000 vectors did best at 100 among 20, 100 and 1,000). `optimize_indices` appends one delta segment per call, so past
 //! `max_deltas` (8) the deltas are merged into one. It runs beside writes and searches, as
-//! Lance allows concurrent writers: a compaction that loses against a concurrent delete of one of its fragments ends with a retryable commit conflict,
-//! is counted in the stats and tried again at the next call.
+//! Lance allows concurrent writers: a maintenance step whose commit loses against the writes (a compaction against a delete in one of its fragments,
+//! or retries that time out after 30 s) is counted in the stats and tried again at the next call. The library has no time budget for these steps, so
+//! `bk_maintain`'s is not kept: it runs on the second thread. Lance sizes its own compute pool from the CPUs the process sees; set `LANCE_CPU_THREADS` to
+//! hold it to the build threads.
 //!
 //! Not used: the MemWAL write path (`dataset::mem_wal`). It buffers writes in memory tables, and the library has no built-in job that folds them back
 //! into the table and its index.
 //!
 //! The adapter adds no filter of its own: an id that the library returned after its delete would reach the driver.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Float32Type, UInt64Type};
@@ -49,6 +51,8 @@ use shim::{Backend, E_IO, Params, R, arg, internal};
 
 const VECTOR_INDEX: &str = "vector_idx";
 const ID_INDEX: &str = "id_idx";
+/// The adapter's one file in a saved index: the metric.
+const METRIC_FILE: &str = "bk-metric";
 /// Rows of one record batch of the bulk load.
 const BUILD_BATCH: usize = 10_000;
 
@@ -66,18 +70,21 @@ struct Settings {
 
 pub struct Lance {
     rt: tokio::runtime::Runtime,
-    dir: PathBuf,
     uri: String,
     dim: usize,
     cosine: bool,
     set: Settings,
     /// The handle that writes and searches go through; `None` until the first row.
     data: Mutex<Option<Dataset>>,
+    /// Held shared by a search or stats call while it reads its snapshot, and alone by the removal of old versions' files.
+    readers: RwLock<()>,
     pending: AtomicU64,
     maintains: AtomicU64,
     maintain_ms: AtomicU64,
     conflicts: AtomicU64,
     fragments_removed: AtomicU64,
+    /// last, so that the dataset is closed before its directory is removed
+    dir: shim::WorkDir,
 }
 
 fn settings(o: &Params) -> R<Settings> {
@@ -148,6 +155,14 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The commit of a maintenance step gave up because the writes beside it kept winning: the step is tried again at the next call.
+fn lost_to_writers(e: &lance::Error) -> bool {
+    matches!(
+        e,
+        lance::Error::RetryableCommitConflict { .. } | lance::Error::TooMuchWriteContention { .. }
+    )
+}
+
 fn runtime(threads: usize) -> R<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(threads)
@@ -159,8 +174,8 @@ fn runtime(threads: usize) -> R<tokio::runtime::Runtime> {
 impl Lance {
     fn new(o: &Params, dim: usize, cosine: bool, threads: usize) -> R<Self> {
         let set = settings(o)?;
-        let dir = shim::work_dir(o, "bk-lance")?;
-        let uri = dir.join("data.lance").to_string_lossy().into_owned();
+        let dir = shim::WorkDir::new(o, "bk-lance")?;
+        let uri = dir.path().join("data.lance").to_string_lossy().into_owned();
         Ok(Lance {
             rt: runtime(threads)?,
             dir,
@@ -169,6 +184,7 @@ impl Lance {
             cosine,
             set,
             data: Mutex::new(None),
+            readers: RwLock::new(()),
             pending: AtomicU64::new(0),
             maintains: AtomicU64::new(0),
             maintain_ms: AtomicU64::new(0),
@@ -190,6 +206,10 @@ impl Lance {
                 Some(WriteParams::default()),
             ))
             .map_err(internal("write"))
+    }
+
+    fn metric_name(&self) -> &'static str {
+        if self.cosine { "cosine" } else { "l2" }
     }
 
     fn metric(&self) -> MetricType {
@@ -243,13 +263,6 @@ impl Lance {
     }
 }
 
-impl Drop for Lance {
-    fn drop(&mut self) {
-        *self.data() = None;
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
 impl Backend for Lance {
     const NAME: &'static str = "lance";
 
@@ -295,16 +308,9 @@ impl Backend for Lance {
         if saved != dim {
             return arg("dim differs from the saved index");
         }
-        // the metric is part of the vector index
-        let stats = this
-            .rt
-            .block_on(ds.index_statistics(VECTOR_INDEX))
-            .map_err(|e| io(format!("index statistics: {e}")))?;
-        let want = if cosine { "cosine" } else { "l2" };
-        if !stats
-            .to_lowercase()
-            .contains(&format!("\"metric_type\":\"{want}\""))
-        {
+        let metric = std::fs::read_to_string(Path::new(&this.uri).join(METRIC_FILE))
+            .map_err(|e| io(format!("{METRIC_FILE}: {e}")))?;
+        if metric != this.metric_name() {
             return arg("metric differs from the saved index");
         }
         let ids = this.rt.block_on(async {
@@ -398,6 +404,7 @@ impl Backend for Lance {
     }
 
     fn search(&self, q: &[f32], k: usize, effort: usize) -> R<Vec<(u64, f32)>> {
+        let _reading = self.readers.read().unwrap_or_else(|e| e.into_inner());
         let Some(ds) = self.data().clone() else {
             return Ok(Vec::new());
         };
@@ -442,6 +449,7 @@ impl Backend for Lance {
             return Ok(false);
         };
         let t = std::time::Instant::now();
+        let mut lost = false;
         let result: lance::Result<()> = self.rt.block_on(async {
             ds.checkout_latest().await?;
             match compact_files(&mut ds, CompactionOptions::default(), None).await {
@@ -449,7 +457,8 @@ impl Backend for Lance {
                     self.fragments_removed
                         .fetch_add(m.fragments_removed as u64, Ordering::Relaxed);
                 }
-                Err(lance::Error::RetryableCommitConflict { .. }) => {
+                Err(e) if lost_to_writers(&e) => {
+                    lost = true;
                     self.conflicts.fetch_add(1, Ordering::Relaxed);
                     ds.checkout_latest().await?;
                 }
@@ -465,7 +474,8 @@ impl Backend for Lance {
             };
             match ds.optimize_indices(&options).await {
                 Ok(()) => {}
-                Err(lance::Error::RetryableCommitConflict { .. }) => {
+                Err(e) if lost_to_writers(&e) => {
+                    lost = true;
                     self.conflicts.fetch_add(1, Ordering::Relaxed);
                 }
                 Err(e) => return Err(e),
@@ -478,8 +488,14 @@ impl Backend for Lance {
                 .block_on(writer.checkout_latest())
                 .map_err(internal("checkout_latest"))?;
         }
-        self.cleanup(&ds, self.set.keep_versions_s, false)?;
-        self.pending.fetch_sub(pending, Ordering::SeqCst);
+        {
+            let _alone = self.readers.write().unwrap_or_else(|e| e.into_inner());
+            self.cleanup(&ds, self.set.keep_versions_s, false)?;
+        }
+        // a step that lost against the writes leaves the count, so the next call tries again
+        if !lost {
+            self.pending.fetch_sub(pending, Ordering::SeqCst);
+        }
         self.maintains.fetch_add(1, Ordering::Relaxed);
         self.maintain_ms
             .fetch_add(t.elapsed().as_millis() as u64, Ordering::Relaxed);
@@ -487,6 +503,7 @@ impl Backend for Lance {
     }
 
     fn stats(&self) -> serde_json::Value {
+        let _reading = self.readers.read().unwrap_or_else(|e| e.into_inner());
         let ds = self.data().clone();
         let (mut fragments, mut vector_index) = (0, serde_json::Value::Null);
         if let Some(ds) = ds {
@@ -502,7 +519,7 @@ impl Backend for Lance {
             "m": self.set.m, "m0": self.set.m * 2, "ef_construction": self.set.ef_construction, "partitions": self.set.partitions,
             "optimize_every": self.set.optimize_every, "max_deltas": self.set.max_deltas, "maintenance_runs": self.maintains.load(Ordering::Relaxed),
             "maintenance_ms": self.maintain_ms.load(Ordering::Relaxed), "commit_conflicts": self.conflicts.load(Ordering::Relaxed),
-            "fragments_compacted": self.fragments_removed.load(Ordering::Relaxed), "dir_bytes": shim::dir_bytes(&self.dir),
+            "fragments_compacted": self.fragments_removed.load(Ordering::Relaxed), "dir_bytes": shim::dir_bytes(self.dir.path()),
         })
     }
 
@@ -516,7 +533,9 @@ impl Backend for Lance {
             .map_err(internal("checkout_latest"))?;
         // save runs alone (header), so every file of an old version can go
         self.cleanup(ds, 0, true)?;
-        copy_tree(Path::new(&self.uri), path).map_err(|e| (E_IO, format!("copy: {e}")))
+        copy_tree(Path::new(&self.uri), path)
+            .and_then(|()| std::fs::write(path.join(METRIC_FILE), self.metric_name()))
+            .map_err(|e| (E_IO, format!("copy: {e}")))
     }
 }
 

@@ -217,8 +217,9 @@ fn index(dir: &Path) {
     let meta = format!("{n} {dim} {nq}");
     std::fs::write(dir.join("meta"), meta).unwrap();
     println!(
-        "index n {n} dim {dim} queries {nq} dropped_as_base_rows {dropped} queries_with_a_base_row_at_cosine_above_0.99999 {near} build_s {build_s:.0} truth_s {:.0}",
-        t.elapsed().as_secs_f64()
+        "index n {n} dim {dim} queries {nq} dropped_as_base_rows {dropped} queries_with_a_base_row_at_cosine_above_0.99999 {near} build_s {build_s:.0} truth_s {:.0} peak_rss_kib {}",
+        t.elapsed().as_secs_f64(),
+        status("VmHWM:")
     );
 }
 
@@ -331,6 +332,11 @@ fn search(dir: &Path) {
             }
         }
     }
+    eprintln!(
+        "search peak_rss_kib {} rss_anon_kib {}",
+        status("VmHWM:"),
+        status("RssAnon:")
+    );
 }
 
 /// a field of `/proc/self/status` in KiB

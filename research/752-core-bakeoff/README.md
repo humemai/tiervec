@@ -192,7 +192,7 @@ A memory belongs to somebody, so a search asks for the nearest rows of one user.
 
 For any other adapter, and with `--filter post`, the driver asks `bk_search` for twice as many rows as hold ten of the user's on average (40 at 50 percent, 200 at 10, 2,000 at 1, 20,000 at 0.1; never more than there are) and drops the other users' rows. The result line says which (`filter`).
 
-**Effort.** One per size, by the rule of `run`: the least value of the grid (the adapter's own, then 4096, 8192, and 16384, the same for every library) whose recall@10 on the tuning queries, asked as users of that size, reaches `--target` (0.97). When none does, the best one, marked `target_met: false`.
+**Effort.** One per size, by the rule of `run`: the least value of the grid (the adapter's own, then those of 1024, 1536, 2048, 3072, 4096, 6144, 8192, 12288, and 16384 that lie above it) whose recall@10 on the tuning queries, asked as users of that size, reaches `--target` (0.97). When none does, the best one, marked `target_met: false`.
 
 FAISS HNSW can need a very wide search for a small user. In a small check (10,000 rows), recall@10 for the 0.1 percent users was 0.86 to 0.87 on the loaded index at `efSearch` 2048, the end of its own grid; a direct FAISS program without the adapter, on the same rows and filter, returned the same ids for all 100 queries there and reached 1.000 at `efSearch` 10,000. With the wider grid the driver picked 4096 or 8192 for that size, at a recall@10 of 0.96 or more.
 

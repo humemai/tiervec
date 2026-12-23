@@ -51,7 +51,8 @@ impl TieredIndex {
         start: impl FnOnce(&str, Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>>,
     ) -> std::io::Result<MergeWorker> {
         let shared = Arc::new(Shared {
-            state: Mutex::new((false, false)),
+            // a tier that was just opened gets its 1-bit records now, not after the first period
+            state: Mutex::new((false, self.one_bit_due())),
             signal: Condvar::new(),
             merges: AtomicU64::new(0),
             last_error: Mutex::new(None),

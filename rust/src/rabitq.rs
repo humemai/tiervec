@@ -52,6 +52,8 @@
 use crate::error::Error;
 use crate::segment::{Metric, f16_to_f32};
 
+pub(crate) mod records;
+
 /// the `kConstEpsilon` of the library: the number of standard deviations of the error that the bound covers
 const EPSILON: f64 = 1.9;
 /// rounds of the rotation

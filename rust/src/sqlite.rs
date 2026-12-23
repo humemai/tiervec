@@ -853,14 +853,14 @@ struct KeptTail {
 /// a search that holds an older snapshot goes on reading the old one.
 struct TailRows {
     writer: TailWriter,
-    /// every id of the tail with the token that its row had when it was read; `None`: no token, so the next search reads it again. An id
-    /// whose vector reads as NULL has an entry here and no row in `writer`
-    tokens: HashMap<i64, Option<i64>>,
+    /// every id of the tail with the token that its row had when it was read, in id order; `None`: no token, so the next search reads it
+    /// again. An id whose vector reads as NULL has an entry here and no row in `writer`
+    tokens: Listed,
     /// the version of the list: the snapshot taken after a change sees the rows as of it
     ver: u64,
 }
 
-/// the tail ids of a snapshot, each with its token
+/// the tail ids of a snapshot, each with its token, in id order
 type Listed = Vec<(i64, Option<i64>)>;
 
 /// the vectors that a search read for the ids of the tail that changed: where the stored vector of each id starts in the array of floats,
@@ -875,9 +875,24 @@ impl TailRows {
         (self.writer.live() > 0).then(|| (self.writer.snapshot(), self.ver))
     }
 
-    /// whether the kept row of `id` is the one that has this token
-    fn same(&self, id: i64, token: Option<i64>) -> bool {
-        token.is_some() && self.tokens.get(&id) == Some(&token)
+    /// The ids of `listed` whose kept row does not have their token, and the kept ids that `listed` no longer names. Both lists are in id
+    /// order, so one pass over the two finds them.
+    fn differ(&self, listed: &Listed) -> (Vec<i64>, Vec<i64>) {
+        let (mut new, mut gone) = (Vec::new(), Vec::new());
+        let mut at = 0;
+        for &(id, token) in listed {
+            while at < self.tokens.len() && self.tokens[at].0 < id {
+                gone.push(self.tokens[at].0);
+                at += 1;
+            }
+            let kept = self.tokens.get(at).filter(|k| k.0 == id);
+            if token.is_none() || kept.is_none_or(|k| k.1 != token) {
+                new.push(id);
+            }
+            at += usize::from(kept.is_some());
+        }
+        gone.extend(self.tokens[at..].iter().map(|k| k.0));
+        (new, gone)
     }
 
     /// Makes the list the one of `listed`: the ids that are gone are taken out, and each id with another token takes what `fetched` read of
@@ -890,23 +905,15 @@ impl TailRows {
         arena: &[f32],
         dim: usize,
     ) -> bool {
-        if listed
-            .iter()
-            .any(|&(id, token)| !self.same(id, token) && !fetched.contains_key(&id))
-        {
+        let (new, gone) = self.differ(listed);
+        if new.iter().any(|id| !fetched.contains_key(id)) {
             return false;
         }
         self.ver += 1;
-        let tokens: HashMap<i64, Option<i64>> = listed.iter().copied().collect();
-        for id in self.tokens.keys() {
-            if !tokens.contains_key(id) {
-                self.writer.remove(*id, self.ver);
-            }
+        for id in gone {
+            self.writer.remove(id, self.ver);
         }
-        for &(id, token) in listed {
-            if self.same(id, token) {
-                continue;
-            }
+        for id in new {
             match fetched[&id] {
                 Some(at) => {
                     let row = &arena[at..at + dim];
@@ -919,7 +926,7 @@ impl TailRows {
                 }
             }
         }
-        self.tokens = tokens;
+        self.tokens.clone_from(listed);
         // the retired slots are bounded: beyond a quarter of the live rows the list is made again from those
         let live = self.writer.live();
         if self.writer.slots() - live > (live / 4).max(64) {
@@ -3491,7 +3498,12 @@ impl SqliteIndex {
                 .collect::<std::result::Result<Listed, _>>()
         });
         match listed {
-            Ok(listed) => Ok(Some(listed)),
+            Ok(mut listed) => {
+                if !listed.is_sorted_by_key(|l| l.0) {
+                    listed.sort_unstable_by_key(|l| l.0);
+                }
+                Ok(Some(listed))
+            }
             Err(rusqlite::Error::SqliteFailure(e, _))
                 if e.code == rusqlite::ErrorCode::AuthorizationForStatementDenied =>
             {
@@ -3513,9 +3525,9 @@ impl SqliteIndex {
         let mut st = conn.prepare(&format!("SELECT {id}, {v} {from}"))?;
         let mut it = st.query([])?;
         let mut writer = TailWriter::new(self.dim, self.metric, Quant::None, self.kernel);
-        let listed: HashMap<i64, Option<i64>> =
-            listed.map_or_else(HashMap::new, |l| l.iter().copied().collect());
-        let mut tokens = HashMap::with_capacity(listed.len());
+        let listed: &[(i64, Option<i64>)] = listed.map_or(&[], |l| l);
+        // an id that the scan leaves out has no vector: it keeps its token, and is not read again until that changes
+        let mut tokens = listed.to_vec();
         let mut v = vec![0.0f32; self.dim];
         while let Some(r) = it.next()? {
             if scratch.poll_before(params.context, 1) {
@@ -3526,13 +3538,12 @@ impl SqliteIndex {
             vector_into(blob, self.host_precision(), &mut v)?;
             normalize(&self.kernel, self.metric, &mut v);
             writer.put(id, &v, 1);
-            tokens.insert(id, listed.get(&id).copied().flatten());
+            if listed.binary_search_by_key(&id, |l| l.0).is_err() {
+                tokens.push((id, None));
+            }
             self.tail_vectors_read.fetch_add(1, Ordering::Relaxed);
         }
-        // an id that the scan left out has no vector: it keeps its token, and is not read again until that changes
-        for (id, token) in listed {
-            tokens.entry(id).or_insert(token);
-        }
+        tokens.sort_unstable_by_key(|t| t.0);
         Ok(TailRows {
             writer,
             tokens,
@@ -3582,13 +3593,7 @@ impl SqliteIndex {
             .as_mut()
             .filter(here)
             .and_then(|k| k.rows.as_ref())
-            .map(|rows| {
-                listed
-                    .iter()
-                    .filter(|&&(id, token)| !rows.same(id, token))
-                    .map(|&(id, _)| id)
-                    .collect()
-            });
+            .map(|rows| rows.differ(&listed).0);
         // point reads for a few rows; one scan when most of the list has to be read anyway
         if let Some(need) = need.filter(|n| n.len() * 2 <= listed.len()) {
             let (fetched, arena) = self.read_tail_rows(conn, params, scratch, &need)?;
@@ -3606,7 +3611,7 @@ impl SqliteIndex {
         let rows = self.read_whole_tail(conn, params, scratch, Some(&listed))?;
         let view = rows.view();
         // a row with no token (written while the triggers were gone) is not in the next listing, which would take it out of a kept list
-        let keep = rows.writer.live() <= limit && rows.tokens.values().all(Option::is_some);
+        let keep = rows.writer.live() <= limit && rows.tokens.iter().all(|t| t.1.is_some());
         *lock() = keep.then_some(KeptTail {
             instance: tag.instance,
             schema: tag.schema,

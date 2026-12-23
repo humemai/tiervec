@@ -53,6 +53,11 @@ NAMES = {
 }
 
 
+def adapter_of(name):
+    """The key of NAMES for the name that an adapter reports."""
+    return next(a for a in NAMES if name.lower().startswith(a))
+
+
 def stored_form(adapter, p):
     """What the index keeps of each vector, from the params and the defaults in the adapter's source (../adapters)."""
 
@@ -330,7 +335,8 @@ This page lists the runs of the core bake-off ([#752](https://github.com/humemai
 
 How to read the tables:
 
-- Each table holds one stored form (what the index keeps of each vector) and one number of cores. Tables with 2 cores and tables with 4 cores cannot be compared.
+- Each table of the write mix and of aging holds one stored form (what the index keeps of each vector) and one number of cores. Tables with 2 cores and tables with 4 cores cannot be compared.
+- The sections on searches beside writes and on searches limited to one user's rows are different: their tables mix stored forms (the column says which), and their times count from the moment an operation was due.
 - Rows that meet the limits come first, with the lowest peak of own memory first (the higher of the build and the stream). The other rows follow, each with the reason.
 - **Own memory** is anonymous memory of the process. It includes about 0.1 GiB of the test program at 1,000,000 vectors. It does not include the mapped input file of vectors (about 3 GiB resident at 1,000,000).
 - **Mapped files** is file-backed memory at the peak of the stream without the input file of vectors: index files that the library maps and that were in memory. A page mapped twice counts twice. The figure is approximate, and it is shown above 0.25 GiB.
@@ -352,8 +358,9 @@ def size(r):
 
 def side_library(r):
     """(library with its version, stored form) of a `beside` or `filtered` line."""
+    adapter = adapter_of(r["adapter"]["name"])
     lib = {"version": r["adapter"]["version"], "commit": r["adapter"]["commit"]}
-    return [library({"adapter": r["arm"], "library": lib}), stored_form(r["arm"], r["params"])]
+    return [library({"adapter": adapter, "library": lib}), stored_form(adapter, r["params"])]
 
 
 def markdown(cols, rows):
@@ -406,13 +413,16 @@ def beside_section(lines):
         "Meets the limits": "meets limits",
     }
     rows, notes = [], []
-    for r in sorted(lines, key=lambda r: r["arm"]):
+    for r in sorted(lines, key=lambda r: adapter_of(r["adapter"]["name"])):
         cells = dict(zip(summarize.BESIDE_HEAD, summarize.beside_row(r), strict=True))
+        cells["effort"] = effort(r)
         row = side_library(r) + [cells[c] for c in picked.values()]
         s = r["search_beside"]
         row.insert(7, f"{ms(s['work_p50_us'])} / {ms(s['work_p99_us'])}")
         rows.append(row)
         said = run_notes(row[0], r)
+        if r["violations_deleted_returned"]:
+            said.append(f"{row[0]}: {r['violations_deleted_returned']:,} deleted rows returned.")
         if not r["meets_limits"]:
             if r["recall_min"] < 0.95:
                 said.append(f"{row[0]}: lowest recall {r['recall_min']:.3f}, under the limit of 0.95.")
@@ -447,7 +457,7 @@ def filtered_section(lines):
     returned = sum(r[f"violations_{k}"] for r in lines for k in ("other_user_returned", "deleted_returned", "repeated"))
     out.append(f"Rows of another user, deleted rows, or repeated rows returned, over these runs: {returned:,}.\n")
     for layout, title in (("random", "Users' rows drawn at random"), ("topic", "Users' rows close together (by topic)")):
-        here = sorted((r for r in lines if r["layout"] == layout), key=lambda r: r["arm"])
+        here = sorted((r for r in lines if r["layout"] == layout), key=lambda r: adapter_of(r["adapter"]["name"]))
         if not here:
             continue
         if len({tuple(s["percent"] for s in r["sizes"]) for r in here}) != 1:
@@ -466,7 +476,9 @@ def filtered_section(lines):
                 time = cells[at("search p50 / p99 ms")]
                 if any("(due " in lat(q, p) for p in ("p50", "p99")):
                     time += f" (no wait {ms(q['work_p50_us'])} / {ms(q['work_p99_us'])})"
-                row += [cells[at("effort")], cells[at("lowest recall@10")], time]
+                # the grid of `filtered` goes on to 16,384 after the adapter's own (src/filtered.rs, WIDE_EFFORTS)
+                top = max([16384, *r["adapter"]["effort_grid"]])
+                row += [effort(s | {"effort_at_grid_top": s["setting"] >= top}), cells[at("lowest recall@10")], time]
                 who = f"{row[0]} at {cells[at('rows of the user')]}"
                 if s["recall_min"] < 0.95:
                     notes.append(f"{who}: lowest recall {s['recall_min']:.3f}, under the limit of 0.95.")
@@ -474,10 +486,11 @@ def filtered_section(lines):
                     notes.append(f"{who}: fewer than ten rows in {cells[at('fewer than ten')]} searches.")
                 if q["sched_p99_us"] > 100_000:
                     notes.append(f"{who}: p99 from the due moment over the limit of 100 ms.")
-                slowest = max(writes, q["sched_max_us"])
-                if not s["meets_limits"] and slowest > 1_000_000:
-                    notes.append(f"{who}: slowest operation {slowest / 1e6:.1f} s, over the limit of 1 s.")
+                if q["sched_max_us"] > 1_000_000:
+                    notes.append(f"{who}: slowest search {q['sched_max_us'] / 1e6:.1f} s, over the limit of 1 s.")
             rows.append(row)
+            if writes > 1_000_000:
+                notes.append(f"{row[0]}: slowest write {writes / 1e6:.1f} s, over the limit of 1 s.")
             notes += run_notes(row[0], r)
             bad = sum(r[f"violations_{k}"] for k in ("other_user_returned", "deleted_returned", "repeated"))
             if bad:
@@ -533,7 +546,7 @@ def render(runs, side=()):
                 out.append("")
     for kind, section in (("beside", beside_section), ("filtered", filtered_section)):
         lines = [r for r in side if r["kind"] == kind]
-        if len({(r["arm"], r.get("layout")) for r in lines}) != len(lines):
+        if len({(adapter_of(r["adapter"]["name"]), r.get("layout")) for r in lines}) != len(lines):
             raise ValueError(f"two `{kind}` lines of one library: the section shows one run each")
         if lines:
             out += section(lines)

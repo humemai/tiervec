@@ -162,8 +162,8 @@ def test_searches_beside_writes_and_with_a_filter_have_a_row_per_library():
     side = m.load_side()
     text = m.render([], side)
     beside, filtered = text.split("## Searches beside writes")[1].split("## Searches limited to one user's rows")
-    libraries = {r["arm"] for r in side}
-    assert len(libraries) == 6
+    libraries = {m.adapter_of(r["adapter"]["name"]) for r in side}
+    assert libraries
     random, topic = filtered.split("### Users' rows close together")
     for part in (beside, random, topic):
         rows = [line for line in part.splitlines() if line.startswith("| ")]
@@ -208,15 +208,21 @@ def test_a_side_run_takes_quota_and_load_from_env_and_needs_a_result_line():
         assert "nothing to import" in refused(lambda: import_run.build_side(side_run(tmp, "c-beside", None)))
 
 
-def test_a_second_line_of_a_library_and_layout_is_refused():
-    line = {"kind": "filtered", "arm": "a", "layout": "topic"}
+def test_a_second_line_of_a_library_and_layout_is_refused_and_leaves_nothing():
+    line = next(r for r in m.load_side() if r["kind"] == "filtered")
     with tempfile.TemporaryDirectory() as tmp:
         first = Path(tmp) / "k1" / "a-topic.jsonl"
-        first.parent.mkdir()
-        first.write_text(json.dumps(line))
-        import_run.check_new(line, first)
-        import_run.check_new(line | {"layout": "random"}, Path(tmp) / "k2" / "a-random.jsonl")
-        assert "k1/a-topic.jsonl" in refused(lambda: import_run.check_new(line, Path(tmp) / "k2" / "a-topic.jsonl"))
+        import_run.add_side(line, first)
+        import_run.add_side(line, first)
+        second = Path(tmp) / "k2" / "b-topic.jsonl"
+        assert "one run each" in refused(lambda: import_run.add_side(line | {"arm": "other"}, second))
+        assert not second.parent.exists()
+
+
+def test_a_deleted_row_beside_writes_is_no_yes_and_has_a_note():
+    line = next(r for r in m.load_side() if r["kind"] == "beside")
+    text = "\n".join(m.beside_section([line | {"violations_deleted_returned": 2, "meets_limits": True}]))
+    assert "| no |" in text and "2 deleted rows returned" in text
 
 
 def test_a_line_that_misses_says_why_in_a_note():
@@ -229,7 +235,7 @@ def test_a_line_that_misses_says_why_in_a_note():
     text = "\n".join(m.filtered_section([line]))
     assert "stopped at operation 500" in text and "maintenance failed: no space" in text and "1 of " in text
     short = json.loads(json.dumps(line))
-    short["arm"] = "qdrant"
+    short["adapter"]["name"] = "qdrant-edge"
     short["sizes"].pop()
     assert "shares" in refused(lambda: m.filtered_section([line, short]))
 

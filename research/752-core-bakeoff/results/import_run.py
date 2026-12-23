@@ -66,8 +66,7 @@ def build(folder, reason=None, version=None, cores=None, note=None, replaced_by=
     lines = path.read_text().strip().splitlines() if path.exists() else []
     result = json.loads(lines[-1]) if lines else None
     if result:
-        adapter = result["adapter"]["name"].lower()
-        adapter = next(a for a in make_tables.NAMES if adapter.startswith(a))
+        adapter = make_tables.adapter_of(result["adapter"]["name"])
         params = result["params"]
         lib = {"version": result["adapter"]["version"], "commit": result["adapter"]["commit"]}
         threads = result["threads"]
@@ -122,12 +121,16 @@ def build_side(folder, cores=None):
     return neutral(result) | {"cores": cores, "env_loadavg": float(load.group(1))}
 
 
-def check_new(line, out):
-    """A section shows one run of each library (and layout): refuse a second one before it is written."""
-    key = lambda r: (r["kind"], r["arm"], r.get("layout"))  # noqa: E731
-    for other in out.parent.parent.glob("*/*.jsonl"):
-        if other != out and key(json.loads(other.read_text())) == key(line):
-            raise SystemExit(f"{other.parent.name}/{other.name} already holds this library and layout; a repeat is not supported")
+def add_side(line, out):
+    """Writes a `beside` or `filtered` line, after the page was rendered with it: a line that the page refuses leaves nothing."""
+    results = out.parent.parent
+    lines = [json.loads(f.read_text()) for f in sorted(results.glob("*/*.jsonl")) if f != out]
+    try:
+        make_tables.render(make_tables.load(results), lines + [line])
+    except ValueError as e:
+        raise SystemExit(f"{out.parent.name}/{out.name} is not written: {e}") from e
+    out.parent.mkdir(exist_ok=True)
+    out.write_text(json.dumps(line, separators=(",", ":")) + "\n")
 
 
 def dump(run):
@@ -158,9 +161,7 @@ def main():
             raise SystemExit("a beside or filtered run takes no --reason, --note, or --replaced-by")
         folder = Path(a.folder).resolve()
         out = HERE / folder.parents[1].name / f"{folder.name}.jsonl"
-        check_new(line, out)
-        out.parent.mkdir(exist_ok=True)
-        out.write_text(json.dumps(line, separators=(",", ":")) + "\n")
+        add_side(line, out)
         print(f"wrote {out}")
         return make_tables.main([])
     run = build(a.folder, a.reason, a.version, a.cores, a.note, a.replaced_by)

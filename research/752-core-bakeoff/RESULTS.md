@@ -8,7 +8,8 @@ This page lists the runs of the core bake-off ([#752](https://github.com/humemai
 
 How to read the tables:
 
-- Each table holds one stored form (what the index keeps of each vector) and one number of cores. Tables with 2 cores and tables with 4 cores cannot be compared.
+- Each table of the write mix and of aging holds one stored form (what the index keeps of each vector) and one number of cores. Tables with 2 cores and tables with 4 cores cannot be compared.
+- The sections on searches beside writes and on searches limited to one user's rows are different: their tables mix stored forms (the column says which), and their times count from the moment an operation was due.
 - Rows that meet the limits come first, with the lowest peak of own memory first (the higher of the build and the stream). The other rows follow, each with the reason.
 - **Own memory** is anonymous memory of the process. It includes about 0.1 GiB of the test program at 1,000,000 vectors. It does not include the mapped input file of vectors (about 3 GiB resident at 1,000,000).
 - **Mapped files** is file-backed memory at the peak of the stream without the input file of vectors: index files that the library maps and that were in memory. A page mapped twice counts twice. The figure is approximate, and it is shown above 0.25 GiB.
@@ -368,7 +369,7 @@ Rows of another user, deleted rows, or repeated rows returned, over these runs: 
 | Library | Stored form | 0.1%: effort | 0.1%: lowest recall | 0.1%: p50 / p99 ms | 1%: effort | 1%: lowest recall | 1%: p50 / p99 ms | 10%: effort | 10%: lowest recall | 10%: p50 / p99 ms | 50%: effort | 50%: lowest recall | 50%: p50 / p99 ms |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | DiskANN3 0.64.0+main | 8-bit codes, 16-bit recheck | 768 | 0.945 | 23.5 / 65.4 (no wait 21.9 / 37.2) | 1536 | 0.973 | 33.0 / 76.4 (no wait 25.7 / 57.6) | 768 | 0.990 | 21.6 / 71.5 (no wait 12.6 / 19.6) | 192 | 0.981 | 3.9 / 58.8 (no wait 2.83 / 4.40) |
-| FAISS 1.16.1 | 32-bit floats only | 12288 | 0.976 | 16999.7 / 28353.5 (no wait 78.3 / 83.3) | 16384 (target missed) | 0.958 | 17085.6 / 28428.3 (no wait 125.7 / 133.3) | 3072 | 0.983 | 17077.0 / 28409.8 (no wait 12.2 / 14.3) | 256 | 0.978 | 17052.1 / 28337.8 (no wait 1.30 / 1.73) |
+| FAISS 1.16.1 | 32-bit floats only | 12288 | 0.976 | 16999.7 / 28353.5 (no wait 78.3 / 83.3) | 16384 (top of the grid, tuning target missed) | 0.958 | 17085.6 / 28428.3 (no wait 125.7 / 133.3) | 3072 | 0.983 | 17077.0 / 28409.8 (no wait 12.2 / 14.3) | 256 | 0.978 | 17052.1 / 28337.8 (no wait 1.30 / 1.73) |
 | hnswlib 0.8.0+ | 32-bit floats only | 10 | 0.993 | 15.5 / 35.6 | 20 | 0.986 | 10.6 / 46.7 (no wait 8.10 / 42.0) | 30 | 0.972 | 7.5 / 40.8 (no wait 6.11 / 14.7) | 80 | 0.972 | 0.7 / 26.2 (no wait 0.54 / 4.00) |
 | Qdrant (`qdrant-edge`) 0.10.0 | 8-bit codes, 32-bit recheck | 16 | 1.000 | 0.5 / 0.7 | 16 | 0.995 | 0.6 / 0.8 | 64 | 0.967 | 0.9 / 1.2 | 192 | 0.931 | 1.1 / 1.8 |
 | tiervec `021f8d88` | 8-bit codes, 16-bit recheck | 20 | 0.997 | 0.6 / 0.8 | 20 | 0.991 | 0.7 / 1.0 | 20 | 0.986 | 2.2 / 2.7 | 80 | 0.977 | 0.8 / 4.9 |
@@ -377,13 +378,14 @@ Rows of another user, deleted rows, or repeated rows returned, over these runs: 
 - DiskANN3 0.64.0+main at 0.1%: lowest recall 0.945, under the limit of 0.95.
 - DiskANN3 0.64.0+main at 0.1%: fewer than ten rows in 10 of 1651 searches.
 - FAISS 1.16.1 at 0.1%: p99 from the due moment over the limit of 100 ms.
-- FAISS 1.16.1 at 0.1%: slowest operation 28.6 s, over the limit of 1 s.
+- FAISS 1.16.1 at 0.1%: slowest search 28.5 s, over the limit of 1 s.
 - FAISS 1.16.1 at 1%: p99 from the due moment over the limit of 100 ms.
-- FAISS 1.16.1 at 1%: slowest operation 28.6 s, over the limit of 1 s.
+- FAISS 1.16.1 at 1%: slowest search 28.6 s, over the limit of 1 s.
 - FAISS 1.16.1 at 10%: p99 from the due moment over the limit of 100 ms.
-- FAISS 1.16.1 at 10%: slowest operation 28.6 s, over the limit of 1 s.
+- FAISS 1.16.1 at 10%: slowest search 28.5 s, over the limit of 1 s.
 - FAISS 1.16.1 at 50%: p99 from the due moment over the limit of 100 ms.
-- FAISS 1.16.1 at 50%: slowest operation 28.6 s, over the limit of 1 s.
+- FAISS 1.16.1 at 50%: slowest search 28.4 s, over the limit of 1 s.
+- FAISS 1.16.1: slowest write 28.6 s, over the limit of 1 s.
 - hnswlib 0.8.0+: 1 of 534 new rows not found by their user right after the write.
 - Qdrant (`qdrant-edge`) 0.10.0 at 50%: lowest recall 0.931, under the limit of 0.95.
 - vsag 1.1.0: 1 of 534 new rows not found by their user right after the write.

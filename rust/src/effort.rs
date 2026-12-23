@@ -79,6 +79,13 @@ impl Carried {
     }
 }
 
+/// Asked while a segment is measured, between blocks of the exact scan and between walks: true ends the measurement (a tier after `close`,
+/// issue #750).
+pub(crate) type Stop<'a> = &'a (dyn Fn() -> bool + Sync);
+
+/// for a build that nothing can close
+pub(crate) const NEVER: Stop<'static> = &|| false;
+
 /// the rows of a segment as fp32, for the exact scan
 trait Rows: Sync {
     fn row<'a>(&'a self, row: usize, buf: &'a mut Vec<f32>) -> &'a [f32];
@@ -207,6 +214,7 @@ fn truth(
     sample: &[usize],
     queries: &[Vec<f32>],
     threads: usize,
+    stop: Stop<'_>,
 ) -> Vec<Vec<i64>> {
     let n = seg.info.n;
     let threads = threads.clamp(1, 64).min(n.div_ceil(1024)).max(1);
@@ -221,6 +229,10 @@ fn truth(
                     let (mut row, end) = (t * per, ((t + 1) * per).min(n));
                     // four rows at a time against each query (issue #722); the offers of a query keep the order of the rows
                     while row + 4 <= end {
+                        if (row - t * per).is_multiple_of(1024) && stop() {
+                            row = end; // nor the rows that are left over below
+                            break;
+                        }
                         let [b0, b1, b2, b3] = &mut bufs;
                         let v = [
                             rows.row(row, b0),
@@ -269,6 +281,7 @@ fn truth(
 }
 
 /// the recall@10 of the left-out walks at beam `ef`: the mean over the sample of the share of the exact top 10 that the walk returned
+#[allow(clippy::too_many_arguments)]
 fn recall_at(
     seg: &Segment,
     sample: &[usize],
@@ -277,8 +290,12 @@ fn recall_at(
     ef: usize,
     source: Option<&(dyn VectorSource + Sync)>,
     threads: usize,
+    stop: Stop<'_>,
 ) -> f64 {
     recall_over(sample.len(), threads, |qi, s| {
+        if stop() {
+            return 0; // the caller drops the measurement
+        }
         let ids = search_leaving_out(
             seg,
             &queries[qi],
@@ -339,6 +356,7 @@ fn measure(
     source: Option<&(dyn VectorSource + Sync)>,
     threads: usize,
     all: bool,
+    stop: Stop<'_>,
 ) -> Measured {
     let n = seg.info.n;
     let sample = sample_rows(seg.info.seed, n, SAMPLE);
@@ -347,9 +365,9 @@ fn measure(
         .iter()
         .map(|&r| rows.row(r, &mut buf).to_vec())
         .collect();
-    let truth = truth(seg, rows, &sample, &queries, threads);
+    let truth = truth(seg, rows, &sample, &queries, threads, stop);
     pick(all, |ef| {
-        recall_at(seg, &sample, &queries, &truth, ef, source, threads)
+        recall_at(seg, &sample, &queries, &truth, ef, source, threads, stop)
     })
 }
 
@@ -532,7 +550,7 @@ fn measure_codes(seg: &Segment, mut exact: Exact, threads: usize, all: bool) -> 
 /// the effort that the measurement chooses for a segment that holds its own vectors (a test compares it with the footer's)
 #[cfg(test)]
 pub(crate) fn chosen_for(seg: &Segment, threads: usize) -> usize {
-    measure(seg, &OwnRows(seg), None, threads, false).chosen
+    measure(seg, &OwnRows(seg), None, threads, false, NEVER).chosen
 }
 
 /// whether a build of this segment is measured: enough rows, and a walk on SQ8 codes (not RaBitQ, not fp32)
@@ -571,6 +589,7 @@ pub(crate) fn measured_segment(
     order: SumOrder,
     threads: usize,
     carried: Option<Carried>,
+    stop: Stop<'_>,
 ) -> Result<Segment, Error> {
     let wanted = wanted(&built, &params);
     let carried = carried.filter(|c| wanted && c.holds(built.ids.len()));
@@ -590,10 +609,13 @@ pub(crate) fn measured_segment(
         let chosen = match &kept {
             Some(kept) => {
                 let rows = BuildRows { seg: &seg, kept };
-                measure(&seg, &rows, Some(&rows), threads, false).chosen
+                measure(&seg, &rows, Some(&rows), threads, false, stop).chosen
             }
-            None => measure(&seg, &OwnRows(&seg), None, threads, false).chosen,
+            None => measure(&seg, &OwnRows(&seg), None, threads, false, stop).chosen,
         };
+        if stop() {
+            return Err(Error::Closed);
+        }
         seg.info.measured_effort = chosen as u32;
     }
     if let Some(carried) = carried {
@@ -616,7 +638,7 @@ pub(crate) fn measured_image(
     threads: usize,
 ) -> Vec<u8> {
     measured_segment(
-        built, dim, metric, params, vers, external, order, threads, None,
+        built, dim, metric, params, vers, external, order, threads, None, NEVER,
     )
     .expect("a segment")
     .to_image()
@@ -802,6 +824,7 @@ pub(crate) fn measure_relayout(
     rabitq_bits: u8,
     order: SumOrder,
     threads: usize,
+    stop: Stop<'_>,
 ) -> Vec<u8> {
     if !relayout_measured(orig, rabitq_bits) {
         return bytes;
@@ -813,8 +836,11 @@ pub(crate) fn measure_relayout(
         return bytes;
     };
     let rows = OrigRows(orig);
-    let chosen = measure(&seg, &rows, Some(&rows), threads, false).chosen;
+    let chosen = measure(&seg, &rows, Some(&rows), threads, false, stop).chosen;
     drop(seg);
+    if stop() {
+        return bytes; // the caller's next step refuses a closed tier
+    }
     set_effort(&mut bytes, chosen as u32);
     bytes
 }
@@ -867,10 +893,13 @@ pub fn probe(
     let (leave_one_out, fp32): (Measured, Vec<f32>) = match &kept {
         Some(k) => {
             let rows = BuildRows { seg: &seg, kept: k };
-            (measure(&seg, &rows, Some(&rows), threads, true), Vec::new())
+            (
+                measure(&seg, &rows, Some(&rows), threads, true, NEVER),
+                Vec::new(),
+            )
         }
         None => (
-            measure(&seg, &OwnRows(&seg), None, threads, true),
+            measure(&seg, &OwnRows(&seg), None, threads, true, NEVER),
             Vec::new(),
         ),
     };
@@ -892,7 +921,7 @@ pub fn probe(
         })
         .collect();
     let none = vec![usize::MAX; nq];
-    let tr = truth(&seg, rows, &none, &qs, threads);
+    let tr = truth(&seg, rows, &none, &qs, threads, NEVER);
     let source: Option<&(dyn VectorSource + Sync)> =
         host.as_ref().map(|h| h as &(dyn VectorSource + Sync));
     let mut held_out = Vec::new();
@@ -976,6 +1005,57 @@ mod tests {
             .unwrap()
             .info
             .measured_effort
+    }
+
+    /// issue #750: once `stop` says so, the exact scan ends within a block a thread, and the build of a segment gives `Error::Closed`
+    #[test]
+    #[cfg_attr(miri, ignore = "builds graphs")]
+    fn a_stopped_measurement_ends_early() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Counted<'a>(&'a Segment, AtomicUsize);
+        impl Rows for Counted<'_> {
+            fn row<'a>(&'a self, row: usize, buf: &'a mut Vec<f32>) -> &'a [f32] {
+                self.1.fetch_add(1, Ordering::Relaxed);
+                self.0.row_into(row, buf)
+            }
+        }
+        let v = rows(MEASURE_MIN_ROWS);
+        let (b, p) = built(&v, Metric::L2);
+        let vers = vec![0; MEASURE_MIN_ROWS];
+        let closed: Stop<'_> = &|| true;
+        let got = measured_segment(
+            b,
+            DIM,
+            Metric::L2,
+            p,
+            &vers,
+            false,
+            SumOrder::Scalar,
+            2,
+            None,
+            closed,
+        );
+        assert!(matches!(got, Err(Error::Closed)));
+
+        let (b, p) = built(&v[..20_000 * DIM], Metric::L2);
+        let seg = Segment::from_built(
+            b,
+            DIM,
+            Metric::L2,
+            p,
+            &vers[..20_000],
+            false,
+            SumOrder::Scalar,
+        )
+        .unwrap();
+        let counted = Counted(&seg, AtomicUsize::new(0));
+        let stop = || counted.1.load(Ordering::Relaxed) >= 4_000;
+        measure(&seg, &counted, None, 2, false, &stop);
+        let read = counted.1.load(Ordering::Relaxed);
+        assert!(
+            read <= 4_000 + SAMPLE + 2 * 1024,
+            "{read} rows read of 20,000"
+        );
     }
 
     #[test]
@@ -1098,16 +1178,16 @@ mod tests {
         assert_eq!(heap.info.measured_effort, 0);
         let plain = heap.to_image_with(Some(&heap.quantized(false)), true);
         assert_eq!(effort_of_image(&plain, false), 0);
-        let bytes = measure_relayout(plain.clone(), &heap, 0, SumOrder::Scalar, 2);
+        let bytes = measure_relayout(plain.clone(), &heap, 0, SumOrder::Scalar, 2, NEVER);
         let e = effort_of_image(&bytes, false);
         assert!(EFFORTS.contains(&(e as usize)), "effort {e}");
         // the number is the one that the measurement of this segment on its codes gives, and measuring again changes nothing
         let seg =
             Segment::from_image(plain.clone(), Path::new("<compact>"), SumOrder::Scalar).unwrap();
         assert_eq!(chosen_for(&seg, 2) as u32, e);
-        assert!(measure_relayout(bytes.clone(), &heap, 0, SumOrder::Scalar, 2) == bytes);
+        assert!(measure_relayout(bytes.clone(), &heap, 0, SumOrder::Scalar, 2, NEVER) == bytes);
         // too few rows, or RaBitQ codes: returned as they came
-        assert!(measure_relayout(plain.clone(), &heap, 1, SumOrder::Scalar, 2) == plain);
+        assert!(measure_relayout(plain.clone(), &heap, 1, SumOrder::Scalar, 2, NEVER) == plain);
         assert!(relayout_measured(&heap, 0) && !relayout_measured(&heap, 1));
     }
 
@@ -1229,7 +1309,7 @@ mod tests {
                     &again[r * DIM..(r + 1) * DIM]
                 );
             }
-            let want = measure(&seg, &held, Some(&held), 1, true);
+            let want = measure(&seg, &held, Some(&held), 1, true, NEVER);
             let sample = sample_rows(seg.info.seed, n, SAMPLE);
             for threads in [1, 3] {
                 let queries: Vec<Vec<f32>> = sample
@@ -1272,7 +1352,7 @@ mod tests {
                 seg: &seg,
                 kept: &kept,
             };
-            let want = measure(&seg, &held, Some(&held), 1, true);
+            let want = measure(&seg, &held, Some(&held), 1, true, NEVER);
             let queries: Vec<Vec<f32>> = sample
                 .iter()
                 .map(|&r| again[r * DIM..(r + 1) * DIM].to_vec())
@@ -1301,7 +1381,7 @@ mod tests {
                 seg: &seg,
                 kept: &kept,
             };
-            let _ = measure(&seg, &held, Some(&held), 2, true);
+            let _ = measure(&seg, &held, Some(&held), 2, true, NEVER);
             let queries: Vec<Vec<f32>> = sample
                 .iter()
                 .map(|&r| again[r * DIM..(r + 1) * DIM].to_vec())
@@ -1341,7 +1421,7 @@ mod tests {
                     seg: &seg,
                     kept: &kept,
                 };
-                let want = measure(&seg, &held, Some(&held), 1, true);
+                let want = measure(&seg, &held, Some(&held), 1, true, NEVER);
                 let sample = sample_rows(seg.info.seed, n, SAMPLE);
                 let queries: Vec<Vec<f32>> = sample
                     .iter()

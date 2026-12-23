@@ -1451,6 +1451,7 @@ impl TieredIndex {
                 self.order,
                 threads,
                 None,
+                &|| self.closed.load(Ordering::Acquire),
             )?;
             let Some(spill) = &spill else {
                 out.push((segment, None));
@@ -1536,6 +1537,7 @@ impl TieredIndex {
             self.order,
             threads,
             Some(carried),
+            &|| self.closed.load(Ordering::Acquire),
         )?;
         let Some(spill) = &spill else {
             return Ok((segment, None));

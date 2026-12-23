@@ -121,7 +121,7 @@ use crate::config::BuildPrecision;
 use crate::config::Config;
 use crate::config::MergeMode;
 use crate::context::Freshness;
-use crate::effort::{Carried, measured_segment, measured_segment_on_codes};
+use crate::effort::{Carried, NEVER, measured_segment, measured_segment_on_codes};
 use crate::error::Error;
 use crate::flat::FlatIndex;
 use crate::graph::{Hidden, Hit, Scratch, SearchParams};
@@ -2061,6 +2061,7 @@ impl SqliteIndex {
                 self.order,
                 threads,
                 None,
+                NEVER,
             )?
         };
         crate::trim::give_back_freed();
@@ -3905,6 +3906,7 @@ impl SqliteIndex {
                     self.order,
                     threads,
                     None,
+                    NEVER,
                 )?
             };
             outputs.push(MergeOut {
@@ -4018,6 +4020,7 @@ impl SqliteIndex {
                 self.order,
                 threads,
                 carried,
+                NEVER,
             )?
         };
         let out = MergeOut {

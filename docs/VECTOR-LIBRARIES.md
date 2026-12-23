@@ -140,9 +140,8 @@ With float32 rows of 6 KB, a graph walk mostly waits for memory ([measured](http
 
 Six libraries, each with its own filter, at 100,000 vectors, with 0.1% to 50% of the rows belonging to the user ([measured](../research/752-core-bakeoff/RESULTS.md#searches-limited-to-one-users-rows)). One run each on a busy host.
 
-- Where the users' rows lie close together (by topic), two shares fell under recall 0.95: DiskANN3 at 0.1% (0.945) and Qdrant at 50% (0.931).
-- There FAISS HNSW could not keep up: a call took 1.3 to 125.7 ms at the median, and from the moment due the median was about 17 s. One thread asks all shares in turn, so the slow shares delayed the fast ones too.
-- In every other case the search p99 from the moment due was at most 76.4 ms.
+- Highest search p99 from the moment due over the four shares, users' rows drawn at random and close together by topic: DiskANN3 28.8 ms and 76.4 ms, FAISS 19.6 ms and 28 s, hnswlib 24.5 ms and 46.7 ms, Qdrant 2.6 ms and 1.8 ms, tiervec 3.0 ms and 4.9 ms, vsag 21.9 ms and 49.8 ms. Recall fell under 0.95 for DiskANN3 at 0.1% by topic (0.945) and Qdrant at 50% by topic (0.931).
+- By topic, FAISS HNSW could not keep up: a call took 1.3 to 125.7 ms at the median, and from the moment due the median was about 17 s. One thread asks all shares in turn, so the slow shares delayed the fast ones too.
 - A host can also scan the rows of a very small group exactly. This test does not do that.
 
 ### A short exact list of new rows

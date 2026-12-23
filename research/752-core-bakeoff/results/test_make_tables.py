@@ -2,6 +2,7 @@
 
 import json
 import sys
+import tempfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -178,6 +179,59 @@ def test_a_call_that_waited_shows_its_own_time_too():
     text = "\n".join(m.filtered_section([line]))
     assert "9,000" not in text and "9000.0 / 9000.0 (no wait 2.00 / 3.00)" in text
     assert "p99 from the due moment over the limit" in text
+
+
+def refused(call):
+    try:
+        call()
+    except (SystemExit, ValueError) as e:
+        return str(e)
+    raise AssertionError("not refused")
+
+
+def side_run(tmp, name, line, label="label x sha y quota 4 cpus 0-7"):
+    folder = Path(tmp) / "kit" / "results" / name
+    folder.mkdir(parents=True)
+    (folder / "env.txt").write_text(f"date\nhost\n{label}\ncpu.max 400000 100000\n7.50 9.00 11.00 4/481 59125\n")
+    if line:
+        (folder / "result.jsonl").write_text(json.dumps(line) + "\n")
+    return folder
+
+
+def test_a_side_run_takes_quota_and_load_from_env_and_needs_a_result_line():
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = side_run(tmp, "a-topic", {"kind": "filtered"})
+        line = import_run.build_side(folder)
+        assert (line["cores"], line["env_loadavg"]) == (4, 7.5)
+        assert import_run.build_side(folder, 2)["cores"] == 2
+        assert "--cores" in refused(lambda: import_run.build_side(side_run(tmp, "b-random", {"kind": "filtered"}, "label x cpus 0-7")))
+        assert "nothing to import" in refused(lambda: import_run.build_side(side_run(tmp, "c-beside", None)))
+
+
+def test_a_second_line_of_a_library_and_layout_is_refused():
+    line = {"kind": "filtered", "arm": "a", "layout": "topic"}
+    with tempfile.TemporaryDirectory() as tmp:
+        first = Path(tmp) / "k1" / "a-topic.jsonl"
+        first.parent.mkdir()
+        first.write_text(json.dumps(line))
+        import_run.check_new(line, first)
+        import_run.check_new(line | {"layout": "random"}, Path(tmp) / "k2" / "a-random.jsonl")
+        assert "k1/a-topic.jsonl" in refused(lambda: import_run.check_new(line, Path(tmp) / "k2" / "a-topic.jsonl"))
+
+
+def test_a_line_that_misses_says_why_in_a_note():
+    line = next(r for r in m.load_side() if r["kind"] == "filtered" and r["arm"] == "tiervec")
+    line = json.loads(json.dumps(line))
+    assert "- tiervec" not in "\n".join(m.filtered_section([line]))
+    line["meets_limits"] = False
+    assert "does not meet the limits." in "\n".join(m.filtered_section([line]))
+    line |= {"aborted_at_op": 500, "probe_not_found": 1, "maintain": {"error": "no space"}}
+    text = "\n".join(m.filtered_section([line]))
+    assert "stopped at operation 500" in text and "maintenance failed: no space" in text and "1 of " in text
+    short = json.loads(json.dumps(line))
+    short["arm"] = "qdrant"
+    short["sizes"].pop()
+    assert "shares" in refused(lambda: m.filtered_section([line, short]))
 
 
 if __name__ == "__main__":

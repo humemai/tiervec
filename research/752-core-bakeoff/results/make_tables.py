@@ -322,7 +322,7 @@ def columns(test):
 
 INTRO = """# Results of the core bake-off
 
-<!-- Written by results/make_tables.py from results/*/*.json. Do not edit by hand. -->
+<!-- Written by results/make_tables.py from results/*/*.json and *.jsonl. Do not edit by hand. -->
 
 This page lists the runs of the core bake-off ([#752](https://github.com/humemai/tiervec/issues/752)). It tests vector index libraries with one program and one stream of operations ([README](README.md)), on 768-dimensional text embeddings with cosine distance. The **write mix** loads 1,000,000 vectors and then runs 600,000 operations at 200 per second, mostly adds, updates, and deletes. The **aging** test holds 100,000 live vectors and replaces them about three times, in 810,000 operations at 300 per second. A run meets the limits when recall@10 is at least 0.95 at every checkpoint, the search p99 is at most 100 ms, no operation takes more than 1 second, and the run does not fall more than 30 seconds behind.
 
@@ -361,6 +361,10 @@ def markdown(cols, rows):
     return head + ["| " + " | ".join(r) + " |" for r in rows] + [""]
 
 
+def bullets(notes):
+    return [f"- {n}" for n in notes] + ([""] if notes else [])
+
+
 def one_of(lines, key):
     values = {r[key] for r in lines}
     if len(values) != 1:
@@ -378,6 +382,16 @@ def setup(lines):
     )
 
 
+def run_notes(who, r):
+    """What a whole `beside` or `filtered` line has to say beyond its table."""
+    notes = []
+    if r["aborted_at_op"]:
+        notes.append(f"{who}: stopped at operation {r['aborted_at_op']:,}, too far behind the stream.")
+    if r["maintain"]["error"]:
+        notes.append(f"{who}: maintenance failed: {r['maintain']['error']}.")
+    return notes
+
+
 def beside_section(lines):
     picked = {
         "Effort": "effort",
@@ -391,13 +405,22 @@ def beside_section(lines):
         "Deleted returned / probes missed": "deleted returned / probes missed",
         "Meets the limits": "meets limits",
     }
-    rows = []
+    rows, notes = [], []
     for r in sorted(lines, key=lambda r: r["arm"]):
         cells = dict(zip(summarize.BESIDE_HEAD, summarize.beside_row(r), strict=True))
         row = side_library(r) + [cells[c] for c in picked.values()]
         s = r["search_beside"]
         row.insert(7, f"{ms(s['work_p50_us'])} / {ms(s['work_p99_us'])}")
         rows.append(row)
+        said = run_notes(row[0], r)
+        if not r["meets_limits"]:
+            if r["recall_min"] < 0.95:
+                said.append(f"{row[0]}: lowest recall {r['recall_min']:.3f}, under the limit of 0.95.")
+            if s["sched_p99_us"] > 100_000:
+                said.append(f"{row[0]}: search p99 from the due moment over the limit of 100 ms.")
+            if not said:
+                said.append(f"{row[0]}: does not meet the limits (an operation over 1 s, or a row that must not come back).")
+        notes += said
     cols = ["Library", "Stored form", *picked]
     cols.insert(7, "Beside writes without the wait, p50 / p99 ms")
     out = ["\n## Searches beside writes\n"]
@@ -405,7 +428,7 @@ def beside_section(lines):
         setup(lines) + " One thread searches while a second one writes. Under \"driver lock\" the test program lets only one "
         "of the two call the library at a time ([README](README.md#searches-beside-writes-beside)).\n"
     )
-    return out + markdown(cols, rows)
+    return out + markdown(cols, rows) + bullets(notes)
 
 
 def filtered_section(lines):
@@ -427,6 +450,8 @@ def filtered_section(lines):
         here = sorted((r for r in lines if r["layout"] == layout), key=lambda r: r["arm"])
         if not here:
             continue
+        if len({tuple(s["percent"] for s in r["sizes"]) for r in here}) != 1:
+            raise ValueError(f"the `{layout}` lines differ in their shares of rows")
         shares = [f"{s['percent']:g}%" for s in here[0]["sizes"]]
         cols = ["Library", "Stored form"]
         for share in shares:
@@ -434,6 +459,8 @@ def filtered_section(lines):
         rows, notes = [], []
         for r in here:
             row = side_library(r)
+            before = len(notes)
+            writes = max(r[k]["sched_max_us"] for k in ("add", "update", "delete"))
             for s, cells in zip(r["sizes"], summarize.filtered_rows(r), strict=True):
                 q = s["search"]
                 time = cells[at("search p50 / p99 ms")]
@@ -447,16 +474,31 @@ def filtered_section(lines):
                     notes.append(f"{who}: fewer than ten rows in {cells[at('fewer than ten')]} searches.")
                 if q["sched_p99_us"] > 100_000:
                     notes.append(f"{who}: p99 from the due moment over the limit of 100 ms.")
+                slowest = max(writes, q["sched_max_us"])
+                if not s["meets_limits"] and slowest > 1_000_000:
+                    notes.append(f"{who}: slowest operation {slowest / 1e6:.1f} s, over the limit of 1 s.")
             rows.append(row)
+            notes += run_notes(row[0], r)
+            bad = sum(r[f"violations_{k}"] for k in ("other_user_returned", "deleted_returned", "repeated"))
+            if bad:
+                notes.append(f"{row[0]}: {bad:,} rows returned that must not come back.")
+            if r["probe_not_found"]:
+                notes.append(
+                    f"{row[0]}: {r['probe_not_found']:,} of {r['probe_checked']:,} new rows not found by their user right after the write."
+                )
+            failed = not r["meets_limits"] or not all(s["meets_limits"] for s in r["sizes"])
+            if failed and len(notes) == before:
+                notes.append(f"{row[0]}: does not meet the limits.")
         out.append(f"\n### {title}\n")
         out += markdown(cols, rows)
-        out += [f"- {n}" for n in notes] + ([""] if notes else [])
+        out += bullets(notes)
     return out
 
 
 def render(runs, side=()):
     out = [INTRO]
     returned = sum(r["result"]["violations_deleted_returned"] for r in runs if r.get("result"))
+    returned += sum(r["violations_deleted_returned"] for r in side)
     out.append(f"Deleted rows that a search returned, over all runs: {returned:,}.\n")
     for r in runs:
         status(r)

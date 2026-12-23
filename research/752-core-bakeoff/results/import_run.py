@@ -102,18 +102,32 @@ def build(folder, reason=None, version=None, cores=None, note=None, replaced_by=
 
 def build_side(folder, cores=None):
     """The result line of a `beside` or `filtered` run as it is (paths made neutral), with the run's CPU quota and the
-    host's 1-minute load average at its start from env.txt; None for any other run."""
+    host's 1-minute load average at its start from env.txt; None for any other run. The folder's suffix tells which it is."""
     folder = Path(folder).resolve()
+    if not folder.name.endswith(("-beside", "-random", "-topic")):
+        return None
     path = folder / "result.jsonl"
     lines = path.read_text().strip().splitlines() if path.exists() else []
     result = json.loads(lines[-1]) if lines else {}
     if result.get("kind") not in ("beside", "filtered"):
-        return None
+        raise SystemExit(f"{folder.name}: no beside or filtered result line, so there is nothing to import")
     env = (folder / "env.txt").read_text().splitlines()
-    at = next(i for i, line in enumerate(env) if line.startswith("label "))
+    at = max(i for i, line in enumerate(env) if line.startswith("label "))
+    quota = re.search(r" quota (\d+)(?:\.0)? ", env[at])
     if cores is None:
-        raise SystemExit("a beside or filtered run needs --cores: its env.txt does not hold the CPU quota")
-    return neutral(result) | {"cores": cores, "env_loadavg": float(env[at + 1].split()[0])}
+        if not quota:
+            raise SystemExit(f"{folder.name}: the label line of env.txt has no CPU quota: give it with --cores")
+        cores = int(quota.group(1))
+    load = next(m for line in env[at:] if (m := re.fullmatch(r"(\d+\.\d+) \d+\.\d+ \d+\.\d+ \d+/\d+ \d+", line)))
+    return neutral(result) | {"cores": cores, "env_loadavg": float(load.group(1))}
+
+
+def check_new(line, out):
+    """A section shows one run of each library (and layout): refuse a second one before it is written."""
+    key = lambda r: (r["kind"], r["arm"], r.get("layout"))  # noqa: E731
+    for other in out.parent.parent.glob("*/*.jsonl"):
+        if other != out and key(json.loads(other.read_text())) == key(line):
+            raise SystemExit(f"{other.parent.name}/{other.name} already holds this library and layout; a repeat is not supported")
 
 
 def dump(run):
@@ -140,8 +154,11 @@ def main():
     a = ap.parse_args()
     line = build_side(a.folder, a.cores)
     if line:
+        if a.reason or a.note or a.replaced_by:
+            raise SystemExit("a beside or filtered run takes no --reason, --note, or --replaced-by")
         folder = Path(a.folder).resolve()
         out = HERE / folder.parents[1].name / f"{folder.name}.jsonl"
+        check_new(line, out)
         out.parent.mkdir(exist_ok=True)
         out.write_text(json.dumps(line, separators=(",", ":")) + "\n")
         print(f"wrote {out}")

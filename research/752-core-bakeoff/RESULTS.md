@@ -1,6 +1,6 @@
 # Results of the core bake-off
 
-<!-- Written by results/make_tables.py from results/*/*.json. Do not edit by hand. -->
+<!-- Written by results/make_tables.py from results/*/*.json and *.jsonl. Do not edit by hand. -->
 
 This page lists the runs of the core bake-off ([#752](https://github.com/humemai/tiervec/issues/752)). It tests vector index libraries with one program and one stream of operations ([README](README.md)), on 768-dimensional text embeddings with cosine distance. The **write mix** loads 1,000,000 vectors and then runs 600,000 operations at 200 per second, mostly adds, updates, and deletes. The **aging** test holds 100,000 live vectors and replaces them about three times, in 810,000 operations at 300 per second. A run meets the limits when recall@10 is at least 0.95 at every checkpoint, the search p99 is at most 100 ms, no operation takes more than 1 second, and the run does not fall more than 30 seconds behind.
 
@@ -360,6 +360,8 @@ Rows of another user, deleted rows, or repeated rows returned, over these runs: 
 | tiervec `021f8d88` | 8-bit codes, 16-bit recheck | 20 | 0.997 | 0.6 / 0.9 | 20 | 0.996 | 0.9 / 1.3 | 40 | 0.994 | 2.4 / 3.0 | 80 | 0.981 | 0.9 / 1.3 |
 | vsag 1.1.0 | 8-bit codes, 16-bit recheck | 10 | 0.988 | 13.2 / 21.9 | 20 | 0.982 | 4.8 / 16.9 (no wait 4.26 / 6.17) | 30 | 0.974 | 1.2 / 8.4 (no wait 1.04 / 1.50) | 80 | 0.971 | 0.9 / 5.6 (no wait 0.74 / 1.02) |
 
+- hnswlib 0.8.0+: 1 of 541 new rows not found by their user right after the write.
+
 
 ### Users' rows close together (by topic)
 
@@ -375,7 +377,13 @@ Rows of another user, deleted rows, or repeated rows returned, over these runs: 
 - DiskANN3 0.64.0+main at 0.1%: lowest recall 0.945, under the limit of 0.95.
 - DiskANN3 0.64.0+main at 0.1%: fewer than ten rows in 10 of 1651 searches.
 - FAISS 1.16.1 at 0.1%: p99 from the due moment over the limit of 100 ms.
+- FAISS 1.16.1 at 0.1%: slowest operation 28.6 s, over the limit of 1 s.
 - FAISS 1.16.1 at 1%: p99 from the due moment over the limit of 100 ms.
+- FAISS 1.16.1 at 1%: slowest operation 28.6 s, over the limit of 1 s.
 - FAISS 1.16.1 at 10%: p99 from the due moment over the limit of 100 ms.
+- FAISS 1.16.1 at 10%: slowest operation 28.6 s, over the limit of 1 s.
 - FAISS 1.16.1 at 50%: p99 from the due moment over the limit of 100 ms.
+- FAISS 1.16.1 at 50%: slowest operation 28.6 s, over the limit of 1 s.
+- hnswlib 0.8.0+: 1 of 534 new rows not found by their user right after the write.
 - Qdrant (`qdrant-edge`) 0.10.0 at 50%: lowest recall 0.931, under the limit of 0.95.
+- vsag 1.1.0: 1 of 534 new rows not found by their user right after the write.

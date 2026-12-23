@@ -22,7 +22,7 @@ fn the_distances_of_a_build_are_those_of_the_reconstructed_rows() {
         for precision in [BuildPrecision::Sq8, BuildPrecision::Sq8Sym] {
             let mut p = GraphParams::defaults();
             p.sq8 = true;
-            p.sq8_centered = true;
+            p.sq8_centered = Some(true);
             p.build_precision = Some(precision);
             let mut b = GraphBuilder::new(DIM, metric, kernel, &p).unwrap();
             let rows: Vec<Vec<f32>> = (0..200).map(vec_of).collect();
@@ -77,7 +77,7 @@ fn codes_made_from_a_segment_are_those_of_the_build() {
     for metric in [Metric::Cosine, Metric::Dot, Metric::L2] {
         let mut p = GraphParams::defaults();
         p.sq8 = true;
-        p.sq8_centered = true;
+        p.sq8_centered = Some(true);
         let mut b = GraphBuilder::new(DIM, metric, kernel, &p).unwrap();
         let rows: Vec<Vec<f32>> = (0..100).map(vec_of).collect();
         b.add_many(
@@ -179,7 +179,7 @@ fn measure779() {
             let mut p = GraphParams::defaults();
             p.sq8 = true;
             p.seed = seed;
-            p.sq8_centered = centering == [true];
+            p.sq8_centered = Some(centering == [true]);
             p.build_precision = (build == "codes").then_some(BuildPrecision::Sq8Sym);
             let mut b = GraphBuilder::new(dim, metric, kernel, &p).unwrap();
             b.add_many_owned(

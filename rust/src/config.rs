@@ -71,8 +71,10 @@ pub struct GraphParams {
     /// `rabitq4`; docs/SEGMENT-FORMAT.md, "RaBitQ codes"). The vectors stay in the segment: it excludes `sq8Only`
     pub rabitq_bits: u8,
     /// the SQ8 codes of a sealed segment are taken after one mean vector of the segment is subtracted from each row (`graph.sq8Centered`,
-    /// issue #779, docs/SEGMENT-FORMAT.md, "Centered SQ8 codes"); false by default. It needs `sq8`
-    pub sq8_centered: bool,
+    /// issue #779, docs/SEGMENT-FORMAT.md, "Centered SQ8 codes"). `None` (`AUTO`), the default, lets the library choose: an index that
+    /// exists keeps what it was made with, and a new one is centered when the metric is cosine and it keeps the codes alone (`sq8_only`).
+    /// A named value is used as named. `true` needs `sq8`. The configuration of an open tier holds the decided value
+    pub sq8_centered: Option<bool>,
     /// the vectors that construction reads (not stored, not in the fingerprint). `None` lets the library choose: the in-memory tiers read fp32,
     /// except an index with an fp16 copy and codes (issue #642) or with `sq8_only` (issue #784), which reads the SQ8 codes of both sides
     /// (`Sq8Sym`) and holds no fp32 rows while it builds; the SQLite adapter reads them when the index has codes (issue #747). `Some(Fp32)` is fp32 everywhere
@@ -95,7 +97,7 @@ impl GraphParams {
             fp16: false,
             sq8_only: false,
             rabitq_bits: 0,
-            sq8_centered: false,
+            sq8_centered: None,
             build_precision: None,
         }
     }
@@ -113,10 +115,24 @@ impl GraphParams {
 
     /// centering is a way to make the SQ8 codes, so it needs them
     pub fn check_sq8_centered(&self) -> Result<(), String> {
-        if self.sq8_centered && !self.sq8 {
+        if self.centered() && !self.sq8 {
             return Err("graph.sq8Centered changes the SQ8 codes: set graph.sq8 as well".into());
         }
         Ok(())
+    }
+
+    /// Whether the SQ8 codes are centered, for a build: false while the choice is open, which [`GraphParams::decide_centered`] closes
+    /// before a tier or a SQLite index builds anything.
+    pub(crate) fn centered(&self) -> bool {
+        self.sq8_centered == Some(true)
+    }
+
+    /// The one place that decides `sq8_centered` (issue #779). `held` is what an index that exists was made with, `None` when nothing
+    /// of it says (a new index, or one that has no codes yet). A named value wins over it.
+    pub(crate) fn decide_centered(&self, metric: Metric, held: Option<bool>) -> bool {
+        self.sq8_centered.unwrap_or_else(|| {
+            self.sq8 && held.unwrap_or(self.sq8_only && metric == Metric::Cosine)
+        })
     }
 
     /// RaBitQ codes are 1, 2 or 4 bits, and they walk beside the vectors of the segment: no codes-only mode
@@ -187,6 +203,7 @@ pub struct Config {
 pub const DEFAULT_COMPACT_EF_SEARCH: u32 = 80;
 
 const EF_SEARCH: &str = "graph.efSearch";
+const SQ8_CENTERED: &str = "graph.sq8Centered";
 const SPLIT_BEAM: &str = "splitBeam";
 const COMPACT_EF: &str = "compactEfSearch";
 
@@ -304,7 +321,11 @@ impl Config {
         put("graph.outsideDraws", g.outside_draws.to_string());
         put("graph.fp16", g.fp16.to_string());
         put("graph.sq8Only", g.sq8_only.to_string());
-        put("graph.sq8Centered", g.sq8_centered.to_string());
+        put(
+            SQ8_CENTERED,
+            g.sq8_centered
+                .map_or_else(|| "AUTO".into(), |c| c.to_string()),
+        );
         put(
             "graph.codes",
             match g.rabitq_bits {
@@ -368,7 +389,7 @@ impl Config {
             } else {
                 format!(";graph.codes=rabitq{}", g.rabitq_bits)
             },
-            if g.sq8_centered {
+            if g.centered() {
                 ";graph.sq8Centered=true"
             } else {
                 ""
@@ -434,7 +455,8 @@ impl Config {
             let Some(current) = now.get(k.as_str()) else {
                 return Err(Error::Argument(format!("unknown configuration key '{k}'")));
             };
-            if current != v {
+            // `AUTO` asks for what the open tier has: a host passes the map that it created the tier with
+            if current != v && !(k == SQ8_CENTERED && v == "AUTO") {
                 next = next.reconfigured(k, v)?;
             }
         }
@@ -498,7 +520,12 @@ fn read<K: AsRef<str>, V: AsRef<str>>(
                 ));
             }
         },
-        sq8_centered: flag(&m, "graph.sq8Centered")?,
+        sq8_centered: match m[SQ8_CENTERED].as_str() {
+            "AUTO" => None,
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => return Err(bad(&m, SQ8_CENTERED, "AUTO, true or false")),
+        },
         build_precision: None,
     };
     let tail_quant = match m["tailQuant"].as_str() {

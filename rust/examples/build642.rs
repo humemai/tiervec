@@ -314,7 +314,7 @@ mod driver {
         cfg.graph.rabitq_bits = rabitq_bits;
         cfg.graph.build_precision = Some(precision);
         cfg.graph.sq8_only = only;
-        cfg.graph.sq8_centered = centered;
+        cfg.graph.sq8_centered = Some(centered);
 
         let _ = fs::write("/proc/self/clear_refs", "5"); // the peak of the resident set starts here
         let before = status("VmRSS:");

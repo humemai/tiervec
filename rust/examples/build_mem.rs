@@ -204,7 +204,7 @@ fn main() {
         "sq8only" | "sq8only-centered" => {
             cfg.graph.sq8 = true;
             cfg.graph.sq8_only = true;
-            cfg.graph.sq8_centered = codes == "sq8only-centered";
+            cfg.graph.sq8_centered = Some(codes == "sq8only-centered");
             cfg.graph.fp16 = false;
         }
         other => panic!("codes {other}"),

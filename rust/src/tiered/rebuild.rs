@@ -173,7 +173,7 @@ impl TieredIndex {
             let graph = lock(&self.write).cfg.graph;
             (
                 packed_params(&graph).is_some(),
-                graph.sq8 && graph.sq8_centered,
+                graph.sq8 && graph.centered(),
                 graph.sq8_only,
             )
         };

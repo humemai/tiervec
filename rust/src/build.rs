@@ -45,6 +45,8 @@ pub(crate) struct Built {
     pub(crate) sq8: Option<Sq8>,
     pub(crate) entry_row: usize,
     pub(crate) max_level: usize,
+    /// set by a caller that wants the segment to have 1-bit records (issue #803); `finish` leaves it empty
+    pub(crate) one_bit: Option<crate::rabitq::records::OneBitPlan>,
 }
 
 /// The pace of one range of inserts: when it began and how many rows it has inserted (`TieredIndex::batch_done` caps the rate by them).
@@ -2283,6 +2285,7 @@ impl GraphBuilder {
         });
         let half = HalfWords::Heap(half);
         Built {
+            one_bit: None,
             ids,
             vectors,
             half,

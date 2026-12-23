@@ -367,6 +367,45 @@ impl TailWriter {
         self.slot_of.contains_key(&id)
     }
 
+    /// the slots written, the retired ones included
+    #[cfg(feature = "sqlite")]
+    pub(crate) fn slots(&self) -> usize {
+        self.used
+    }
+
+    /// whether the live slot of `id` holds these floats, bit for bit
+    #[cfg(feature = "sqlite")]
+    pub(crate) fn holds(&self, id: i64, stored: &[f32]) -> bool {
+        self.slot_of.get(&id).is_some_and(|&slot| {
+            let (i, start) = locate(slot, self.max);
+            let from = (slot - start) * self.dim;
+            self.chunks[i].vecs[from..from + self.dim]
+                .iter()
+                .zip(stored)
+                .all(|(a, x)| a.load(Ordering::Relaxed) == x.to_bits())
+        })
+    }
+
+    /// A new list of the live rows alone, without the retired slots. What a `TailRef` of this list sees stays with it.
+    #[cfg(feature = "sqlite")]
+    pub(crate) fn compacted(&self) -> TailWriter {
+        let mut out = TailWriter::new(self.dim, self.metric, self.quant, self.kernel);
+        out.min_coded = self.min_coded;
+        let mut row = vec![0.0f32; self.dim];
+        for (&id, &slot) in &self.slot_of {
+            let (i, start) = locate(slot, self.max);
+            let from = (slot - start) * self.dim;
+            for (x, a) in row
+                .iter_mut()
+                .zip(&self.chunks[i].vecs[from..from + self.dim])
+            {
+                *x = f32::from_bits(a.load(Ordering::Relaxed));
+            }
+            out.put(id, &row, 1);
+        }
+        out
+    }
+
     fn retire(&self, slot: usize, ver: u64) {
         let (i, start) = locate(slot, self.max);
         self.chunks[i].retired[slot - start].store(ver, Ordering::Release);

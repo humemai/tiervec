@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use tiervec::{BuildKind, Config, HostEnv, Metric, Permit, Task, TieredIndex};
+use tiervec::{BuildKind, Config, HostEnv, Metric, Permit, Task, TieredIndex, Work};
 
 const DIM: usize = 8;
 const LIMIT: u64 = 1 << 30;
@@ -100,4 +100,43 @@ fn the_room_of_a_tier_is_what_the_limit_leaves_beside_the_others() {
     drop((a, b, small));
     let rust = script();
     assert!(rust.iter().all(|(_, ok)| *ok), "{rust:?}");
+    records_of_one_tier_are_no_load_for_another();
+}
+
+/// Issue #803: the 1-bit records of a tier are reported apart. Another tier does not make room for them, and their own tier drops them when
+/// the process is above its limit with them. Part of the one test, as the limit is global to the process.
+fn records_of_one_tier_are_no_load_for_another() {
+    const WIDE: usize = 512;
+    const ROWS: i64 = 10_000; // the least that has records
+    let mut c = config();
+    c.graph.sq8 = true;
+    c.graph.sq8_only = true;
+    c.build_threads = 2;
+    c.tail_limit = 1_000_000;
+    c.vector_storage = tiervec::VectorStorage::Auto;
+    let host = Arc::new(Host(u64::MAX));
+    let b = TieredIndex::create_in(DIM, Metric::L2, config(), host.clone()).unwrap();
+    fill(&b, 45);
+    let others = tiervec::heap_total();
+    let a = TieredIndex::create_in(WIDE, Metric::Cosine, c, host).unwrap();
+    for id in 0..ROWS {
+        let v: Vec<f32> = (0..WIDE)
+            .map(|d| ((id * 31 + d as i64 * 7) % 97) as f32 / 97.0 - 0.5)
+            .collect();
+        a.add(id, &v).unwrap();
+    }
+    assert!(a.seal_now().unwrap());
+    let records = ROWS as u64 * (WIDE as u64 / 8 + 12);
+    let held = a.bytes_held();
+    let limit = held + others - records / 8;
+    tiervec::set_process_limit(limit);
+    assert!(
+        b.memory_room() >= limit - held + records,
+        "the records of `a` take nothing from `b`: {} {limit} {held}",
+        b.memory_room()
+    );
+    assert_ne!(a.maintain_step().unwrap(), Some(Work::Records));
+    assert!(held - a.bytes_held() >= records, "`a` dropped its records");
+    assert_ne!(a.maintain_step().unwrap(), Some(Work::Records));
+    tiervec::set_process_limit(u64::MAX);
 }

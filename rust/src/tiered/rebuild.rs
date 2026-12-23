@@ -213,7 +213,7 @@ impl TieredIndex {
                 let w = lock(&self.write);
                 self.check_open()?;
                 let how = self.layout_of(&w);
-                let pinned = self.pinned(&w.cfg, how);
+                let mut pinned = self.pinned(&w.cfg, how);
                 // the rows that the build reads, beside the old state that is held until the swap; codes only holds their codes, and for centered
                 // codes a 16-bit copy that is let go as the codes are made from it (issues #784 and #773), so the most is that copy, the ids,
                 // and the codes of the block of rows whose copy is let go next
@@ -227,6 +227,9 @@ impl TieredIndex {
                 if packing && codes_only && centered {
                     input += dim * n.min(CHUNK_ROWS) as u64;
                 }
+                let extra = self.estimate_in(n, &pinned, how) + input;
+                // before any refusal, which the records therefore never cause
+                let records = self.records_for(&w, &pinned, n, extra);
                 if Self::budgeted(&pinned) {
                     // the old state, held until the swap, once; the input; and the replacement in the smallest layout (not the old rows again)
                     let needed = Self::held_by(&w)
@@ -241,8 +244,9 @@ impl TieredIndex {
                         });
                     }
                 }
-                let extra = self.estimate_in(n, &pinned, how) + input;
-                let permit = self.permit(BuildKind::Rebuild, extra, "a rebuild", n)?;
+                let (permit, records) =
+                    self.permit(BuildKind::Rebuild, (extra, records), "a rebuild", n)?;
+                pinned.one_bit_walk = records > 0; // carried through the build
                 // the versions of the rows lie above the counter of now and are taken at the swap, so a rebuild that fails leaves the counter alone
                 (pinned, how, permit, w.counter)
             };

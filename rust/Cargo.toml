@@ -103,3 +103,8 @@ required-features = ["sqlite-bundled", "dist-count"]
 [[example]]
 name = "build_mem"
 required-features = ["dist-count"]
+
+# what a search costs right after one write, by the size of the tail (examples/tail_reread.rs)
+[[example]]
+name = "tail_reread"
+required-features = ["search-profile"]

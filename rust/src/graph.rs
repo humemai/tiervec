@@ -9,6 +9,7 @@ use crate::kernel;
 use crate::mapped::Vectors;
 use crate::prefetch;
 use crate::rabitq::RabitqQuery;
+use crate::rabitq::records::OneBit;
 use crate::segment::{Metric, Segment};
 use crate::source::VectorSource;
 use crate::sync::{AtomicU64, Ordering};
@@ -293,6 +294,8 @@ pub struct Scratch {
     /// list order)
     pick: Vec<u32>,
     dist: Vec<f32>,
+    /// the lists of the walk on 1-bit records (`onebit.rs`)
+    one_bit: onebit::Lists,
 }
 
 impl Scratch {
@@ -382,6 +385,8 @@ impl Scratch {
         }
     }
 }
+
+mod onebit;
 
 /// The size of the SQ8 codes of a segment (rows times dimensions, in bytes) from which the walk asks for the rows of the neighbors before it
 /// scores them (issue #607, item 1); below it the walk does not, since the prefetch costs more than it saves when the codes sit in the cache.
@@ -1177,6 +1182,11 @@ pub(crate) fn candidates_leaving_out(
     Some(s.out.iter().map(|&(_, row)| row).collect())
 }
 
+/// the records of a segment, of what its cell holds
+fn one_bit_of(held: &Option<crate::sync::Arc<OneBit>>) -> Option<&OneBit> {
+    held.as_deref()
+}
+
 /// the walk of `search_leaving_out` up to the beam's end: the candidates are in `s.out`, and the number of rows that the walk saw is returned.
 /// A `hidden` row is walked through and never a candidate, as in a real search of a segment with marks (`Search::passes`: the beam of `ef`
 /// holds visible rows only, so the walk does not stop earlier for the hidden ones)
@@ -1234,7 +1244,15 @@ fn walk_leaving_out<'a>(
     }
     s.start_walk(n);
     s.stamp[left_out] = s.walk; // seen before the walk starts: never scored, never expanded, never a result
-    let (seen, _) = search.beam(s, current, current_distance, ef.max(k), 0);
+    // the walk that a search of this segment uses (issue #803)
+    let guard = search.q8.then(|| seg.one_bit.guard()); // only a walk on the codes can have records
+    let seen = match guard.as_ref().and_then(|g| one_bit_of(g)) {
+        // no budget and no sample: it never asks for the scan
+        Some(one) => search
+            .beam_one_bit(s, one, current, current_distance, (ef.max(k), k), 0, 0.0)
+            .unwrap_or(n),
+        _ => search.beam(s, current, current_distance, ef.max(k), 0).0,
+    };
     (search, seen)
 }
 
@@ -1361,7 +1379,17 @@ fn search_with(
     } else {
         0
     };
-    let (seen, exhausted) = if walk_first {
+    // a segment with 1-bit records walks on them (issue #803)
+    let guard = search.q8.then(|| seg.one_bit.guard()); // only a walk on the codes can have records
+    let (seen, exhausted) = if let Some(one) = guard.as_ref().and_then(|g| one_bit_of(g)) {
+        let below = if walk_first { params.scan_below } else { 0.0 };
+        let walked = search.beam_one_bit(s, one, current, current_distance, (ef, k), budget, below);
+        match walked {
+            Some(seen) => (seen, false),
+            None if s.poll_stopped() => return Found::Hits(Vec::new()),
+            None => return search.scan(s, k, defer),
+        }
+    } else if walk_first {
         match search.walk_first(s, current, current_distance, ef, budget, params.scan_below) {
             Some(seen) => (seen, false),
             None if s.poll_stopped() => return Found::Hits(Vec::new()),

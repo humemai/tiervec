@@ -353,7 +353,7 @@ impl TieredIndex {
                     .sum::<usize>()
             });
             // the cap is read once, before the estimate; the build gets this configuration, not a new read of the budget
-            let pinned = self.pinned(&w.cfg, how);
+            let mut pinned = self.pinned(&w.cfg, how);
             let mut checked = self.check_budget(
                 &w,
                 visible + hidden_base,
@@ -381,15 +381,17 @@ impl TieredIndex {
                     insert = None;
                 }
             }
-            let extra = match checked {
+            let asked = match checked {
                 Err(Error::BuildRefused { .. }) if !force => return Ok(MergeOutcome::Waited),
                 checked => checked?,
             };
             // the permit of the host: a due merge waits when it is refused, a forced one reports it
-            let permit = match self.permit(BuildKind::Merge, extra, "a merge", visible) {
+            let (permit, records) = match self.permit(BuildKind::Merge, asked, "a merge", visible) {
                 Err(Error::BuildRefused { .. }) if !force => return Ok(MergeOutcome::Waited),
                 permit => permit?,
             };
+            pinned.one_bit_walk = records > 0; // carried through the build
+            let extra = asked.0 + records;
             (
                 picked, seen, pinned, how, visible, insert, big_merge, permit, extra,
             )
@@ -451,6 +453,7 @@ impl TieredIndex {
                     rate,
                     cfg.build_threads as usize,
                     beside,
+                    cfg.one_bit_walk,
                 )?]
             }
             None => {

@@ -10,7 +10,7 @@ use crate::mapped::Vectors;
 use crate::prefetch;
 use crate::rabitq::RabitqQuery;
 use crate::rabitq::records::OneBit;
-use crate::segment::{Metric, Segment};
+use crate::segment::{Metric, Segment, Sq8};
 use crate::source::VectorSource;
 use crate::sync::{AtomicU64, Ordering};
 
@@ -43,10 +43,15 @@ pub struct Hit {
     pub score: f32,
 }
 
+/// Issue #723: a row of a segment with external vectors is left unread only when its code distance is this many standard deviations of the
+/// error of its codes above what would still count (`Search::host_slack`). Measured on 146,000 candidates of 768 dimensions under cosine
+/// and L2: the error stayed within 3.2 of them, and at 2 a search lost 0.03 recall@10.
+const HOST_SIGMAS: f32 = 4.0;
+
 /// What a search of one segment found, for a caller that rescores across segments (`SealedGraph.Found`, issue #326): either the hits
 /// in fp32 already (a scan or a graph without codes), or the rows that a walk or a scan on SQ8 codes picked, best first by `d` (the
-/// distance on the codes, lower is better), with no row rescored. For a codes-only segment `slack` says for each row how far `d` can lie from
-/// the distance that the rescore would give (`Search::slack`); it is empty for every other segment.
+/// distance on the codes, lower is better), with no row rescored. For a codes-only segment and one with external vectors `slack` says for
+/// each row how far `d` can lie from the distance that the rescore would give (`Search::slack`); it is empty for every other segment.
 pub(crate) enum Found {
     Hits(Vec<Hit>),
     Codes {
@@ -304,7 +309,7 @@ impl Scratch {
     }
 
     /// the rows whose fp32 vector the last search of one segment read: a walk on codes reads about `ef` of them, a walk on fp32 reads every
-    /// row that it visits. A tier search under `graph.sq8Only` decodes only the candidates that can be among the `k` best of their segment,
+    /// row that it visits. Over a host column (the SQLite adapter) only the candidates that can be among the `k` best are read. A tier search under `graph.sq8Only` decodes only the candidates that can be among the `k` best of their segment,
     /// about `k` of them
     pub fn fp32_reads(&self) -> u64 {
         self.fp32
@@ -552,11 +557,16 @@ impl Search<'_> {
     /// bound of one summation in order, which covers both paths, and 16 more for the few steps around the sums), times the size of the
     /// terms. `|x|` is the norm that the row stores, and `sqrt(dim) * |base|` is what the codes add to it in `dot_q8` and take away again
     /// with `base * query_sum`. A floor of `dim` times the smallest normal number covers values so small that their products lose bits.
-    /// Empty for a segment that holds vectors, whose rescore reads something else than the walk.
+    /// With external vectors the rescore reads the row as the host holds it, and the two differ by the error of the codes (`host_slack`).
+    /// Empty for a segment that holds vectors.
     fn slack(&self, out: &[(f32, u32)]) -> Vec<f32> {
-        let Some(sq8) = self.seg.sq8.as_ref().filter(|_| self.seg.info.sq8_only) else {
+        let info = &self.seg.info;
+        let Some(sq8) = (self.seg.sq8.as_ref()).filter(|_| info.sq8_only || info.external) else {
             return Vec::new();
         };
+        if info.external {
+            return self.host_slack(sq8, out);
+        }
         let dim = self.seg.info.dim as f32;
         let unit = (dim + 16.0) * f32::EPSILON;
         // a product below the normal range of `f32` is off by up to 2^-150 whatever its size, which no multiple of the size covers
@@ -574,6 +584,24 @@ impl Search<'_> {
                     Metric::Dot => q * (coded + 2.0 * mean),
                 };
                 unit * size + floor
+            })
+            .collect()
+    }
+
+    /// Issue #723: how far the code distance of a row can lie above the distance to the host's vector: `HOST_SIGMAS` standard deviations of
+    /// the error of its codes. Each coordinate is off by at most half a step `delta`, evenly spread and with no tie to the query, so the dot
+    /// product is off by about `|q| * delta / sqrt(12)`, and an L2 distance by twice that with the distance of the query to the decoded row
+    /// for `|q|` (and by the squared length of the error, which only puts the host's row farther, so it is left out).
+    fn host_slack(&self, sq8: &Sq8, out: &[(f32, u32)]) -> Vec<f32> {
+        let unit = HOST_SIGMAS / 12f32.sqrt();
+        let q = self.query_norm.sqrt();
+        out.iter()
+            .map(|&(d, row)| {
+                let size = match self.seg.info.metric {
+                    Metric::L2 => 2.0 * d.max(0.0).sqrt(),
+                    Metric::Cosine | Metric::Dot => q,
+                };
+                unit * sq8.delta[row as usize] * size
             })
             .collect()
     }
@@ -815,24 +843,14 @@ impl Search<'_> {
     /// the first `k` rows of `out` as hits; with `rescore` they are put in the order of their fp32 distances first
     fn collect(&self, s: &mut Scratch, k: usize, rescore: bool) -> Vec<Hit> {
         if rescore && self.seg.info.external {
-            // the rows come from the host: a candidate that the host no longer has is dropped, and the rest keep the order of the same sort
-            let candidates = std::mem::take(&mut s.out);
-            for (i, &(code_d, row)) in candidates.iter().enumerate() {
-                if self.stop(s, 1) {
-                    s.out.extend_from_slice(&candidates[i..]);
-                    break;
-                }
-                let Some(d) = self.hosted(&s.query, row as usize) else {
-                    continue;
-                };
-                let mut j = s.out.len();
-                s.out.push((code_d, row));
-                while j > 0 && s.out[j - 1].0 > d {
-                    s.out[j] = s.out[j - 1];
-                    j -= 1;
-                }
-                s.out[j] = (d, row);
-            }
+            // the rows come from the host, and only those that can be among the `k` nearest
+            let slack = self.slack(&s.out);
+            let mut unread: Vec<Unread> = (s.out.iter().zip(slack).enumerate())
+                .map(|(place, (&(d, row), slack))| Unread::new(d - slack, 0, place, row))
+                .collect();
+            let read = read_nearest(&[self], &mut unread, k, s);
+            s.out.clear();
+            s.out.extend(read.iter().map(|r| (r.d, r.row)));
         } else if rescore {
             // four rows at a time (issue #722): the rows of a group lie at positions that the insertions of the rows before them do not move
             let (mut pick, mut dist) = (std::mem::take(&mut s.pick), std::mem::take(&mut s.dist));
@@ -1092,6 +1110,127 @@ pub(crate) fn rescore(
     hits
 }
 
+/// a candidate of a segment with external vectors, before its row is read from the host
+pub(crate) struct Unread {
+    /// the least distance that the host's vector of the row can have (`Search::slack`)
+    lower: f32,
+    part: u32,
+    /// its place among the candidates of its part, by code distance
+    place: u32,
+    row: u32,
+}
+
+impl Unread {
+    fn new(lower: f32, part: usize, place: usize, row: u32) -> Unread {
+        let (part, place) = (part as u32, place as u32);
+        Unread {
+            lower,
+            part,
+            place,
+            row,
+        }
+    }
+}
+
+/// a row that was read, at the distance `d` of the host's vector
+struct ReadRow {
+    d: f32,
+    part: u32,
+    place: u32,
+    row: u32,
+}
+
+/// Issue #723: reads candidates from the host in the order of the least distance that each can have, and stops when that is above the
+/// `k`-th distance read so far: no later row can be among the `k` nearest. A row that the host no longer has is dropped. The rows come
+/// back nearest first, those at equal distance in the order of the candidates.
+fn read_nearest(
+    parts: &[&Search<'_>],
+    unread: &mut [Unread],
+    k: usize,
+    s: &mut Scratch,
+) -> Vec<ReadRow> {
+    unread.sort_unstable_by(|a, b| {
+        a.lower
+            .total_cmp(&b.lower)
+            .then((a.part, a.place).cmp(&(b.part, b.place)))
+    });
+    let mut nearest: Vec<f32> = Vec::new();
+    let mut read = Vec::new();
+    for u in unread.iter() {
+        if nearest.len() == k && nearest.last().is_some_and(|&far| u.lower > far) {
+            break;
+        }
+        let search = parts[u.part as usize];
+        if search.stop(s, 1) {
+            break;
+        }
+        let Some(d) = search.hosted(&s.query, u.row as usize) else {
+            continue;
+        };
+        nearest.insert(nearest.partition_point(|&x| x <= d), d);
+        nearest.truncate(k);
+        let (part, place, row) = (u.part, u.place, u.row);
+        read.push(ReadRow {
+            d,
+            part,
+            place,
+            row,
+        });
+    }
+    read.sort_by(|a, b| {
+        a.d.total_cmp(&b.d)
+            .then((a.part, a.place).cmp(&(b.part, b.place)))
+    });
+    read
+}
+
+/// The candidates that one segment with external vectors has among those of the tier: its rows by code distance, with `d` and `slack`.
+pub(crate) struct HostedPart<'a> {
+    pub(crate) segment: &'a Segment,
+    pub(crate) hidden: Option<Hidden<'a>>,
+    pub(crate) rows: Vec<(u32, f32, f32)>,
+}
+
+/// `rescore` for segments with external vectors, all of them together, so that the rows that are read are those that can be among the `k`
+/// nearest of the whole index and not of each segment. One list per part, at most `k` hits each; `None` when the context said stop.
+pub(crate) fn rescore_hosted(
+    parts: &[HostedPart<'_>],
+    query: &[f32],
+    k: usize,
+    context: Option<&dyn SearchContext>,
+    vectors: Option<&dyn VectorSource>,
+    s: &mut Scratch,
+) -> Option<Vec<Vec<Hit>>> {
+    let searches: Vec<Search<'_>> = (parts.iter())
+        .map(|p| prepare(p.segment, query, None, context, p.hidden, vectors, s))
+        .collect();
+    let mut unread: Vec<Unread> = (parts.iter().enumerate())
+        .flat_map(|(part, p)| {
+            (p.rows.iter().enumerate())
+                .map(move |(place, &(row, d, slack))| Unread::new(d - slack, part, place, row))
+        })
+        .collect();
+    let refs: Vec<&Search<'_>> = searches.iter().collect();
+    let read = read_nearest(&refs, &mut unread, k, s);
+    s.fp32 = searches.iter().map(|x| x.fp32.get()).sum();
+    s.work += s.fp32;
+    if s.poll_stopped() {
+        return None;
+    }
+    let mut lists: Vec<Vec<Hit>> = parts.iter().map(|_| Vec::new()).collect();
+    for r in read {
+        let (part, seg) = (r.part as usize, parts[r.part as usize].segment);
+        if lists[part].len() < k {
+            let cosine = seg.info.metric == Metric::Cosine;
+            lists[part].push(Hit {
+                id: seg.ids[r.row as usize],
+                score: if cosine { 1.0 - r.d } else { -r.d },
+            });
+        }
+    }
+    Some(lists)
+}
+
 /// The entry of a walk that leaves out the entry point `left_out`, and the level at which its descent starts: the highest level at which the
 /// entry point has a neighbor, and the nearest (by `distance`) of its neighbors there; else the nearest on layer 0, with no descent. A neighbor at
 /// level `l` has level `l` or more, so its upper lists exist from `l` down; a row of a lower level could not start the descent at the top.
@@ -1157,8 +1296,8 @@ pub(crate) fn search_leaving_out(
     Some(hits.into_iter().map(|h| h.id).collect())
 }
 
-/// The rows that `search_leaving_out` rescores in fp32, which is every row of the beam (`collect` rescores all of `out`), without rescoring
-/// them (issue #747): a build on codes holds no full vectors to rescore from. A row of the exact top `k` that is among them ends in the
+/// The rows that `search_leaving_out` can read in fp32, which are those of the beam, each with the least distance that the host's vector
+/// can have (`Search::slack`), without reading (issue #747): a build on codes holds no full vectors to rescore from. A row of the exact top `k` that is among them ends in the
 /// answer of the rescore, so the recall of the walk is the share of the exact top `k` that is among them. `None` where `search_leaving_out`
 /// has `None`.
 #[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // used by the SQLite adapter (and the unit tests) only
@@ -1170,16 +1309,18 @@ pub(crate) fn candidates_leaving_out(
     ef: usize,
     hidden: Option<Hidden<'_>>,
     s: &mut Scratch,
-) -> Option<Vec<u32>> {
+) -> Option<Vec<(u32, f32)>> {
     let n = seg.info.n;
     if k == 0 || n < 2 {
         return Some(Vec::new());
     }
-    let (_, seen) = walk_leaving_out(seg, query, left_out, k, ef, None, hidden, s);
+    let (search, seen) = walk_leaving_out(seg, query, left_out, k, ef, None, hidden, s);
     if s.out.len() < k && seen + 1 < n {
         return None;
     }
-    Some(s.out.iter().map(|&(_, row)| row).collect())
+    let slack = search.slack(&s.out);
+    let lower = |(i, &(d, row)): (usize, &(f32, u32))| (row, d - slack.get(i).unwrap_or(&0.0));
+    Some(s.out.iter().enumerate().map(lower).collect())
 }
 
 /// the records of a segment, of what its cell holds
@@ -1456,6 +1597,88 @@ mod tests {
         .unwrap();
         crate::writer::segment_of(b.finish(), dim, metric, p, &vec![0; n], SumOrder::Scalar)
             .unwrap()
+    }
+
+    /// Issue #723: over external vectors a row is left unread on the strength of `host_slack`, so hardly any row's vector may lie nearer than
+    /// its code distance less that slack, under every metric, about a mean or not. The slack is 4 standard deviations and not a proof: fewer
+    /// than 1 row in 1,000 may pass it, and none by a quarter of it.
+    #[test]
+    #[cfg_attr(miri, ignore = "builds graphs")]
+    fn the_host_slack_covers_how_much_nearer_the_hosts_vector_can_be() {
+        let (mut seen, mut beyond) = (0usize, 0usize);
+        use crate::build::{GraphBuilder, Pace};
+        use crate::config::GraphParams;
+        use crate::kernel::{Kernel, SumOrder};
+        struct Rows(Vec<f32>, usize);
+        impl VectorSource for Rows {
+            fn row(&self, id: i64, out: &mut [f32]) -> bool {
+                let at = id as usize * self.1;
+                out.copy_from_slice(&self.0[at..at + self.1]);
+                true
+            }
+        }
+        let (n, dim) = (300usize, 771usize);
+        let mut state = 23u64;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 33) as f32 / (1u64 << 31) as f32) - 0.5
+        };
+        for (offset, scale) in [(0.0f32, 1.0f32), (3.0, 1.0), (0.0, 1.0e-6), (0.0, 1.0e6)] {
+            let rows = Rows(
+                (0..n * dim).map(|_| (next() + offset) * scale).collect(),
+                dim,
+            );
+            let queries: Vec<f32> = (0..4 * dim).map(|_| (next() + offset) * scale).collect();
+            for metric in [Metric::L2, Metric::Cosine, Metric::Dot] {
+                for centered in [false, true] {
+                    let mut p = GraphParams::defaults();
+                    (p.m, p.ef_construction, p.sq8) = (6, 20, true);
+                    p.sq8_centered = Some(centered);
+                    let kernel = Kernel::of(SumOrder::Scalar);
+                    let mut b = GraphBuilder::new(dim, metric, kernel, &p).unwrap();
+                    b.add_many(
+                        n,
+                        &|i| (i as i64, &rows.0[i * dim..(i + 1) * dim]),
+                        false,
+                        1,
+                        &mut Pace::new(),
+                        &|_, _| Ok(()),
+                    )
+                    .unwrap();
+                    let seg = Segment::from_built(
+                        b.finish(),
+                        dim,
+                        metric,
+                        p,
+                        &vec![0; n],
+                        true,
+                        SumOrder::Scalar,
+                    )
+                    .unwrap();
+                    for q in queries.chunks_exact(dim) {
+                        let mut s = Scratch::new();
+                        let search = prepare(&seg, q, None, None, None, Some(&rows), &mut s);
+                        for row in 0..n {
+                            let walk = search.distance(&s.query, row);
+                            let slack = search.slack(&[(walk, row as u32)])[0];
+                            let exact = search.hosted(&s.query, row).unwrap();
+                            seen += 1;
+                            beyond += usize::from(exact < walk - slack);
+                            assert!(
+                                exact >= walk - 1.25 * slack,
+                                "{metric:?} centered {centered} offset {offset} scale {scale} row {row}: {walk} {exact} {slack}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            beyond * 1_000 < seen,
+            "{beyond} of {seen} rows beyond the slack"
+        );
     }
 
     /// Issue #722: in a codes-only segment the distance of the walk and the distance of the decoded row differ by no more than `slack`, for

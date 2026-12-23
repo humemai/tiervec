@@ -3,6 +3,7 @@
 //!   aging-pool   the pool file of the aging workload (arrival order and updated vectors)
 //!   run          one adapter, one stream, one result line
 //!   beside       searches at the same time as writes, and the same searches with the writes stopped (humemai/tiervec#800)
+//!   filtered     the stream with every search limited to the rows of one user (humemai/tiervec#800; `gen --layout` first)
 //!   conformance  what an adapter must pass before it may be measured
 //!   caps         print the capabilities of an adapter
 //! Options are `--key value`. See README.md.
@@ -11,11 +12,13 @@ mod beside;
 mod conformance;
 mod driver;
 mod ffi;
+mod filtered;
 mod memstat;
 
 use bakeoff_stream::Res;
 use bakeoff_stream::aging::{AgingSpec, ROWS_PER_CLUSTER, build_pool, write_truth_aging};
 use bakeoff_stream::data::{TruthSpec, write_truth};
+use bakeoff_stream::filter::{FilterSpec, Spread, write_truth_filter};
 
 pub struct Args(Vec<(String, String)>);
 impl Args {
@@ -72,6 +75,22 @@ fn aging_pool_cmd(a: &Args) -> Res<()> {
 fn gen_cmd(a: &Args) -> Res<()> {
     let (pool, queries, mix) = (a.req("pool"), a.req("queries"), a.req("mix"));
     let (_, name) = driver::metric_code(&a.get("metric").unwrap_or_else(|| "cos".into()))?;
+    // the truth of the filter test: a file of its own, the stream is the same
+    if let Some(layout) = a.get("layout") {
+        return write_truth_filter(
+            &FilterSpec {
+                pool: &pool,
+                queries: &queries,
+                n: a.num("n", None),
+                ops: a.num("ops", None),
+                seed: a.num("seed", Some(1)),
+                mix: &mix,
+                l2: name == "l2",
+                spread: Spread::parse(&layout)?,
+            },
+            &a.req("out"),
+        );
+    }
     if mix == "aging" {
         return write_truth_aging(&pool, &queries, aging_spec(a), name == "l2", &a.req("out"));
     }
@@ -92,7 +111,7 @@ fn gen_cmd(a: &Args) -> Res<()> {
 fn main() {
     let v: Vec<String> = std::env::args().collect();
     if v.len() < 2 {
-        die("usage: bakeoff gen|run|beside|conformance|caps --key value ...");
+        die("usage: bakeoff gen|run|beside|filtered|conformance|caps --key value ...");
     }
     if !v.len().is_multiple_of(2) {
         die("every --key needs a value");
@@ -107,6 +126,7 @@ fn main() {
         "aging-pool" => aging_pool_cmd(&a),
         "run" => driver::run_cmd(&a),
         "beside" => beside::beside_cmd(&a),
+        "filtered" => filtered::filtered_cmd(&a),
         "conformance" => conformance::conformance_cmd(&a),
         "caps" => ffi::Adapter::load(&a.req("adapter"))
             .map(|x| println!("{}", x.caps.raw))

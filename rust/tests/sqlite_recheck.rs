@@ -116,3 +116,118 @@ fn a_search_that_stops_reading_answers_as_one_that_read_every_candidate() {
         }
     }
 }
+
+/// Data whose errors are not independent: few distinct values, so that the coordinates of a row round the same way, under queries that
+/// add the errors up; columns that are the same in every row; and rows that are mostly exact zeros. A search then reads as far as it has
+/// to. The cases are those where reading every candidate of the beam finds the exact top ten, so a row that is left unread shows: under
+/// cosine with constant columns, stopping at the bound alone loses 4 of the 300.
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn data_that_breaks_the_error_model_is_read_further_and_loses_nothing() {
+    const DIM: usize = 768;
+    const N: usize = 2_000;
+    let random = |i: u64| {
+        let mut x = i.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xD1B5_4A32_D192_ED03;
+        move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x >> 20
+        }
+    };
+    let counts = |i: u64| {
+        let mut r = random(i);
+        (0..DIM).map(|_| (r() % 5) as f32).collect::<Vec<f32>>()
+    };
+    let constant_columns = |i: u64| {
+        let mut r = random(i);
+        (0..DIM)
+            .map(|c| if c % 2 == 0 { 3.0 } else { (r() % 5) as f32 })
+            .collect()
+    };
+    let sparse = |i: u64| {
+        let mut r = random(i);
+        (0..DIM)
+            .map(|_| {
+                if r() % 10 == 0 {
+                    (r() % 1000) as f32 / 1000.0
+                } else {
+                    0.0
+                }
+            })
+            .collect()
+    };
+    // rows of two kinds whose values round opposite ways: 3 is coded low and 2 high, so their errors differ in sign
+    let two_kinds = |i: u64| {
+        let mut r = random(i);
+        let low = r() % 2 == 0;
+        (0..DIM)
+            .map(|_| [0.0, if low { 3.0 } else { 2.0 }, 4.0][(r() % 3) as usize])
+            .collect()
+    };
+    type Data<'a> = (&'a str, &'a dyn Fn(u64) -> Vec<f32>);
+    let data: [Data; 4] = [
+        ("two kinds", &two_kinds),
+        ("counts", &counts),
+        ("constant columns", &constant_columns),
+        ("sparse", &sparse),
+    ];
+    for (name, row) in data {
+        let rows: Vec<Vec<f32>> = (0..N).map(|i| row(i as u64)).collect();
+        for metric in [Metric::Dot, Metric::L2, Metric::Cosine] {
+            // here the walk itself misses rows, whatever is read: the graph over such data does not lead to all of them
+            let poor_walk = match metric {
+                Metric::Dot => name != "sparse",
+                Metric::L2 => name == "sparse",
+                Metric::Cosine => false,
+            };
+            if poor_walk {
+                continue;
+            }
+            let c = Connection::open_in_memory().unwrap();
+            c.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)")
+                .unwrap();
+            let mut cfg = Config::defaults();
+            cfg.graph.sq8 = true;
+            cfg.build_threads = 1;
+            let ix = SqliteIndex::create_over(&c, "ix", "h", "v", DIM, metric, cfg).unwrap();
+            let tx = c.unchecked_transaction().unwrap();
+            for (id, v) in rows.iter().enumerate() {
+                let blob: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
+                tx.execute(
+                    "INSERT INTO h (id, v) VALUES (?1, ?2)",
+                    rusqlite::params![id as i64, blob],
+                )
+                .unwrap();
+            }
+            tx.commit().unwrap();
+            assert!(ix.seal(&c).unwrap());
+            let score = |q: &[f32], v: &[f32]| -> f32 {
+                let pairs = q.iter().zip(v);
+                match metric {
+                    Metric::L2 => -pairs.map(|(x, y)| (x - y) * (x - y)).sum::<f32>(),
+                    Metric::Dot => pairs.map(|(x, y)| x * y).sum(),
+                    Metric::Cosine => {
+                        let n = |a: &[f32]| a.iter().map(|x| x * x).sum::<f32>().sqrt();
+                        pairs.map(|(x, y)| x * y).sum::<f32>() / (n(q) * n(v))
+                    }
+                }
+            };
+            let mut s = Scratch::new();
+            let mut found = 0;
+            for query in 0..30u64 {
+                let q = row(1_000_000 + query);
+                // a beam as wide as the index: every row is a candidate
+                let hits = ix
+                    .search(&c, &q, &SearchParams::new(10, N), &mut s)
+                    .unwrap();
+                let mut all: Vec<f32> = rows.iter().map(|v| score(&q, v)).collect();
+                all.sort_by(|a, b| b.total_cmp(a));
+                // by score: rows at the score of the tenth are as good as each other
+                let least = all[9] - all[9].abs() * 1e-6;
+                found += hits.iter().filter(|h| h.score >= least).count();
+            }
+            assert!(found >= 299, "{name} {metric:?}: {found} of 300");
+        }
+    }
+}

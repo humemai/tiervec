@@ -512,23 +512,23 @@ impl Exact {
         self.block_rows.clear();
     }
 
-    /// the rows of the exact top `K` of each sampled query with their distances, in the order of `truth`
-    fn finish(&mut self) -> Vec<Vec<(f32, u32)>> {
+    /// the rows of the exact top `K` of each sampled query, in the order of `truth`
+    fn finish(&mut self) -> Vec<Vec<u32>> {
         self.flush();
         std::mem::take(&mut self.best)
             .into_iter()
             .map(|mut all| {
                 all.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
                 all.truncate(K);
-                all
+                all.into_iter().map(|(_, r)| r).collect()
             })
             .collect()
     }
 }
 
 /// `measure` for a segment whose build kept no rows: the exact top 10 came from the scan of the build (`Exact`), and the walks are not
-/// rescored: a row of the exact top 10 that is among the rows that a search would read ends in its answer, so the recall of a beam is the
-/// share of the exact top 10 that is among the candidates of the walk (`graph::candidates_leaving_out`) and near enough by its bound.
+/// rescored: a row of the exact top 10 that is among the rows that a search would rescore ends in its answer, so the recall of a beam is the
+/// share of the exact top 10 that is among the candidates of the walk (`graph::candidates_leaving_out`).
 #[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // used by the SQLite adapter (and the unit tests) only
 fn measure_codes(seg: &Segment, mut exact: Exact, threads: usize, all: bool) -> Measured {
     let top = exact.finish();
@@ -544,12 +544,7 @@ fn measure_codes(seg: &Segment, mut exact: Exact, threads: usize, all: bool) -> 
             hidden,
             s,
         ) {
-            // a search reads a candidate while its bound is not above the K-th distance that it has read, which is this one or more
-            Some(rows) => {
-                let far = top[qi].last().map_or(f32::INFINITY, |t| t.0);
-                let read = |r: u32| rows.iter().any(|&(x, lower)| x == r && lower <= far);
-                top[qi].iter().filter(|t| read(t.1)).count()
-            }
+            Some(rows) => top[qi].iter().filter(|r| rows.contains(r)).count(),
             None => top[qi].len(),
         })
     })
@@ -1694,10 +1689,7 @@ mod tests {
                 candidates_leaving_out(&seg, &query, q, K, 80, Some(Hidden::Bits(&bits)), &mut s)
                     .unwrap();
             assert!(rows.len() >= K);
-            assert!(
-                rows.iter()
-                    .all(|&(r, _)| !hide(r as usize) && r as usize != q)
-            );
+            assert!(rows.iter().all(|&r| !hide(r as usize) && r as usize != q));
             // the beam holds as many visible rows as it does with nothing hidden, so a hidden row does not shorten the walk
             let plain = candidates_leaving_out(&seg, &query, q, K, 80, None, &mut s).unwrap();
             assert_eq!(rows.len(), plain.len());

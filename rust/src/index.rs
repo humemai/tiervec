@@ -324,7 +324,7 @@ struct Pending<'a> {
     slot: usize,
     rows: Vec<u32>,
     d: Vec<f32>,
-    /// for a codes-only segment and one with external vectors, how far each `d` can lie from the rescored distance; else empty
+    /// for a codes-only segment, how far each `d` can lie from the rescored distance; else empty
     slack: Vec<f32>,
 }
 
@@ -367,9 +367,7 @@ fn rescore_once(
             .map(|(p, places)| graph::HostedPart {
                 segment: p.segment,
                 hidden: p.hidden,
-                rows: (places.iter())
-                    .map(|&x| (p.rows[x], p.d[x], p.slack[x]))
-                    .collect(),
+                rows: places.iter().map(|&x| (p.rows[x], p.d[x])).collect(),
             })
             .collect();
         if let Some(found) = graph::rescore_hosted(&parts, query, k, context, vectors, scratch) {

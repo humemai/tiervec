@@ -294,7 +294,9 @@ Searching new rows exactly until they are indexed makes every write visible at o
 - **Add, update, delete:** delete marks, `consolidate` unlinks, adds reuse slots ([code](https://github.com/intel/ScalableVectorSearch/blob/919925a56218da10ee4ae0cb8a2124ee96fdf3fd/include/svs/index/vamana/dynamic_index.h#L740-L750)). The concurrent index runs search, add, delete, and consolidate together; `compact` blocks everything ([code](https://github.com/intel/ScalableVectorSearch/blob/919925a56218da10ee4ae0cb8a2124ee96fdf3fd/include/svs/concurrent/README.md?plain=1#L80-L85)).
 - **Memory and disk:** all in memory; storage in 1 GiB blocks.
 - **Surprises:** the single-writer index stalls for seconds in `consolidate` and missed the limits; the 8-bit form did not reach recall 0.95 at the largest window tried. A concurrent graph build with scalar codes did not compile on a commit of `main` ([measured](../research/752-core-bakeoff/README.md#the-svs-adapter-adapterssvs)).
-- **Result at 1,000,000 vectors** ([measured](../research/752-core-bakeoff/RESULTS.md)): none yet. In the float16 run on 2 cores (64 links, build beam 200), the load was not done after 90 minutes, and no result was written. The 3 build threads of SVS wait by spinning, and 84% of the CPU samples were in that wait. A repeat on 4 cores is queued. This says little about SVS with more cores.
+- **Result at 1,000,000 vectors** ([measured](../research/752-core-bakeoff/RESULTS.md)): one run each, float16, 64 links, build beam 200. Recall is the lowest of any checkpoint; peak is own (anonymous) memory, the higher of load and stream, with about 0.1 GiB of the test program in it.
+- *4 cores:* recall 0.949, search p99 0.88 ms, peak 8.9 GiB (7.2 GiB at the end), load 1,053 s. Misses the limits: lowest recall 0.949, and the limit is 0.95. The effort that reached 0.97 in the tuning was 60, so a higher one may pass.
+- *2 cores:* the load was not done after 90 minutes, and no result was written. The 3 build threads of SVS wait by spinning, and 84% of the CPU samples were in that wait.
 - **Worth borrowing:** the LVQ idea (subtract a mean, then a range per vector) is close to what tiervec now does ([#779](https://github.com/humemai/tiervec/issues/779)), found by tiervec's own measurement. No code is taken.
 
 ### NGT
@@ -388,7 +390,7 @@ No code from these libraries is copied into the tiervec library. States are as o
 
 ## What is not known yet
 
-- **Some libraries at 1,000,000 vectors.** JVector's one run with a result ended at its first cleanup, SVS has none with enough cores, and Lance did not keep up in either form. Other libraries have only one or two settings ([RESULTS.md](../research/752-core-bakeoff/RESULTS.md) has the current state, and [#752](https://github.com/humemai/tiervec/issues/752) the plan).
+- **Some libraries at 1,000,000 vectors.** JVector's one run with a result ended at its first cleanup, SVS missed the recall limit by 0.001, and Lance did not keep up in either form. Other libraries have only one or two settings ([RESULTS.md](../research/752-core-bakeoff/RESULTS.md) has the current state, and [#752](https://github.com/humemai/tiervec/issues/752) the plan).
 - **Repeat runs.** The figures above are single runs. Close results are not a ranking.
 - **Searches at the same moment as writes, filtered search, tight memory limits, and 10,000,000 vectors** are planned and not run.
 - **Age at 1,000,000 vectors**, and age at 100,000 for usearch, Lucene, JVector, and SVS.

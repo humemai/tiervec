@@ -140,6 +140,7 @@ Qdrant and Lance also keep the 32-bit rows on disk here. No search reads them.
 | Library | Run and settings | Links | Effort | Lowest recall@10 | Search p50 ms | Search p99 ms | Add p50 ms | Add p99 ms | Update p50 ms | Update p99 ms | Delete p50 ms | Delete p99 ms | Slowest op ms | Build s | Peak own GiB, build | Peak own GiB, stream | Own GiB, end | Mapped files GiB | Disk GiB | of it full vectors GiB | Written GiB, build | Written GiB, save and tune | Written GiB, stream | CPU s per 1,000 ops | New rows not found | Meets the limits |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | NGT 2.9.3 | [`ngt-f16`](results/bakeoff-752-1m-v4c-20261223/ngt-f16-write.json): object=f16 | about 32 | 1.15 | 0.984 | 1.11 | 10.6 | 0.71 | 5.43 (due 7.15) | 1.11 | 6.42 (due 8.27) | 0.25 | 3.45 (due 5.27) | 7,373 | 441 | 2.1 | 2.5 | 2.5 | - | 2.01 | not measured | not measured | not measured | not measured | 1.32 | 4 of 21,425 | no: slowest operation 7.4 s |
+| SVS 0.5.1 | [`svs-f16`](results/bakeoff-752-1m-b4c-20261223/svs-f16-write.json): L_build=200, R=64, repr=f16 | 64 | 60 | 0.949 | 0.59 | 0.88 | 1.98 | 3.34 | 1.98 | 3.35 | 0.00 | 0.01 | 226.3 | 1,053 | 8.9 | 7.3 | 7.2 | - | 1.95 | not measured | not measured | not measured | not measured | 3.34 | 0 of 21,425 | no: lowest recall 0.949 |
 
 
 **2 cores**

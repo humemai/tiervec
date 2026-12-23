@@ -322,3 +322,74 @@ fn after_open_a_maintenance_step_makes_the_records_and_no_search_does() {
     t.close();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// refuses the first permit that it is asked for and grants every later one
+#[derive(Default)]
+struct RefusesFirst {
+    asked: std::sync::Mutex<Vec<u64>>,
+}
+
+impl HostEnv for RefusesFirst {
+    fn spawn(&self, task: crate::host::Task) {
+        task();
+    }
+    fn acquire_build(&self, _: BuildKind, estimated: u64) -> Option<Permit> {
+        let mut asked = lock(&self.asked);
+        asked.push(estimated);
+        (asked.len() > 1).then(Permit::granted)
+    }
+    fn memory_budget_bytes(&self) -> u64 {
+        u64::MAX
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_host_that_refuses_the_records_still_gets_its_seal_without_them() {
+    let env = std::sync::Arc::new(RefusesFirst::default());
+    let t = TieredIndex::create_in(DIM, Metric::Cosine, config(true), env.clone()).unwrap();
+    fill(&t, 0..N); // `fill` asserts that the seal ran
+    let asked = lock(&env.asked).clone();
+    let records = N as u64 * crate::rabitq::records::record_bytes(DIM) as u64;
+    assert_eq!(asked, [asked[1] + records, asked[1]]);
+    assert_eq!(has_records(&t), [false]);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_budget_that_fits_without_the_records_drops_them_once() {
+    let mut c = config(true);
+    c.max_segments = 8;
+    let t = TieredIndex::create(DIM, Metric::Cosine, c).unwrap();
+    fill(&t, 0..N);
+    assert_eq!(has_records(&t), [true]);
+    t.set_memory_budget(t.bytes_held());
+    for k in 0..3 {
+        fill(&t, N + k * 100..N + (k + 1) * 100);
+        assert_ne!(t.maintain_step().unwrap(), Some(Work::Records));
+        assert!(has_records(&t).iter().all(|&r| !r), "seal {k}");
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_due_seal_goes_before_the_records_of_a_second_segment() {
+    let mut c = config(true);
+    c.max_segments = 8;
+    c.tail_limit = 3_500;
+    let t = TieredIndex::create(DIM, Metric::Cosine, c).unwrap();
+    t.set_memory_budget(1 << 20); // the seals leave the records out
+    fill(&t, 0..N);
+    fill(&t, N..2 * N);
+    assert_eq!(has_records(&t), [false, false]);
+    t.set_memory_budget(u64::MAX);
+    assert_eq!(t.maintain_step().unwrap(), Some(Work::Records));
+    assert_eq!(has_records(&t), [true, false]);
+    for id in 2 * N..2 * N + 3_500 {
+        t.add(id, &vector(id)).unwrap();
+    }
+    assert_eq!(t.maintain_step().unwrap(), Some(Work::Seal));
+    assert_eq!(has_records(&t), [true, false, true]);
+    assert_eq!(t.maintain_step().unwrap(), Some(Work::Records));
+    assert_eq!(has_records(&t), [true, true, true]);
+}

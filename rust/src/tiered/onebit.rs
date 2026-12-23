@@ -2,14 +2,16 @@
 //!
 //! A segment that a seal, a merge or a rebuild builds gets them before it is published. A segment that was read from a file has none until a
 //! maintenance step makes them (`maintain_step`, which the merge worker and a host's tasks run), and no search makes them. They are the
-//! first thing left out when memory is tight: they are made only where the budget has room for them and one more build, and a build that
-//! would be refused with them drops them. Without them a segment walks on its 8-bit codes.
+//! first thing left out when memory is tight, and optional: they never cause a refusal. A build makes them where they fit beside it, a build
+//! that does not fit beside them drops them, and maintenance makes them only where the largest build that may come next fits beside them too.
+//! Without them a segment walks on its 8-bit codes.
 
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use super::maintain::SEAL;
 use super::*;
 use crate::rabitq::records::{OneBit, OneBitPlan, record_bytes};
+use crate::sync::Arc;
 
 /// A smaller segment keeps the walk on its 8-bit codes, which then lie in the cache and cost little (issue #803; measured in
 /// `docs/DESIGN.md`, "Walk on 1-bit records").
@@ -23,7 +25,7 @@ impl TieredIndex {
         on && graph.sq8_only && rows >= MIN_ROWS && self.dim >= MIN_DIM
     }
 
-    /// the bytes of the records of a build of `rows` rows, for `estimate_build_bytes`
+    /// the bytes of the records of a build of `rows` rows
     pub(super) fn one_bit_estimate(&self, cfg: &Config, rows: usize) -> u64 {
         if self.one_bit_wanted(cfg.one_bit_walk, &cfg.graph, rows) {
             (rows * record_bytes(self.dim)) as u64
@@ -32,41 +34,43 @@ impl TieredIndex {
         }
     }
 
-    /// whether the memory room takes the records of `rows` more rows, with room left for one more build (as `layout::wants_compact`)
-    fn one_bit_fits(&self, rows: usize) -> bool {
-        let room = self.memory_room();
-        if room == u64::MAX {
-            return true;
-        }
-        let (dim, m) = (self.dim as u64, u64::from(self.fixed.graph.m));
-        let next = layout::Layout::on_heap(&self.fixed).build_bytes(
-            (rows as u64).min(layout::LEAST_AUTOMATIC_ROWS),
-            dim,
-            m,
-        );
-        let need = (rows * record_bytes(self.dim)) as u64 + next / 4 * 7;
-        self.limit_held.load(Ordering::Acquire).saturating_add(need) <= room
-    }
-
-    /// the bytes that a build of `rows` rows asks the host for on top of the rest: those of its records, where it will make them
-    pub(super) fn one_bit_extra(&self, cfg: &Config, rows: usize) -> u64 {
-        if self.one_bit_fits(rows) {
-            self.one_bit_estimate(cfg, rows)
-        } else {
-            0
-        }
-    }
-
-    /// what the build of a segment is asked to do about its records
+    /// what the build of a segment is asked to do about its records; `on`: what the budget check and the permit decided for this build
     pub(super) fn one_bit_plan(
         &self,
+        on: bool,
         graph: &GraphParams,
         rows: usize,
         threads: usize,
         base: Option<(Arc<OneBit>, Vec<u64>)>,
     ) -> Option<OneBitPlan> {
-        (self.one_bit_wanted(self.fixed.one_bit_walk, graph, rows) && self.one_bit_fits(rows))
+        self.one_bit_wanted(on, graph, rows)
             .then_some(OneBitPlan { threads, base })
+    }
+
+    /// the room for a tier with its records: unlike `memory_room`, the records of the other tiers take from it too
+    fn records_room(&self) -> u64 {
+        let others = crate::heap_share::total().saturating_sub(self.share.bytes())
+            + crate::heap_share::records_total().saturating_sub(self.records.bytes());
+        crate::heap_share::room_beside(self.memory_budget(), others)
+    }
+
+    /// what the tier holds, records and the permit of a running merge included
+    fn held_and_reserved(&self, w: &Writer) -> u64 {
+        Self::held_by(w) + self.maint.merge_reserved.load(Ordering::Acquire)
+    }
+
+    /// The one decision about the records of a build of `rows` rows that adds `extra` bytes: the bytes of its records when they fit beside
+    /// it, else 0. A build that does not fit beside the records that the tier holds drops them first. Call it under the write lock.
+    pub(super) fn records_for(&self, w: &Writer, cfg: &Config, rows: usize, extra: u64) -> u64 {
+        let own = self.one_bit_estimate(cfg, rows);
+        let needed = self.held_and_reserved(w).saturating_add(extra);
+        if needed.saturating_add(own) <= self.records_room() {
+            return own;
+        }
+        if needed > self.memory_room() {
+            self.drop_one_bit(w);
+        }
+        0
     }
 
     /// the bytes of all records that the segments hold
@@ -78,39 +82,42 @@ impl TieredIndex {
     }
 
     /// drops the records of every segment (a search that runs keeps the ones that it took); call it under the write lock
-    pub(super) fn drop_one_bit(&self, w: &Writer) {
+    fn drop_one_bit(&self, w: &Writer) {
         for p in w.segs.iter() {
             p.segment.one_bit.store(Arc::new(None));
         }
-        self.recount(w);
-    }
-
-    /// the held bytes after records came or went
-    fn recount(&self, w: &Writer) {
-        self.records_held
-            .store(Self::one_bit_held(w), Ordering::Release);
-        self.limit_held
-            .store(Self::limit_held_by(w), Ordering::Release);
         self.report_held(w);
     }
 
-    /// the oldest segment that should get records now
+    /// The oldest segment that should get records now. Under a budget they come only where there is clearly room: beside them and what the
+    /// tier holds, the largest build that may come next (all its rows, or a full tail) still fits, so that no build drops them again.
     fn one_bit_missing(&self, w: &Writer) -> Option<Arc<SealedPart>> {
-        w.segs
-            .iter()
-            .find(|p| {
-                let s = &p.segment;
-                s.sq8.is_some()
-                    && s.one_bit.load().is_none()
-                    && self.one_bit_wanted(self.fixed.one_bit_walk, &w.cfg.graph, p.rows())
-                    && self.one_bit_fits(p.rows())
-            })
-            .cloned()
+        let part = w.segs.iter().find(|p| {
+            let s = &p.segment;
+            s.sq8.is_some()
+                && s.one_bit.load().is_none()
+                && self.one_bit_wanted(self.fixed.one_bit_walk, &w.cfg.graph, p.rows())
+        })?;
+        let room = self.records_room();
+        if room != u64::MAX {
+            let how = self.layout_of(w);
+            let rows = (w.segs.iter().map(|p| p.rows()).sum::<usize>() + w.tail.live())
+                .max(self.effective_tail_limit())
+                .min(self.row_cap(&w.cfg, how));
+            let need = self
+                .held_and_reserved(w)
+                .saturating_add(self.one_bit_estimate(&w.cfg, part.rows()))
+                .saturating_add(self.build_extra(rows, &w.cfg, how, false));
+            if need > room {
+                return None;
+            }
+        }
+        Some(part.clone())
     }
 
-    /// records are held and the tier is above its room
+    /// records are held and the tier, or the process with the records of all tiers, is above its room
     fn one_bit_over(&self, w: &Writer) -> bool {
-        self.limit_held.load(Ordering::Acquire) > self.memory_room() && Self::one_bit_held(w) > 0
+        self.held_and_reserved(w) > self.records_room() && Self::one_bit_held(w) > 0
     }
 
     /// whether `tend_one_bit` has something to do; false while a writer holds the write lock
@@ -119,45 +126,41 @@ impl TieredIndex {
             .is_some_and(|w| self.one_bit_over(&w) || self.one_bit_missing(&w).is_some())
     }
 
-    /// Makes the records that segments lack, one segment at a turn of the work lock, or drops them all when the tier is above its memory
-    /// room. A turn that another job holds is not waited for.
-    pub(super) fn tend_one_bit(&self) {
-        loop {
-            if !self.one_bit_due() {
-                return;
-            }
-            let Some(_turn) = self.try_lock_work() else {
-                return;
-            };
-            let (part, threads) = {
-                let w = lock(&self.write);
-                if self.closed.load(Ordering::Acquire) {
-                    return;
-                }
-                if self.one_bit_over(&w) {
-                    self.drop_one_bit(&w);
-                    return;
-                }
-                let Some(part) = self.one_bit_missing(&w) else {
-                    return;
-                };
-                (part, w.cfg.build_threads as usize)
-            };
-            let seg = &part.segment;
-            let plan = OneBitPlan {
-                threads,
-                base: None,
-            };
-            let stop = || self.closed.load(Ordering::Acquire);
-            let made = seg
-                .sq8
-                .as_ref()
-                .and_then(|q| OneBit::make(q, self.dim, self.metric, plan, &stop));
-            let Some(made) = made else {
-                return; // closed
-            };
-            seg.one_bit.store(Arc::new(Some(Arc::new(made))));
-            self.recount(&lock(&self.write));
+    /// One step of the records: drops them all when the tier is above its room, or makes those of one segment that lacks them. True when it
+    /// made them. A due seal goes first, also in the middle of a segment; a turn of the work lock that another job holds is not waited for.
+    pub(super) fn tend_one_bit(&self) -> bool {
+        let stop = || self.closed.load(Ordering::Acquire) || (self.ready(SEAL) && self.seal_due());
+        if stop() || !self.one_bit_due() {
+            return false;
         }
+        let Some(_turn) = self.try_lock_work() else {
+            return false;
+        };
+        let (part, threads) = {
+            let w = lock(&self.write);
+            if self.one_bit_over(&w) {
+                self.drop_one_bit(&w);
+                return false;
+            }
+            let Some(part) = self.one_bit_missing(&w) else {
+                return false;
+            };
+            (part, w.cfg.build_threads as usize)
+        };
+        let seg = &part.segment;
+        let plan = OneBitPlan {
+            threads,
+            base: None,
+        };
+        let made = seg
+            .sq8
+            .as_ref()
+            .and_then(|q| OneBit::make(q, self.dim, self.metric, plan, &stop));
+        let Some(made) = made else {
+            return false; // stopped
+        };
+        seg.one_bit.store(Arc::new(Some(Arc::new(made))));
+        self.report_held(&lock(&self.write));
+        true
     }
 }

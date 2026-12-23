@@ -19,6 +19,8 @@ const FACTORS: usize = 12;
 pub(crate) struct OneBit {
     pub(crate) rq: Rabitq,
     pub(crate) rows: Rows<u8>,
+    /// whether the AVX2 kernel of four codes runs, decided when the records are made
+    wide: bool,
 }
 
 /// What a build is asked to do about the records of the segment that it makes.
@@ -27,7 +29,7 @@ pub(crate) struct OneBitPlan {
     pub(crate) threads: usize,
     /// of a merge by insertion: the records of the segment whose graph was copied, and one bit per row of it that was removed. The rows
     /// that stay are the first rows of the new segment, in their order.
-    pub(crate) base: Option<(std::sync::Arc<OneBit>, Vec<u64>)>,
+    pub(crate) base: Option<(crate::sync::Arc<OneBit>, Vec<u64>)>,
 }
 
 /// the bytes of one record of a row of `dim` coordinates
@@ -113,7 +115,8 @@ impl OneBit {
             }
             None => Rows::from_vec(width, fresh),
         };
-        Some(OneBit { rq, rows })
+        let wide = rq.form.name.starts_with("avx");
+        Some(OneBit { rq, rows, wide })
     }
 
     /// the bytes that the records hold
@@ -165,10 +168,10 @@ impl OneBit {
     #[inline(always)]
     fn sums<const N: usize>(&self, codes: [&[u8]; N], planes: &[u8]) -> [(u32, u32); N] {
         #[cfg(target_arch = "x86_64")]
-        if self.rq.form.name.starts_with("avx") {
+        if self.wide {
             let cb = self.rq.code_bytes();
             assert!(codes.iter().all(|c| c.len() == cb) && planes.len() == 4 * cb);
-            // SAFETY: every AVX form of `forms` is handed out on a CPU with AVX2 only, and the lengths are checked
+            // SAFETY: `wide` says an AVX form of `forms`, which is handed out on a CPU with AVX2 only, and the lengths are checked
             return unsafe { sums_avx2(codes, planes) };
         }
         codes.map(|c| {
@@ -323,6 +326,7 @@ mod tests {
                     let mut first: Option<Vec<(f32, f32)>> = None;
                     for form in forms() {
                         one.rq.form = form;
+                        one.wide = form.name.starts_with("avx");
                         let mut got = Vec::new();
                         for base in (0..40u32).step_by(4) {
                             let four = one.estimate4(&query, [base, base + 1, base + 2, base + 3]);
@@ -384,7 +388,7 @@ mod tests {
             for &r in &stays {
                 after.codes.push(all.codes.row(r));
             }
-            let base = std::sync::Arc::new(base);
+            let base = crate::sync::Arc::new(base);
             let kept = OneBit::make(
                 &after,
                 dim,

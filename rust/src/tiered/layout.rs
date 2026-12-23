@@ -12,7 +12,7 @@ use crate::config::GraphParams;
 /// the slots that the graph builder of Java allocates at a time (`GraphIndex.CHUNK`)
 const CHUNK: u64 = 1024;
 /// a memory budget does not shrink the automatic segment limit below this many rows (`LEAST_AUTOMATIC_ROWS`)
-pub(super) const LEAST_AUTOMATIC_ROWS: u64 = 100_000;
+const LEAST_AUTOMATIC_ROWS: u64 = 100_000;
 
 /// How a segment is held: SQ8 codes on the heap (`sq8`), fp32 vectors in the mapped file (`mapped`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -442,7 +442,12 @@ impl TieredIndex {
     /// what the segments and the tail rows hold, by arithmetic and without a lock (`heldBytesForLimit`): a tail row holds its vector, and the
     /// id, the version, the live bit and the id map around it, and its codes if its list has them (`list_bytes`)
     pub(super) fn limit_held_by(w: &Writer) -> u64 {
-        Self::list_bytes(w) + w.segs.iter().map(|p| p.heap_bytes() as u64).sum::<u64>()
+        // the 1-bit records are left out: they are the first thing to go, and `records` reports them apart
+        Self::list_bytes(w)
+            + w.segs
+                .iter()
+                .map(|p| (p.heap_bytes() - p.segment.one_bit_bytes()) as u64)
+                .sum::<u64>()
     }
 
     /// the live rows of the active and of the frozen tail, each at what its own list holds per row (`tail::row_bytes`)

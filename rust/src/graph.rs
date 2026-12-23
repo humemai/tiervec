@@ -9,6 +9,7 @@ use crate::kernel;
 use crate::mapped::Vectors;
 use crate::prefetch;
 use crate::rabitq::RabitqQuery;
+use crate::rabitq::records::OneBit;
 use crate::segment::{Metric, Segment};
 use crate::source::VectorSource;
 use crate::sync::{AtomicU64, Ordering};
@@ -1180,6 +1181,11 @@ pub(crate) fn candidates_leaving_out(
     Some(s.out.iter().map(|&(_, row)| row).collect())
 }
 
+/// the records of a segment, of what its cell holds
+fn one_bit_of(held: &Option<crate::sync::Arc<OneBit>>) -> Option<&OneBit> {
+    held.as_deref()
+}
+
 /// the walk of `search_leaving_out` up to the beam's end: the candidates are in `s.out`, and the number of rows that the walk saw is returned.
 /// A `hidden` row is walked through and never a candidate, as in a real search of a segment with marks (`Search::passes`: the beam of `ef`
 /// holds visible rows only, so the walk does not stop earlier for the hidden ones)
@@ -1238,10 +1244,10 @@ fn walk_leaving_out<'a>(
     s.start_walk(n);
     s.stamp[left_out] = s.walk; // seen before the walk starts: never scored, never expanded, never a result
     // the walk that a search of this segment uses (issue #803)
-    let one = seg.one_bit.load();
-    let seen = match one.as_ref().as_ref() {
+    let guard = search.q8.then(|| seg.one_bit.guard()); // only a walk on the codes can have records
+    let seen = match guard.as_ref().and_then(|g| one_bit_of(g)) {
         // no budget and no sample: it never asks for the scan
-        Some(one) if search.q8 => search
+        Some(one) => search
             .beam_one_bit(s, one, current, current_distance, (ef.max(k), k), 0, 0.0)
             .unwrap_or(n),
         _ => search.beam(s, current, current_distance, ef.max(k), 0).0,
@@ -1373,8 +1379,8 @@ fn search_with(
         0
     };
     // a segment with 1-bit records walks on them (issue #803)
-    let one = seg.one_bit.load();
-    let (seen, exhausted) = if let Some(one) = one.as_ref().as_ref().filter(|_| search.q8) {
+    let guard = search.q8.then(|| seg.one_bit.guard()); // only a walk on the codes can have records
+    let (seen, exhausted) = if let Some(one) = guard.as_ref().and_then(|g| one_bit_of(g)) {
         let below = if walk_first { params.scan_below } else { 0.0 };
         let walked = search.beam_one_bit(s, one, current, current_distance, (ef, k), budget, below);
         match walked {

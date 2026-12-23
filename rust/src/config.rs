@@ -200,7 +200,8 @@ pub struct Config {
     pub compact_ef_search: u32,
     /// Whether a segment that holds SQ8 codes alone (`graph.sq8Only`) is walked on 1-bit records derived from them (`oneBitWalk`, issue
     /// #803): `true` is `AUTO`, the default, which does it for a large enough segment when the memory budget has room for the records;
-    /// `false` never does. It changes no file and is not part of the fingerprint
+    /// `false` never does. It changes no file format and is not part of the fingerprint; the effort that a segment file keeps is measured on the
+    /// walk that the segment has, so that number can differ
     pub one_bit_walk: bool,
 }
 

@@ -4,10 +4,10 @@
 //! every section, and the locator last. A segment that a build made takes its arrays from the build as they are (`Segment::from_built`): no file
 //! image is made to make it. A writer of the file (a host's database, a file of a directory) takes the bytes from the segment.
 
+use crate::sync::Arc;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
-use std::sync::Arc;
 
 use crate::build::Built;
 use crate::config::GraphParams;

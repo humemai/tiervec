@@ -323,10 +323,10 @@ pub struct TieredIndex {
     /// what the segments and the tail rows hold, by the arithmetic of the segment limit (`heldBytesForLimit`), kept at each publish so that a
     /// reader of the limit takes no lock
     limit_held: AtomicU64,
-    /// the part of `limit_held` that is 1-bit records: the segment limit leaves it out, as the records are the first thing to go
-    records_held: AtomicU64,
     /// what this tier reports to `heap_share` (`HeapShare.Part`)
     share: crate::heap_share::Part,
+    /// the bytes of its 1-bit records, reported apart
+    records: crate::heap_share::Part,
     /// whether the segments are the ones that the last report counted (`sharedSegs` of Java), so that a change of segments is always reported
     shared_segs: Mutex<usize>,
     /// the settings that no call changes after the tier exists (`reconfigure` takes only search knobs): the tail, the age and the maintenance
@@ -736,8 +736,8 @@ impl TieredIndex {
             search_stats,
             env,
             limit_held: AtomicU64::new(0),
-            records_held: AtomicU64::new(0),
             share: crate::heap_share::Part::new(),
+            records: crate::heap_share::Part::records(),
             shared_segs: Mutex::new(0),
             fixed,
             frozen_held: AtomicBool::new(false),
@@ -883,34 +883,11 @@ impl TieredIndex {
     ///
     /// `cfg` is the configuration from `pinned`, taken once before this call: the estimate and the build then use the same segment cap, even if
     /// the host moves its budget while it grants the permit.
-    fn check_budget(
-        &self,
-        w: &Writer,
-        rows: usize,
-        cfg: &Config,
-        how: Layout,
-        what: &str,
-        kind: Build,
-    ) -> Result<u64, Error> {
-        let extra = self.check_budget_without_records(w, rows, cfg, how, what, kind)?;
-        // the host is asked for the records too, but no build is refused on their account (issue #803)
-        Ok(extra + self.one_bit_extra(cfg, rows))
-    }
-
-    fn check_budget_without_records(
-        &self,
-        w: &Writer,
-        rows: usize,
-        cfg: &Config,
-        how: Layout,
-        what: &str,
-        kind: Build,
-    ) -> Result<u64, Error> {
-        // the bytes that the build adds to what the tier holds: what the host is asked for (`permitBytes`)
-        let extra = if Self::automatic(cfg) {
+    /// the bytes that a build of `rows` rows adds to what the tier holds: what the host is asked for (`permitBytes`)
+    fn build_extra(&self, rows: usize, cfg: &Config, how: Layout, whole: bool) -> u64 {
+        if Self::automatic(cfg) {
             let (dim, m) = (self.dim as u64, u64::from(cfg.graph.m));
             let n = rows as u64;
-            let whole = matches!(kind, Build::Merge { whole: true, .. });
             let part = if whole {
                 n
             } else {
@@ -925,10 +902,25 @@ impl TieredIndex {
             }
         } else {
             self.estimate_in(rows, cfg, how)
-        };
+        }
+    }
+
+    fn check_budget(
+        &self,
+        w: &Writer,
+        rows: usize,
+        cfg: &Config,
+        how: Layout,
+        what: &str,
+        kind: Build,
+    ) -> Result<(u64, u64), Error> {
+        let whole = matches!(kind, Build::Merge { whole: true, .. });
+        let extra = self.build_extra(rows, cfg, how, whole);
+        // before any refusal, which the records therefore never cause
+        let records = self.records_for(w, cfg, rows, extra);
         let (budget, room) = (self.memory_budget(), self.memory_room());
         if room == u64::MAX {
-            return Ok(extra);
+            return Ok((extra, records));
         }
         let refuse = |needed: u64, room: u64| Error::BuildRefused {
             what: format!("{what} of {rows} rows"),
@@ -937,7 +929,7 @@ impl TieredIndex {
         };
         if Self::budgeted(cfg) {
             let Build::Merge { force, whole, .. } = kind else {
-                return Ok(extra); // a seal frees memory: it is never refused
+                return Ok((extra, records)); // a seal frees memory: it is never refused
             };
             // the room that the other tiers leave (`memoryRoom`): a merge that cannot fit in the smallest layout is refused
             let smallest = self.smallest_bytes(w, rows as u64, whole);
@@ -945,32 +937,33 @@ impl TieredIndex {
                 return Err(refuse(smallest, room));
             }
             if force {
-                return Ok(extra);
+                return Ok((extra, records));
             }
         }
         // the budget of the host stands for the permit (`env.memoryBudgetBytes` in `doMerge`)
         // a merge that builds (its permit is held) and a seal beside it are both in the budget
         let needed = Self::held_by(w) + extra + self.maint.merge_reserved.load(Ordering::Acquire);
         if needed > budget {
-            // the 1-bit records are the first thing left out: they go before a build is refused (issue #803)
-            if needed - Self::one_bit_held(w) <= budget {
-                self.drop_one_bit(w);
-                return Ok(extra);
-            }
             return Err(refuse(needed, budget));
         }
-        Ok(extra)
+        Ok((extra, records))
     }
 
-    /// The permit of the host for a build that adds `extra` bytes (`permit` of Java). `Error::BuildRefused` when the host refuses it; the caller
-    /// of a due merge treats that as "wait".
+    /// The permit of the host for a build that adds `extra` bytes (`permit` of Java), and `records` bytes for its 1-bit records on top: a host
+    /// that refuses the sum is asked once more without them. Gives the records that the build may make, 0 for none. `Error::BuildRefused`
+    /// when the host refuses the build; the caller of a due merge treats that as "wait".
     fn permit(
         &self,
         kind: BuildKind,
-        extra: u64,
+        (extra, records): (u64, u64),
         what: &str,
         rows: usize,
-    ) -> Result<Permit, Error> {
+    ) -> Result<(Permit, u64), Error> {
+        if records > 0
+            && let Some(permit) = self.env.acquire_build(kind, extra + records)
+        {
+            return Ok((permit, records));
+        }
         self.env
             .acquire_build(kind, extra)
             .ok_or_else(|| Error::BuildRefused {
@@ -978,6 +971,7 @@ impl TieredIndex {
                 needed: extra,
                 room: self.memory_budget(),
             })
+            .map(|permit| (permit, 0))
     }
 
     /// per segment, oldest first, whether its fp32 vectors are read from a mapped file (`TieredIndex.segmentsMapped`, a test hook in Java)
@@ -1061,8 +1055,6 @@ impl TieredIndex {
     /// caller has finished the writes that took those versions.
     fn publish(&self, w: &Writer) {
         self.maint.note_tail(w.tail.live() == 0);
-        self.records_held
-            .store(Self::one_bit_held(w), Ordering::Release);
         self.limit_held
             .store(Self::limit_held_by(w), Ordering::Release);
         self.frozen_held
@@ -1091,6 +1083,10 @@ impl TieredIndex {
     fn report_held(&self, w: &Writer) {
         if self.closed.load(Ordering::Acquire) {
             return;
+        }
+        let records = Self::one_bit_held(w);
+        if records != self.records.bytes() {
+            self.records.report(records);
         }
         let held = Self::limit_held_by(w);
         let segs = Arc::as_ptr(&w.segs) as usize;
@@ -1344,9 +1340,10 @@ impl TieredIndex {
         // gets the same configuration, so a budget that the host changes while it grants the permit cannot make the build larger than the
         // permit covered.
         let how = self.layout_of(&w);
-        let pinned = self.pinned(&w.cfg, how);
-        let extra = self.check_budget(&w, rows, &pinned, how, "a seal", Build::Seal)?;
-        let permit = self.permit(BuildKind::Seal, extra, "a seal", rows)?;
+        let mut pinned = self.pinned(&w.cfg, how);
+        let asked = self.check_budget(&w, rows, &pinned, how, "a seal", Build::Seal)?;
+        let (permit, records) = self.permit(BuildKind::Seal, asked, "a seal", rows)?;
+        pinned.one_bit_walk = records > 0; // carried through the build
         if w.frozen.is_none() {
             let fresh = TailWriter::configured(
                 self.dim,
@@ -1393,9 +1390,7 @@ impl TieredIndex {
         match cfg.max_segment_rows {
             0 => self.automatic_row_cap(
                 self.memory_room(),
-                self.limit_held
-                    .load(Ordering::Acquire)
-                    .saturating_sub(self.records_held.load(Ordering::Acquire)),
+                self.limit_held.load(Ordering::Acquire),
                 how,
                 cfg,
             ),
@@ -1484,7 +1479,8 @@ impl TieredIndex {
             if !graph.sq8 {
                 built.sq8 = None; // the temporary codes of a build for a RaBitQ index
             }
-            built.one_bit = self.one_bit_plan(&graph, built.ids.len(), threads, None);
+            built.one_bit =
+                self.one_bit_plan(cfg.one_bit_walk, &graph, built.ids.len(), threads, None);
             // a segment that walks on codes and has enough rows measures its own effort here, and the footer keeps it (`effort.rs`)
             let segment = measured_segment(
                 built,
@@ -1521,6 +1517,7 @@ impl TieredIndex {
         rate: u32,
         threads: usize,
         beside: Option<&merge::Beside>,
+        records: bool,
     ) -> Result<Built, Error> {
         let seg = &base.segment;
         let mut b = match packed_params(&params) {
@@ -1562,6 +1559,7 @@ impl TieredIndex {
         let by_row: Vec<i64> = built.ids.iter().map(|id| vers[id]).collect();
         let base = seg.one_bit.load().as_ref().clone();
         built.one_bit = self.one_bit_plan(
+            records,
             &params,
             built.ids.len(),
             threads,
@@ -1632,6 +1630,7 @@ impl TieredIndex {
         let mut w = lock(&self.write);
         // under the write lock: a writer that passed the check of `closed` has reported before this point, and none reports after it
         self.share.drop_part(); // a closed tier holds no room that the others must leave
+        self.records.drop_part();
         if in_build {
             // the build that is the caller still holds files that no manifest names, and removes them when it stops: the directory stays
             // locked until its turn ends, or another process could name a segment of the same number and the build would remove that file

@@ -3,10 +3,11 @@
 //! The checks are those of the Java `SegmentReader`, and a few more on the row numbers inside the graph sections: the Java reader would throw
 //! out of a search on a row number that is out of range, and this reader refuses the file instead, so that a search cannot panic.
 
+use crate::sync::Arc;
 use std::fs::File;
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
 use crate::crc32c::{Crc32c, crc32c};
 use crate::error::Error;

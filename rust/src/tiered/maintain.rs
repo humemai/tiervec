@@ -39,6 +39,8 @@ pub enum Work {
     Seal,
     Relayout,
     Merge,
+    /// the 1-bit records of one segment (issue #803)
+    Records,
 }
 
 thread_local! {
@@ -572,7 +574,7 @@ impl TieredIndex {
     }
 
     /// a background build of this kind may start now (it is not waiting for a retry)
-    fn ready(&self, kind: usize) -> bool {
+    pub(super) fn ready(&self, kind: usize) -> bool {
         lock(&self.maint.backoff)[kind]
             .retry_at
             .is_none_or(|at| Instant::now() >= at)
@@ -991,9 +993,9 @@ impl TieredIndex {
                 Err(e) => return Err(e),
             }
         }
-        // the 1-bit records that segments lack (a tier after `open`); not on a thread that waits with a deadline
-        if inline_deadline().is_none() {
-            self.tend_one_bit();
+        // the 1-bit records that a segment lacks (a tier after `open`); not on a thread that waits with a deadline
+        if inline_deadline().is_none() && refused.is_none() && self.tend_one_bit() {
+            return Ok(Some(Work::Records)); // one segment: the caller's next step looks for a due seal or merge first
         }
         refused.map_or(Ok(None), Err)
     }

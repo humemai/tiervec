@@ -2174,7 +2174,9 @@ impl GraphBuilder {
         let links0 = self
             .links
             .iter_mut()
-            .map(|l| l.get_mut().unwrap_or_else(PoisonError::into_inner)[0].len())
+            .zip(&map)
+            .filter(|(_, r)| **r != u32::MAX)
+            .map(|(l, _)| l.get_mut().unwrap_or_else(PoisonError::into_inner)[0].len())
             .sum();
         let mut edges0: Vec<u32> = Vec::with_capacity(links0);
         let mut up_idx = vec![-1i32; n];

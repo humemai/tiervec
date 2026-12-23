@@ -1126,7 +1126,7 @@ impl GraphBuilder {
         self.prepare_row_meta(id, at)
     }
 
-    /// the registration of row `at` of `self.vectors` (already there, in graph form): its codes, level, lists and id map entry
+    /// the registration of row `at` of `self.vectors` (already there, in graph form): its codes, level and lists
     fn prepare_row_meta(&mut self, id: i64, at_row: usize) -> (u32, usize) {
         self.ids.push(id);
         if self.p.sq8 {
@@ -1355,6 +1355,7 @@ impl GraphBuilder {
         let n = ids.len();
         let d = self.dim;
         if !self.vectors.is_empty()
+            || (self.packed && !self.ids.is_empty())
             || self.precision != BuildPrecision::Sq8Sym
             || !self.p.sq8
             || codes.len() != n * d

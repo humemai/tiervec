@@ -4610,6 +4610,10 @@ impl SqliteIndex {
         if !layout {
             return Ok(None);
         }
+        if rows.windows(2).any(|w| w[0].0 == w[1].0) {
+            // an id visible in two inputs: the build from all rows handles it as before
+            return Ok(None);
+        }
         let bits = &hidden[base].0;
         let mut kept: Vec<i64> = segment
             .ids
@@ -4631,10 +4635,6 @@ impl SqliteIndex {
             .map(|r| r.0)
             .filter(|id| kept.binary_search(id).is_err())
             .collect();
-        if added.len() + kept.len() != rows.len() {
-            // an id visible in two inputs: the build from all rows handles it as before
-            return Ok(None);
-        }
         let reuse = Reuse {
             rows: rows.len(),
             cap: self.row_cap(),

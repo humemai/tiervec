@@ -22,6 +22,7 @@ The bake-off compares vector index **libraries** (cores), not databases, at 1,00
 | Adapter, Rust: Qdrant's index, through `qdrant-edge` | [`adapters/qdrant`](adapters/qdrant) |
 | Adapter, Rust: Lance, IVF-HNSW-SQ | [`adapters/lance`](adapters/lance) |
 | The C boundary the Qdrant and Lance adapters share | [`adapters/rust-shim`](adapters/rust-shim) |
+| The results of the runs: tables ([`RESULTS.md`](RESULTS.md)), one file per run, and the scripts that add a run | [`results/`](results) |
 | End-to-end check at 100,000 vectors (and the smaller `aging` check) | [`run_check.sh`](run_check.sh) |
 
 ## What the driver does

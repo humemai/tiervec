@@ -132,7 +132,7 @@ use crate::config::Config;
 use crate::config::MergeMode;
 use crate::config::Quant;
 use crate::context::Freshness;
-use crate::effort::{measured_segment, measured_segment_on_codes};
+use crate::effort::{Carried, NEVER, measured_segment, measured_segment_on_codes};
 use crate::error::Error;
 use crate::flat::FlatIndex;
 use crate::graph::{Hidden, Hit, Scratch, SearchParams};
@@ -1261,6 +1261,7 @@ impl SqliteIndex {
                     hidden,
                     unreached,
                     effort: info.measured_effort,
+                    changed_since_measured: info.changed_since_measured,
                     churn: self.churn_of(conn, *id)?,
                 });
             }
@@ -2198,6 +2199,7 @@ impl SqliteIndex {
                 Some(&mut reread),
                 // a seal has no inputs to take an effort from
                 0,
+                None,
             )?
         } else {
             measured_segment(
@@ -2209,6 +2211,8 @@ impl SqliteIndex {
                 self.external(),
                 self.order,
                 threads,
+                None,
+                NEVER,
             )?
         };
         crate::trim::give_back_freed();
@@ -3982,6 +3986,7 @@ pub struct SegmentStats {
     /// live rows that no chain of layer 0 links from the entry row reaches
     pub unreached: usize,
     pub effort: u32,
+    pub changed_since_measured: u32,
     pub churn: u64,
 }
 
@@ -4263,6 +4268,7 @@ impl SqliteIndex {
                     threads,
                     Some(&mut reread),
                     inherited,
+                    None,
                 )?
             } else {
                 measured_segment(
@@ -4274,6 +4280,8 @@ impl SqliteIndex {
                     self.external(),
                     self.order,
                     threads,
+                    None,
+                    NEVER,
                 )?
             };
             outputs.push(MergeOut {
@@ -4295,8 +4303,9 @@ impl SqliteIndex {
     }
 
     /// The output of an insert merge: the graph of `base` without its hidden rows, with the rows of `base.added` (which `stored` holds)
-    /// inserted. `rows` are the live `(id, ver)` of all inputs, by id. Over codes no fp32 row of the copied graph is read; the effort
-    /// measurement reads every row from the host, one at a time, as after a build from all rows.
+    /// inserted. `rows` are the live `(id, ver)` of all inputs, by id. Over codes no fp32 row of the copied graph is read. A kept effort
+    /// (`Carried`) needs no second read; only a merge that measures reads every row from the host, one at a time, as after a build from
+    /// all rows.
     fn build_insert(
         &self,
         conn: &Connection,
@@ -4335,6 +4344,7 @@ impl SqliteIndex {
             added: added.len(),
             churn,
         };
+        let carried = Some(Carried::over(segment.info(), dropped, added.len()));
         drop(segment);
         match stored {
             MergeRows::Codes(h) => builder.add_many_codes(
@@ -4373,6 +4383,7 @@ impl SqliteIndex {
                 threads,
                 Some(&mut reread),
                 inherited,
+                carried,
             )?
         } else {
             measured_segment(
@@ -4384,6 +4395,8 @@ impl SqliteIndex {
                 self.external(),
                 self.order,
                 threads,
+                carried,
+                NEVER,
             )?
         };
         let out = MergeOut {

@@ -294,7 +294,7 @@ impl TieredIndex {
         let (dim, m) = (self.dim as u64, u64::from(w.cfg.graph.m));
         let cap = self.row_cap(&w.cfg, small) as u64;
         segs * small.row_bytes(dim, m)
-            + tails * (4 * dim + 64)
+            + tails * Self::tail_row_bytes(&w.cfg, self.dim, self.metric)
             + small.build_bytes(if whole { part } else { part.min(cap) }, dim, m)
     }
 
@@ -443,12 +443,18 @@ impl TieredIndex {
     }
 
     /// what the segments and the tail rows hold, by arithmetic and without a lock (`heldBytesForLimit`): a tail row holds its vector, and the
-    /// id, the version, the live bit and the id map around it, 4 * dim + 64 bytes, and its codes if the list has them
+    /// id, the version, the live bit and the id map around it, and its codes if the list has them (`tail_row_bytes`)
     pub(super) fn limit_held_by(w: &Writer, dim: usize, metric: Metric) -> u64 {
         let tails = w.tail.live() + w.frozen.as_ref().map_or(0, TailWriter::live);
-        let codes = crate::tail::code_bytes(dim, metric, crate::tail::quant_of(&w.cfg));
-        tails as u64 * (4 * dim as u64 + 64 + codes as u64)
+        tails as u64 * Self::tail_row_bytes(&w.cfg, dim, metric)
             + w.segs.iter().map(|p| p.heap_bytes() as u64).sum::<u64>()
+    }
+
+    /// What a row of the tail holds: 4 * dim + 64 bytes, and its codes where the list keeps them (`tail::quant_of`). Every estimate of the
+    /// tail uses this.
+    fn tail_row_bytes(cfg: &Config, dim: usize, metric: Metric) -> u64 {
+        let codes = crate::tail::code_bytes(dim, metric, crate::tail::quant_of(cfg, dim));
+        4 * dim as u64 + 64 + codes as u64
     }
 
     /// The seal threshold in force: `tail_limit`, or less when the budget of the host is small, about an eighth of it for the tail
@@ -466,9 +472,7 @@ impl TieredIndex {
         if budget == u64::MAX {
             return limit;
         }
-        let quant = crate::tail::quant_of(&self.fixed);
-        let codes = crate::tail::code_bytes(self.dim, self.metric, quant);
-        let per_row = 4 * self.dim as u64 + 64 + codes as u64;
+        let per_row = Self::tail_row_bytes(&self.fixed, self.dim, self.metric);
         let by_budget = (budget / 8 / per_row).min(limit as u64) as usize;
         by_budget.max(MIN_TAIL.min(limit))
     }

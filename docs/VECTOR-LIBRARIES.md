@@ -49,13 +49,14 @@ A figure without a warning is still **one run**, on a machine shared with other 
 
 ### Age
 
-The aging test holds 100,000 live vectors and replaces them about three times (3.07), with the oldest rows deleted first, drifting topics, and one delete of 10% at once. All nine runs below met the limits, and no deleted row was returned ([measured](../research/752-core-bakeoff/RESULTS.md)).
+The aging test holds 100,000 live vectors and replaces them about three times (3.07), with the oldest rows deleted first, drifting topics, and one delete of 10% at once. All ten runs below met the limits, and no deleted row was returned ([measured](../research/752-core-bakeoff/RESULTS.md)).
 
 - *4 cores:*
     - DiskANN3, 8-bit codes, fp16 recheck: 0.979 at the start, 0.977 at the end, -0.009 against fresh.
     - tiervec, 8-bit codes, fp16 recheck: 0.970 at the start, 0.973 at the end, -0.006 against fresh.
     - FAISS HNSW, 8-bit codes only, 64 links: 0.965 at the start, 0.967 at the end, -0.009 against fresh.
 - *2 cores:*
+    - Qdrant, 8-bit codes, float32 recheck: 0.974 at the start, 0.983 at the end, +0.003 against fresh.
     - hnswlib, float32: 0.976 at the start, 0.974 at the end, -0.011 against fresh.
     - NGT, float16: 0.979 at the start, 0.959 at the end, -0.022 against fresh.
     - tiervec, 4-bit codes, fp16 recheck: 0.970 at the start, 0.976 at the end, -0.003 against fresh.
@@ -76,7 +77,7 @@ The evidence here is thinner than the usual advice suggests.
 - At 1,000,000 vectors, FAISS IVF with float32 lists met the limits (2 cores): recall 0.981, search p99 22.3 ms (42.9 ms from the moment due), and a median of 12.3 ms, which is slow beside the graph runs on the same cores ([measured](../research/752-core-bakeoff/RESULTS.md)). With 4-bit PQ codes it reached 0.814 (2 cores), and with 1-bit RaBitQ codes 0.899 (4 cores), both with a float32 recheck of 400. Both missed the limits ([measured](../research/752-core-bakeoff/RESULTS.md)). Other settings were not tried.
 - ScaNN, also a partition index, met the limits at 1,000,000 vectors with a bfloat16 recheck (recall 0.962, 2 cores) and missed them with an int8 recheck (0.949) ([measured](../research/752-core-bakeoff/RESULTS.md)).
 - ScaNN's small aging check reached 0.930, but a fresh index on the same rows reached 0.937 at the same effort, so most of that was harder data, not age ([measured](../research/752-core-bakeoff/README.md#the-scann-adapter-adaptersscann)).
-- Lance (IVF-HNSW-SQ with **one** partition, so not a test of partitions) fell behind the stream in every check, because every write is a commit and maintenance runs beside it ([measured](../research/752-core-bakeoff/README.md#check-at-100000-vectors-not-a-claim-about-either-library)).
+- Lance (IVF-HNSW-SQ with **one** partition, so not a test of partitions) fell behind the stream in every check and in the aging test, because every write is a commit and maintenance runs beside it ([measured](../research/752-core-bakeoff/README.md#check-at-100000-vectors-not-a-claim-about-either-library)).
 - The SPFresh authors report that uniform random updates hide the trouble that skewed, drifting data causes for partitions ([claimed](https://doi.org/10.1145/3600006.3613166)).
 
 ### Codes
@@ -242,6 +243,7 @@ Searching new rows exactly until they are indexed makes every write visible at o
 - **Memory and disk:** data and index are files.
 - **Surprises:** one commit per write did not keep up with 200 operations per second in any check, and the working directory grew from 401 MB to 1,817 MB in one stream ([measured](../research/752-core-bakeoff/README.md#check-at-100000-vectors-not-a-claim-about-either-library)). The maintenance settings were chosen after a few short runs and may not be the best. The write-buffering path (MemWAL) was not used.
 - **Result at 1,000,000 vectors** ([measured](../research/752-core-bakeoff/RESULTS.md)): neither form kept up (2 cores, 32 links). Codes only: more than 30 s behind the stream after 28,817 of 600,000 operations. With a float32 recheck: more than 30 s behind the stream after 30,695 of 600,000 operations. Recall up to the stop was 0.958 and 0.961, the loads took 268 and 272 s, and the peaks were 7.4 and 7.7 GiB.
+- **Aging test** (100,000 vectors, 300 operations per second, float32 recheck, 2 cores): more than 30 s behind the stream after 23,948 of 810,000 operations.
 - **Worth borrowing:** a smaller search beam on small segments ([code](https://github.com/lance-format/lance/blob/12ea5beefc89ec33281a4b606c91a9243326c8ba/rust/lance-index/src/vector/segment_ef.rs#L122)), and a batched insert against a frozen graph ([code](https://github.com/lance-format/lance/blob/12ea5beefc89ec33281a4b606c91a9243326c8ba/rust/lance-index/src/vector/hnsw/merge.rs#L457)). tiervec tried a beam by segment size and dropped it (S10 in [SCREEN-IDEAS.md](SCREEN-IDEAS.md)).
 
 ### Lucene
@@ -267,7 +269,7 @@ Searching new rows exactly until they are indexed makes every write visible at o
 - **Add, update, delete:** concurrent adds; `markNodeDeleted`; no update, so a new ordinal and a delete. `cleanup()` removes marked nodes and must not run beside changes ([code](https://github.com/datastax/jvector/blob/0761a9d0ac38568f5f66ad54698e32cf037470d7/jvector-base/src/main/java/io/github/jbellis/jvector/graph/GraphIndexBuilder.java#L900-L930)).
 - **Memory and disk:** the adapter holds the vectors in the Java heap. The on-disk format cannot be changed after it is written.
 - **Surprises:** `cleanup` took up to 5.9 s at 100,000 vectors, and every run where it ran inside the stream missed the limits. With the default of 20% it did not run in the short mixes, so those passes do not include it ([measured](../research/752-core-bakeoff/README.md#the-jvector-adapter-adaptersjvector)).
-- **Result at 1,000,000 vectors** ([measured](../research/752-core-bakeoff/RESULTS.md)): none. All three runs (float32, PQ, 2-bit ASH; 2 cores, 32 links) ended in the final cleanup: PQ and ASH ran out of the 10 GB Java heap there, and the float32 run, which needs the same memory, was ended by hand. A repeat of the PQ run with earlier cleanups is queued. The heap size is a setting of the adapter, so these runs say nothing about JVector's search.
+- **Result at 1,000,000 vectors** ([measured](../research/752-core-bakeoff/RESULTS.md)): no full run. The first three (float32, PQ, 2-bit ASH; 2 cores, 32 links) left no result, because they ended in the final cleanup: PQ and ASH ran out of the 10 GB Java heap there, and the float32 run, which needs the same memory, was ended by hand. The heap size is a setting of the adapter, so these runs say nothing about JVector's search. A repeat of the PQ run that cleans up at 5% deleted rows in place of 20% left a result: recall 0.971 and search p99 1.81 ms up to the first cleanup, which held back writes for 94 s. So it fell more than 30 s behind the stream after 121,851 of 600,000 operations.
 - **Worth borrowing:** a rescore depth that is separate from the number of results ([code](https://github.com/datastax/jvector/blob/0761a9d0ac38568f5f66ad54698e32cf037470d7/jvector-base/src/main/java/io/github/jbellis/jvector/graph/GraphSearcher.java#L355-L378)). **tiervec plans** that (screen S37).
 
 ### ScaNN
@@ -316,6 +318,7 @@ Searching new rows exactly until they are indexed makes every write visible at o
 - **Result at 1,000,000 vectors** ([measured](../research/752-core-bakeoff/RESULTS.md)). One run each. Recall is the lowest of any checkpoint; peak is own (anonymous) memory, the higher of load and stream, with about 0.1 GiB of the test program in it.
 - *2 cores:*
     - 8-bit codes, fp16 recheck, 32 links, 16 removes per force remove: recall 0.946, search p99 1.19 ms (22.4 ms from the moment due), peak 3.6 GiB, load 455 s. Misses the limits: lowest recall 0.946.
+    - 4-bit codes, fp16 recheck, 32 links, 16 removes per force remove: recall 0.949, search p99 1.29 ms (22.1 ms from the moment due), peak 3.3 GiB, load 420 s. Misses the limits: lowest recall 0.949.
 - With one remove per call, the same setting fell more than 30 s behind the stream after 60,080 of 600,000 operations, because each delete made a later add slow ([#795](https://github.com/humemai/tiervec/pull/795)). So this result depends much on how the adapter calls the library.
 - **Worth borrowing:** delete that repairs and returns space, and links stored with codes.
 
@@ -379,10 +382,10 @@ No code from these libraries is copied into the tiervec library. States are as o
 
 ## What is not known yet
 
-- **Some libraries at 1,000,000 vectors.** JVector has no result there, SVS has none with enough cores, and Lance did not keep up in either form. Other libraries have only one or two settings ([RESULTS.md](../research/752-core-bakeoff/RESULTS.md) has the current state, and [#752](https://github.com/humemai/tiervec/issues/752) the plan).
+- **Some libraries at 1,000,000 vectors.** JVector's one run with a result ended at its first cleanup, SVS has none with enough cores, and Lance did not keep up in either form. Other libraries have only one or two settings ([RESULTS.md](../research/752-core-bakeoff/RESULTS.md) has the current state, and [#752](https://github.com/humemai/tiervec/issues/752) the plan).
 - **Repeat runs.** The figures above are single runs. Close results are not a ranking.
 - **Searches at the same moment as writes, filtered search, tight memory limits, and 10,000,000 vectors** are planned and not run.
-- **Age at 1,000,000 vectors**, and age for usearch, Qdrant, Lance, Lucene, JVector, SVS, and vsag.
+- **Age at 1,000,000 vectors**, and age at 100,000 for usearch, Lucene, JVector, SVS, and vsag.
 - **Skew.** The aging test drifts its topics only modestly ([measured](../research/752-core-bakeoff/README.md#is-the-pool-file-clustered)).
 - **One data family.** Almost everything uses Cohere Wikipedia embeddings. The coding results already differ on a second data set.
 - **Arm and AVX-512.** No timing on this page is from an Arm machine or uses AVX-512.

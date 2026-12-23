@@ -81,7 +81,8 @@ pub struct SearchParams<'a> {
     /// the beam of a segment that walks on SQ8 codes, and the most rows that the tier rescores for them; `None` is `ef`
     pub(crate) ef_compact: Option<usize>,
     /// the search names no effort for the segments that walk on codes: `ef_compact` is a floor, and each segment walks with the larger of it
-    /// and the beam that its build measured (`SegmentInfo::measured_effort`, `effort.rs`). Set by `default_params`; `compact_ef` clears it
+    /// and the beam in its footer (`SegmentInfo::measured_effort`): measured by its build, or carried over by a merge that kept the graph
+    /// (`effort.rs`). Set by `default_params`; `compact_ef` clears it
     pub(crate) measured: bool,
     pub(crate) scan_below: f64,
     pub(crate) walk_first: bool,

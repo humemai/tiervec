@@ -368,6 +368,7 @@ impl TieredIndex {
                 cfg.graph.rabitq_bits,
                 self.order,
                 cfg.build_threads as usize,
+                &|| self.closed.load(Ordering::Acquire),
             );
             self.spill_image(&spill, &bytes, Mapping::Fp32)?
         } else {

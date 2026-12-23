@@ -30,6 +30,17 @@ pub(crate) const HEADER_LEN: u32 = 52;
 pub(crate) const LOCATOR_LEN: u64 = 32;
 pub(crate) const ENDIAN_PROBE: u32 = 0x0102_0304;
 pub(crate) const META_LEN: u64 = 64;
+/// The metadata of a footer that holds `changed_since_measured` (offset 64, then 4 bytes of zero): written only when that number is not 0.
+pub(crate) const META_LEN_CHANGED: u64 = 72;
+
+/// the length of the metadata of a footer whose count of changed rows is `changed`
+pub(crate) fn meta_len(changed: u32) -> u64 {
+    if changed == 0 {
+        META_LEN
+    } else {
+        META_LEN_CHANGED
+    }
+}
 pub(crate) const ENTRY_LEN: u64 = 40;
 const MAX_FOOTER: u64 = 1 << 20;
 const MAX_ELEMENTS: u64 = i32::MAX as u64 - 8;
@@ -213,6 +224,9 @@ pub struct SegmentInfo {
     /// the beam that the build measured for a search of this graph on its codes that names none (footer offset 60, which older files keep at
     /// 0), or 0 when none was measured: a segment under `MEASURE_MIN_ROWS` rows, a walk on fp32 or RaBitQ, or a file of an older version
     pub measured_effort: u32,
+    /// the rows added to and removed from the segment since `measured_effort` was measured, by merges that copied its graph and kept the
+    /// number (issue #810); 0 for a segment that was measured itself, and `u32::MAX` for one whose measurement could not be made
+    pub changed_since_measured: u32,
     pub alpha: f32,
     pub seed: i64,
     /// the graph walks the SQ8 codes
@@ -620,6 +634,12 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
         ef_construction: le_u32(&f, 12),
         ef_search: le_u32(&f, 16),
         measured_effort: le_u32(&f, 60),
+        // the metadata is longer than `META_LEN` when it holds this: the section entries start where offset 56 says
+        changed_since_measured: if entries_off >= META_LEN_CHANGED {
+            le_u32(&f, 64)
+        } else {
+            0
+        },
         alpha: f32::from_bits(le_u32(&f, 20)),
         seed: le_u64(&f, 24) as i64,
         ver_min: le_u64(&f, 32) as i64,
@@ -1092,6 +1112,16 @@ impl Segment {
             one_bit: Cell::new(Arc::new(None)),
             dropped_code_bytes: 0,
         })
+    }
+
+    /// Sets the measured effort of the footer and the rows changed since it was measured (issue #810), with the `file_length` that goes with
+    /// them: the count lengthens the footer, and a staged write compares that length with the bytes that it wrote. The only way to set them.
+    pub(crate) fn set_measured(&mut self, effort: u32, changed: u32) {
+        let info = &mut self.info;
+        info.file_length =
+            info.file_length - meta_len(info.changed_since_measured) + meta_len(changed);
+        info.measured_effort = effort;
+        info.changed_since_measured = changed;
     }
 
     pub fn info(&self) -> &SegmentInfo {

@@ -49,7 +49,7 @@ A figure without a warning is still **one run**, on a machine shared with other 
 
 ### Age
 
-The aging test holds 100,000 live vectors and replaces them about three times (3.07), with the oldest rows deleted first, drifting topics, and one delete of 10% at once. All ten runs below met the limits, and no deleted row was returned ([measured](../research/752-core-bakeoff/RESULTS.md)).
+The aging test holds 100,000 live vectors and replaces them about three times (3.07), with the oldest rows deleted first, drifting topics, and one delete of 10% at once. All eleven runs below met the limits, and no deleted row was returned ([measured](../research/752-core-bakeoff/RESULTS.md)).
 
 - *4 cores:*
     - DiskANN3, 8-bit codes, fp16 recheck: 0.979 at the start, 0.977 at the end, -0.009 against fresh.
@@ -63,6 +63,7 @@ The aging test holds 100,000 live vectors and replaces them about three times (3
     - tiervec, 8-bit codes only, mean subtracted: 0.968 at the start, 0.971 at the end, -0.010 against fresh.
     - RaBitQ-Library, 8-bit codes only: 0.969 at the start, 0.972 at the end, -0.009 against fresh.
     - ScaNN, bfloat16 recheck: 0.967 at the start, 0.968 at the end, -0.007 against fresh.
+    - vsag, 8-bit codes, fp16 recheck: 0.972 at the start, 0.975 at the end, -0.006 against fresh.
 
 "Against fresh" compares recall at the end with a fresh index of the same rows. NGT lost the most (-0.022). The others ended within 0.011 of fresh. The settings differ, FAISS rebuilt its graph 28 times ([measured](https://github.com/humemai/tiervec/issues/752#issuecomment-7972941023)), and these are single runs. So at this size, age did not break any of them.
 
@@ -304,8 +305,11 @@ Searching new rows exactly until they are indexed makes every write visible at o
 - **Memory and disk:** all in memory in this adapter, no second exact copy.
 - **Surprises:** ANNG has no maximum degree and no build beam. `qsuint8` stopped at 0.933 at the top of the effort grid at 20,000 vectors; `f16` reached 0.968 ([measured](../research/752-core-bakeoff/README.md#vsag-and-ngt-at-20000-vectors-a-check-that-the-program-works-not-a-claim)).
 - **Result at 1,000,000 vectors** ([measured](../research/752-core-bakeoff/RESULTS.md)). One run each. Recall is the lowest of any checkpoint; peak is own (anonymous) memory, the higher of load and stream, with about 0.1 GiB of the test program in it.
+- *4 cores:*
+    - float16, about 32 links: recall 0.984, search p99 10.6 ms, peak 2.5 GiB, load 441 s. Misses the limits: slowest operation 7.4 s.
 - *2 cores:*
     - float16, about 32 links: recall 0.984, search p99 10.4 ms, peak 2.5 GiB, load 642 s. Misses the limits: slowest operation 8.7 s.
+- Both runs missed the limit by one long pause. On 4 cores it was a single update that took 7.4 s of work, and the operations after it waited.
 - The graph has no second exact copy, and the recall is that of float16 itself.
 - **Worth borrowing:** an incoming-edge index built only when a removal needs it ([code](https://github.com/NGT-labs/NGT/blob/10b0d3039cba772755a803cdec9977e71a4550a8/lib/NGT/Graph.h#L744-L750)).
 
@@ -387,7 +391,7 @@ No code from these libraries is copied into the tiervec library. States are as o
 - **Some libraries at 1,000,000 vectors.** JVector's one run with a result ended at its first cleanup, SVS has none with enough cores, and Lance did not keep up in either form. Other libraries have only one or two settings ([RESULTS.md](../research/752-core-bakeoff/RESULTS.md) has the current state, and [#752](https://github.com/humemai/tiervec/issues/752) the plan).
 - **Repeat runs.** The figures above are single runs. Close results are not a ranking.
 - **Searches at the same moment as writes, filtered search, tight memory limits, and 10,000,000 vectors** are planned and not run.
-- **Age at 1,000,000 vectors**, and age at 100,000 for usearch, Lucene, JVector, SVS, and vsag.
+- **Age at 1,000,000 vectors**, and age at 100,000 for usearch, Lucene, JVector, and SVS.
 - **Skew.** The aging test drifts its topics only modestly ([measured](../research/752-core-bakeoff/README.md#is-the-pool-file-clustered)).
 - **One data family.** Almost everything uses Cohere Wikipedia embeddings. The coding results already differ on a second data set.
 - **Arm and AVX-512.** No timing on this page is from an Arm machine or uses AVX-512.

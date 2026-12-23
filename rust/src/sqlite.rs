@@ -110,12 +110,13 @@
 //! before, until the row changes or goes.
 //!
 //! The marks with `seg > 0` change only in a publish, a merge or a settle, and each of them writes a new random token (the row `seg = -2` of
-//! `<name>_tv_del`, in `ver`; a rollback takes it back with the marks). The handle keeps the hidden rows of the marks with `seg > 0`, keyed by
-//! the `instance`, the token and the `(id, uid)` of the segments (the last also catches a publish of a release that knows no token), and a
-//! search that has to read its snapshot again reads the marks with `seg = 0` once and applies them to a copy of the kept bits. An index over its
-//! own vectors writes its marks at every `add` and `delete`, so it reads them as before. The two do not stop each other: a seal publishes while a
-//! merge builds (`publish_merge` carries over what the seal hid), so a host runs the seal on one connection and thread and the merge on another,
-//! each publish a short write; [`SqliteIndex::maintain`] does both on the calling thread, one after the other.
+//! `<name>_tv_del`, in `ver`; a rollback takes it back with the marks). The handle keeps the hidden rows of the marks with `seg > 0`, keyed by the
+//! `instance`, the token and the `(id, uid)` of the segments (the last also catches a publish of a release that knows no token), and a search that
+//! has to read its snapshot again reads the marks with `seg = 0` once and looks up in the segments only those that the last search had not (when one
+//! of them is gone, after a rollback, it starts again from the kept bits). An index over its own vectors writes its marks at every `add` and
+//! `delete`, so it reads them as before. The two do not stop each other: a seal publishes while a merge builds (`publish_merge` carries over what the
+//! seal hid), so a host runs the seal on one connection and thread and the merge on another, each publish a short write; [`SqliteIndex::maintain`]
+//! does both on the calling thread, one after the other.
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -971,7 +972,7 @@ pub struct SqliteIndex {
     /// how many vectors of tail rows the searches of this handle have read from the database (for the tests)
     tail_vectors_read: AtomicU64,
     /// host-column mode: the hidden rows of each segment that the marks with `seg > 0` give, with the key they were read under (see
-    /// `MarksKey`); a search that has to read the snapshot again reads only the marks with `seg = 0` and applies them to a copy
+    /// `MarksKey`); what the marks with `seg = 0` add to them is in `kept_changed`
     kept_marks: Mutex<Option<(MarksKey, Arc<MarkBits>)>>,
     /// see `KeptChanged`
     kept_changed: Mutex<Option<KeptChanged>>,
@@ -3364,18 +3365,16 @@ impl SqliteIndex {
         }
         self.marks_read
             .fetch_add(changed.len() as u64, Ordering::Relaxed);
-        let mut slot = self.kept_changed.lock().unwrap_or_else(|p| p.into_inner());
-        let kept = match slot
-            .take()
+        // taken out and put back, so that no search waits for the work of another: one that finds nothing kept starts from `base`
+        let slot = || self.kept_changed.lock().unwrap_or_else(|p| p.into_inner());
+        let taken = slot().take();
+        let mut kept = taken
             .filter(|k| k.key == key && all_in(&k.ids, &changed))
-        {
-            Some(k) => slot.insert(k),
-            None => slot.insert(KeptChanged {
+            .unwrap_or_else(|| KeptChanged {
                 key,
                 ids: Vec::new(),
                 bits: (*base).clone(),
-            }),
-        };
+            });
         let mut applied = kept.ids.iter().peekable();
         for &c in &changed {
             if applied.next_if_eq(&&c).is_some() {
@@ -3388,14 +3387,15 @@ impl SqliteIndex {
             }
         }
         kept.ids = changed;
-        Ok(segments
-            .iter()
+        let hidden = (segments.iter())
             .map(|(id, _)| {
                 let bits = kept.bits[id].clone();
                 let count = bits.iter().map(|w| w.count_ones() as usize).sum();
                 (bits, count)
             })
-            .collect())
+            .collect();
+        *slot() = Some(kept);
+        Ok(hidden)
     }
 
     /// The top `k` of the segments and the tail, best first. The tail is scanned exactly, so a row is found at once, in the transaction that

@@ -29,6 +29,15 @@ pub(crate) const ENDIAN_PROBE: u32 = 0x0102_0304;
 pub(crate) const META_LEN: u64 = 64;
 /// The metadata of a footer that holds `changed_since_measured` (offset 64, then 4 bytes of zero): written only when that number is not 0.
 pub(crate) const META_LEN_CHANGED: u64 = 72;
+
+/// the length of the metadata of a footer whose count of changed rows is `changed`
+pub(crate) fn meta_len(changed: u32) -> u64 {
+    if changed == 0 {
+        META_LEN
+    } else {
+        META_LEN_CHANGED
+    }
+}
 pub(crate) const ENTRY_LEN: u64 = 40;
 const MAX_FOOTER: u64 = 1 << 20;
 const MAX_ELEMENTS: u64 = i32::MAX as u64 - 8;
@@ -1086,6 +1095,16 @@ impl Segment {
             rabitq,
             dropped_code_bytes: 0,
         })
+    }
+
+    /// Sets the measured effort of the footer and the rows changed since it was measured (issue #810), with the `file_length` that goes with
+    /// them: the count lengthens the footer, and a staged write compares that length with the bytes that it wrote. The only way to set them.
+    pub(crate) fn set_measured(&mut self, effort: u32, changed: u32) {
+        let info = &mut self.info;
+        info.file_length =
+            info.file_length - meta_len(info.changed_since_measured) + meta_len(changed);
+        info.measured_effort = effort;
+        info.changed_since_measured = changed;
     }
 
     pub fn info(&self) -> &SegmentInfo {

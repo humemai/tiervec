@@ -10,7 +10,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
-use std::os::unix::fs::FileExt;
+use std::io::{Read, Seek, SeekFrom};
+use std::sync::Mutex;
 use std::time::Instant;
 use tiervec::{Config, EFFORTS, MergeMode, Metric, Scratch, SearchParams, TieredIndex};
 
@@ -34,31 +35,35 @@ impl Rng {
 }
 
 struct Data {
-    file: File,
+    /// one cursor, shared by the threads that read rows
+    file: Mutex<File>,
     rows: usize,
     dim: usize,
 }
 
 impl Data {
     fn open(path: &str) -> Data {
-        let file = File::open(path).unwrap();
+        let mut file = File::open(path).unwrap();
         let mut h = [0u8; 8];
-        file.read_exact_at(&mut h, 0).unwrap();
+        file.read_exact(&mut h).unwrap();
         let dim = u32::from_le_bytes(h[4..].try_into().unwrap()) as usize;
         // a prefix of a file keeps the row count of the whole: the length says how many rows are here
         let held = (file.metadata().unwrap().len() as usize - 8) / (dim * 4);
         Data {
             rows: held.min(u32::from_le_bytes(h[..4].try_into().unwrap()) as usize),
             dim,
-            file,
+            file: Mutex::new(file),
         }
     }
     /// row `i`, unit length
     fn row(&self, i: usize) -> Vec<f32> {
         let mut b = vec![0u8; self.dim * 4];
-        self.file
-            .read_exact_at(&mut b, 8 + (i * self.dim * 4) as u64)
-            .unwrap();
+        {
+            let mut file = self.file.lock().unwrap();
+            let at = 8 + (i * self.dim * 4) as u64;
+            file.seek(SeekFrom::Start(at)).unwrap();
+            file.read_exact(&mut b).unwrap();
+        }
         let mut v: Vec<f32> = b
             .as_chunks::<4>()
             .0

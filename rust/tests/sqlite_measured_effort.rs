@@ -174,3 +174,66 @@ fn an_insert_merge_keeps_the_effort_until_enough_rows_changed() {
     assert_eq!(changed, 0);
     assert!(recall(&c, &ix) >= 0.95);
 }
+
+/// a database with a measured segment of 60,000 rows and a sealed one of 7,000 (over the share that makes `maintain` merge them)
+fn two_segments(mode: MergeMode) -> (Connection, SqliteIndex, u32) {
+    let c = Connection::open_in_memory().unwrap();
+    c.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)")
+        .unwrap();
+    let mut cfg = Config::defaults();
+    cfg.graph.sq8 = true;
+    cfg.build_threads = 2;
+    cfg.tail_limit = 200_000;
+    cfg.hard_tail_factor = 100;
+    cfg.merge_mode = mode;
+    let ix = SqliteIndex::create_over(&c, "ix", "h", "v", DIM, Metric::L2, cfg).unwrap();
+    fill(&c, 0, 60_000);
+    assert!(ix.seal(&c).unwrap());
+    let (_, effort, _) = measured(&c, &ix);
+    fill(&c, 60_000, 67_000);
+    assert!(ix.seal(&c).unwrap());
+    (c, ix, effort)
+}
+
+/// issue #810: `maintain` writes the image of a merge before its publish, and the publish counts the bytes: a segment that keeps an effort
+/// has a longer footer, and its merge is published
+#[test]
+fn a_staged_merge_that_keeps_the_effort_is_published() {
+    let (c, ix, effort) = two_segments(MergeMode::Insert);
+    assert_eq!(ix.maintain(&c).unwrap().merged, 1);
+    assert_eq!(measured(&c, &ix), (67_000, effort, 7_000));
+}
+
+/// issue #810: the same for a merge whose own measurement cannot be made, which is marked to be measured again
+#[cfg(feature = "sqlite-bundled")]
+#[test]
+fn a_staged_merge_that_could_not_be_measured_is_published() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    let (mut c, ix, effort) = two_segments(MergeMode::Rebuild);
+    // The statements that read the host vectors come one after another: those of the merge's own read, then the one that reads them again
+    // to measure. Let the first `allowed` through and give every later one NULL. While the merge's own read is among the later ones the
+    // merge is refused before it builds and changes nothing, so the least `allowed` that merges hides the vectors from the measurement alone
+    let merged = (1..=8).find_map(|allowed| {
+        let mut reads = 0;
+        c.authorizer(Some(move |ctx: AuthContext<'_>| match ctx.action {
+            AuthAction::Read {
+                table_name: "h",
+                column_name: "v",
+            } => {
+                reads += 1;
+                if reads <= allowed {
+                    Authorization::Allow
+                } else {
+                    Authorization::Ignore
+                }
+            }
+            _ => Authorization::Allow,
+        }))
+        .unwrap();
+        ix.maintain(&c).ok().map(|done| done.merged)
+    });
+    c.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+        .unwrap();
+    assert_eq!(merged, Some(1));
+    assert_eq!(measured(&c, &ix), (67_000, effort, u32::MAX));
+}

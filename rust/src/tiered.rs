@@ -1744,7 +1744,7 @@ mod tests {
             SumOrder::Scalar,
         )
         .unwrap();
-        copy.info.measured_effort = 0;
+        copy.set_measured(0, 0);
         assert_eq!(crate::effort::chosen_for(&copy, 2) as u32, seen[0].1);
     }
 

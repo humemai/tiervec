@@ -74,8 +74,7 @@ impl Carried {
     }
 
     fn put(&self, seg: &mut Segment) {
-        seg.info.measured_effort = self.effort;
-        seg.info.changed_since_measured = u32::try_from(self.changed).unwrap_or(u32::MAX);
+        seg.set_measured(self.effort, u32::try_from(self.changed).unwrap_or(u32::MAX));
     }
 }
 
@@ -616,7 +615,7 @@ pub(crate) fn measured_segment(
         if stop() {
             return Err(Error::Closed);
         }
-        seg.info.measured_effort = chosen as u32;
+        seg.set_measured(chosen as u32, 0);
     }
     if let Some(carried) = carried {
         carried.put(&mut seg);
@@ -745,12 +744,12 @@ pub(crate) fn measured_segment_on_codes(
     let mut seg = Segment::from_built(built, dim, metric, params, vers, true, order)?;
     match exact {
         Some(exact) => {
-            seg.info.measured_effort = measure_codes(&seg, exact, threads, false).chosen as u32;
+            let chosen = measure_codes(&seg, exact, threads, false).chosen;
+            seg.set_measured(chosen as u32, 0);
         }
         // not measured on its own rows: the next merge that copies this graph measures
         None if is_wanted && carried.is_none() && inherited > 0 => {
-            seg.info.measured_effort = inherited;
-            seg.info.changed_since_measured = u32::MAX;
+            seg.set_measured(inherited, u32::MAX);
         }
         None => {}
     }
@@ -1008,6 +1007,23 @@ mod tests {
     }
 
     /// issue #750: once `stop` says so, the exact scan ends within a block a thread, and the build of a segment gives `Error::Closed`
+    /// issue #810: `file_length` is the length of the emitted image whether the footer holds the count of changed rows or not
+    #[test]
+    #[cfg_attr(miri, ignore = "builds graphs")]
+    fn the_file_length_follows_the_count_of_changed_rows() {
+        let v = rows(1_000);
+        let (b, p) = built(&v, Metric::L2);
+        let vers = vec![0; 1_000];
+        let mut seg =
+            Segment::from_built(b, DIM, Metric::L2, p, &vers, false, SumOrder::Scalar).unwrap();
+        let plain = seg.info.file_length;
+        for (effort, changed) in [(120, 0), (120, 7), (120, u32::MAX), (160, 0)] {
+            seg.set_measured(effort, changed);
+            assert_eq!(seg.info.file_length, seg.to_image().len() as u64);
+            assert_eq!(seg.info.file_length == plain, changed == 0);
+        }
+    }
+
     #[test]
     #[cfg_attr(miri, ignore = "builds graphs")]
     fn a_stopped_measurement_ends_early() {
@@ -1236,7 +1252,7 @@ mod tests {
                 .unwrap();
         let by_floor = SearchParams::new(10, 200).compact_floor(80);
         assert_eq!(by_floor.beam_of(&seg), 80);
-        seg.info.measured_effort = 320;
+        seg.set_measured(320, 0);
         assert_eq!(by_floor.beam_of(&seg), 320);
         // a floor above the measured one stays (`compactEfSearch` is a floor)
         assert_eq!(

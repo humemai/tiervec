@@ -3935,8 +3935,9 @@ impl SqliteIndex {
     }
 
     /// The output of an insert merge: the graph of `base` without its hidden rows, with the rows of `base.added` (which `stored` holds)
-    /// inserted. `rows` are the live `(id, ver)` of all inputs, by id. Over codes no fp32 row of the copied graph is read; the effort
-    /// measurement reads every row from the host, one at a time, as after a build from all rows.
+    /// inserted. `rows` are the live `(id, ver)` of all inputs, by id. Over codes no fp32 row of the copied graph is read. A kept effort
+    /// (`Carried`) needs no second read; only a merge that measures reads every row from the host, one at a time, as after a build from
+    /// all rows.
     fn build_insert(
         &self,
         conn: &Connection,

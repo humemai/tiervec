@@ -19,7 +19,7 @@ use crate::segment::{
     BYID, ENDIAN_PROBE, ENTRY_LEN, HEADER_BLOCK, HEADER_LEN, IDS, L0_EDGES, L0_OFF, LEVEL,
     LOCATOR_LEN, LOCATOR_MAGIC, MAGIC, MAJOR, MAJOR_CODES_ONLY, META_LEN, META_LEN_CHANGED, Metric,
     RABITQ_CENTROID, RABITQ_CODES, RABITQ_FACTORS, RabitqSeg, SQ8_CODES, SQ8_PARAMS, Segment,
-    SegmentInfo, Sq8, UP_EDGES, UP_IDX, UP_OFF, VEC, VEC16, VERS,
+    SegmentInfo, Sq8, UP_EDGES, UP_IDX, UP_OFF, VEC, VEC16, VERS, meta_len,
 };
 use crate::sq8mean::{MeanSum, quantize_about};
 
@@ -370,11 +370,7 @@ pub(crate) fn emit<E>(p: &Parts<'_>, sink: impl FnMut(&[u8]) -> Result<(), E>) -
         | (p.rabitq.map_or(0, |r| r.rq.bits() as u32) << 4);
     footer.extend_from_slice(&flags.to_le_bytes());
     footer.extend_from_slice(&(img.sections.len() as u32).to_le_bytes());
-    let meta = if p.changed == 0 {
-        META_LEN
-    } else {
-        META_LEN_CHANGED
-    };
+    let meta = meta_len(p.changed);
     footer.extend_from_slice(&(meta as u32).to_le_bytes());
     footer.extend_from_slice(&p.effort.to_le_bytes());
     if p.changed != 0 {

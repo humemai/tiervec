@@ -70,7 +70,7 @@ case "$OUT" in
             cmp -s "$t.tmp" "$DKMEM_WORK/$name" || fail "the exact answers differ from those of the DiskANN3 kit: $name"
             echo "same as the DiskANN3 kit: $name" | tee -a "$R/console.txt"
         else
-            echo "NOT COMPARED: no $DKMEM_WORK/$name" | tee -a "$R/console.txt"
+            fail "no exact answers of the DiskANN3 kit to compare with: $DKMEM_WORK/$name" 4
         fi
         mv "$t.tmp" "$t" ;;
     smoke)
@@ -82,6 +82,7 @@ case "$OUT" in
         uv run --no-project python -I "$C/kit-sqlmem/summarize.py" --smoke "$SMOKE_OPS" "$R" | tee -a "$R/console.txt" || fail smoke
         rm -rf "$w" ;;
     summary)
+        compgen -G "$DKMEM_KIT/results/*/result.jsonl" > /dev/null || fail "no DiskANN3 results under $DKMEM_KIT" 4
         uv run --no-project python -I "$C/kit-sqlmem/summarize.py" "$HERE"/results/*-segments "$HERE"/results/*-onegraph \
             "$DKMEM_KIT"/results/*-commit "$DKMEM_KIT"/results/*-background > "$R/table.md" || fail summary
         cat "$R/table.md" ;;

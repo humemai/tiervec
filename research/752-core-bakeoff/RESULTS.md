@@ -54,6 +54,7 @@ Qdrant and Lance also keep the 32-bit rows on disk here. No search reads them.
 
 | Library | Run and settings | Links | Effort | Lowest recall@10 | Search p50 ms | Search p99 ms | Add p50 ms | Add p99 ms | Update p50 ms | Update p99 ms | Delete p50 ms | Delete p99 ms | Slowest op ms | Build s | Peak own GiB, build | Peak own GiB, stream | Own GiB, end | Mapped files GiB | Disk GiB | of it full vectors GiB | Written GiB, build | Written GiB, save and tune | Written GiB, stream | CPU s per 1,000 ops | New rows not found | Meets the limits |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| vsag 1.1.0 | [`vsag-sq8-b16`](results/bakeoff-752-1m-v2-20261223/vsag-sq8-b16-write.json): base=sq8, remove_batch=16, rerank=none | 32 | 640 | 0.964 | 2.07 | 3.94 (due 20.2) | 1.05 | 13.3 (due 20.2) | 1.07 | 25.6 | 0.01 | 11.7 (due 18.6) | 75.1 | 288 | 1.7 | 1.9 | 1.9 | - | 1.00 | not measured | not measured | not measured | not measured | 1.60 | 39 of 21,425 | yes |
 | FAISS 1.16.1 | [`faiss-hnswsq8-m16`](results/bakeoff-752-1m-f2c-20261223/faiss-hnswsq8-m16-write.json): hnswsq, M=16, ef_construction=200, rerank_k=0 | 32 | 256 | 0.965 | 0.98 | 1.37 | 0.82 | 1.58 | 0.82 | 1.58 | 0.00 | 0.01 | 33.1 | 326 | 1.8 | 2.4 | 1.3 | - | 1.11 | not measured | not measured | not measured | not measured | 1.90 | 15 of 21,425 | yes |
 | tiervec `0419bb98` | [`tv-sq8only-lean-centered`](results/bakeoff-752-1m-p-20261222/tv-sq8only-lean-centered-write.json): sq8=true, sq8Centered=true, sq8Only=true, mergeMode=INSERT | 32 | 240 | 0.978 | 1.84 | 5.07 | 0.01 | 0.05 (due 2.91) | 0.02 | 0.05 (due 2.93) | 0.01 | 0.03 (due 2.91) | 15.5 | 286 | 2.4 | 3.6 | 1.2 | - | 1.01 | not measured | not measured | not measured | not measured | 5.95 | 0 of 21,425 | yes |
 | RaBitQ-Library 0.10.1 | [`rabitq8-m16`](results/bakeoff-752-1m-r2-20261223/rabitq8-m16-write.json): nbits=8 | 32 | 240 | 0.966 | 0.35 | 0.49 | 2.09 | 4.31 | 2.09 | 4.32 | 0.00 | 0.01 | 19.8 | 475 | 5.3 | 10.8 | 1.5 | - | 1.04 | not measured | not measured | not measured | not measured | 3.86 | 42 of 21,425 | yes |
@@ -173,6 +174,16 @@ Qdrant and Lance also keep the 32-bit rows on disk here. No search reads them.
 | Library | Run and settings | Links | Effort | Lowest recall@10 | Search p50 ms | Search p99 ms | Add p50 ms | Add p99 ms | Update p50 ms | Update p99 ms | Delete p50 ms | Delete p99 ms | Slowest op ms | Build s | Peak own GiB, build | Peak own GiB, stream | Own GiB, end | Mapped files GiB | Disk GiB | of it full vectors GiB | Written GiB, build | Written GiB, save and tune | Written GiB, stream | CPU s per 1,000 ops | New rows not found | Meets the limits |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | ScaNN 1.4.2+ | [`scann-int8`](results/bakeoff-752-1m-r2-20261223/scann-int8-write.json): reorder=int8 | - | 5000 (top of the grid, tuning target missed) | 0.949 | 23.7 (due 30.7) | 33.6 (due 154.0) | 0.71 (due 7.53) | 0.99 (due 127.5) | 0.72 (due 7.48) | 1.03 (due 128.7) | 0.03 (due 6.95) | 0.09 (due 127.3) | 361.4 | 445 | 6.1 | 1.5 | 1.5 | - | 1.29 | not measured | not measured | not measured | not measured | 4.35 | 0 of 21,425 | no: lowest recall 0.949, search p99 154 ms |
+
+
+### 4-bit codes, 32-bit recheck
+
+
+**2 cores**
+
+| Library | Run and settings | Links | Effort | Lowest recall@10 | Search p50 ms | Search p99 ms | Add p50 ms | Add p99 ms | Update p50 ms | Update p99 ms | Delete p50 ms | Delete p99 ms | Slowest op ms | Build s | Peak own GiB, build | Peak own GiB, stream | Own GiB, end | Mapped files GiB | Disk GiB | of it full vectors GiB | Written GiB, build | Written GiB, save and tune | Written GiB, stream | CPU s per 1,000 ops | New rows not found | Meets the limits |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| ScaNN 1.4.2+ | [`scann-f32`](results/bakeoff-752-1m-r2-20261223/scann-f32-write.json) | - | 384 | 0.978 | 3.92 | 5.03 (due 17.7) | 0.71 | 1.14 (due 16.1) | 0.71 | 1.35 (due 20.8) | 0.05 | 0.08 (due 18.9) | 119.9 | 485 | 6.2 | 4.0 | 4.0 | - | 3.77 | not measured | not measured | not measured | not measured | 1.31 | 35 of 21,425 | yes |
 
 
 ### 4-bit PQ codes, 32-bit recheck

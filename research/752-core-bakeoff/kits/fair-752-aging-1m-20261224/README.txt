@@ -1,0 +1,9 @@
+fair-752-aging-1m-20261224 (humemai/tiervec#752): the aging test at 1,000,000 rows for all six libraries. The driver's aging stream: 8,100,000 operations at 300 per second (7.5 hours), 3.07 renewals of the collection, one burst of 100,000 deletes halfway, and 180,000 operations after it.
+The same TIERVEC_SHA, driver, adapters, effort grid, and picked settings as fair-752-aging-20261224c. Nothing is built for the six: the step link copies the programs of fair-752-1m-20261224 and reads the libraries they load from its work folder.
+Claims: core_type efficiency, 2 cpu for the runs and 2 threads for every adapter, six at a time on the 12 efficiency cores. Nothing is refused for other programs and no order is built in. load.tsv and env.txt record the load, the quota, and the memory.
+Labels: link, truth, smoke, then in any order tiervec-aging, diskann3-aging, faiss-aging, rabitq-aging, vsag-aging, qdrant-aging, then summary. <library>-aging-r2 runs a library again.
+Another tiervec build beside the six: add a line to extra.tsv in this folder (name<TAB>commit<TAB>settings, the settings like the third column of picked.tsv), then build-<name>, then <name>-aging. The commit must be on GitHub and have the driver's adapter interface. extra.tsv is not under SHA256SUMS.
+The derived pool file holds 4,752,194 rows (14.6 GB), with clusters of 4,000 rows as at 100,000, so the arrival order drifts across ten times as many clusters.
+The driver writes the result line, with its checkpoints, only when a run ends. A run that stops behind the stream writes it (and counts, as a miss). A run that is killed or stopped from outside leaves no checkpoint: only load.tsv and env.txt.
+The findings are recall, memory, and whether a library keeps up. Latencies and CPU time are from efficiency cores with five neighbors and are not compared with other results.
+After any change of a file: sha256sum README.txt config.env run_ab.sh picked.tsv > SHA256SUMS

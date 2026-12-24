@@ -3,6 +3,6 @@ base	eed77cb7d50fe618e730a7cda97e863846f6b327	{"graph.sq8":true,"graph.sq8Only":
 main	5d0514ebe711ee0992a8f5c680a18ccb34eb5e09	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT"}
 tail	40c1dba8c8f155a26059f3222231d0c13db92873	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT"}	main
 links	3ac039ea5b93b9af75256f31fc3df59241aebdde	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT"}	main
-both	0fcc22942f4d2137aeb9caf1d9cbd688e4d393d4	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT"}	main
 onegraph	eed77cb7d50fe618e730a7cda97e863846f6b327	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","maxSegments":1,"tailLimit":5000}
 efbuild	eed77cb7d50fe618e730a7cda97e863846f6b327	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","graph.efConstruction":400}
+both	0fcc22942f4d2137aeb9caf1d9cbd688e4d393d4	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT"}	main

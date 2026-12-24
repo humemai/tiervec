@@ -437,7 +437,7 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
     if !pj.is_object() {
         return Err("--params is a JSON object".into());
     }
-    pj["capacity_hint"] = json!(n + ops);
+    pj["capacity_hint"] = json!(truth::capacity_hint(stream.peak_live()));
     let label = a.get("label").unwrap_or_else(|| caps.name.clone());
     let fixed_effort: Option<f64> = match a.get("effort").as_deref() {
         None | Some("tune") => None,

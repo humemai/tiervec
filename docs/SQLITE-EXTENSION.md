@@ -4,7 +4,7 @@ A SQLite virtual table module that takes the SQL of SQLite's `vec1` (0.8, SQLite
 
 ## Use
 
-In a process (the way HumemDB uses it), with the Cargo feature `vtab`:
+In a process (the way HumemDB uses it), with the Cargo feature `vtab`. The feature needs `rusqlite` 0.44, whose virtual table API differs from that of 0.43; the adapter alone also builds with 0.43. A build links one `rusqlite`, so a host on 0.43 moves to 0.44 first.
 
 ```rust
 let conn = rusqlite::Connection::open("data.db")?;

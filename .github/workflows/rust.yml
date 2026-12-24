@@ -85,7 +85,9 @@ jobs:
         working-directory: rust
         run: |
           cargo fmt --check
-          cargo clippy --workspace --all-targets --locked -- -D warnings
+          # tiervec-sqlite is linted on its own (step "vec1 SQL on tiervec"): in one build with the workspace it would turn the feature `sqlite` of tiervec
+          # on without `sqlite-bundled`, which the tests of the adapter need
+          cargo clippy --workspace --exclude tiervec-sqlite --all-targets --locked -- -D warnings
       # The unit tests compare every SIMD kernel with its portable form, so both run here, on the CPU of the runner.
       - name: Rust tests
         working-directory: rust
@@ -113,6 +115,7 @@ jobs:
           cargo test --release --locked -p tiervec --features sqlite-bundled,vtab --test vtab --test vtab_crash --test vtab_humemdb
           cargo test --release --locked -p tiervec --features sqlite-bundled,vtab,kill-points --test vtab_crash
           RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked -p tiervec --features sqlite-bundled,vtab
+          cargo clippy -p tiervec-sqlite --locked -- -D warnings
           cargo build --release --locked -p tiervec-sqlite
           cd ../bench/vec1
           rustup toolchain install

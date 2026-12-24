@@ -15,4 +15,6 @@ crate-type = ["cdylib"]
 [dependencies]
 tiervec = { path = "..", features = ["vtab"] }
 # `loadable_extension`: SQLite calls go through the API table that the host passes at load time, and no SQLite is linked
-rusqlite = { version = "0.44.0", features = ["loadable_extension", "vtab", "functions"] }
+# The range is the one of the crate, so that the job of rust.yml with the oldest rusqlite can resolve the workspace. The module itself needs
+# 0.44: the virtual table API of rusqlite changed there
+rusqlite = { version = ">=0.43, <0.45", features = ["loadable_extension", "vtab", "functions"] }

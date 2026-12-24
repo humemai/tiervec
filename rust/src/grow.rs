@@ -16,7 +16,7 @@ use crate::error::Error;
 use crate::graph::{self, Scratch, SearchParams};
 use crate::rows::Rows;
 use crate::segment::{Metric, Segment, Sq8};
-use crate::sq8mean::quantize_about;
+use crate::sq8mean::{MeanSum, quantize_about};
 use crate::sync::{Arc, Cell};
 
 /// A row to add: its id, its version and its vector in the stored form (normalized under cosine).
@@ -341,37 +341,45 @@ impl Segment {
         }
     }
 
-    /// The entry of a flat graph (`graph.flat`), picked again as rows come and go: the row that a walk finds nearest to the mean of a sample
-    /// of the rows that are not hidden. A build takes the nearest of all rows to the mean of all, which is two passes over the graph.
-    fn pick_entry(
-        &mut self,
-        cache: &mut Decoded,
-        hidden: &[u64],
-        scratch: &mut Scratch,
-        params: &SearchParams<'_>,
-    ) {
-        let mut mean = vec![0.0f32; self.info.dim];
-        let step = (self.info.n / ENTRY_SAMPLE).max(1);
-        let mut count = 0u32;
-        for r in (0..self.info.n).step_by(step) {
-            if hidden[r >> 6] >> (r & 63) & 1 == 0 {
-                let v = cache.get(self, r as u32);
-                mean.iter_mut().zip(v.iter()).for_each(|(s, &x)| *s += x);
-                count += 1;
-            }
-        }
-        if count == 0 {
+    /// The entry of a flat graph (`graph.flat`), picked again as rows come and go: of a sample of the rows that are not hidden, the one
+    /// nearest (squared L2) to their mean, and from there down the links of layer 0 while a linked row is nearer. A build takes the nearest
+    /// of all rows to the mean of all, which is two passes over the graph.
+    fn pick_entry(&mut self, cache: &mut Decoded, hidden: &[u64]) {
+        let live = |r: &usize| hidden[r >> 6] >> (r & 63) & 1 == 0;
+        let visible = (0..self.info.n).filter(live).count();
+        if visible == 0 {
             return;
         }
-        mean.iter_mut().for_each(|x| *x /= count as f32);
-        if self.info.metric == Metric::Cosine {
-            crate::view::normalize(&self.kernel, self.info.metric, &mut mean);
+        let step = (visible / ENTRY_SAMPLE).max(1);
+        let sample: Vec<usize> = (0..self.info.n).filter(live).step_by(step).collect();
+        let mut sum = MeanSum::new(self.info.dim);
+        for &r in &sample {
+            sum.add(&cache.get(self, r as u32));
         }
-        let hidden = Some(graph::Hidden::Bits(hidden));
-        let hits = graph::search(self, &mean, params, params.k, hidden, scratch);
-        if let Some(row) = hits.first().and_then(|h| self.row_of(h.id)) {
-            self.info.entry_row = row;
+        let mean = sum.mean();
+        let far = |v: &[f32]| -> f32 { v.iter().zip(&mean).map(|(a, b)| (a - b) * (a - b)).sum() };
+        let mut best = (f32::INFINITY, sample[0]);
+        for &r in &sample {
+            let d = far(&cache.get(self, r as u32));
+            if d < best.0 {
+                best = (d, r);
+            }
         }
+        loop {
+            let from = best.1;
+            for &x in self.links0(from) {
+                if live(&(x as usize)) {
+                    let d = far(&cache.get(self, x));
+                    if d < best.0 {
+                        best = (d, x as usize);
+                    }
+                }
+            }
+            if best.1 == from {
+                break;
+            }
+        }
+        self.info.entry_row = best.1;
         cache.trim();
     }
 
@@ -588,6 +596,14 @@ impl Segment {
                 out.set_links0(r, &[]);
             }
             out.unlink(&gone);
+            // every walk of a flat graph starts at its entry: when this growth takes that row, which then has no link until its turn, the walks
+            // would find it alone and scan every row, so they start at a row that keeps its links
+            let taken = |r: usize| gone[r >> 6] >> (r & 63) & 1 != 0;
+            if out.info.flat && taken(out.info.entry_row) {
+                out.info.entry_row = (0..n)
+                    .find(|&r| !taken(r) && !is_dead(r) && !out.links0(r).is_empty())
+                    .unwrap_or(at[0] as usize);
+            }
         }
         let mut cache = Decoded(HashMap::new());
         let mut scratch = Scratch::new();
@@ -668,7 +684,7 @@ impl Segment {
             }
         }
         if out.info.flat {
-            out.pick_entry(&mut cache, &hidden, &mut scratch, &params);
+            out.pick_entry(&mut cache, &hidden);
         }
         out.link_orphans(&mut cache, &hidden, &mut scratch, &params);
         tick(added.len() as u64)?;

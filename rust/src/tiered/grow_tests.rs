@@ -284,6 +284,23 @@ fn a_flat_graph_grows_and_keeps_a_live_entry() {
             "round {round}"
         );
     }
+    // the row that comes back is the entry itself
+    let id = {
+        let w = lock(&s.t.write);
+        let p = &w.segs[0];
+        p.segment.ids[p.segment.info().entry_row]
+    };
+    let v = vector(id as u64 + 500_000);
+    s.t.add(id, &v).unwrap();
+    s.live.insert(id, v);
+    assert!(s.t.seal_now().unwrap());
+    {
+        let w = lock(&s.t.write);
+        let p = &w.segs[0];
+        let entry = p.segment.info().entry_row;
+        assert!(p.has_visible(p.segment.ids[entry]));
+        assert!(!p.segment.links0(entry).is_empty());
+    }
     let r = recall(&s.t, &s.live, 96);
     assert!(r > 0.95, "recall {r}");
 }

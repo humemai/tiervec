@@ -76,9 +76,11 @@ done < settings.tsv
 # tiervec's candidates for its one place are the versions of versions.tsv: each is a setting of library tiervec, run with its own commit
 for v in "${VERSIONS[@]}"; do SETTING[tiervec-$v]="${PARAMS[$v]}"; SETLIB[tiervec-$v]=tiervec; SETVERSION[tiervec-$v]="$v"; done
 has_setting() { [[ " ${SETLIB[*]} " == *" $1 "* ]]; } # library
+core_of() { local x; for x in $SETTING_CORES; do [ "${x%:*}" != "$1" ] || echo "${x#*:}"; done; } # library : p or e, from config.env
+for l in $LIBRARIES tiervec; do [[ "$(core_of "$l")" =~ ^[pe]$ ]] || refuse "config.env: SETTING_CORES gives $l no one core type" 2; done
 setting_line() { # setting : a tiervec setting records its version's commit too
     local c=""; [ "${SETLIB[$1]}" != tiervec ] || c=" commit ${COMMIT[${SETVERSION[$1]}]}"
-    echo "$1 ${SETTING[$1]} driver $DRIVER_SHA adapters $ADAPTERS_SHA n $TUNE_N ops ${TUNE_OPS:-default} seed $TUNE_SEED scored $DEV_SCORED_FIRST+$SCORED effort $DEV_EFFORT_FIRST+$EFFORT$c"
+    echo "$1 ${SETTING[$1]} driver $DRIVER_SHA adapters $ADAPTERS_SHA n $TUNE_N ops ${TUNE_OPS:-default} seed $TUNE_SEED scored $DEV_SCORED_FIRST+$SCORED effort $DEV_EFFORT_FIRST+$EFFORT core $(core_of "${SETLIB[$1]}")$c"
 }
 pins() { echo "$DRIVER_SHA $ADAPTERS_SHA $(sha256sum < settings.tsv | cut -c1-16) $(cat tiervec-aging.tsv 2> /dev/null | sha256sum | cut -c1-16)"; }
 chosen_is_current() { [ -f "$HERE/results/pick-1m/chosen.tsv" ] && [ "$(cat "$HERE/results/pick-1m/PINS" 2> /dev/null)" = "$(pins)" ]; }
@@ -392,12 +394,18 @@ case "$OUT" in
         [ "$HOST_LABEL" = "$PICK_HOST" ] || refuse "the settings step runs on $PICK_HOST; copy its results/pick here"
         EXTRA=("${DEV_RANGES[@]}")
         # shellcheck disable=SC2154 # from config.env
-        claim "$TUNE_CPU" p "$MEM_100k_write" "$EXPECT_100k_write"
+        claim "$TUNE_CPU" "$(core_of "${SETLIB[$s]}")" "$MEM_100k_write" "$EXPECT_100k_write"
         timed "$(setting_line "$s")" "$l" "${SETTING[$s]}" "$TUNE_THREADS" "$TUNE_SEED" write "$TUNE_N" "$TUNE_OPS" "$POOL_DEV" "$QUERIES_SOURCE" "$TRUTH_DEV" ;;
     pick)
         ! { main_runs && picked_is_current; } || refuse "main runs exist: the picked settings do not move"
         check_settings
         for l in $LIBRARIES tiervec; do has_setting "$l" || refuse "settings.tsv has no setting of $l" 2; done
+        declare -A ran_on=()
+        for s in "${!SETTING[@]}"; do # the runs of one library are compared with each other: one core type
+            t="$(grep -o 'core type [pe]' "$HERE/results/$s-write/env.txt" 2> /dev/null | tail -n 1 | cut -d' ' -f3 || true)"
+            [ -z "$t" ] || [[ "${ran_on[${SETLIB[$s]}]:-$t}" == "$t" ]] || refuse "the settings runs of ${SETLIB[$s]} mix core types: run them on one" 2
+            [ -z "$t" ] || ran_on[${SETLIB[$s]}]="$t"
+        done
         for s in "${!SETTING[@]}"; do
             d="$HERE/results/$s-write"
             [ -f "$d/RAN" ] && [ "$(cat "$d/LINE")" = "$(setting_line "$s")" ] || refuse "$s-write has no run with the present pins"
@@ -441,8 +449,12 @@ case "$OUT" in
         # the settings step: the settings of all libraries and the tiervec versions in one mixed order, each library's runs spread evenly over it, so that
         # none runs last as a block; four at once
         if ! picked_is_current && [ "$HOST_LABEL" = "$PICK_HOST" ]; then
-            for s in "${!SETTING[@]}"; do echo "${SETLIB[$s]} $s"; done | LC_ALL=C sort | awk '{n[$1]++; row[NR] = $1 " " n[$1] " " $2} END {for (i = 1; i <= NR; i++) {split(row[i], a, " "); printf "%.6f %s %s-write\n", (a[2] - 0.5) / n[a[1]], a[1], a[3]}}' |
-                LC_ALL=C sort | awk 'BEGIN {print "settings step, before pick, in this order, four at a time (est_hours 0.2 a run):"} {printf "%s%s", (NR % 4 == 1 ? "  " : " "), $3; if (NR % 4 == 0) print ""} END {if (NR % 4) print ""}' | tee "$R/settings-order.txt"
+            for core in p e; do
+                v="SETTING_LANES_$core"; lanes="${!v}"
+                for s in "${!SETTING[@]}"; do [ "$(core_of "${SETLIB[$s]}")" != "$core" ] || echo "${SETLIB[$s]} $s"; done | LC_ALL=C sort |
+                    awk '{n[$1]++; row[NR] = $1 " " n[$1] " " $2} END {for (i = 1; i <= NR; i++) {split(row[i], a, " "); printf "%.6f %s %s-write\n", (a[2] - 0.5) / n[a[1]], a[1], a[3]}}' |
+                    LC_ALL=C sort | awk -v lanes="$lanes" -v core="$core" 'BEGIN {print "settings step, before pick, on " (core == "p" ? "performance" : "efficiency") " cores, " lanes " at a time, in this order (est_hours 0.2 a run):"} {printf "%s%s", (NR % lanes == 1 ? "  " : " "), $3; if (NR % lanes == 0) print ""} END {if (NR % lanes) print ""}'
+            done | tee "$R/settings-order.txt"
         fi
         base=(); extra=(); use=()
         picked_is_current || base+=(tiervec)

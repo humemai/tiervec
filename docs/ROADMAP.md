@@ -25,14 +25,15 @@ The expected design, to be confirmed or changed by the runs: codes and graph in 
 1. [#773](https://github.com/humemai/tiervec/issues/773): merges that insert into the large graph instead of building it again. In the first run with 4-bit codes, the memory peaked at 11.0 GiB and was 2.4 GiB at the end, and the merges are the likely cause. The core and the SQLite adapter can merge this way (`mergeMode` `INSERT`, off by default): in the adapter it took 0.19 times the distance calculations at 100,000 vectors, with the recall of a rebuild within 0.005. It does not lower the peak by itself: that needs #642 and a merge that holds no second copy, which is in work. Done when the peak is no higher than that of DiskANN3 with the same codes, links, and stream.
 2. [#642](https://github.com/humemai/tiervec/issues/642): builds that read only the codes, so that a build or a merge does not hold the vectors.
 3. [#646](https://github.com/humemai/tiervec/issues/646): the fp16 copy on disk. It can be set (`graph.fp16` with `vectorStorage` `MAPPED`); the comparison at 1,000,000 vectors is next, also under a tight memory limit.
-4. New designs, tried one by one before the comparison starts: one graph that takes new rows directly, how the graph is stored in memory, how rows are linked, and more exact 8-bit codes ([#752](https://github.com/humemai/tiervec/issues/752)).
-5. Versions that combine the choices and the designs that help, because they affect each other. The best three of all versions, old and new, enter [the comparison](#how-the-libraries-are-tested) with the other libraries.
+4. Versions that combine the choices, because the choices affect each other, with the new designs below that help. The best three of all versions, old and new, enter [the comparison](#how-the-libraries-are-tested) with the other libraries.
+
+New designs are tried one by one in the practice step, before the main runs start: one graph that takes new rows directly (in place of the segments), how the graph is stored in memory, how rows are linked, and more exact 8-bit codes ([#752](https://github.com/humemai/tiervec/issues/752)). They may replace parts of the expected design.
 
 For 100 million vectors, 2-bit codes come first and a graph on disk ([#405](https://github.com/humemai/tiervec/issues/405)) after that.
 
 ### How the libraries are tested
 
-Fourteen libraries were screened once, and the screening was [not a ranking](VECTOR-LIBRARIES.md#why-these-six). On 2026-12-24 the comparison started again from the beginning. Its rules are in the kit `fair-752-clean-20261224`, which comes into the repository with the results pull request.
+Fourteen libraries were screened once, and the screening was [not a ranking](VECTOR-LIBRARIES.md#why-these-six). On 2026-12-24 the comparison started again from the beginning, with the practice step. Its rules are in the kit `fair-752-clean-20261224`, which comes into the repository with the results pull request.
 
 The order:
 

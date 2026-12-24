@@ -1,95 +1,107 @@
-#!/usr/bin/env python3
-"""The one setting of each library for the final of the fair round (humemai/tiervec#752), by the rule written down before the runs.
+"""The pick rule of humemai/tiervec#752, the same for every library, and the check of settings.tsv.
 
-    uv run --no-project python -I pick.py --settings settings.tsv --results <tune kit>/results [--results-of LIBRARY=<another tune kit>/results] --out picked.tsv
+    uv run --no-project python -I pick.py check settings.tsv
+    uv run --no-project python -I pick.py settings settings.tsv <results> <picked.tsv>
+    uv run --no-project python -I pick.py between <picked.tsv> <results> <chosen.tsv>
 
-Every setting must have a counted run (<results>/<setting>-write/RAN). A setting is eligible when its run has a result line that was not stopped,
-meets the limits, reached the tuning target, returned no deleted row, and had no failure of its maintenance. Among the eligible settings of a library: the lowest CPU time per 1,000
-operations; of those within 5 percent of it, the lowest peak anonymous memory (load or stream); of equals, the one listed first. A library without
-an eligible setting still enters the final: of its runs that were not stopped, returned no deleted row, and had no failure of the maintenance (of those, the ones that met the limits,
-if any did), those whose lowest recall is within 0.005 of the highest (and at least 0.95 when the highest is) are compared by the same rule; without such a run its first setting enters. The output has one line per library: library, library, params.
+The rule: among the settings that meet every limit, the lowest geometric mean of back-to-back search p50 and CPU per 1,000 operations; of equals,
+the one listed first. (The rule of the first round took the lowest CPU alone. It gave FAISS a weak graph that needed three times the search time at
+1,000,000 rows.) A library none of whose settings meets every limit still enters: among its runs that got to the end without a deleted row or a
+failed maintenance, those whose lowest recall is within 0.005 of the highest, by the same geometric mean; without such a run, its first setting.
+A picked setting whose build effort is below 200 is also written as `<library>b200`, the same setting at 200: it runs round 1 of the 1m write test,
+and `between` chooses one of the two for the rest of 1m by the same rule.
 """
 
-import argparse
 import json
 import sys
+from math import sqrt
 from pathlib import Path
+from statistics import median
 
-CPU_MARGIN = 0.05
+BUILD_EFFORTS = ("ef_construction", "ef_construct", "L_build", "graph.efConstruction")
+MIN_EFFORT = 200
 RECALL_MARGIN = 0.005
-RECALL_LIMIT = 0.95
+
+
+def settings(path):
+    """[(name, library, params text)], refusing two settings of a library with the same params."""
+    out, seen = [], {}
+    for line in Path(path).read_text().splitlines():
+        if not line or line.startswith("#"):
+            continue
+        name, library, params = line.split("\t")
+        key = (library, json.dumps(json.loads(params), sort_keys=True))
+        if key in seen:
+            sys.exit(f"settings.tsv: {name} and {seen[key]} give the same params")
+        seen[key] = name
+        out.append((name, library, params))
+    return out
 
 
 def clean(r):
-    """The run went to its end, and nothing in it was wrong. The program writes the line also when the maintenance failed."""
-    return r["aborted_at_op"] == 0 and r["violations_deleted_returned"] == 0 and r["maintain"]["error"] is None
+    return r["aborted_at_op"] == 0 and r["ops_done"] >= r["ops"] and r["violations_deleted_returned"] == 0 and r["maintain"]["error"] is None
 
 
-def eligible(r):
-    return clean(r) and r["meets_limits"] is True and r["target_met"] is True
-
-
-def peak_anon(r):
-    return max(r["mem"]["peak_load"]["anon_kib"], r["mem"]["peak_stream"]["anon_kib"])
+def cost(r):
+    return sqrt(median(c["idle_p50_us"] for c in r["checkpoints"]) * r["cpu_s_per_1000_ops"])
 
 
 def pick(runs):
-    """runs: (setting, result or None) in the order of the settings file. Returns (setting, why)."""
-    good, word = [(s, r) for s, r in runs if r and eligible(r)], "eligible"
+    """runs: (name, result or None) in the order of the file. Returns (name, why)."""
+    ended = [(n, r) for n, r in runs if r and clean(r)]
+    good, word = [(n, r) for n, r in ended if r["meets_limits"]], "meets every limit"
     if not good:
-        word = "NONE ELIGIBLE, the cheapest near the highest recall"
-        good = [(s, r) for s, r in runs if r and clean(r)]
-        good = [(s, r) for s, r in good if r["meets_limits"]] or good
-        if not good:
-            return runs[0][0], "NONE ELIGIBLE: no run went to its end without a deleted row or a failed maintenance, so the first setting enters"
-        top = max(r["recall_min"] for _, r in good)
-        least = max(top - RECALL_MARGIN, RECALL_LIMIT) if top >= RECALL_LIMIT else top - RECALL_MARGIN
-        good = [(s, r) for s, r in good if r["recall_min"] >= least - 1e-9]
-    least = min(r["cpu_s_per_1000_ops"] for _, r in good)
-    near = [(s, r) for s, r in good if r["cpu_s_per_1000_ops"] <= least * (1 + CPU_MARGIN)]
-    s, r = min(near, key=lambda x: peak_anon(x[1]))  # min keeps the first of equals
-    cost = f"{r['cpu_s_per_1000_ops']:.3f} CPU s per 1,000 operations, peak {peak_anon(r)} KiB"
-    return s, f"{word}: lowest recall {r['recall_min']:.3f}, {cost}"
+        if not ended:
+            return runs[0][0], "NO RUN GOT TO THE END CLEANLY, so the first enters"
+        top = max(min(c["recall"] for c in r["checkpoints"]) for _, r in ended)
+        good = [(n, r) for n, r in ended if min(c["recall"] for c in r["checkpoints"]) >= top - RECALL_MARGIN]
+        word = "NONE MEETS EVERY LIMIT, the cheapest near the highest recall"
+    name, r = min(good, key=lambda x: cost(x[1]))  # min keeps the first of equals
+    return name, f"{word}: geometric mean {cost(r):.3f}"
 
 
-def read(results, setting):
-    run = results / f"{setting}-write"
-    if not (run / "RAN").is_file():
-        raise ValueError(f"{setting} has no counted run")
-    path = run / "result.jsonl"
-    lines = path.read_text().split("\n") if path.is_file() else []
-    lines = [x for x in lines if x.strip()]
-    return json.loads(lines[-1]) if lines else None
+def read(folder):
+    if not (folder / "RAN").is_file():
+        sys.exit(f"pick: {folder.name} has no counted run")
+    path = folder / "result.jsonl"
+    lines = [x for x in path.read_text().split("\n") if x.strip()] if path.is_file() else []
+    return json.loads(lines[-1]) if lines and (folder / "RAN").read_text().strip() == "result" else None
 
 
-def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--settings", required=True)
-    ap.add_argument("--results", required=True)
-    ap.add_argument("--results-of", action="append", default=[], metavar="LIBRARY=DIR", help="read the runs of this library here instead")
-    ap.add_argument("--out", required=True)
-    a = ap.parse_args(argv)
-    libraries = {}
-    for line in Path(a.settings).read_text().splitlines():
-        name, library, params = line.split("\t")
-        libraries.setdefault(library, {})[name] = params
-    folders = dict(x.split("=", 1) for x in a.results_of)
-    if unknown := set(folders) - set(libraries):
-        ap.error(f"--results-of names no library of the settings: {sorted(unknown)}")
-    rows = []
-    try:
-        for library, settings in libraries.items():
-            setting, why = pick([(s, read(Path(folders.get(library, a.results)), s)) for s in settings])
-            print(f"{library}: {setting} ({why})")
-            rows.append(f"{library}\t{library}\t{settings[setting]}\n")
-    except ValueError as e:
-        print(f"pick failed: {e}", file=sys.stderr)
-        return 1
-    out = Path(a.out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text("".join(rows))
-    return 0
+def at_200(params):
+    """The same params with every build effort below 200 raised to 200, or None when there is none."""
+    p = json.loads(params)
+    low = [k for k in BUILD_EFFORTS if k in p and p[k] < MIN_EFFORT]
+    return json.dumps({**p, **dict.fromkeys(low, MIN_EFFORT)}, separators=(",", ":")) if low else None
+
+
+def main(argv):
+    what = argv[0]
+    if what == "check":
+        settings(argv[1])
+    elif what == "settings":
+        rows, results, out = settings(argv[1]), Path(argv[2]), []
+        for library in dict.fromkeys(lib for _, lib, _ in rows):
+            mine = {n: p for n, lib, p in rows if lib == library}
+            name, why = pick([(n, read(results / f"{n}-write")) for n in mine])
+            print(f"{library}: {name} ({why})")
+            out.append(f"{library}\t{library}\t{mine[name]}\n")
+            if higher := at_200(mine[name]):
+                print(f"{library}: its build effort is below {MIN_EFFORT}, {library}b200 enters round 1 of the 1m write test")
+                out.append(f"{library}b200\t{library}\t{higher}\n")
+        Path(argv[3]).write_text("".join(out))
+    elif what == "between":
+        results, out = Path(argv[2]), []
+        for line in Path(argv[1]).read_text().splitlines():
+            name, library, _ = line.split("\t")
+            if name == f"{library}b200":
+                name, why = pick([(n, read(results / f"{n}-1m-write-p-r1")) for n in (library, f"{library}b200")])
+                print(f"{library}: {name} for the rest of 1m ({why})")
+                out.append(f"{library}\t{name}\n")
+        Path(argv[3]).write_text("".join(out))
+    else:
+        sys.exit(f"pick.py: unknown step {what}")
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main(sys.argv[1:])

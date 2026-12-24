@@ -1,4 +1,6 @@
-"""The labels of one test, three rounds one after the other, each name with a similar mix of neighbours: uv run --no-project python -I order.py <lanes> <size-test> <p|e> <name>...
+"""The labels of one test, three rounds one after the other, each name with a similar mix of neighbours: uv run --no-project python -I order.py [--first a,b] [--use name=other,...] <lanes> <size-test> <p|e> <name>...
+
+--first: names that run in round 1 only. --use: a name that stands for another from round 2 on (and, without --first, from round 1).
 
 A group is the labels that the lanes run at the same time (a lane starts its next one when it is free, so the groups overlap a little). A round
 is finished before the next one, so that a name can be stopped after round 1. The order is improved from a fixed seed by swapping two names
@@ -37,24 +39,34 @@ def cost(rounds, lanes, names):
 
 
 def main():
-    lanes, test, core, names = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4:]
+    args, opts = sys.argv[1:], {}
+    while args and args[0].startswith("--"):
+        opts[args[0]] = args[1]
+        args = args[2:]
+    lanes, test, core, names = int(args[0]), args[1], args[2], args[3:]
+    first = [x for x in opts.get("--first", "").split(",") if x]
+    use = dict(x.split("=") for x in opts.get("--use", "").split(",") if x)
     rnd = random.Random(752)
-    rounds = [[(n, r) for n in rnd.sample(names, len(names))] for r in range(1, ROUNDS + 1)]
-    best = cost(rounds, lanes, names)
+    sets = [[*names, *first] if r == 1 else [use.get(n, n) for n in names] for r in range(1, ROUNDS + 1)]
+    if not first:
+        sets[0] = sets[1]
+    everyone = list(dict.fromkeys(n for s in sets for n in s))
+    rounds = [[(n, r) for n in rnd.sample(s, len(s))] for r, s in enumerate(sets, 1)]
+    best = cost(rounds, lanes, everyone)
     for _ in range(40000):
         r = rounds[rnd.randrange(ROUNDS)]
-        i, j = rnd.sample(range(len(names)), 2)
+        i, j = rnd.sample(range(len(r)), 2)
         r[i], r[j] = r[j], r[i]
-        new = cost(rounds, lanes, names)
+        new = cost(rounds, lanes, everyone)
         if new <= best:
             best = new
         else:
             r[i], r[j] = r[j], r[i]
-    pairs, beside, _ = meetings(rounds, lanes, names)
+    pairs, beside, _ = meetings(rounds, lanes, everyone)
     print(f"{test} on {core} cores, {lanes} lanes, in this order:")
     number = 0
     for r, round_ in enumerate(rounds, 1):
-        print(f" round {r} (all of it before round {r + 1}):")
+        print(f" round {r} (all of it before the next round):")
         for group in groups(round_, lanes):
             number += 1
             print(f"  group {number}: " + " ".join(f"{n}-{test}-{core}-r{r}" for n, r in group))

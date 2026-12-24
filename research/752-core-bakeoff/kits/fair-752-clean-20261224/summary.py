@@ -10,6 +10,7 @@ import re
 import sys
 from pathlib import Path
 from statistics import mean, median
+from math import prod
 
 # --- every field of a result line that the table reads: a driver that renames one is followed here and nowhere else ---
 def paced(kind, q):
@@ -67,7 +68,10 @@ AFTER_BURST = ("recall@10 after the burst", lambda r: (r.get("aging") or {}).get
 SPREAD = 0.05
 SMALL_MS, SMALL_DIFF_MS = 0.1, 0.01
 TIE = 0.005
-STOP_FACTOR = 1.5
+BETTER = 1.3
+NO_WORSE_ONE_RUN, NO_WORSE_MEDIANS = 1.10, 1.05
+EQUAL_MS, EQUAL_DIFF_MS = 0.1, 0.02
+KEPT_OTHERS = 3
 
 
 # title, figure of a run, digits, kind: "" plain, "ms" a time that the repeat rule watches, "rule" another figure that it watches
@@ -172,31 +176,6 @@ def read(kit, names):
     return groups, notes
 
 
-def may_stop(cells, names):
-    """The stop rule after round 1 (README.txt): printed, never applied by itself."""
-    print("After round 1 (stop rule):\n")
-    found = False
-    measures = [idle("p50"), CPU[1], peak("anon_kib")]
-    first = {n: cells[n]["runs"][0] for n in names if n in cells and cells[n]["runs"]}
-    for n in names:
-        if n not in cells:
-            continue
-        if n not in first:
-            found = True
-            print(f"- {n}: may stop, no run of it got to the end")
-            continue
-        mine = [get(first[n]) for get in measures]
-        for other, r in first.items():
-            theirs = [get(r) for get in measures]
-            if other != n and min(recalls(r)) > min(recalls(first[n])) - TIE and all(m >= STOP_FACTOR * t for m, t in zip(mine, theirs)):
-                found = True
-                print(f"- {n}: may stop, {other} has at least its lowest recall and is {STOP_FACTOR} times better in search p50, CPU, and memory")
-                break
-    if not found:
-        print("- none")
-    print()
-
-
 def table(cells, names, rows, counts_too=True):
     shown = [n for n in names if n in cells]
     counts = {n: len(cells[n]["runs"]) + cells[n]["stopped"] + len(cells[n]["failed"]) for n in shown}
@@ -261,11 +240,143 @@ def repeats(cells, names):
     print()
 
 
+PICK_RULE = (
+    "Pick rule, the same for every library: among the settings that meet every limit, the lowest geometric mean of back-to-back search p50 and CPU per "
+    "1,000 operations (the lowest CPU alone gave FAISS a weak graph that needed three times the search time at 1,000,000 rows). A pick with a build "
+    "effort below 200 also enters round 1 of the 1m write test at 200, and the same rule chooses between the two for the rest of 1m."
+)
+DROP_RULE = (
+    "Drop rule: X is dropped when another candidate that meets all limits is, in the write test and in the aging test of the same size, no worse than X "
+    "in every main measure and at least 1.3 times better in at least two. Main measures: lowest recall (no worse: within 0.005; not one of the two), "
+    "back-to-back search p50, add p50, update p50, CPU per 1,000 operations, peak own memory, disk, build time. No worse allows 10% when one of the two "
+    "has one run, 5% on medians later; times under 0.1 ms are equal when they differ by less than 0.02 ms. A limit failed in the only run is repeated "
+    "once; two failures drop. After round 3, when more than three candidates other than tiervec are left, they are ranked by the geometric mean of "
+    "back-to-back search p50, CPU, and peak own memory, and the first three stay. An index that cannot be saved has no disk figure: not a reason to drop."
+)
+# main measures where less is better: title, figure of a run, is a time in ms
+MAIN = [
+    ("back-to-back search p50", idle("p50"), True),
+    ("add p50", paced("add", "p50"), True),
+    ("update p50", paced("update", "p50"), True),
+    ("CPU", CPU[1], False),
+    ("own memory", peak("anon_kib"), False),
+    ("disk", DISK[1], False),
+    ("build time", LOAD_S[1], False),
+]
+RANKED = ("back-to-back search p50", "CPU", "own memory")
+
+
+def figures(cell):
+    """The medians of one name in one table, and what it failed."""
+    runs = cell["runs"]
+    failures = len(cell["failed"]) + cell["stopped"] + sum(not met_limits(r) for r in runs)
+    total = len(runs) + cell["stopped"] + len(cell["failed"])
+    out = {"runs": len(runs), "total": total, "failures": failures, "meets": bool(runs) and not failures}
+    if runs:
+        out["recall"] = median(min(recalls(r)) for r in runs)
+        for title, get, _ in MAIN:
+            v = [x for r in runs if (x := get(r)) is not None]
+            out[title] = median(v) if v else None
+    return out
+
+
+def beats(y, x):
+    """Whether y is, in one table, no worse than x in every main measure and BETTER times better in at least two."""
+    margin = NO_WORSE_ONE_RUN if min(y["runs"], x["runs"]) == 1 else NO_WORSE_MEDIANS
+    if y["recall"] < x["recall"] - TIE:
+        return False
+    better = 0
+    for title, _, is_ms in MAIN:
+        a, b = y[title], x[title]
+        if a is None or b is None:  # an index that cannot be saved: no disk figure, no reason either way
+            continue
+        if is_ms and max(a, b) < EQUAL_MS and abs(a - b) < EQUAL_DIFF_MS:
+            continue
+        if a > b * margin:
+            return False
+        better += b >= a * BETTER
+    return better >= 2
+
+
+def drop(size, groups, candidates, versions):
+    """name -> what the drop rule says of it at this size."""
+    tables = {}
+    for (s, test, host, core), cells in groups.items():
+        if s == size:
+            tables.setdefault(test, []).append({n: figures(c) for n, c in cells.items() if n in candidates})
+    said, left = {}, []
+    for x in candidates:
+        mine = [t[x] for ts in tables.values() for t in ts if x in t]
+        if any(f["failures"] >= 2 for f in mine):
+            said[x] = "**dropped**: failed a limit, crashed, or stopped early twice"
+        elif any(f["failures"] and f["total"] == 1 for f in mine):
+            said[x] = "repeat the run that failed a limit once"
+        elif not mine or not all(any(x in t and t[x]["runs"] for t in tables.get(test, [])) for test in ("write", "aging")):
+            said[x] = "waits: not yet measured in both tests"
+        else:
+            winner = next(
+                (
+                    y
+                    for y in candidates
+                    if y != x
+                    and all(
+                        (both := [t for t in tables[test] if x in t and t[x]["runs"] and y in t]) and all(t[y]["meets"] and beats(t[y], t[x]) for t in both)
+                        for test in ("write", "aging")
+                    )
+                ),
+                None,
+            )
+            said[x] = f"**dropped**: {winner} beats it in both tests" if winner else "stays"
+            if not winner:
+                left.append(x)
+    others = [n for n in left if n not in versions]
+    done = all(t[n]["total"] >= 3 for n in others for ts in tables.values() for t in ts if n in t)
+    if len(others) > KEPT_OTHERS and done:
+
+        def score(n):
+            v = [t[n][m] for ts in tables.values() for t in ts if n in t and t[n]["runs"] for m in RANKED]
+            return prod(v) ** (1 / len(v))
+
+        for place, n in enumerate(sorted(others, key=score), 1):
+            said[n] = f"stays, place {place} of {len(others)}" if place <= KEPT_OTHERS else f"**dropped**: place {place} of {len(others)} after round 3"
+    return said
+
+
+def no_disk(groups, size):
+    return sorted({n for (s, *_), cells in groups.items() if s == size for n, c in cells.items() if c["runs"] and DISK[1](c["runs"][0]) is None})
+
+
+def rules(groups, names, chosen, versions):
+    print(f"## Rules\n\n{PICK_RULE}\n\n{DROP_RULE}\n")
+    for size in dict.fromkeys(s for _, s in names):
+        here = [n for n, s in names if s == size]
+        pairs = [n[:-4] for n in here if n.endswith("b200")]
+        said = {}
+        for base in pairs:
+            if base in chosen:
+                gone = base if chosen[base] != base else f"{base}b200"
+                said[gone] = f"not a candidate at {size}: pick-1m chose {chosen[base]}"
+            else:
+                said[base] = said[f"{base}b200"] = "waits for pick-1m"
+        candidates = [n for n in here if n not in said]
+        said.update(drop(size, groups, candidates, versions))
+        print(f"### Drop rule at {size}\n\n| candidate | says |\n|---|---|")
+        for n in here:
+            print(f"| {n} | {said.get(n, 'waits')} |")
+        if missing := no_disk(groups, size):
+            print(f"\nNo disk figure (the index cannot be saved): {', '.join(missing)}.")
+        print()
+
+
 def main():
     kit = Path(sys.argv[1])
     names = {(n, size): line for n, size, line in (x.split("\t") for x in Path(sys.argv[2]).read_text().splitlines())}
     every = list(dict.fromkeys(n for n, _ in names))
     groups, notes = read(kit, names)
+    chosen_file = kit / "results" / "pick-1m" / "chosen.tsv"
+    chosen = dict(x.split("\t") for x in chosen_file.read_text().splitlines()) if chosen_file.exists() else {}
+    # tiervec: a line that records a driver and no adapters commit
+    versions = {n for (n, _), line in names.items() if " adapters " not in line}
     print(f"Driver and tiervec adapter: `{sys.argv[3]}`. Adapters of the other libraries: `{sys.argv[4]}`.\n")
     print(f"`tie`: within {TIE} of the highest recall of the row. `varies`: still more than 5% apart after 5 runs.\n")
     cores = {"p": "performance cores", "e": "efficiency cores"}
@@ -275,9 +386,9 @@ def main():
         table(cells, every, ROWS + (AGING_ROWS if test == "aging" else []))
         print("Searches inside the paced stream, apart:\n")
         table(cells, every, PACED_ROWS, counts_too=False)
-        may_stop(cells, every)
         repeats(cells, every)
         neighbourhood(cells, every)
+    rules(groups, names, chosen, versions)
     overridden = sorted(d.parent.name for d in [*(kit / "results").glob("*-r[1-5]/env.txt"), *(kit / "peers").glob("*/*-r[1-5]/env.txt")] if re.search(r"^KIT overrides: \S", d.read_text(), re.M))
     if overridden:
         print(f"**Runs made with KIT_ overrides, not to be compared:** {', '.join(overridden)}\n")

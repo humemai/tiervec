@@ -5,7 +5,8 @@
 #   data               the pool file and query file of the main runs, and the checks that no earlier run used them (untimed)
 #   truth-dev          the exact answers of the settings step, on the development rows (untimed)
 #   <setting>-write    one run of a setting of settings.tsv (any number for a library), on the development rows (the settings step)
-#   pick               one setting of each library by the rule of the first round, pick.py (untimed)
+#   pick               one setting of each library by the pick rule, pick.py (untimed)
+#   pick-1m            chooses between <lib> and <lib>b200 after their round 1 of the 1m write test (untimed)
 #   truth-<size>, truth-aging-<size>
 #                      the exact answers of the main streams on the new files (untimed)
 #   smoke              every name on a small write stream and a small aging stream of the development rows (untimed)
@@ -50,7 +51,7 @@ library_so() { # library
 }
 
 # --- the names: versions.tsv, and the five libraries with their picked settings ---
-declare -A KIND=() COMMIT=() PARAMS=() LINE=() SETTING=()
+declare -A KIND=() COMMIT=() PARAMS=() LINE=() SETTING=() LIB=() CHOSEN=()
 VERSIONS=()
 while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in '' | '#'*) continue ;; esac
@@ -66,20 +67,32 @@ done < versions.tsv
 [ "${#VERSIONS[@]}" -ge 1 ] && [ "${#VERSIONS[@]}" -le 6 ] || refuse "versions.tsv: 1 to 6 versions, found ${#VERSIONS[@]}" 2
 while IFS=$'\t' read -r name lib params || [ -n "$name" ]; do # name<TAB>library<TAB>params, any number of lines for a library
     case "$name" in '' | '#'*) continue ;; esac
-    [[ " $LIBRARIES " == *" $lib "* && "$name" =~ ^$lib-[a-z0-9]+$ && "$params" == \{*\} ]] || refuse "settings.tsv: bad line of '$name' (<library>-<id>, library, JSON, one tab between)" 2
+    [[ " $LIBRARIES tiervec " == *" $lib "* && "$name" =~ ^$lib-[a-z0-9]+$ && "$params" == \{*\} ]] || refuse "settings.tsv: bad line of '$name' (<library>-<id>, library, JSON, one tab between)" 2
     [ -z "${SETTING[$name]:-}" ] || refuse "settings.tsv: $name is there twice" 2
     SETTING[$name]="$params"
 done < settings.tsv
+if compgen -G "settings.tsv" > /dev/null && grep -q "^tiervec-" settings.tsv; then KIND[tiervec]=version; COMMIT[tiervec]="${COMMIT[${VERSIONS[0]}]}"; fi
 setting_line() { echo "$1 ${SETTING[$1]} driver $DRIVER_SHA adapters $ADAPTERS_SHA n $TUNE_N ops $TUNE_OPS seed $TUNE_SEED"; } # setting
 pins() { echo "$DRIVER_SHA $ADAPTERS_SHA $(sha256sum < settings.tsv | cut -c1-16)"; }
 picked_is_current() { [ -s "$HERE/results/pick/picked.tsv" ] && [ "$(cat "$HERE/results/pick/PINS" 2> /dev/null)" = "$(pins)" ]; }
+NAMES=("${VERSIONS[@]}")
 if picked_is_current; then
-    while IFS=$'\t' read -r name _ params; do
-        KIND[$name]=library; PARAMS[$name]="$params"; LINE[$name]="$name $params driver $DRIVER_SHA adapters $ADAPTERS_SHA"
+    while IFS=$'\t' read -r name lib params; do
+        [ -z "${LINE[$name]:-}" ] || refuse "versions.tsv: the name $name is taken by a picked setting" 2
+        PARAMS[$name]="$params"; NAMES+=("$name")
+        if [ "$lib" = tiervec ]; then
+            KIND[$name]=version; COMMIT[$name]="${COMMIT[${VERSIONS[0]}]}"; LINE[$name]="$name ${COMMIT[$name]} $params driver $DRIVER_SHA"
+        else
+            KIND[$name]=library; LIB[$name]="$lib"; LINE[$name]="$name $params driver $DRIVER_SHA adapters $ADAPTERS_SHA"
+        fi
     done < "$HERE/results/pick/picked.tsv"
+    if [ -f "$HERE/results/pick-1m/chosen.tsv" ]; then
+        while IFS=$'\t' read -r lib name; do CHOSEN[$lib]="$name"; done < "$HERE/results/pick-1m/chosen.tsv"
+    fi
+else
+    for l in $LIBRARIES; do NAMES+=("$l"); done
 fi
-NAMES=("${VERSIONS[@]}"); for l in $LIBRARIES; do NAMES+=("$l"); done
-so_of() { if [ "${KIND[$1]:-library}" = version ]; then tiervec_so "${COMMIT[$1]}"; else library_so "$1"; fi; } # name or library
+so_of() { if [ "${KIND[$1]:-library}" = version ]; then tiervec_so "${COMMIT[$1]}"; else library_so "${LIB[$1]:-$1}"; fi; } # name or library
 
 POOL_NEW="$WORK/data/pool.bin"; QUERIES_NEW="$WORK/data/query.bin"
 TRUTH_DEV="$TREE/truth-dev-$TUNE_N-$TUNE_OPS-s$TUNE_SEED.bin"
@@ -168,11 +181,13 @@ gen() { # pool queries n ops mix seed out extra...
 aging_pool() { # source n ops seed settle out
     "$D" aging-pool --pool "$1" --out "$6.tmp" --n "$2" --ops "$3" --seed "$4" --settle-ops "$5" >> "$R/console.txt" 2>&1 && mv "$6.tmp" "$6"
 }
+check_settings() { uv run --no-project python -I -B "$HERE/pick.py" check settings.tsv >> "$R/console.txt" 2>&1 || { tail -n 3 "$R/console.txt"; refuse "settings.tsv is refused" 2; }; }
 main_runs() { compgen -G "$HERE/results/*-r[1-5]/RAN" > /dev/null; }
 
 EXTRA=()
 case "$OUT" in
     build)
+        check_settings
         exec 9> "$WORK/build.lock"; flock -n 9 || refuse "another build is going"
         export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" JOBS="${JOBS:-4}"
         [[ "$DRIVER_SHA" =~ ^[0-9a-f]{40}$ && "$ADAPTERS_SHA" =~ ^[0-9a-f]{40}$ ]] || refuse "DRIVER_SHA and ADAPTERS_SHA are 40 hex digits" 2
@@ -218,7 +233,7 @@ case "$OUT" in
             conform "$(library_so "$l")" "$l" "$params"
             : > "$ADAPTERS/$l.BUILT"
         done
-        for s in "${NAMES[@]}"; do echo "$s $(sha256sum < "$(so_of "$s")" | cut -c1-16) $(so_of "$s")"; done | tee -a "$R/console.txt"
+        for s in "${NAMES[@]}"; do [ -s "$(so_of "$s")" ] || continue; echo "$s $(sha256sum < "$(so_of "$s")" | cut -c1-16) $(so_of "$s")"; done | tee -a "$R/console.txt"
         # every candidate at the same CPU level: what each was compiled for, and what its library chose here at run time
         rm -f "${R:?}/cpu.txt"
         built=(); for s in "${NAMES[@]}"; do built+=("$(so_of "$s")"); done
@@ -245,7 +260,8 @@ case "$OUT" in
     *-write)
         s="${OUT%-write}"; l="${s%%-*}"
         [ -n "${SETTING[$s]:-}" ] || refuse "no setting $s in settings.tsv" 2
-        [ -f "$ADAPTERS/$l.BUILT" ] || refuse "$l is not built: run OUT=build"
+        check_settings
+        [ -s "$(so_of "$l")" ] || refuse "$l is not built: run OUT=build"
         [ -s "$TRUTH_DEV" ] || refuse "run OUT=truth-dev first"
         [ "$HOST_LABEL" = "$PICK_HOST" ] || refuse "the settings step runs on $PICK_HOST; copy its results/pick here"
         # shellcheck disable=SC2154 # from config.env
@@ -253,14 +269,25 @@ case "$OUT" in
         timed "$(setting_line "$s")" "$l" "${SETTING[$s]}" "$TUNE_THREADS" "$TUNE_SEED" write "$TUNE_N" "$TUNE_OPS" "$POOL_DEV" "$QUERIES_SOURCE" "$TRUTH_DEV" ;;
     pick)
         ! { main_runs && picked_is_current; } || refuse "main runs exist: the picked settings do not move"
+        check_settings
+        for l in $LIBRARIES; do grep -q "^$l-" settings.tsv || refuse "settings.tsv has no setting of $l" 2; done
         for s in "${!SETTING[@]}"; do
             d="$HERE/results/$s-write"
             [ -f "$d/RAN" ] && [ "$(cat "$d/LINE")" = "$(setting_line "$s")" ] || refuse "$s-write has no run with the present pins"
         done
-        grep -vE '^(#|$)' settings.tsv > "$R/settings.tsv"
-        uv run --no-project python -I -B "$HERE/pick.py" --settings "$R/settings.tsv" --results "$HERE/results" --out "$R/picked.tsv" 2>&1 | tee -a "$R/console.txt" || fail pick
-        [ "$(wc -l < "$R/picked.tsv")" = 5 ] || fail "picked.tsv does not have 5 lines"
+        uv run --no-project python -I -B "$HERE/pick.py" settings settings.tsv "$HERE/results" "$R/picked.tsv" 2>&1 | tee -a "$R/console.txt" || fail pick
         pins > "$R/PINS"; cat "$R/picked.tsv" ;;
+    pick-1m)
+        picked_is_current || refuse "run OUT=pick first"
+        ! compgen -G "$HERE/results/*-1m-aging-*/RAN" > /dev/null || [ ! -f "$R/chosen.tsv" ] || refuse "1m runs went on with this choice: it does not move"
+        for n in "${NAMES[@]}"; do
+            [[ "$n" == *b200 ]] || continue
+            for x in "${n%b200}" "$n"; do
+                d="$HERE/results/$x-1m-write-p-r1"
+                [ -f "$d/RAN" ] && [ "$(cat "$d/LINE")" = "${LINE[$x]} $(sizes 1m)" ] || refuse "$x-1m-write-p-r1 has no run with the present pins"
+            done
+        done
+        uv run --no-project python -I -B "$HERE/pick.py" between "$HERE/results/pick/picked.tsv" "$HERE/results" "$R/chosen.tsv" 2>&1 | tee -a "$R/console.txt" || fail pick-1m ;;
     smoke)
         [ -x "$D" ] || refuse "run OUT=build first"
         picked_is_current || refuse "run OUT=pick first"
@@ -280,16 +307,23 @@ case "$OUT" in
         done
         [ "${#bad[@]}" = 0 ] || fail "smoke failed: ${bad[*]}" ;;
     order)
+        base=(); extra=(); use=()
+        for n in "${NAMES[@]}"; do if [[ "$n" == *b200 ]]; then extra+=("$n"); else base+=("$n"); fi; done
+        for l in "${!CHOSEN[@]}"; do use+=("$l=${CHOSEN[$l]}"); done
         for block in $PLAN; do
             IFS=: read -r host core lanes what <<< "$block"
             [ "$host" = "$HOST_LABEL" ] || continue
-            uv run --no-project python -I -B "$HERE/order.py" "$lanes" "$what" "$core" "${NAMES[@]}" || fail order
+            args=()
+            [ "$what" != 1m-write ] || args+=(--first "$(IFS=,; echo "${extra[*]}")")
+            [[ "$what" != 1m-* ]] || args+=(--use "$(IFS=,; echo "${use[*]}")")
+            uv run --no-project python -I -B "$HERE/order.py" "${args[@]}" "$lanes" "$what" "$core" "${base[@]}" || fail order
         done | tee "$R/order.txt"
-        [ -s "$R/order.txt" ] || refuse "PLAN has no block for host $HOST_LABEL" 2 ;;
+        [ -s "$R/order.txt" ] || refuse "PLAN has no block for host $HOST_LABEL" 2
+        [ "${#extra[@]}" = 0 ] || [ "${#CHOSEN[@]}" != 0 ] || echo "1m: ${extra[*]} run round 1 of the write test beside their base setting; then OUT=pick-1m, and OUT=order again. Until then no other 1m run of these libraries starts." | tee -a "$R/order.txt" ;;
     summary)
         [ -s "$HERE/results/build/cpu.txt" ] || refuse "run OUT=build first: no record of the CPU level"
         picked_is_current || refuse "run OUT=pick first (or copy results/pick of $PICK_HOST here)"
-        for size in $SIZES; do for s in "${NAMES[@]}"; do printf '%s\t%s\t%s\n' "$s" "$size" "${LINE[$s]} $(sizes "$size")"; done; done > "$R/names.tsv"
+        for size in $SIZES; do for s in "${NAMES[@]}"; do [[ "$s" != *b200 || "$size" = 1m ]] || continue; printf '%s\t%s\t%s\n' "$s" "$size" "${LINE[$s]} $(sizes "$size")"; done; done > "$R/names.tsv"
         uv run --no-project python -I -B "$HERE/summary.py" "$HERE" "$R/names.tsv" "$DRIVER_SHA" "$ADAPTERS_SHA" > "$R/table.md.tmp" &&
             mv "$R/table.md.tmp" "$R/table.md" || fail summary
         { printf '\nBuilt for, and chosen at run time (this host):\n\n```\n'; sed "s|$WORK/||g" "$HERE/results/build/cpu.txt"; printf '```\n'; } >> "$R/table.md"
@@ -301,6 +335,13 @@ case "$OUT" in
         [ -n "${KIND[$s]:-}" ] || refuse "no name $s" 2
         [ "$(cat "$HERE/results/smoke/$s.pass" 2> /dev/null)" = "${LINE[$s]}" ] || refuse "run OUT=smoke first: $s has not passed with this line"
         size_vars "$size"
+        # a pair of build efforts: only round 1 of the 1m write test runs both; pick-1m chooses the one that goes on at 1m
+        pair="${s%b200}"
+        [ "$s" = "$pair" ] || [ "$size" = 1m ] || refuse "$s runs at 1m only" 2
+        if [ -n "${KIND[${pair}b200]:-}" ] && [ "$size" = 1m ] && ! { [ "$mix" = write ] && [ "${OUT##*-}" = r1 ]; }; then
+            [ -n "${CHOSEN[$pair]:-}" ] || refuse "run OUT=pick-1m first: $pair has two build efforts"
+            [ "${CHOSEN[$pair]}" = "$s" ] || refuse "pick-1m chose ${CHOSEN[$pair]} for 1m, not $s" 2
+        fi
         if [ "$mix" = write ]; then
             ops="$WRITE_OPS"; p="$POOL_NEW"; t="$TRUTH"
         else

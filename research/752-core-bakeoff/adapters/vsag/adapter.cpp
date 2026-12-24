@@ -1,7 +1,7 @@
 // vsag (HGraph) behind the C interface of bakeoff.h (humemai/tiervec#752). C++ adapter over vsag's C++ API at the release in PIN (Apache-2.0); the source is
 // fetched by fetch.sh and built by build-deps.sh, never copied here. The C API of vsag is not used: at this release it has no remove.
 //
-// params: {"base":"sq8"|"sq4"|"sq8_uniform"|"sq4_uniform"|"fp16"|"fp32", "rerank":"fp16"|"fp32"|"none", "max_degree":32, "ef_construction":200, "remove_batch":1, "graph_type":"nsw"|"odescent"}.
+// params: {"base":"sq8"|"sq4"|"sq8_uniform"|"sq4_uniform"|"fp16"|"fp32"|"rabitq8", "rerank":"fp16"|"fp32"|"none", "max_degree":32, "ef_construction":200, "remove_batch":1, "graph_type":"nsw"|"odescent"}.
 //   base       the codes the graph walk reads (sq8 and sq4 are trained per dimension, once, in bk_build)
 //   rerank     the exact copy that the final candidates are scored with again ("use_reorder"); "none": the codes are all that is stored
 //   max_degree out-degree of the base layer (the layers above get max_degree / 2), the same meaning as R of DiskANN3 and 2*M of hnswlib and FAISS
@@ -20,11 +20,17 @@
 // N-th delete removes the N marked rows with one FORCE_REMOVE call, so one shrink; that call is N times the work under the exclusive lock.
 // vsag adds a marked label again as a second row under the same label, and FORCE_REMOVE of that label would then take the new row. So an id that is
 // added while its old row waits gets a fresh internal label (from 2^62 up; ids must be below 2^62 when N > 1) that searches translate back.
-// vsag does not save its marks, so bk_save first removes the pending rows (a save changes the graph) and writes the fresh labels to labels.txt.
+// With remove_batch: vsag does not save its marks, so bk_save first removes the pending rows (a save changes the graph) and writes the fresh labels to labels.txt.
+// base "rabitq8" (vsag's split RaBitQ codes in its "fused" datacell: a 1-bit filter code and 7 more bits, 800 bytes a row at 768 dimensions before
+// the graph) is the exception: vsag's other split layout cannot add to a built index without the full vectors, and the fused one has no force
+// remove. So every delete only marks, whatever remove_batch says, the marked rows stay in memory until a rebuild (there is none), a re-added id
+// takes a new label, and bk_save writes the marks to marks.txt, which bk_load applies again.
 // Updates: no call here; the driver removes and adds (vsag's UpdateVector rewrites the vector without this repair, so it is not used).
 // Threads: searches run beside adds and removes ("search_beside_write"). The library says so itself: HGraph declares SUPPORT_SEARCH_CONCURRENT,
 // SUPPORT_ADD_SEARCH_CONCURRENT and SUPPORT_ADD_SEARCH_DELETE_CONCURRENT (src/algorithm/hgraph/hgraph_build.cpp at the commit in PIN), and a
 // force remove takes its exclusive lock against searches. The adapter guards what it adds: the label maps and the error text.
+// base "rabitq8": the fused datacell declares neither of the two ADD_SEARCH features (InitFeatures), so the adapter holds its own lock there, a
+// search shared and an add or remove alone; the wait counts in the latency.
 // Cosine: the adapter normalizes and uses vsag's L2 on unit vectors (distance / 2 = 1 - cosine), as the FAISS adapter does. vsag's own "cosine"
 // metric ranks codes by 1 - the inner product with the decoded row, whose length is not 1 (scalar_quantizer.cpp, ComputeDistImpl): at 100,000
 // rows of 768 dimensions with sq8 codes and no rerank it stopped at recall 0.900, and L2 on the same unit rows reached 0.975. L2 is squared.
@@ -46,6 +52,7 @@
 #include <random>
 #include <shared_mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -200,9 +207,11 @@ bool parse_params(const char* json, Params* prm) {
     bad = true;
   };
   if (num(kv, "remove_batch", 1, 100000, &v, &bad)) prm->remove_batch = (size_t)v;
-  pick("base", &prm->base, {"sq8", "sq4", "sq8_uniform", "sq4_uniform", "fp16", "fp32"});
+  pick("base", &prm->base, {"sq8", "sq4", "sq8_uniform", "sq4_uniform", "fp16", "fp32", "rabitq8"});
   pick("rerank", &prm->rerank, {"fp16", "fp32", "none"});
   pick("graph_type", &prm->graph_type, {"nsw", "odescent"});
+  if (prm->base == "rabitq8" && !kv.count("rerank")) prm->rerank = "none";
+  if (prm->base == "rabitq8" && prm->rerank != "none") bad = true;  // its rerank reads its own 8-bit code: rerank must be "none"
   return !bad && prm->max_degree <= prm->ef_construction;
 }
 
@@ -222,12 +231,14 @@ struct bk_index {
   std::unordered_map<int64_t, int64_t> label_by_id, id_by_label;  // live rows whose label is not their id
   int64_t next_label = kFreshLabel;
 
+  bool marks_only() const { return prm.base == "rabitq8"; }  // no force remove: see the top
+
   int64_t label_of(uint64_t id) const {
     auto it = label_by_id.find((int64_t)id);
     return it == label_by_id.end() ? (int64_t)id : it->second;
   }
   // 2^62 and up are the fresh labels, once there can be any
-  uint64_t id_limit() const { return prm.remove_batch > 1 || used_fresh || !label_by_id.empty() ? (uint64_t)kFreshLabel : 1ULL << 63; }
+  uint64_t id_limit() const { return marks_only() || prm.remove_batch > 1 || used_fresh || !label_by_id.empty() ? (uint64_t)kFreshLabel : 1ULL << 63; }
   bk_common::Tags tags;                               // for the filtered search
   std::unordered_map<uint32_t, uint64_t> tag_rows;    // live rows of each tag
   void retag(uint64_t id, uint32_t tag) {
@@ -236,6 +247,8 @@ struct bk_index {
     tags.set(id, tag);
   }
   std::shared_mutex labels_mu;        // searches read the label maps while a write changes them
+  std::shared_mutex fused_mu;         // rabitq8 only: a write runs alone (see Threads at the top)
+  std::atomic<int> fused_writers{0};  // a search waits while one is queued: glibc lets new readers pass a waiting writer
   std::atomic<bool> used_fresh{false};  // a fresh label was made or loaded: an unmapped one of 2^62 and up is not a row's id
 };
 
@@ -266,10 +279,16 @@ bool has_length(const float* v, uint32_t dim) {
 
 std::string create_json(const bk_index* h) {
   const Params& p = h->prm;
+  // rabitq8: vsag's split RaBitQ codes, 1 bit that the walk filters by and 7 more bits that the reorder reads ("x+y split", docs rabitq_split.md)
+  const std::string codes = p.base == "rabitq8"
+      ? "\"base_quantization_type\":\"rabitq\",\"precise_quantization_type\":\"rabitq\",\"rabitq_bits_per_dim_base\":1,"
+        "\"rabitq_bits_per_dim_precise\":7,\"rabitq_bits_per_dim_query\":32,\"use_reorder\":true"
+      : "\"base_quantization_type\":\"" + p.base + "\"";
   std::string s = std::string("{\"dtype\":\"float32\",\"metric_type\":\"") + "l2" + "\",\"dim\":" + std::to_string(h->dim) +
-                  ",\"index_param\":{\"base_quantization_type\":\"" + p.base + "\",\"max_degree\":" + std::to_string(p.max_degree) +
+                  ",\"index_param\":{" + codes + ",\"max_degree\":" + std::to_string(p.max_degree) +
                   ",\"ef_construction\":" + std::to_string(p.ef_construction) + ",\"build_thread_count\":" + std::to_string(h->threads) +
-                  ",\"use_reverse_edges\":true,\"support_force_remove\":true";
+                  "";
+  s += p.base == "rabitq8" ? ",\"rabitq_fused_datacell\":true" : ",\"use_reverse_edges\":true,\"support_force_remove\":true";
   if (p.graph_type != "nsw") s += ",\"graph_type\":\"" + p.graph_type + "\"";
   if (p.rerank != "none") s += ",\"use_reorder\":true,\"precise_quantization_type\":\"" + p.rerank + "\"";
   return s + "}}";
@@ -322,7 +341,6 @@ vsag::DatasetPtr rows(const bk_index* h, int64_t n, const int64_t* ids, const fl
   return d;
 }
 
-// the rows as the index takes them: under cosine a copy of unit length (the caller has checked that each has a length)
 // `n` rows of `dim` to unit length, from `in` to `out` (which may be the same memory)
 void normalize(const float* in, float* out, uint64_t n, uint32_t dim) {
   for (uint64_t i = 0; i < n; ++i, in += dim, out += dim) {
@@ -333,6 +351,7 @@ void normalize(const float* in, float* out, uint64_t n, uint32_t dim) {
   }
 }
 
+// the rows as the index takes them: under cosine a copy of unit length (the caller has checked that each has a length)
 const float* unit(const bk_index* h, const float* v, uint64_t n, std::vector<float>& buf) {
   if (!h->cosine) return v;
   buf.resize(n * h->dim);
@@ -428,6 +447,26 @@ int make(uint32_t dim, int metric, const char* params, uint32_t threads, bk_inde
       h->id_by_label[label] = id;
       h->next_label = std::max(h->next_label, label + 1);
     }
+    if (h->marks_only()) {
+      std::ifstream marks(std::string(load_path) + "/marks.txt");
+      size_t count = 0;
+      if (!(marks >> count)) return fail(nullptr, BK_E_IO, "marks.txt is missing or short");
+      for (size_t i = 0; i < count; ++i) {
+        int64_t label = 0;
+        if (!(marks >> label)) return fail(nullptr, BK_E_IO, "marks.txt is missing or short");
+        h->pending.push_back(label);
+        h->pending_set.insert(label);
+        if (label >= kFreshLabel) {  // a marked row holds it: it is never given out again
+          h->used_fresh = true;
+          h->next_label = std::max(h->next_label, label + 1);
+        }
+      }
+      h->tag_rows[0] -= std::min<uint64_t>(h->tag_rows[0], count);
+      if (count) {
+        auto removed = h->index->Remove(h->pending, vsag::RemoveMode::MARK_REMOVE);
+        if (!removed.has_value() || removed.value() != count) return fail(nullptr, BK_E_IO, "cannot apply the saved marks");
+      }
+    }
   } else if (std::string why; !new_index(h.get(), &why)) {
     return fail(nullptr, BK_E_ARG, why);
   }
@@ -451,12 +490,12 @@ static std::string library_simd() {
 
 const char* bk_capabilities(void) {
   static const std::string caps = std::string("{" BK_CPU_FEATURES_JSON ",\"library_simd\":") + library_simd() + ",\"name\":\"vsag\",\"version\":\"" VSAG_TAG "\",\"commit\":\"" VSAG_COMMIT "\",\"license\":\"Apache-2.0\",\"language\":\"c++\","
-         "\"metrics\":[\"l2\",\"cosine\"],\"code_widths\":[4,8,16,32],\"code_note\":\"HGraph; scalar codes trained per dimension\","
+         "\"metrics\":[\"l2\",\"cosine\"],\"code_widths\":[4,8,16,32],\"code_note\":\"HGraph; scalar codes trained per dimension, or base rabitq8: a 1-bit RaBitQ filter code and 7 more bits\","
          "\"rerank\":\"a float16 (or float32) copy in ram, or none: by params\",\"vectors\":\"ram\",\"borrows_vectors\":false,"
          "\"native_update\":false,\"native_delete\":true,"
          "\"delete_note\":\"FORCE_REMOVE: neighbours are pruned again, the last row moves into the hole, storage shrinks on every call. "
          "With remove_batch N > 1 (default 1): a delete only marks (never returned by a search), and every N-th delete force removes the N "
-         "marked rows in one call\","
+         "marked rows in one call. base rabitq8: a delete only marks, at every remove_batch, and the space is not reclaimed\","
          "\"search_beside_write\":true,"
          "\"filters\":true,\"add_before_build\":false,\"maintain\":false,\"maintain_concurrent\":false,\"persist\":true,"
          "\"effort_name\":\"ef_search\",\"effort_grid\":[10,20,30,40,60,80,100,120,160,200,240,320,400,480,640,800,1000],\"effort_auto\":false,\"abi\":1}";
@@ -491,7 +530,7 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors)
     std::unordered_set<uint64_t> seen;
     seen.reserve(n * 2);
     for (uint64_t i = 0; i < n; ++i) {
-      if (ids[i] >= h->id_limit()) return fail(h, BK_E_ARG, "id too large (below 2^63; below 2^62 with remove_batch > 1)");
+      if (ids[i] >= h->id_limit()) return fail(h, BK_E_ARG, "id too large (below 2^63; below 2^62 with remove_batch > 1 or base rabitq8)");
       if (!seen.insert(ids[i]).second) return fail(h, BK_E_ARG, "duplicate id in bk_build");
       labels[i] = (int64_t)ids[i];
     }
@@ -512,7 +551,7 @@ int bk_add(bk_index* h, uint64_t id, const float* vector) {
   if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
   GUARD_BEGIN
   if (!vector) return fail(h, BK_E_ARG, "vector is NULL");
-  if (id >= h->id_limit()) return fail(h, BK_E_ARG, "id too large (below 2^63; below 2^62 with remove_batch > 1)");
+  if (id >= h->id_limit()) return fail(h, BK_E_ARG, "id too large (below 2^63; below 2^62 with remove_batch > 1 or base rabitq8)");
   if (!finite_vec(vector, h->dim)) return fail(h, BK_E_ARG, "a vector has a non-finite component");
   if (h->cosine && !has_length(vector, h->dim)) return fail(h, BK_E_ARG, "a zero vector under cosine");
   if (!h->built) return fail(h, BK_E_STATE, "the codes are trained in bk_build: add before build is not supported");
@@ -522,7 +561,10 @@ int bk_add(bk_index* h, uint64_t id, const float* vector) {
   const int64_t label = fresh ? h->next_label : (int64_t)id;
   if (fresh) h->used_fresh = true;  // before the row is there for a search to find
   std::vector<float> normalized;
-  auto r = h->index->Add(rows(h, 1, &label, unit(h, vector, 1, normalized)));
+  auto part = rows(h, 1, &label, unit(h, vector, 1, normalized));
+  std::unique_lock<std::shared_mutex> alone(h->fused_mu, std::defer_lock);
+  if (h->marks_only()) { ++h->fused_writers; alone.lock(); --h->fused_writers; }
+  auto r = h->index->Add(part);  // the lock stays until the label maps know the row
   if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag add: " + r.error().message);
   if (!r.value().empty()) return fail(h, BK_E_INTERNAL, "vsag add rejected the row");
   h->tags.set(id, 0);
@@ -546,11 +588,14 @@ int bk_update(bk_index* h, uint64_t, const float*) {
 int bk_remove(bk_index* h, uint64_t id) {
   if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
   GUARD_BEGIN
-  if (id >= h->id_limit()) return fail(h, BK_E_ARG, "id too large (below 2^63; below 2^62 with remove_batch > 1)");
+  if (id >= h->id_limit()) return fail(h, BK_E_ARG, "id too large (below 2^63; below 2^62 with remove_batch > 1 or base rabitq8)");
   const int64_t label = h->label_of(id);
   if (!h->built || !h->index->CheckIdExist(label)) return fail(h, BK_E_NOT_FOUND, "id is not live");
-  const bool batched = h->prm.remove_batch > 1;
+  const bool batched = h->marks_only() || h->prm.remove_batch > 1;
+  std::unique_lock<std::shared_mutex> alone(h->fused_mu, std::defer_lock);
+  if (h->marks_only()) { ++h->fused_writers; alone.lock(); --h->fused_writers; }
   auto r = h->index->Remove(label, batched ? vsag::RemoveMode::MARK_REMOVE : vsag::RemoveMode::FORCE_REMOVE);
+  if (alone.owns_lock()) alone.unlock();
   if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag remove: " + r.error().message);
   if (r.value() != 1) return fail(h, BK_E_INTERNAL, "vsag removed " + std::to_string(r.value()) + " rows");
   --h->tag_rows[h->tags.get(id)];
@@ -566,7 +611,7 @@ int bk_remove(bk_index* h, uint64_t id) {
   }
   h->pending.push_back(label);
   h->pending_set.insert(label);
-  return h->pending.size() >= h->prm.remove_batch ? flush_removes(h) : BK_OK;
+  return !h->marks_only() && h->pending.size() >= h->prm.remove_batch ? flush_removes(h) : BK_OK;
   GUARD_END(h)
 }
 
@@ -585,13 +630,21 @@ static int search_rows(bk_index* h, const float* query, uint32_t k, double effor
   auto q = vsag::Dataset::Make();
   std::vector<float> normalized;
   q->NumElements(1)->Dim(h->dim)->Float32Vectors(unit(h, query, 1, normalized))->Owner(false);
-  const std::string how = "{\"hgraph\":{\"ef_search\":" + std::to_string(ef) + (tag ? ",\"skip_ratio\":0}}" : "}}");
+  // rabitq_one_bit_search: the documented path of split codes, where the 1-bit lower bound decides which rows get the 8-bit distance
+  const std::string how = "{\"hgraph\":{\"ef_search\":" + std::to_string(ef) + (h->prm.base == "rabitq8" ? ",\"rabitq_one_bit_search\":true" : "") +
+                          (tag ? ",\"skip_ratio\":0}}" : "}}");
   auto search = [&]() {
     if (!tag) return h->index->KnnSearch(q, k, how);
     const float ratio = (float)h->tag_rows[*tag] / (float)std::max<int64_t>(1, h->index->GetNumElements());
     return h->index->KnnSearch(q, k, how, std::make_shared<OwnerFilter>(h, *tag, std::min(ratio, 1.0f)));
   };
+  std::shared_lock<std::shared_mutex> beside(h->fused_mu, std::defer_lock);
+  if (h->marks_only()) {
+    while (h->fused_writers.load()) std::this_thread::yield();
+    beside.lock();
+  }
   auto r = search();
+  if (beside.owns_lock()) beside.unlock();
   if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag search: " + r.error().message);
   const auto& res = r.value();
   uint32_t n = (uint32_t)std::min<int64_t>(res->GetDim(), k);
@@ -651,14 +704,14 @@ int bk_maintain(bk_index* h, uint64_t, uint32_t* did_work) {
 int bk_stats(bk_index* h, char* buf, size_t cap, size_t* needed) {
   if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
   GUARD_BEGIN
-  const int bits = h->prm.base.rfind("sq8", 0) == 0 ? 8 : h->prm.base.rfind("sq4", 0) == 0 ? 4 : h->prm.base == "fp16" ? 16 : 32;
+  const int bits = h->prm.base.rfind("sq8", 0) == 0 || h->prm.base == "rabitq8" ? 8 : h->prm.base.rfind("sq4", 0) == 0 ? 4 : h->prm.base == "fp16" ? 16 : 32;
   // the full-precision rows that bk_save writes: the exact copy (params rerank), and the walked rows themselves with base fp16 or fp32
   const uint64_t width = (h->prm.rerank == "fp32" ? 4 : h->prm.rerank == "fp16" ? 2 : 0) + (h->prm.base == "fp32" ? 4 : h->prm.base == "fp16" ? 2 : 0);
   const uint64_t full = (h->built ? (uint64_t)h->index->GetNumElements() : 0) * h->dim * width;
   std::string s = "{\"saved_full_vector_bytes\":" + std::to_string(full) + ",\"code_bits\":" + std::to_string(bits) + ",\"base\":\"" + h->prm.base + "\",\"rerank\":\"" + h->prm.rerank +
                   "\",\"elements\":" + std::to_string(h->built ? h->index->GetNumElements() : 0) +
                   ",\"max_degree\":" + std::to_string(h->prm.max_degree) + ",\"ef_construction\":" + std::to_string(h->prm.ef_construction) +
-                  ",\"force_removes\":" + std::to_string(h->force_removes) + ",\"remove_batch\":" + std::to_string(h->prm.remove_batch) + ",\"graph_type\":\"" + h->prm.graph_type + "\",\"block_bytes\":" + std::to_string(kBlockBytes) +
+                  ",\"force_removes\":" + std::to_string(h->force_removes) + ",\"adapter_write_lock\":" + (h->marks_only() ? "true" : "false") + ",\"remove_batch\":" + std::to_string(h->prm.remove_batch) + ",\"graph_type\":\"" + h->prm.graph_type + "\",\"block_bytes\":" + std::to_string(kBlockBytes) +
                   ",\"remove_batches\":" + std::to_string(h->remove_batches) + ",\"removes_pending\":" + std::to_string(h->pending.size()) +
                   ",\"relabelled_adds\":" + std::to_string(h->relabelled_adds) +
                   ",\"bytes_held\":" + std::to_string(h->built ? h->index->GetMemoryUsage() : 0) +
@@ -676,7 +729,9 @@ int bk_save(bk_index* h, const char* path) {
   if (access(path, F_OK) == 0) return fail(h, BK_E_IO, "path exists already");
   if (!h->built) return fail(h, BK_E_STATE, "nothing to save before bk_build");
   try {
-    if (int rc = flush_removes(h); rc != BK_OK) return rc;  // vsag does not save its marks: the rows would come back
+    if (!h->marks_only()) {
+      if (int rc = flush_removes(h); rc != BK_OK) return rc;  // vsag does not save its marks: the rows would come back
+    }
     if (mkdir(path, 0777) != 0) return fail(h, BK_E_IO, "cannot create the directory");
     std::ofstream out(std::string(path) + "/index.vsag", std::ios::binary);
     auto r = h->index->Serialize(out);
@@ -693,6 +748,13 @@ int bk_save(bk_index* h, const char* path) {
       for (const auto& [id, label] : h->label_by_id) labels << id << " " << label << "\n";
       labels.close();
       if (!labels) return fail(h, BK_E_IO, "cannot write the labels");
+    }
+    if (h->marks_only()) {
+      std::ofstream marks(std::string(path) + "/marks.txt");
+      marks << h->pending.size() << "\n";
+      for (const int64_t label : h->pending) marks << label << "\n";
+      marks.close();
+      if (!marks) return fail(h, BK_E_IO, "cannot write the marks");
     }
     if (!out || !meta) return fail(h, BK_E_IO, "cannot write the index");
     return BK_OK;

@@ -497,14 +497,14 @@ Not fitting: Lucene accepts only `float[]` (one copy of every vector at the boun
 
 ## The FAISS adapter (`adapters/faiss`)
 
-FAISS 1.16.1 (MIT) with OpenBLAS, both built from pinned commits by `build-deps.sh` (no root). One adapter holds seven index kinds, chosen by `params.index`. The five IVF kinds delete in the library (`remove_ids`). The two graph kinds have no delete in FAISS: the adapter marks the row dead, excludes it in every search, and builds the graph again from the live rows when `rebuild_dead_frac` of them (default 10 percent) are dead. The rebuild runs on the maintenance thread beside searches and writes, and the swap exchanges pointers, so no search waits for it. A rebuild needs about twice the memory. The code kinds keep a float32 copy of each row in the adapter for the exact rescore (`rerank_k` candidates), because FAISS's own refine index cannot remove rows.
+FAISS 1.16.1 (MIT) with OpenBLAS, both built from pinned commits by `build-deps.sh` (no root). One adapter holds eight index kinds, chosen by `params.index`. The five IVF kinds delete in the library (`remove_ids`). The three graph kinds have no delete in FAISS: the adapter marks the row dead, excludes it in every search, and builds the graph again from the live rows when `rebuild_dead_frac` of them (default 10 percent) are dead. The rebuild runs on the maintenance thread beside searches and writes, and the swap exchanges pointers, so no search waits for it. A rebuild needs about twice the memory. The code kinds keep a float32 copy of each row in the adapter for the exact rescore (`rerank_k` candidates), because FAISS's own refine index cannot remove rows.
 
 ```
 bash adapters/faiss/fetch.sh && bash adapters/faiss/build-deps.sh && make -C adapters/faiss
 make -C adapters/faiss stress     # the graph rebuild under writes and searches, with ThreadSanitizer and AddressSanitizer
 ```
 
-The code kinds rank poorly on the tiny vectors of the conformance test (2,000 rows of 32 dimensions): give them `--params '{"index":"ivfpqfs","rerank_k":2000}'` there. All seven kinds pass 14 of 14.
+The code kinds rank poorly on the tiny vectors of the conformance test (2,000 rows of 32 dimensions): give them `--params '{"index":"ivfpqfs","rerank_k":2000}'` there. All seven kinds but `hnswrabitq` passed 14 of 14 when they were added; `hnswrabitq` (2026-12-24, 18 tests) passes 15 of 18 at M 16 and `ef_construction` 40 (some added rows are not reachable at 32 dimensions) and 18 of 18 with M 32, `ef_construction` 200, and `keep_max_size_level0`.
 
 ### Settings to run at 1,000,000 vectors
 
@@ -515,8 +515,9 @@ The code kinds rank poorly on the tiny vectors of the conformance test (2,000 ro
 | RaBitQ 1 bit FastScan, rescored | `{"index":"ivfrabitqfs","rerank_k":400}` | 1 bit per component and a few factors, plus the float32 copy |
 | float32 graph | `{"index":"hnswflat","M":32,"ef_construction":200}` | HNSW, rebuilt at 10 percent dead rows |
 | 8-bit graph | `{"index":"hnswsq","rerank_k":0}` | HNSW on 8-bit codes, no float32 copy |
+| RaBitQ graph, 1 bit then 8 | `{"index":"hnswrabitq","nb_bits":8,"rerank_k":0}` | `IndexHNSWRaBitQ`: the 8-bit distance is computed only where the 1-bit bound cannot rule a row out. L2 (unit rows under cosine), 788 bytes a row at 768 dimensions before the graph. Deletes and rebuild as in the 8-bit graph. FAISS builds the graph on 1-bit distances; at 32 dimensions some rows were not reachable with M 16 (3 conformance tests) |
 
-The number of lists is chosen from the number of rows (the power of two nearest to 4 times its square root), 4,096 at 1,000,000 rows. RaBitQ uses the query bits that FAISS sets by default (4 for `ivfrabitq`, 8 for `ivfrabitqfs`) unless `rabitq_qb` is given.
+The number of lists is chosen from the number of rows (the power of two nearest to 4 times its square root), 4,096 at 1,000,000 rows. RaBitQ uses the query bits that FAISS sets by default (4 for `ivfrabitq` and `hnswrabitq`, 8 for `ivfrabitqfs`) unless `rabitq_qb` is given.
 
 ### Check at 100,000 vectors (not a claim about FAISS)
 
@@ -603,11 +604,11 @@ Not fitting: no update call; no incremental or budgeted cleanup; the vectors are
 | Part | Choice |
 | --- | --- |
 | Index | `hgraph`, graph type `nsw` (default; `graph_type` `odescent` selectable), `alpha` default, allocation blocks of 2 MiB, built as below, `max_degree` 32 (the out-degree of the base layer; the layers above get half), `ef_construction` 200 |
-| Codes (`base`) | `sq8` (default) or `sq4`, trained per dimension on the rows of the build |
+| Codes (`base`) | `sq8` (default) or `sq4`, trained per dimension on the rows of the build. `rabitq8` (with `rerank` `none`): 1 RaBitQ bit that the walk filters by and 7 more that the reorder reads, about 800 bytes a row at 768 dimensions before the graph; vsag's fused layout has no force remove and no reverse edges, so deletes only mark and the space is not reclaimed |
 | Exact copy (`rerank`) | `fp16` (default), `fp32`, or `none`. With a copy the graph is built on it, without one on the codes |
 | Delete | `FORCE_REMOVE` with `support_force_remove` and `use_reverse_edges`: the neighbours are pruned again, the last row moves into the hole, and the storage shrinks. One id per call by default; `remove_batch` N groups them (below) |
 | Update | none in the adapter (the driver removes and adds); vsag's `UpdateVector` does not do the delete repair |
-| Threads | vsag lets searches run beside adds, and a force remove takes an exclusive lock. `run` calls from one thread; `beside` and `conformance` search from a second one (`search_beside_write`). `maintain` is false |
+| Threads | vsag lets searches run beside adds, and a force remove takes an exclusive lock (`rabitq8` excepted: vsag declares no add beside search for its layout, so the adapter lets an add or remove run alone there, and the wait counts in the latency). `run` calls from one thread; `beside` and `conformance` search from a second one (`search_beside_write`). `maintain` is false |
 | Effort | `ef_search` |
 
 Seen in the source and in the checks:

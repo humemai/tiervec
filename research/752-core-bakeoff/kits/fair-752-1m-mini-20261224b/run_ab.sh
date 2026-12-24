@@ -83,6 +83,7 @@ timed() { # table name : one counted run, with the load of other programs beside
     mean="$(other_cores "$a" "$b")"; spike="$(cut -f2 "$R/load.tsv" | sort -g | tail -n 1)"
     echo "other cores during the run: mean $mean, largest minute ${spike:-none}, loadavg after $(cat /proc/loadavg)" >> "$R/env.txt"
     if [ "$rc" != 0 ] || [ "$(wc -l < "$R/result.jsonl")" != 1 ]; then echo "program failed" > "$R/RAN"; fail "$s: no result row (exit $rc)"; fi
+    ! grep -q '"violations_deleted_returned":[1-9]' "$R/result.jsonl" || { echo "a deleted row came back" > "$R/RAN"; fail "a deleted row came back"; }
     echo "result" > "$R/RAN"
     uv run --no-project python -I "$B/summarize.py" "$R/result.jsonl" | tee -a "$R/console.txt"
 }
@@ -91,7 +92,7 @@ case "$OUT" in
     truth)
         "$D" gen --pool "$POOL" --queries "$QUERIES" --n "$N" --ops "$OPS" --mix write --metric cos --seed "$SEED" --out "$TRUTH.b-tmp" >> "$R/console.txt" 2>&1 && mv "$TRUTH.b-tmp" "$TRUTH" || fail truth ;;
     smoke)
-        : > "$R/result.jsonl"; t="$WORK/tmp/truth-smoke-b.bin"
+        rm -f "$R/PASS"; : > "$R/result.jsonl"; t="$WORK/tmp/truth-smoke-b.bin"
         "$D" gen --pool "$POOL" --queries "$QUERIES" --n 20000 --ops 2000 --mix write --metric cos --seed "$SEED" --out "$t" >> "$R/console.txt" 2>&1 || fail truth
         for s in $LIBRARIES; do one picked.tsv "$s" 20000 2000 "$t" "$R/result.jsonl" || fail "smoke $s"; done
         got=$(wc -l < "$R/result.jsonl"); [ "$got" = 6 ] || fail "smoke has $got rows of 6"
@@ -101,7 +102,15 @@ case "$OUT" in
         for f in "$HERE"/results/*-r[1-5]/result.jsonl; do [ "$(cat "${f%/result.jsonl}/RAN" 2> /dev/null)" != result ] || good+=("$f"); done
         [ "${#good[@]}" -gt 0 ] || refuse "no counted run to summarize"
         uv run --no-project python -I "$B/summarize.py" "${good[@]}" > "$R/runs.md" || fail summary
-        {   cat "$R/runs.md"; printf '\n| run | cores used by other programs, largest minute |\n|---|---|\n'
+        {   cat "$R/runs.md"
+            printf '\n| label | run |\n|---|---|\n'
+            for l in $LIBRARIES; do for n in 1 2 3 4 5; do
+                d="$HERE/results/$l-r$n"; [ "$n" = 1 ] || [ -d "$d" ] || continue
+                s="$(cat "$d/RAN" 2> /dev/null || true)"
+                if [ -z "$s" ]; then s="NOT COUNTED (not run, still running, or stopped)"; elif [ "$s" != result ]; then s="FAILED: $s"; fi
+                echo "| $l-r$n | $s |"
+            done; done
+            printf '\n| run | cores used by other programs, largest minute |\n|---|---|\n'
             for f in "${good[@]}"; do d="${f%/result.jsonl}"; echo "| ${d##*/} | $(cut -f2 "$d/load.tsv" | sort -g | tail -n 1) |"; done
         } > "$R/table.md" || fail summary
         cat "$R/table.md" ;;

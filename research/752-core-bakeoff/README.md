@@ -107,10 +107,10 @@ The groups of four change from round to round (the kit's README has them), and t
 | "8-bit codes only" is not one format: the libraries differ in the scale (per vector, per dimension, or global), and RaBitQ also keeps centroids. Qdrant keeps the float32 vectors in its files, though no search reads them. | These are the libraries' designs. The tables show the size on disk and, where known, its full vectors. |
 | The effort grid has steps, so a library can land well above the target and pay for it. One step of effort also costs differently in each library. | The same grid and target for all is the fairest rule we have. |
 | Some knobs are the adapter's and not the library's: FAISS and RaBitQ rebuild after deletes, and vsag groups its removes. | The libraries have no delete, or a slow one. Without these knobs they could not run the stream. |
-| A library may size its pools from the CPUs that it sees (all the performance cores), while the quota gives it 4 cores. | Cores are not pinned one by one. It is the same for all. |
+| A library may size its pools from the CPUs that it sees (all the performance cores), while the quota gives it 2 cores (4 in the tuning runs). | Cores are not pinned one by one. It is the same for all. |
 | DiskANN3's adapter cannot save, so it has no size on disk. | The library's in-memory index has no save that this adapter can call. |
 | FAISS, vsag, and tiervec full-vector bytes are computed from row counts; Qdrant's are read from its files. `write_bytes` counts pages made dirty, not writes of the device. | What can be measured from inside the process. |
-| The claim holds 4 cores; it does not stop another job from starting on the others. | In the final the kit detects it and voids the run. |
+| A run shares the host with the other runs of its group and possibly other jobs (a quota, no core of its own). | The groups change from round to round, the median counts, and `load.tsv` records what ran beside each run. |
 
 The DiskANN3 rows of the earlier rounds had degree 32 with the library's default slack, which let a node keep more than 32 links, and a scalar range of 1.5 standard deviations. Both differ here.
 
@@ -207,7 +207,7 @@ What it does, in plain words:
                      --mix aging --metric cos --threads 3 --cpus 0-3 --work <scratch dir> --out results.jsonl
 ```
 
-The aging runs of the fair round's picked settings are the kit [`fair-752-aging-20261224c`](kits/fair-752-aging-20261224c/README.txt). The write mix at 100,000 rows on a second embedding model's vectors is the kit [`fair-752-data2-20261224`](kits/fair-752-data2-20261224/README.txt).
+The aging runs of the fair round's picked settings are the kit [`fair-752-aging-20261224c`](kits/fair-752-aging-20261224c/README.txt). The write mix at 100,000 rows on a second embedding model's vectors is the kit [`fair-752-data2-20261224b`](kits/fair-752-data2-20261224b/README.txt).
 
 `run_check.sh` with `MIXES=aging` does the three steps at 10,000 rows and 40,000 operations (about two and a half minutes per adapter; `AGING_N`, `AGING_OPS` and `AGING_SETTLE_OPS` change the size).
 

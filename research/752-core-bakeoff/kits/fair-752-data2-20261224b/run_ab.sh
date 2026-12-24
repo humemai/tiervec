@@ -136,7 +136,7 @@ PY
             cat "$R/runs.md"
             printf '\n| label | run |\n|---|---|\n'
             for l in $LIBRARIES; do for d in "$HERE/results/$l-data2" "$HERE/results/$l-data2"-r[2-5]; do
-                [[ "$d" != *-r* || -d "$d" ]] || continue
+                [[ "${d##*/}" != *-r[2-5] || -d "$d" ]] || continue
                 s="$(cat "$d/RAN" 2> /dev/null || true)"
                 if [ -z "$s" ]; then s="NOT COUNTED (not run, still running, or stopped)"; elif [ "$s" != result ]; then s="FAILED: $s"; fi
                 echo "| ${d##*/} | $s |"

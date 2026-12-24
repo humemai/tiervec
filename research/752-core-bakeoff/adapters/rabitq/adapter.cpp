@@ -446,6 +446,7 @@ int bk_load(const char* path, uint32_t dim, int metric, const char* params_json,
     h->prm.nbits = g.ix->nbits();
     h->prm.M = g.ix->M();
     h->prm.ef_construction = g.ix->ef_construction();
+    h->prm.num_clusters = g.ix->num_clusters();
   }
   h->built = built != 0;
   *out = h.release();

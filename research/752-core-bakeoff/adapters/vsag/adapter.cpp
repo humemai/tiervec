@@ -21,7 +21,8 @@
 // Beside what a batch runs: HGraph declares SUPPORT_ADD_SEARCH_DELETE_CONCURRENT for this index (src/algorithm/hgraph/hgraph_build.cpp,
 // InitFeatures), and adds and searches take force_remove_mutex_ shared while the batch takes it alone, so vsag makes them wait. It declares
 // nothing for a remove beside a remove, and CheckIdExist reads the label map without a lock, so the adapter's write_mu lets bk_add, bk_remove,
-// a batch, and bk_stats run one at a time; that wait counts in the latency of the call.
+// a batch, and bk_stats run one at a time, in the order they came; that wait counts in the latency of the call. A bk_maintain call removes a whole
+// batch whatever budget_us says: remove_batch sets how long it runs.
 // malloc_trim(0) runs once, after the build. Not after a batch: measured at 16 rows a batch, it returned 20 KB a batch on average (above 1 MB in 2 of
 // 394), because a stream that adds as much as it removes returns no block.
 // vsag adds a marked label again as a second row under the same label, and FORCE_REMOVE of that label would then take the new row. So an id that is
@@ -50,6 +51,7 @@
 #include <cmath>
 #include <cstdint>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <fstream>
 #include <map>
@@ -226,6 +228,27 @@ bool parse_params(const char* json, Params* prm) {
 
 }  // namespace
 
+// first come, first served: std::mutex would let the maintenance thread, which asks again at once, take the lock batch after batch while a write waits
+class FairMutex {
+  std::mutex m;
+  std::condition_variable turn;
+  uint64_t next = 0, serving = 0;
+
+ public:
+  void lock() {
+    std::unique_lock<std::mutex> lk(m);
+    const uint64_t mine = next++;
+    turn.wait(lk, [&] { return serving == mine; });
+  }
+  void unlock() {
+    {
+      std::lock_guard<std::mutex> lk(m);
+      ++serving;
+    }
+    turn.notify_all();
+  }
+};
+
 struct bk_index {
   uint32_t dim = 0;
   int metric = 0;
@@ -236,7 +259,7 @@ struct bk_index {
   bool built = false;
   uint64_t force_removes = 0, remove_batches = 0, relabelled_adds = 0;
   double cleanup_ms = 0, cleanup_cpu_ms = 0;  // of the FORCE_REMOVE calls
-  std::mutex write_mu;  // one of bk_add, bk_remove, a removal batch, bk_stats at a time (Deletes at the top)
+  FairMutex write_mu;  // one of bk_add, bk_remove, a removal batch, bk_stats at a time (Deletes at the top)
   std::vector<int64_t> pending;               // labels marked, not yet force removed
   std::unordered_set<int64_t> pending_set;    // the same labels
   std::unordered_map<int64_t, int64_t> label_by_id, id_by_label;  // live rows whose label is not their id
@@ -577,7 +600,7 @@ int bk_add(bk_index* h, uint64_t id, const float* vector) {
   if (!finite_vec(vector, h->dim)) return fail(h, BK_E_ARG, "a vector has a non-finite component");
   if (h->cosine && !has_length(vector, h->dim)) return fail(h, BK_E_ARG, "a zero vector under cosine");
   if (!h->built) return fail(h, BK_E_STATE, "the codes are trained in bk_build: add before build is not supported");
-  std::lock_guard<std::mutex> writing(h->write_mu);
+  std::lock_guard<FairMutex> writing(h->write_mu);
   if (h->index->CheckIdExist(h->label_of(id))) return fail(h, BK_E_EXISTS, "id is live");
   // the id's own label is taken while its old row is still stored
   const bool fresh = h->pending_set.count((int64_t)id) != 0;
@@ -612,7 +635,7 @@ int bk_remove(bk_index* h, uint64_t id) {
   if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
   GUARD_BEGIN
   if (id >= h->id_limit()) return fail(h, BK_E_ARG, "id too large (below 2^62)");
-  std::lock_guard<std::mutex> writing(h->write_mu);
+  std::lock_guard<FairMutex> writing(h->write_mu);
   const int64_t label = h->label_of(id);
   if (!h->built || !h->index->CheckIdExist(label)) return fail(h, BK_E_NOT_FOUND, "id is not live");
   std::unique_lock<std::shared_mutex> alone(h->fused_mu, std::defer_lock);
@@ -718,7 +741,7 @@ int bk_maintain(bk_index* h, uint64_t, uint32_t* did_work) {
   *did_work = 0;
   GUARD_BEGIN
   if (h->marks_only()) return BK_OK;
-  std::lock_guard<std::mutex> writing(h->write_mu);
+  std::lock_guard<FairMutex> writing(h->write_mu);
   if (h->pending.size() < h->prm.remove_batch) return BK_OK;  // one whole batch a call; the rest waits and is counted in dead_rows
   if (int rc = flush_removes(h, h->prm.remove_batch); rc != BK_OK) return rc;
   *did_work = 1;
@@ -729,7 +752,7 @@ int bk_maintain(bk_index* h, uint64_t, uint32_t* did_work) {
 int bk_stats(bk_index* h, char* buf, size_t cap, size_t* needed) {
   if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
   GUARD_BEGIN
-  std::lock_guard<std::mutex> writing(h->write_mu);
+  std::lock_guard<FairMutex> writing(h->write_mu);
   const int bits = h->prm.base.rfind("sq8", 0) == 0 || h->prm.base == "rabitq8" ? 8 : h->prm.base.rfind("sq4", 0) == 0 ? 4 : h->prm.base == "fp16" ? 16 : 32;
   // the full-precision rows that bk_save writes: the exact copy (params rerank), and the walked rows themselves with base fp16 or fp32
   const uint64_t width = (h->prm.rerank == "fp32" ? 4 : h->prm.rerank == "fp16" ? 2 : 0) + (h->prm.base == "fp32" ? 4 : h->prm.base == "fp16" ? 2 : 0);
@@ -757,7 +780,7 @@ int bk_save(bk_index* h, const char* path) {
   if (access(path, F_OK) == 0) return fail(h, BK_E_IO, "path exists already");
   if (!h->built) return fail(h, BK_E_STATE, "nothing to save before bk_build");
   try {
-    std::lock_guard<std::mutex> writing(h->write_mu);
+    std::lock_guard<FairMutex> writing(h->write_mu);
     if (!h->marks_only()) {
       if (int rc = flush_removes(h, h->pending.size()); rc != BK_OK) return rc;  // vsag does not save its marks: the rows would come back
     }

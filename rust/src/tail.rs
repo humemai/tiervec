@@ -58,8 +58,8 @@ fn max_chunk(dim: usize) -> usize {
 /// record and are scored in fp32.
 const CENTROID_ROWS: usize = if cfg!(any(loom, shuttle)) { 2 } else { 64 };
 
-/// below this dimension a 1-bit code orders the rows too poorly
-const MIN_RECORD_DIM: usize = 512;
+/// below this dimension a 1-bit code orders the rows too poorly; a test under loom or shuttle takes small vectors, to keep the model small
+const MIN_RECORD_DIM: usize = if cfg!(any(loom, shuttle)) { 16 } else { 512 };
 
 /// the bound of an estimate is taken this many times, so that a row of the answer is not left out
 const RECORD_BOUND: f32 = 1.5;

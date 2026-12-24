@@ -363,6 +363,7 @@ case "$KIND_OF_OUT" in
         labels=(data truth-dev)
         while IFS=$'\t' read -r name _; do case "$name" in '' | '#'*) ;; *) labels+=("$name-write") ;; esac; done < "$d/kit/settings.tsv"
         for v in "${two[@]}"; do labels+=("tiervec-$v-write"); done
+        labels+=("$(awk -F'\t' '!/^#/ && NF {print $1; exit}' "$d/kit/settings.tsv")-write-e-r2") # one repeat, which the pick reads
         labels+=(pick smoke order truth-100k truth-aging-100k truth-aging-1m)
         read -r -a timed_ones <<< "$REHEARSAL_RUNS"
         [[ " $REHEARSAL_RUNS " != *-1m-write-* ]] || labels+=(truth-1m)

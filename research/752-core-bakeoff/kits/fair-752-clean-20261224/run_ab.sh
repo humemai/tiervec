@@ -235,6 +235,7 @@ check_settings() { uv run --no-project python -I -B "$HERE/pick.py" check settin
 main_runs() { compgen -G "$HERE/results/*-r[1-5]/RAN" > /dev/null; }
 
 EXTRA=()
+[[ "$OUT" != smoke && "$OUT" != *-write && ! "$OUT" =~ -r[1-5]$ ]] || [ ! -f "$TREE/IMPORTING" ] || refuse "the last build-import did not finish: run OUT=build-import again"
 case "$OUT" in
     build)
         check_settings
@@ -335,9 +336,12 @@ case "$OUT" in
         for s in "${VERSIONS[@]}"; do grep -qx "${COMMIT[$s]}" "$p/pins" || refuse "the archive has no build of $s (${COMMIT[$s]}): pack again" 2; done
         (cd "$p" && sha256sum --quiet -c programs.sha256) || fail "a file of the archive differs from its checksum"
         [ "$(cut -c67- "$p/programs.sha256")" = "$(cat "$p/files")" ] || fail "the archive's lists of files differ"
-        rm -f "${TREE:?}/IMPORTED" "${ADAPTERS:?}"/*.BUILT "${TREE:?}"/versions/*/BUILT
         while IFS= read -r f; do
             [ ! -f "$WORK/$f" ] || cmp -s "$p/$f" "$WORK/$f" || ! main_runs || fail "$f differs from the one that the runs here used"
+        done < "$p/files"
+        mkdir -p "$TREE"; : > "$TREE/IMPORTING" # until every check below has passed
+        rm -f "${ADAPTERS:?}"/*.BUILT "${TREE:?}"/versions/*/BUILT
+        while IFS= read -r f; do
             mkdir -p "$WORK/$(dirname "$f")"; cp "$p/$f" "$WORK/$f"
         done < "$p/files"
         chmod +x "$D"
@@ -365,6 +369,7 @@ case "$OUT" in
         mkdir -p "$HERE/results/build"
         { grep '^flags ' "$p/cpu.txt" || true; cat "$R/cpu.txt.tmp"; } > "$HERE/results/build/cpu.txt"; rm -f "${R:?}/cpu.txt.tmp"
         printf '%s\n' $dirs > "$TREE/IMPORTED"
+        rm -f "${TREE:?}/IMPORTING"
         rm -rf "${p:?}"; cat "$HERE/results/build/cpu.txt" ;;
     data)
         ! main_runs || refuse "main runs exist: the data does not change under them"
@@ -408,7 +413,7 @@ case "$OUT" in
         claim "$TUNE_CPU" "$(core_of "${SETLIB[$s]}")" "$MEM_100k_write" "$EXPECT_100k_write"
         timed "$(setting_line "$s")" "$l" "${SETTING[$s]}" "$TUNE_THREADS" "$TUNE_SEED" write "$TUNE_N" "$TUNE_OPS" "$POOL_DEV" "$QUERIES_SOURCE" "$TRUTH_DEV" ;;
     pick)
-        ! { main_runs && picked_is_current; } || refuse "main runs exist: the picked settings do not move"
+        ! { main_runs && [ -s "$R/picked.tsv" ]; } || refuse "main runs exist: the picked settings and versions do not move"
         check_settings
         for l in $LIBRARIES tiervec; do has_setting "$l" || refuse "settings.tsv has no setting of $l" 2; done
         room_rows
@@ -471,11 +476,14 @@ case "$OUT" in
                     LC_ALL=C sort | awk -v lanes="$lanes" -v core="$core" 'BEGIN {print "settings step, before pick, on " (core == "p" ? "performance" : "efficiency") " cores, " lanes " at a time, in this order (est_hours 0.2 a run):"} {printf "%s%s", (NR % lanes == 1 ? "  " : " "), $3; if (NR % lanes == 0) print ""} END {if (NR % lanes) print ""}'
             done | tee "$R/settings-order.txt"
         fi
+        if ! picked_is_current; then
+            [ "$HOST_LABEL" = "$PICK_HOST" ] || refuse "run OUT=pick first (or copy results/pick of $PICK_HOST here)"
+            echo "The main rounds are printed after OUT=pick."
+            echo "CLEAN PASS $OUT" | tee -a "$R/console.txt"; exit 0
+        fi
         # the lead and the libraries come first in every round, the two other versions of tiervec after them
         base=(); extra=(); last=(); use=()
-        names=("${NAMES[@]}")
-        if ! picked_is_current; then names=(tiervec tiervec-second tiervec-third); for l in $LIBRARIES; do names+=("$l"); done; fi
-        for n in "${names[@]}"; do
+        for n in "${NAMES[@]}"; do
             if [[ "$n" == *b200 ]]; then extra+=("$n"); else base+=("$n"); [[ "$n" != tiervec-* ]] || last+=("$n"); fi
         done
         for l in "${!CHOSEN[@]}"; do use+=("$l=${CHOSEN[$l]}"); done

@@ -6,7 +6,7 @@ The order of work follows the bar of the next release. Each item is a GitHub iss
 
 Decided 2026-12-21, in the milestone `Core bake-off at 1M` ([#752](https://github.com/humemai/tiervec/issues/752)). Before anything below, the bake-off compares the best existing vector index libraries and their code widths on one harness at 100,000 and 1,000,000 vectors and reads their implementations. Then tiervec continues on one engine: its own graph, or DiskANN3 ([the rule](#how-the-engine-is-picked)). The pick comes after a run at 10,000,000 vectors and a comparison inside SQLite ([the order](#how-the-libraries-are-tested)). The candidates, the harness, the limits, and the order are on the issue. #723 (DiskANN3 on SQLite at 100,000 vectors, and the survey in [REUSE-SURVEY-2026-12-18.md](REUSE-SURVEY-2026-12-18.md)) is reused, not repeated.
 
-Until the bake-off picks the core, these wait: the 0.2.0 release, the ArcadeDB adapter and other adapters, the 10M and 100M gates, and the paper. The first timed runs started on 2026-12-22; the [first results](https://github.com/humemai/tiervec/issues/752#issuecomment-7957650185) are on the issue (their speed and CPU figures are [superseded](#how-the-libraries-are-tested)). There is no date: the order is kept, however long it takes. The milestone `Ready for HumemDB` continues. In the 1M update test of [#723](https://github.com/humemai/tiervec/issues/723), tiervec [met every limit](https://github.com/humemai/tiervec/issues/723#issuecomment-7947304770) in all four runs on 2026-12-22 (one run each). The bake-off decides whether tiervec keeps its own core, and after that the winner goes into HumemDB.
+Until the bake-off picks the core, these wait: the 0.2.0 release, the ArcadeDB adapter and other adapters, the 10M and 100M gates, and the paper. The first timed runs started on 2026-12-22; the [first results](https://github.com/humemai/tiervec/issues/752#issuecomment-7957650185) are on the issue (their speed and CPU figures, and some recall and memory figures, are [superseded](#how-the-libraries-are-tested)). There is no date: the order is kept, however long it takes. The milestone `Ready for HumemDB` continues. In the 1M update test of [#723](https://github.com/humemai/tiervec/issues/723), tiervec [met every limit](https://github.com/humemai/tiervec/issues/723#issuecomment-7947304770) in all four runs on 2026-12-22 (one run each). The bake-off decides whether tiervec keeps its own core, and after that the winner goes into HumemDB.
 
 ### Three choices, each compared alone
 
@@ -31,7 +31,7 @@ For 100 million vectors, 2-bit codes come first and a graph on disk ([#405](http
 
 ### How the libraries are tested
 
-Fourteen libraries were screened once, and the screening was [not a ranking](VECTOR-LIBRARIES.md#why-these-six-in-the-fair-round). On 2026-12-24 the comparison started again from the beginning. Its rules are in the kit `fair-752-clean-20261224`, which comes into the repository with the results pull request.
+Fourteen libraries were screened once, and the screening was [not a ranking](VECTOR-LIBRARIES.md#why-these-six). On 2026-12-24 the comparison started again from the beginning. Its rules are in the kit `fair-752-clean-20261224`, which comes into the repository with the results pull request.
 
 The order:
 
@@ -51,7 +51,7 @@ The rules of the comparison:
 
 Differences that remain: tiervec was developed against tests like these and had more versions to choose from, it keeps its newest rows as float32, and RaBitQ-Library makes its caller keep the full vectors.
 
-**Older figures (note of 2026-12-24).** The speed and CPU tables of the earlier runs are superseded: DiskANN3 was compiled without AVX2, and there were [other mistakes](https://github.com/humemai/tiervec/issues/752#issuecomment-8035822722) in the adapters and the test program. The old results stay as a record.
+**Older figures (note of 2026-12-24).** The speed and CPU tables of the earlier runs are superseded, and so are some of their recall and memory figures: DiskANN3 was compiled without AVX2, and there were [other mistakes](https://github.com/humemai/tiervec/issues/752#issuecomment-8035822722) in the adapters and the test program. The old results stay as a record.
 
 Later, the best ones also get searches while writes run and a second set of vectors. The test program stays as the standing benchmark of vector libraries in this repository ([#787](https://github.com/humemai/tiervec/issues/787)).
 

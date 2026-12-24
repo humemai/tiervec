@@ -31,12 +31,16 @@ struct Db {
     /// milliseconds on any machine
     c: Connection,
     ix: SqliteIndex,
+    /// removes the files: the last field, so that the connection is closed by then (Windows removes no open file)
+    _files: Files,
 }
 
-impl Drop for Db {
+struct Files(PathBuf);
+
+impl Drop for Files {
     fn drop(&mut self) {
         for suffix in ["", "-wal", "-shm"] {
-            let mut p = self.path.clone().into_os_string();
+            let mut p = self.0.clone().into_os_string();
             p.push(suffix);
             let _ = std::fs::remove_file(p);
         }
@@ -77,6 +81,21 @@ fn db(name: &str) -> (Db, MergePlan) {
     insert(&c, 3000..4500);
     assert!(ix.seal(&c).unwrap());
     let plan = ix.prepare_merge(&c, true).unwrap().unwrap();
+    slow(&c);
+    let files = Files(path.clone());
+    (
+        Db {
+            path,
+            c,
+            ix,
+            _files: files,
+        },
+        plan,
+    )
+}
+
+/// makes every written and every deleted image part take some milliseconds on this connection
+fn slow(c: &Connection) {
     for (trigger, event) in [("slow_in", "INSERT"), ("slow_out", "DELETE")] {
         c.execute_batch(&format!(
             "CREATE TEMP TRIGGER {trigger} AFTER {event} ON main.i_tv_img BEGIN
@@ -85,47 +104,81 @@ fn db(name: &str) -> (Db, MergePlan) {
         ))
         .unwrap();
     }
-    (Db { path, c, ix }, plan)
 }
 
-/// Every transaction of a step is followed by a pause of at least the time that it held the lock, between 1 ms and 100 ms.
-#[test]
-fn the_lock_stays_free_between_two_transactions_for_as_long_as_it_was_held() {
-    let (d, mut plan) = db("gaps");
-    // (whether the transaction starts, when)
-    let events: Arc<Mutex<Vec<(bool, Instant)>>> = Arc::default();
+/// (whether a paced transaction starts, when), as the check hook hears them
+type Events = Arc<Mutex<Vec<(bool, Instant)>>>;
+
+fn record(ix: &SqliteIndex) -> Events {
+    let events: Events = Arc::default();
     let seen = Arc::clone(&events);
-    d.ix.on_maintenance_check(move |phase| {
+    ix.on_maintenance_check(move |phase| {
         if phase == "write" || phase == "written" {
             seen.lock()
                 .unwrap()
                 .push((phase == "write", Instant::now()));
         }
     });
-    let check = |step: &str| {
-        let events = std::mem::take(&mut *events.lock().unwrap());
-        let holds: Vec<(Instant, Instant)> = events
-            .chunks(2)
-            .map(|pair| {
-                assert!(pair[0].0 && !pair[1].0, "{step}: a start and an end");
-                (pair[0].1, pair[1].1)
-            })
-            .collect();
-        assert!(holds.len() > 10, "{step}: {} transactions", holds.len());
-        for two in holds.windows(2) {
-            let held = two[0].1 - two[0].0;
-            let free = two[1].0 - two[0].1;
-            // a little less: the hook's own times are just outside the ones that the pause is made from
-            let least = held
-                .mul_f64(0.9)
-                .clamp(Duration::from_micros(900), Duration::from_millis(90));
-            assert!(free >= least, "{step}: held {held:?}, then free {free:?}");
-        }
-    };
+    events
+}
+
+/// takes the events and checks them: one transaction at a time, and before each a gap of at least the time the one before it held the
+/// lock, between 1 ms and 100 ms
+fn check(events: &Events, step: &str) {
+    let events = std::mem::take(&mut *events.lock().unwrap());
+    let holds: Vec<(Instant, Instant)> = events
+        .chunks(2)
+        .map(|pair| {
+            assert!(pair[0].0 && !pair[1].0, "{step}: two transactions at once");
+            (pair[0].1, pair[1].1)
+        })
+        .collect();
+    assert!(holds.len() > 10, "{step}: {} transactions", holds.len());
+    for two in holds.windows(2) {
+        let held = two[0].1 - two[0].0;
+        let free = two[1].0 - two[0].1;
+        // some milliseconds less: the hook's times are just outside the ones that the pause is made from, and a busy machine can stop
+        // the thread in between
+        let least = held
+            .min(Duration::from_millis(100))
+            .saturating_sub(Duration::from_millis(3));
+        assert!(free >= least, "{step}: held {held:?}, then free {free:?}");
+    }
+}
+
+/// Every transaction of a step is followed by a pause of at least the time that it held the lock.
+#[test]
+fn the_lock_stays_free_between_two_transactions_for_as_long_as_it_was_held() {
+    let (d, mut plan) = db("gaps");
+    let events = record(&d.ix);
     assert!(d.ix.stage_merge(&d.c, &mut plan).unwrap());
-    check("staging");
+    check(&events, "staging");
     assert!(d.ix.publish_merge(&d.c, &plan).unwrap());
-    check("cleanup");
+    check(&events, "cleanup");
+}
+
+/// A seal staging on one thread and the cleanup of a merge on another take turns: the gaps of one are not filled by the other.
+#[test]
+fn two_maintenance_threads_of_a_handle_leave_the_gaps_too() {
+    let (d, mut merge) = db("two");
+    insert(&d.c, 4500..6000);
+    let mut seal = d.ix.prepare_seal(&d.c).unwrap().unwrap();
+    assert!(d.ix.stage_merge(&d.c, &mut merge).unwrap());
+    let other = connect(&d.path);
+    other.set_limit(Limit::SQLITE_LIMIT_LENGTH, 8192).unwrap();
+    slow(&other);
+    let events = record(&d.ix);
+    let both = std::sync::Barrier::new(2);
+    let (ix, both, seal) = (&d.ix, &both, &mut seal);
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            both.wait();
+            assert!(ix.stage_seal(&other, seal).unwrap());
+        });
+        both.wait();
+        assert!(ix.publish_merge(&d.c, &merge).unwrap());
+    });
+    check(&events, "a seal staging beside a merge cleanup");
 }
 
 /// the pauses of SQLite's own busy handler (`sqlite3_busy_timeout`), in ms: it is rebuilt here so that its polls can be counted

@@ -346,6 +346,14 @@ def no_disk(groups, size):
     return sorted({n for (s, *_), cells in groups.items() if s == size for n, c in cells.items() if c["runs"] and DISK[1](c["runs"][0]) is None})
 
 
+def asked(names, chosen, size):
+    """The names the kit still runs at a size: no b200 outside 1m, and not the half of a pair that pick-1m did not choose."""
+    here = [n for n, s in names if s == size]
+    pairs = [n[:-4] for n in here if n.endswith("b200") and n[:-4] in chosen]
+    gone = {base if chosen[base] != base else f"{base}b200" for base in pairs}
+    return [n for n in here if n not in gone]
+
+
 def rules(groups, names, chosen, versions):
     print(f"## Rules\n\n{PICK_RULE}\n\n{DROP_RULE}\n")
     for size in dict.fromkeys(s for _, s in names):
@@ -373,8 +381,7 @@ def main():
     names = {(n, size): line for n, size, line in (x.split("\t") for x in Path(sys.argv[2]).read_text().splitlines())}
     every = list(dict.fromkeys(n for n, _ in names))
     groups, notes = read(kit, names)
-    chosen_file = kit / "results" / "pick-1m" / "chosen.tsv"
-    chosen = dict(x.split("\t") for x in chosen_file.read_text().splitlines()) if chosen_file.exists() else {}
+    chosen = dict(x.split("\t") for x in Path(sys.argv[5]).read_text().splitlines())  # the choices of pick-1m made with the present pins
     # tiervec: a line that records a driver and no adapters commit
     versions = {n for (n, _), line in names.items() if " adapters " not in line}
     print(f"Driver and tiervec adapter: `{sys.argv[3]}`. Adapters of the other libraries: `{sys.argv[4]}`.\n")
@@ -386,7 +393,7 @@ def main():
         table(cells, every, ROWS + (AGING_ROWS if test == "aging" else []))
         print("Searches inside the paced stream, apart:\n")
         table(cells, every, PACED_ROWS, counts_too=False)
-        repeats(cells, every)
+        repeats(cells, asked(names, chosen, size))
         neighbourhood(cells, every)
     rules(groups, names, chosen, versions)
     overridden = sorted(d.parent.name for d in [*(kit / "results").glob("*-r[1-5]/env.txt"), *(kit / "peers").glob("*/*-r[1-5]/env.txt")] if re.search(r"^KIT overrides: \S", d.read_text(), re.M))

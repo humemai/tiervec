@@ -72,8 +72,12 @@ while IFS=$'\t' read -r name lib params || [ -n "$name" ]; do # name<TAB>library
     SETTING[$name]="$params"
 done < settings.tsv
 if compgen -G "settings.tsv" > /dev/null && grep -q "^tiervec-" settings.tsv; then KIND[tiervec]=version; COMMIT[tiervec]="${COMMIT[${VERSIONS[0]}]}"; fi
-setting_line() { echo "$1 ${SETTING[$1]} driver $DRIVER_SHA adapters $ADAPTERS_SHA n $TUNE_N ops $TUNE_OPS seed $TUNE_SEED"; } # setting
-pins() { echo "$DRIVER_SHA $ADAPTERS_SHA $(sha256sum < settings.tsv | cut -c1-16)"; }
+setting_line() { # setting : a tiervec setting records its version's commit too
+    local c=""; [[ "$1" != tiervec-* ]] || c=" commit ${COMMIT[tiervec]}"
+    echo "$1 ${SETTING[$1]} driver $DRIVER_SHA adapters $ADAPTERS_SHA n $TUNE_N ops $TUNE_OPS seed $TUNE_SEED$c"
+}
+pins() { echo "$DRIVER_SHA $ADAPTERS_SHA $(sha256sum < settings.tsv | cut -c1-16) ${COMMIT[tiervec]:-}"; } # versions.tsv is not in SHA256SUMS
+chosen_is_current() { [ -f "$HERE/results/pick-1m/chosen.tsv" ] && [ "$(cat "$HERE/results/pick-1m/PINS" 2> /dev/null)" = "$(pins)" ]; }
 picked_is_current() { [ -s "$HERE/results/pick/picked.tsv" ] && [ "$(cat "$HERE/results/pick/PINS" 2> /dev/null)" = "$(pins)" ]; }
 NAMES=("${VERSIONS[@]}")
 if picked_is_current; then
@@ -86,7 +90,7 @@ if picked_is_current; then
             KIND[$name]=library; LIB[$name]="$lib"; LINE[$name]="$name $params driver $DRIVER_SHA adapters $ADAPTERS_SHA"
         fi
     done < "$HERE/results/pick/picked.tsv"
-    if [ -f "$HERE/results/pick-1m/chosen.tsv" ]; then
+    if chosen_is_current; then
         while IFS=$'\t' read -r lib name; do CHOSEN[$lib]="$name"; done < "$HERE/results/pick-1m/chosen.tsv"
     fi
 else
@@ -279,7 +283,7 @@ case "$OUT" in
         pins > "$R/PINS"; cat "$R/picked.tsv" ;;
     pick-1m)
         picked_is_current || refuse "run OUT=pick first"
-        ! compgen -G "$HERE/results/*-1m-aging-*/RAN" > /dev/null || [ ! -f "$R/chosen.tsv" ] || refuse "1m runs went on with this choice: it does not move"
+        ! compgen -G "$HERE/results/*-1m-aging-*/RAN" > /dev/null || ! chosen_is_current || refuse "1m runs went on with this choice: it does not move"
         for n in "${NAMES[@]}"; do
             [[ "$n" == *b200 ]] || continue
             for x in "${n%b200}" "$n"; do
@@ -287,7 +291,8 @@ case "$OUT" in
                 [ -f "$d/RAN" ] && [ "$(cat "$d/LINE")" = "${LINE[$x]} $(sizes 1m)" ] || refuse "$x-1m-write-p-r1 has no run with the present pins"
             done
         done
-        uv run --no-project python -I -B "$HERE/pick.py" between "$HERE/results/pick/picked.tsv" "$HERE/results" "$R/chosen.tsv" 2>&1 | tee -a "$R/console.txt" || fail pick-1m ;;
+        uv run --no-project python -I -B "$HERE/pick.py" between "$HERE/results/pick/picked.tsv" "$HERE/results" "$R/chosen.tsv" 2>&1 | tee -a "$R/console.txt" || fail pick-1m
+        pins > "$R/PINS" ;;
     smoke)
         [ -x "$D" ] || refuse "run OUT=build first"
         picked_is_current || refuse "run OUT=pick first"
@@ -324,7 +329,8 @@ case "$OUT" in
         [ -s "$HERE/results/build/cpu.txt" ] || refuse "run OUT=build first: no record of the CPU level"
         picked_is_current || refuse "run OUT=pick first (or copy results/pick of $PICK_HOST here)"
         for size in $SIZES; do for s in "${NAMES[@]}"; do [[ "$s" != *b200 || "$size" = 1m ]] || continue; printf '%s\t%s\t%s\n' "$s" "$size" "${LINE[$s]} $(sizes "$size")"; done; done > "$R/names.tsv"
-        uv run --no-project python -I -B "$HERE/summary.py" "$HERE" "$R/names.tsv" "$DRIVER_SHA" "$ADAPTERS_SHA" > "$R/table.md.tmp" &&
+        for l in "${!CHOSEN[@]}"; do printf '%s\t%s\n' "$l" "${CHOSEN[$l]}"; done > "$R/chosen.tsv"
+        uv run --no-project python -I -B "$HERE/summary.py" "$HERE" "$R/names.tsv" "$DRIVER_SHA" "$ADAPTERS_SHA" "$R/chosen.tsv" > "$R/table.md.tmp" &&
             mv "$R/table.md.tmp" "$R/table.md" || fail summary
         { printf '\nBuilt for, and chosen at run time (this host):\n\n```\n'; sed "s|$WORK/||g" "$HERE/results/build/cpu.txt"; printf '```\n'; } >> "$R/table.md"
         cat "$R/table.md" ;;

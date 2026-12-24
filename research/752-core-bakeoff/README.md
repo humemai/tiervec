@@ -91,6 +91,16 @@ A library with no eligible setting still enters the final. Of its runs that were
 
 Each kit makes the exact answers of its own stream (`truth`). All three rounds are reported. No run that counted is run again.
 
+**Changed on 2026-12-24, before any result of the final was read: two runs at a time.** `fair-752-1m-20261224` stops after its first run (`tiervec-r1`). The final is now the kit [`fair-752-1m-pair-20261224`](kits/fair-752-1m-pair-20261224/README.txt): the same programs, picked settings, stream, and exact answers, three runs of each library, two at a time, each on 4 performance cores of its own. The reason is time: 18 runs one after another take about 20 hours, and the machine has cores for two. The two runs share the memory bandwidth, the last-level cache, and the disk. Every library therefore has another neighbor in each round, and the median of its three runs counts. When the three differ by more than 5% from their median in a figure that decides, runs 4 and 5 follow with new neighbors. `load.tsv` has what ran beside each run.
+
+| Round | Side by side |
+|---|---|
+| 1 | tiervec and DiskANN3, FAISS and VSAG, Qdrant and RaBitQ |
+| 2 | RaBitQ and tiervec, DiskANN3 and FAISS, VSAG and Qdrant |
+| 3 | tiervec and VSAG, DiskANN3 and Qdrant, FAISS and RaBitQ |
+
+`tiervec-r1` of the first kit ran alone. It is not one of the three: beside tiervec's paired runs it shows what a neighbor costs. The aging runs (now `fair-752-aging-20261224b`, the same kit without the wait for the final) go between rounds 1 and 2. The order above and the paragraph below are the first kit's.
+
 **Other programs.** The final's runs are alone on the host. Before each one the kit measures 60 seconds of the host's busy CPU time less its own, and refuses to start above 0.5 cores. It measures the same during the run, and a run with more than 0.5 cores on average, or more than 2 cores in any minute, does not count and is run again. `env.txt` has the figures and the load average before and after. The tuning runs may share the host, two at a time: they only choose between the settings of one library, and the one CPU figure that decides is a sum of CPU time, not a latency. What ran beside them is in `load.tsv`, and no figure of theirs is compared between libraries.
 
 **What stays unequal**
@@ -201,7 +211,7 @@ What it does, in plain words:
                      --mix aging --metric cos --threads 3 --cpus 0-3 --work <scratch dir> --out results.jsonl
 ```
 
-The aging runs of the fair round's picked settings are the kit [`fair-752-aging-20261224`](kits/fair-752-aging-20261224/README.txt). The write mix at 100,000 rows on a second embedding model's vectors is the kit [`fair-752-data2-20261224`](kits/fair-752-data2-20261224/README.txt).
+The aging runs of the fair round's picked settings are the kit [`fair-752-aging-20261224b`](kits/fair-752-aging-20261224b/README.txt). The write mix at 100,000 rows on a second embedding model's vectors is the kit [`fair-752-data2-20261224`](kits/fair-752-data2-20261224/README.txt).
 
 `run_check.sh` with `MIXES=aging` does the three steps at 10,000 rows and 40,000 operations (about two and a half minutes per adapter; `AGING_N`, `AGING_OPS` and `AGING_SETTLE_OPS` change the size).
 

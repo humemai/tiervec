@@ -13,17 +13,23 @@
 // Build: with nsw and more than 65,536 rows, bk_build gives vsag a random 65,536 of them first (its Build, which trains the codes on at most that
 // many rows of the first batch) and Adds the rest in chunks, so that under cosine no second copy of all rows is held. odescent needs one Build.
 // The graph is built on the exact copy when there is one, else on the codes (vsag's default, build_by_base false).
-// Deletes: FORCE_REMOVE, one id per call, with "support_force_remove" and "use_reverse_edges" set: the neighbours of the row are pruned again, the last
-// row moves into the hole, and every call shrinks the storage (whole blocks are returned). Nothing is marked, so nothing can come back after a load.
-// The shrink leaves the capacity at the exact row count, so the next Add resizes (new neighbour locks and visited lists for every row: about 13 ms
-// at 1,000,000 rows). With remove_batch N > 1 a delete only marks the row (MARK_REMOVE: searches walk through it and never return it), and every
-// N-th delete removes the N marked rows with one FORCE_REMOVE call, so one shrink; that call is N times the work under the exclusive lock.
+// Deletes: bk_remove only marks (MARK_REMOVE: searches walk through the row and never return it). bk_maintain, on the driver's second thread, then
+// takes remove_batch marked rows and removes them with one FORCE_REMOVE call ("support_force_remove", "use_reverse_edges"): their neighbours are
+// pruned again, the last rows move into the holes, and the storage shrinks (whole blocks are returned). One call is one "full_cleanup" in bk_stats,
+// with its wall and CPU time; "dead_rows" are the marked rows still stored. The shrink leaves the capacity at the exact row count, so the next Add
+// resizes (new neighbour locks and visited lists for every row: about 13 ms at 1,000,000 rows).
+// Beside what a batch runs: HGraph declares SUPPORT_ADD_SEARCH_DELETE_CONCURRENT for this index (src/algorithm/hgraph/hgraph_build.cpp,
+// InitFeatures), and adds and searches take force_remove_mutex_ shared while the batch takes it alone, so vsag makes them wait. It declares
+// nothing for a remove beside a remove, and CheckIdExist reads the label map without a lock, so the adapter's write_mu lets bk_add, bk_remove,
+// a batch, and bk_stats run one at a time; that wait counts in the latency of the call.
+// malloc_trim(0) runs once, after the build. Not after a batch: measured at 16 rows a batch, it returned 20 KB a batch on average (above 1 MB in 2 of
+// 394), because a stream that adds as much as it removes returns no block.
 // vsag adds a marked label again as a second row under the same label, and FORCE_REMOVE of that label would then take the new row. So an id that is
-// added while its old row waits gets a fresh internal label (from 2^62 up; ids must be below 2^62 when N > 1) that searches translate back.
-// With remove_batch: vsag does not save its marks, so bk_save first removes the pending rows (a save changes the graph) and writes the fresh labels to labels.txt.
+// added while its old row waits gets a fresh internal label (from 2^62 up; ids must be below 2^62) that searches translate back.
+// vsag does not save its marks, so bk_save first removes the pending rows (a save changes the graph) and writes the fresh labels to labels.txt.
 // base "rabitq8" (vsag's split RaBitQ codes in its "fused" datacell: a 1-bit filter code and 7 more bits, 800 bytes a row at 768 dimensions before
 // the graph) is the exception: vsag's other split layout cannot add to a built index without the full vectors, and the fused one has no force
-// remove. So every delete only marks, whatever remove_batch says, the marked rows stay in memory until a rebuild (there is none), a re-added id
+// remove. So its deletes are never followed by a batch, whatever remove_batch says: the marked rows stay in memory until a rebuild (there is none), a re-added id
 // takes a new label, and bk_save writes the marks to marks.txt, which bk_load applies again.
 // Updates: no call here; the driver removes and adds (vsag's UpdateVector rewrites the vector without this repair, so it is not used).
 // Threads: searches run beside adds and removes ("search_beside_write"). The library says so itself: HGraph declares SUPPORT_SEARCH_CONCURRENT,
@@ -43,6 +49,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <chrono>
 #include <cstring>
 #include <fstream>
 #include <map>
@@ -57,7 +64,9 @@
 #include <unordered_set>
 #include <vector>
 
+#include <malloc.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <vsag/vsag.h>
@@ -226,6 +235,8 @@ struct bk_index {
   vsag::IndexPtr index;
   bool built = false;
   uint64_t force_removes = 0, remove_batches = 0, relabelled_adds = 0;
+  double cleanup_ms = 0, cleanup_cpu_ms = 0;  // of the FORCE_REMOVE calls
+  std::mutex write_mu;  // one of bk_add, bk_remove, a removal batch, bk_stats at a time (Deletes at the top)
   std::vector<int64_t> pending;               // labels marked, not yet force removed
   std::unordered_set<int64_t> pending_set;    // the same labels
   std::unordered_map<int64_t, int64_t> label_by_id, id_by_label;  // live rows whose label is not their id
@@ -237,8 +248,8 @@ struct bk_index {
     auto it = label_by_id.find((int64_t)id);
     return it == label_by_id.end() ? (int64_t)id : it->second;
   }
-  // 2^62 and up are the fresh labels, once there can be any
-  uint64_t id_limit() const { return marks_only() || prm.remove_batch > 1 || used_fresh || !label_by_id.empty() ? (uint64_t)kFreshLabel : 1ULL << 63; }
+  // 2^62 and up are the fresh labels
+  static uint64_t id_limit() { return (uint64_t)kFreshLabel; }
   bk_common::Tags tags;                               // for the filtered search
   std::unordered_map<uint32_t, uint64_t> tag_rows;    // live rows of each tag
   void retag(uint64_t id, uint32_t tag) {
@@ -301,17 +312,28 @@ bool new_index(bk_index* h, std::string* why) {
   return true;
 }
 
-// one FORCE_REMOVE call, so one shrink, for every pending label
-int flush_removes(bk_index* h) {
-  if (h->pending.empty()) return BK_OK;
-  auto r = h->index->Remove(h->pending, vsag::RemoveMode::FORCE_REMOVE);
+double thread_cpu_ms() {
+  timespec t{};
+  clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+  return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
+}
+
+// one FORCE_REMOVE call, so one shrink, for the `count` longest marked rows; the caller holds write_mu
+int flush_removes(bk_index* h, size_t count) {
+  if (count == 0) return BK_OK;
+  const std::vector<int64_t> batch(h->pending.begin(), h->pending.begin() + count);
+  const auto wall = std::chrono::steady_clock::now();
+  const double cpu = thread_cpu_ms();
+  auto r = h->index->Remove(batch, vsag::RemoveMode::FORCE_REMOVE);
+  h->cleanup_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - wall).count();
+  h->cleanup_cpu_ms += thread_cpu_ms() - cpu;
   if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag remove: " + r.error().message);
-  if (r.value() != h->pending.size())
-    return fail(h, BK_E_INTERNAL, "vsag removed " + std::to_string(r.value()) + " of " + std::to_string(h->pending.size()) + " rows");
-  h->force_removes += r.value();
+  if (r.value() != count)
+    return fail(h, BK_E_INTERNAL, "vsag removed " + std::to_string(r.value()) + " of " + std::to_string(count) + " rows");
+  h->force_removes += count;
   ++h->remove_batches;
-  h->pending.clear();
-  h->pending_set.clear();
+  h->pending.erase(h->pending.begin(), h->pending.begin() + count);
+  for (const int64_t label : batch) h->pending_set.erase(label);
   return BK_OK;
 }
 
@@ -493,11 +515,10 @@ const char* bk_capabilities(void) {
          "\"metrics\":[\"l2\",\"cosine\"],\"code_widths\":[4,8,16,32],\"code_note\":\"HGraph; scalar codes trained per dimension, or base rabitq8: a 1-bit RaBitQ filter code and 7 more bits\","
          "\"rerank\":\"a float16 (or float32) copy in ram, or none: by params\",\"vectors\":\"ram\",\"borrows_vectors\":false,"
          "\"native_update\":false,\"native_delete\":true,"
-         "\"delete_note\":\"FORCE_REMOVE: neighbours are pruned again, the last row moves into the hole, storage shrinks on every call. "
-         "With remove_batch N > 1 (default 1): a delete only marks (never returned by a search), and every N-th delete force removes the N "
-         "marked rows in one call. base rabitq8: a delete only marks, at every remove_batch, and the space is not reclaimed\","
+         "\"delete_note\":\"a delete only marks (never returned by a search); bk_maintain force removes remove_batch marked rows in one call: "
+         "neighbours are pruned again, the last rows move into the holes, storage shrinks. base rabitq8: the marks stay, the space is not reclaimed\","
          "\"search_beside_write\":true,"
-         "\"filters\":true,\"add_before_build\":false,\"maintain\":false,\"maintain_concurrent\":false,\"persist\":true,"
+         "\"filters\":true,\"add_before_build\":false,\"maintain\":true,\"maintain_concurrent\":true,\"persist\":true,"
          "\"effort_name\":\"ef_search\",\"effort_grid\":[10,20,30,40,60,80,100,120,160,200,240,320,400,480,640,800,1000],\"effort_auto\":false,\"abi\":1}";
   return caps.c_str();
 }
@@ -530,7 +551,7 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors)
     std::unordered_set<uint64_t> seen;
     seen.reserve(n * 2);
     for (uint64_t i = 0; i < n; ++i) {
-      if (ids[i] >= h->id_limit()) return fail(h, BK_E_ARG, "id too large (below 2^63; below 2^62 with remove_batch > 1 or base rabitq8)");
+      if (ids[i] >= h->id_limit()) return fail(h, BK_E_ARG, "id too large (below 2^62)");
       if (!seen.insert(ids[i]).second) return fail(h, BK_E_ARG, "duplicate id in bk_build");
       labels[i] = (int64_t)ids[i];
     }
@@ -541,6 +562,7 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors)
     if (h->cosine && !has_length(v, h->dim)) return fail(h, BK_E_ARG, "a zero vector under cosine");
   }
   if (int rc = build_rows(h, n, labels, vectors); rc != BK_OK) return rc;
+  malloc_trim(0);  // what the build used and freed goes back to the system, once
   h->built = true;
   h->tag_rows[0] += n;
   return BK_OK;
@@ -551,12 +573,13 @@ int bk_add(bk_index* h, uint64_t id, const float* vector) {
   if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
   GUARD_BEGIN
   if (!vector) return fail(h, BK_E_ARG, "vector is NULL");
-  if (id >= h->id_limit()) return fail(h, BK_E_ARG, "id too large (below 2^63; below 2^62 with remove_batch > 1 or base rabitq8)");
+  if (id >= h->id_limit()) return fail(h, BK_E_ARG, "id too large (below 2^62)");
   if (!finite_vec(vector, h->dim)) return fail(h, BK_E_ARG, "a vector has a non-finite component");
   if (h->cosine && !has_length(vector, h->dim)) return fail(h, BK_E_ARG, "a zero vector under cosine");
   if (!h->built) return fail(h, BK_E_STATE, "the codes are trained in bk_build: add before build is not supported");
+  std::lock_guard<std::mutex> writing(h->write_mu);
   if (h->index->CheckIdExist(h->label_of(id))) return fail(h, BK_E_EXISTS, "id is live");
-  // the id's own label is taken while its old row waits for its batch
+  // the id's own label is taken while its old row is still stored
   const bool fresh = h->pending_set.count((int64_t)id) != 0;
   const int64_t label = fresh ? h->next_label : (int64_t)id;
   if (fresh) h->used_fresh = true;  // before the row is there for a search to find
@@ -588,13 +611,13 @@ int bk_update(bk_index* h, uint64_t, const float*) {
 int bk_remove(bk_index* h, uint64_t id) {
   if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
   GUARD_BEGIN
-  if (id >= h->id_limit()) return fail(h, BK_E_ARG, "id too large (below 2^63; below 2^62 with remove_batch > 1 or base rabitq8)");
+  if (id >= h->id_limit()) return fail(h, BK_E_ARG, "id too large (below 2^62)");
+  std::lock_guard<std::mutex> writing(h->write_mu);
   const int64_t label = h->label_of(id);
   if (!h->built || !h->index->CheckIdExist(label)) return fail(h, BK_E_NOT_FOUND, "id is not live");
-  const bool batched = h->marks_only() || h->prm.remove_batch > 1;
   std::unique_lock<std::shared_mutex> alone(h->fused_mu, std::defer_lock);
   if (h->marks_only()) { ++h->fused_writers; alone.lock(); --h->fused_writers; }
-  auto r = h->index->Remove(label, batched ? vsag::RemoveMode::MARK_REMOVE : vsag::RemoveMode::FORCE_REMOVE);
+  auto r = h->index->Remove(label, vsag::RemoveMode::MARK_REMOVE);
   if (alone.owns_lock()) alone.unlock();
   if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag remove: " + r.error().message);
   if (r.value() != 1) return fail(h, BK_E_INTERNAL, "vsag removed " + std::to_string(r.value()) + " rows");
@@ -604,14 +627,9 @@ int bk_remove(bk_index* h, uint64_t id) {
     h->label_by_id.erase((int64_t)id);
     h->id_by_label.erase(label);
   }
-  if (!batched) {
-    ++h->force_removes;
-    ++h->remove_batches;
-    return BK_OK;
-  }
   h->pending.push_back(label);
   h->pending_set.insert(label);
-  return !h->marks_only() && h->pending.size() >= h->prm.remove_batch ? flush_removes(h) : BK_OK;
+  return BK_OK;
   GUARD_END(h)
 }
 
@@ -698,12 +716,20 @@ int bk_maintain(bk_index* h, uint64_t, uint32_t* did_work) {
   if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
   if (!did_work) return fail(h, BK_E_ARG, "did_work is NULL");
   *did_work = 0;
+  GUARD_BEGIN
+  if (h->marks_only()) return BK_OK;
+  std::lock_guard<std::mutex> writing(h->write_mu);
+  if (h->pending.size() < h->prm.remove_batch) return BK_OK;  // one whole batch a call; the rest waits and is counted in dead_rows
+  if (int rc = flush_removes(h, h->prm.remove_batch); rc != BK_OK) return rc;
+  *did_work = 1;
   return BK_OK;
+  GUARD_END(h)
 }
 
 int bk_stats(bk_index* h, char* buf, size_t cap, size_t* needed) {
   if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
   GUARD_BEGIN
+  std::lock_guard<std::mutex> writing(h->write_mu);
   const int bits = h->prm.base.rfind("sq8", 0) == 0 || h->prm.base == "rabitq8" ? 8 : h->prm.base.rfind("sq4", 0) == 0 ? 4 : h->prm.base == "fp16" ? 16 : 32;
   // the full-precision rows that bk_save writes: the exact copy (params rerank), and the walked rows themselves with base fp16 or fp32
   const uint64_t width = (h->prm.rerank == "fp32" ? 4 : h->prm.rerank == "fp16" ? 2 : 0) + (h->prm.base == "fp32" ? 4 : h->prm.base == "fp16" ? 2 : 0);
@@ -714,6 +740,8 @@ int bk_stats(bk_index* h, char* buf, size_t cap, size_t* needed) {
                   ",\"force_removes\":" + std::to_string(h->force_removes) + ",\"adapter_write_lock\":" + (h->marks_only() ? "true" : "false") + ",\"remove_batch\":" + std::to_string(h->prm.remove_batch) + ",\"graph_type\":\"" + h->prm.graph_type + "\",\"block_bytes\":" + std::to_string(kBlockBytes) +
                   ",\"remove_batches\":" + std::to_string(h->remove_batches) + ",\"removes_pending\":" + std::to_string(h->pending.size()) +
                   ",\"relabelled_adds\":" + std::to_string(h->relabelled_adds) +
+                  ",\"dead_rows\":" + std::to_string(h->pending.size()) + ",\"full_cleanups\":" + std::to_string(h->remove_batches) +
+                  ",\"full_cleanup_ms\":" + std::to_string((uint64_t)h->cleanup_ms) + ",\"full_cleanup_cpu_ms\":" + std::to_string((uint64_t)h->cleanup_cpu_ms) +
                   ",\"bytes_held\":" + std::to_string(h->built ? h->index->GetMemoryUsage() : 0) +
                   ",\"threads_build\":" + std::to_string(h->threads) + "}";
   if (needed) *needed = s.size() + 1;
@@ -729,8 +757,9 @@ int bk_save(bk_index* h, const char* path) {
   if (access(path, F_OK) == 0) return fail(h, BK_E_IO, "path exists already");
   if (!h->built) return fail(h, BK_E_STATE, "nothing to save before bk_build");
   try {
+    std::lock_guard<std::mutex> writing(h->write_mu);
     if (!h->marks_only()) {
-      if (int rc = flush_removes(h); rc != BK_OK) return rc;  // vsag does not save its marks: the rows would come back
+      if (int rc = flush_removes(h, h->pending.size()); rc != BK_OK) return rc;  // vsag does not save its marks: the rows would come back
     }
     if (mkdir(path, 0777) != 0) return fail(h, BK_E_IO, "cannot create the directory");
     std::ofstream out(std::string(path) + "/index.vsag", std::ios::binary);

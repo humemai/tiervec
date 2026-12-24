@@ -142,7 +142,9 @@ PY
     summary)
         shopt -s nullglob; files=("$HERE"/results/*-data2/result.jsonl "$HERE"/results/*-data2-r2/result.jsonl)
         [ "${#files[@]}" -gt 0 ] || refuse "no run to summarize"
-        uv run --no-project python -I -B "$BIN/summarize.py" "${files[@]}" > "$R/runs.md" || fail summary
+        good=(); for f in "${files[@]}"; do [ "$(cat "${f%/result.jsonl}/RAN" 2> /dev/null)" != result ] || good+=("$f"); done
+        [ "${#good[@]}" -gt 0 ] || refuse "no counted run to summarize"
+        uv run --no-project python -I -B "$BIN/summarize.py" "${good[@]}" > "$R/runs.md" || fail summary
         {   printf '## Write mix, 100,000 rows of a second data set (BGE-base-en-v1.5, BEIR NQ), the picked settings of the fair round. Runs may have shared the host.\n\n'
             cat "$R/runs.md"
             printf '\n| label | run |\n|---|---|\n'
@@ -167,9 +169,9 @@ PY
         four="$(four_cores "$allowed")" || refuse "no 4 physical cores in cpus $allowed" 5
         echo "run cpus $four of $allowed" >> "$R/env.txt"
         exec 9> "$R/lock"; flock -n 9 || refuse "$OUT is running already"
-        exec 8> "$WORK/runs.lock"; mode=-s; [[ "$OUT" != *-r2 ]] || mode=-x; flock "$mode" -n 8 || refuse "a -r2 run runs without other runs of this kit: one of them is going"
+        exec 8> "$WORK/runs.lock"; flock -x -n 8 || refuse "another run of this kit is going: one at a time"
         : > "$R/result.jsonl"; rc=0
-        watch_load > "$R/load.tsv" 9>&- & mon=$!
+        watch_load > "$R/load.tsv" 9>&- 8>&- & mon=$!
         taskset -a -p -c "$four" $$ > /dev/null || refuse "cannot set the cpus $four" 5  # before the program starts: it and all its threads inherit the set
         a="$(snap)"; LABEL="$OUT" one "$lib" "$TRUTH" "$N" "$OPS" "$R/result.jsonl" --cpus "$four" 9>&- || rc=$?
         b="$(snap)"; kill "$mon" 2> /dev/null || true; wait "$mon" 2> /dev/null || true

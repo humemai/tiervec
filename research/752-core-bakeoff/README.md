@@ -193,8 +193,6 @@ What it does, in plain words:
 - **Probes.** Every 20th write is probed (the new row must be found by its own vector). A probe that fails is searched once more, untimed, at the highest effort of the adapter's grid, and the result line counts both (`probe_not_found`, `probe_not_found_but_found_at_top_effort`). In the 100,000-row checks hnswlib missed 5 of 5,671 probes in each of two runs, and none of the 5 was found at its highest effort (1000): the rows are lost to the graph (unreachable), not merely hard to reach. tiervec missed none.
 - The default rate is 300 operations per second (200 for the other mixes). `capacity_hint` is 1.5 n (the other mixes: n plus the operations), room for a library that frees slots late.
 
-The aging runs of the fair round's picked settings are the kit [`fair-752-aging-20261224`](kits/fair-752-aging-20261224/README.txt). The write mix at 100,000 rows on a second embedding model's vectors is the kit [`fair-752-data2-20261224`](kits/fair-752-data2-20261224/README.txt).
-
 ```
 # the derived pool file (once, about a minute), then the exact answers (13 checkpoints of 500 queries, a few minutes), then the run
 ./target/release/bakeoff aging-pool --pool <pool.bin> --out aging-pool.bin --n 100000 --ops 810000
@@ -202,6 +200,8 @@ The aging runs of the fair round's picked settings are the kit [`fair-752-aging-
 ./target/release/bakeoff run --adapter <lib.so> --pool aging-pool.bin --queries <q.bin> --truth truth-aging.bin --n 100000 --ops 810000 \
                      --mix aging --metric cos --threads 3 --cpus 0-3 --work <scratch dir> --out results.jsonl
 ```
+
+The aging runs of the fair round's picked settings are the kit [`fair-752-aging-20261224`](kits/fair-752-aging-20261224/README.txt). The write mix at 100,000 rows on a second embedding model's vectors is the kit [`fair-752-data2-20261224`](kits/fair-752-data2-20261224/README.txt).
 
 `run_check.sh` with `MIXES=aging` does the three steps at 10,000 rows and 40,000 operations (about two and a half minutes per adapter; `AGING_N`, `AGING_OPS` and `AGING_SETTLE_OPS` change the size).
 

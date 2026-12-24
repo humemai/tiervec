@@ -96,7 +96,9 @@ case "$OUT" in
     summary)
         shopt -s nullglob; files=("$HERE"/results/*-aging/result.jsonl "$HERE"/results/*-aging-r2/result.jsonl)
         [ "${#files[@]}" -gt 0 ] || refuse "no run to summarize"
-        uv run --no-project python -I -B "$BIN/summarize.py" "${files[@]}" > "$R/runs.md" || fail summary
+        good=(); for f in "${files[@]}"; do [ "$(cat "${f%/result.jsonl}/RAN" 2> /dev/null)" != result ] || good+=("$f"); done
+        [ "${#good[@]}" -gt 0 ] || refuse "no counted run to summarize"
+        uv run --no-project python -I -B "$BIN/summarize.py" "${good[@]}" > "$R/runs.md" || fail summary
         {   printf '## Aging, 100,000 rows: the picked settings of the fair round. Runs may have shared the host, so read the times beside the load below.\n\n'
             cat "$R/runs.md"
             printf '\n| label | run |\n|---|---|\n'
@@ -121,7 +123,7 @@ case "$OUT" in
         exec 9> "$R/lock"; flock -n 9 || refuse "$OUT is running already"
         exec 8> "$WORK/runs.lock"; mode=-s; [[ "$OUT" != *-r2 ]] || mode=-x; flock "$mode" -n 8 || refuse "a -r2 run runs without other runs of this kit: one of them is going"
         : > "$R/result.jsonl"; rc=0
-        watch_load > "$R/load.tsv" 9>&- & mon=$!
+        watch_load > "$R/load.tsv" 9>&- 8>&- & mon=$!
         a="$(snap)"; LABEL="$OUT" one "$lib" "$POOL_AGING" "$TRUTH" "$N" "$OPS" "$R/result.jsonl" --settle-ops "$SETTLE_OPS" --cpus "$allowed" 9>&- || rc=$?
         b="$(snap)"; kill "$mon" 2> /dev/null || true; wait "$mon" 2> /dev/null || true
         echo "other cores during the run: mean $(other_cores "$a" "$b"), loadavg after $(cat /proc/loadavg)" >> "$R/env.txt"

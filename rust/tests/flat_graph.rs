@@ -1,6 +1,6 @@
 //! `graph.flat` (tiervec#752): a graph without upper layers whose entry is the row nearest to the mean.
 
-use tiervec::{Config, IdVector, MergeMode, Metric, Scratch, Segment, TieredIndex};
+use tiervec::{Config, Error, IdVector, MergeMode, Metric, Scratch, Segment, TieredIndex};
 
 const DIM: usize = 16;
 
@@ -98,6 +98,9 @@ fn a_flat_graph_keeps_its_form_and_finds_its_rows() {
         };
         assert!(print(true).contains(";graph.flat=true"));
         assert!(!print(false).contains("flat"));
+        // the other form is refused, not mixed in
+        let other = TieredIndex::open(&dir, config(false, codes_only));
+        assert!(matches!(other, Err(Error::Mismatch(_))));
         let t = TieredIndex::open(&dir, config(true, codes_only)).unwrap();
         let (hit, all) = found(&t, dead..next);
         assert!(hit * 100 >= all * 98, "reopened: {hit}/{all}");

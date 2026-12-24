@@ -608,6 +608,16 @@ impl TieredIndex {
                 }
             }
         }
+        if let Some(p) = parts
+            .iter()
+            .find(|p| p.segment.info().flat != cfg.graph.flat)
+        {
+            return Err(Error::Mismatch(format!(
+                "a segment was made with graph.flat {}, and this configuration has {}; open the index with the form that it was made with",
+                p.segment.info().flat,
+                cfg.graph.flat
+            )));
+        }
         let standard = crate::config::GraphParams::defaults();
         if (m.graph_m != cfg.graph.m && cfg.graph.m != standard.m)
             || (m.ef_construction != cfg.graph.ef_construction

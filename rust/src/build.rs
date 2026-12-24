@@ -1141,7 +1141,8 @@ impl GraphBuilder {
 
     /// a row as fp32 values, from what the builder holds of it
     fn row_form(&self, row: u32, out: &mut [f32]) {
-        if !self.vectors.is_empty() {
+        // an `Sq8Sym` build takes its codes also when it holds fp32 rows, so that every builder of the same rows picks the same entry
+        if self.precision != BuildPrecision::Sq8Sym && !self.vectors.is_empty() {
             out.copy_from_slice(self.vec(row));
             return;
         }

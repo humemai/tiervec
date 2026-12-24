@@ -511,7 +511,6 @@ struct Search<'a> {
     q8: bool,
     /// the query in integers, for the dots of the walk with SQ8 codes; `None`: the float kernel of the segment
     int: Option<IntQuery>,
-    lay: std::cell::Cell<Option<&'a crate::layout::Lay>>,
     /// what the walk asks for ahead of scoring, chosen once for the search
     ahead: Ahead,
     /// the query of the RaBitQ estimator, when the segment walks on RaBitQ codes (they replace the SQ8 codes for the walk)
@@ -582,16 +581,6 @@ impl Search<'_> {
         for &x in rows {
             let row = x as usize;
             match (self.ahead, self.seg.sq8.as_ref(), self.seg.rabitq.as_ref()) {
-                (Ahead::Codes, _, _) if self.lay.get().is_some_and(|l| !l.only_links) => {
-                    let lay = self.lay.get().expect("checked");
-                    lay.prefetch_codes(row);
-                    if lay.factors(0).is_none() {
-                        let sq8 = self.seg.sq8.as_ref().expect("codes");
-                        prefetch::range(&sq8.base, row, 1);
-                        prefetch::range(&sq8.delta, row, 1);
-                        prefetch::range(&sq8.norm, row, 1);
-                    }
-                }
                 (Ahead::Codes, Some(sq8), _) => {
                     prefetch::range(sq8.codes.row(row), 0, dim);
                     prefetch::range(&sq8.base, row, 1);
@@ -610,14 +599,6 @@ impl Search<'_> {
         }
     }
 
-    #[inline(always)]
-    fn factors_of(&self, sq8: &Sq8, row: usize) -> [f32; 3] {
-        match self.lay.get().and_then(|l| l.factors(row)) {
-            Some(f) => f,
-            None => [sq8.base[row], sq8.delta[row], sq8.norm[row]],
-        }
-    }
-
     /// the distance of the walk: from the SQ8 codes when the graph has them
     fn distance(&self, query: &[f32], row: usize) -> f32 {
         if let (Some(r), Some(q)) = (self.seg.rabitq.as_ref(), self.rabitq.as_ref()) {
@@ -632,19 +613,15 @@ impl Search<'_> {
             return self.exact(query, row);
         };
         self.walked.set(self.walked.get() + 1);
-        let codes = match self.lay.get().filter(|l| !l.only_links) {
-            Some(lay) => lay.codes(row),
-            None => sq8.codes.row(row),
-        };
+        let codes = sq8.codes.row(row);
         let coded = self.centered.as_deref().unwrap_or(query);
         let dot = match &self.int {
             Some(int) => int.dot(codes),
             None => (self.seg.kernel.dot_q8)(coded, codes),
         };
-        let [base, delta, norm] = self.factors_of(sq8, row);
-        let dv = base * self.query_sum + delta * dot + self.shift;
+        let dv = sq8.base[row] * self.query_sum + sq8.delta[row] * dot + self.shift;
         match self.seg.info.metric {
-            Metric::L2 => self.query_norm - 2.0 * dv + norm,
+            Metric::L2 => self.query_norm - 2.0 * dv + sq8.norm[row],
             Metric::Cosine => 1.0 - dv,
             Metric::Dot => -dv,
         }
@@ -760,10 +737,7 @@ impl Search<'_> {
             return self.exact4(query, rows);
         };
         self.walked.set(self.walked.get() + 4);
-        let codes = match self.lay.get().filter(|l| !l.only_links) {
-            Some(lay) => rows.map(|row| lay.codes(row)),
-            None => rows.map(|row| sq8.codes.row(row)),
-        };
+        let codes = rows.map(|row| sq8.codes.row(row));
         let coded = self.centered.as_deref().unwrap_or(query);
         let dots = match &self.int {
             Some(int) => int.dot4(codes),
@@ -771,10 +745,9 @@ impl Search<'_> {
         };
         let mut out = [0.0f32; 4];
         for (r, &row) in rows.iter().enumerate() {
-            let [base, delta, norm] = self.factors_of(sq8, row);
-            let dv = base * self.query_sum + delta * dots[r] + self.shift;
+            let dv = sq8.base[row] * self.query_sum + sq8.delta[row] * dots[r] + self.shift;
             out[r] = match self.seg.info.metric {
-                Metric::L2 => self.query_norm - 2.0 * dv + norm,
+                Metric::L2 => self.query_norm - 2.0 * dv + sq8.norm[row],
                 Metric::Cosine => 1.0 - dv,
                 Metric::Dot => -dv,
             };
@@ -817,31 +790,6 @@ impl Search<'_> {
             }
             s.stamp[row] = s.walk;
             pick.push(x);
-        }
-        false
-    }
-
-    /// `gather`, and the place in `list` of each row that it takes
-    fn gather_at(
-        &self,
-        s: &mut Scratch,
-        list: &[u32],
-        pick: &mut Vec<u32>,
-        at: &mut Vec<u8>,
-    ) -> bool {
-        pick.clear();
-        at.clear();
-        for (i, &x) in list.iter().enumerate() {
-            let row = x as usize;
-            if s.stamp[row] == s.walk {
-                continue;
-            }
-            if self.stop(s, 1) {
-                return true;
-            }
-            s.stamp[row] = s.walk;
-            pick.push(x);
-            at.push(i as u8);
         }
         false
     }
@@ -1189,7 +1137,6 @@ fn prepare<'a>(
         q8,
         int,
         ahead: ahead(seg, s.prefetch),
-        lay: std::cell::Cell::new(seg.layout.get().and_then(Option::as_ref)),
         rabitq: seg
             .rabitq
             .as_ref()

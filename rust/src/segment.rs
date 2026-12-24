@@ -741,8 +741,6 @@ pub struct Segment {
     /// the 1-bit records that the walk of a codes-only segment runs on (issue #803): derived from the SQ8 codes, in memory only, and set
     /// and dropped while searches run
     pub(crate) one_bit: Cell<Option<Arc<OneBit>>>,
-    pub(crate) layout_spec: String,
-    pub(crate) layout: OnceLock<Option<crate::layout::Lay>>,
     /// the bytes of the SQ8 sections that an open dropped from the file's segment in place: the file still holds them, the segment does not
     pub(crate) dropped_code_bytes: u64,
 }
@@ -1096,10 +1094,7 @@ impl Segment {
             Vectors::External | Vectors::Codes => true,
             v => mapped || v.as_f32().is_some_and(|s| s.len() == n * dim),
         });
-        let layout_spec = std::env::var("TV_LAYOUT").unwrap_or_default();
-        let mut seg = Segment {
-            layout: OnceLock::new(),
-            layout_spec,
+        Ok(Segment {
             info,
             kernel: Kernel::of(order),
             ids,
@@ -1116,13 +1111,7 @@ impl Segment {
             rabitq,
             one_bit: Cell::new(Arc::new(None)),
             dropped_code_bytes: 0,
-        };
-        for w in seg.layout_spec.clone().split(',') {
-            if w == "bfs" || w == "dfs" {
-                crate::layout::bfs(&mut seg, w == "dfs");
-            }
-        }
-        Ok(seg)
+        })
     }
 
     /// Sets the measured effort of the footer and the rows changed since it was measured (issue #810), with the `file_length` that goes with

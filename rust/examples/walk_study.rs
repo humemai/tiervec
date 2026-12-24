@@ -247,33 +247,14 @@ fn ab() {
         while t.maintain_step().unwrap().is_some() {}
     }
     let mut s = Scratch::new();
-    // `--layout SPEC`: B is the same index opened with another memory layout (`TV_LAYOUT`)
-    let spec = arg("--layout", "none");
-    let tb = if spec == "none" {
-        None
-    } else {
-        // SAFETY: no other thread reads the environment
-        unsafe { std::env::set_var("TV_LAYOUT", &spec) };
-        let tb = TieredIndex::open(arg("--dir-b", "walk-index-b"), config()).unwrap();
-        while tb.maintain_step().unwrap().is_some() {}
-        Some(tb)
-    };
-    let tb = tb.as_ref().unwrap_or(&t);
-    let gt = std::fs::read(format!("{}/{}", arg("--data", ""), arg("--gt", "gt.bin"))).unwrap();
-    let truth: Vec<i64> = gt[8..]
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|&x| i64::from(u32::from_le_bytes(x)))
-        .collect();
-    println!("ef\ta_mean_us\tb_mean_us\tb_over_a\ta_recall\tb_recall");
+    println!("ef\ta_mean_us\tb_mean_us\tb_over_a");
     for ef in arg("--efs", "192").split(',') {
         let a = t.default_params(10).compact_ef(ef.parse().unwrap());
-        let b = match arg("--b", "same").as_str() {
+        let b = match arg("--b", "marks").as_str() {
             "upper1bit" => a.one_bit_descent(true),
             "marks" => a.early_marks(true),
             "tailfloat" => a.integer_tail(false),
-            "same" | "marks-off" => a,
+            "same" => a,
             other => panic!("--b {other}"),
         };
         let both = [a, b];
@@ -283,7 +264,7 @@ fn ab() {
                 let v = (i + round) % 2;
                 let at = cpu_us();
                 for q in block.chunks_exact(dim) {
-                    [&t, tb][v].search(q, &both[v], &mut s).unwrap();
+                    t.search(q, &both[v], &mut s).unwrap();
                 }
                 if round > 0 {
                     sum[v] += cpu_us() - at;
@@ -292,27 +273,7 @@ fn ab() {
             }
         }
         let [x, y] = [0, 1].map(|v| sum[v] / count[v] as f64);
-        let recall = [0, 1].map(|v| {
-            let mut found = 0;
-            for (q, want) in queries.chunks_exact(dim).zip(truth.as_chunks::<10>().0) {
-                let hits = [&t, tb][v].search(q, &both[v], &mut s).unwrap();
-                found += hits.iter().filter(|h| want.contains(&h.id)).count();
-            }
-            found as f64 / (queries.len() / dim * 10) as f64
-        });
-        let rollup = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap_or_default();
-        for l in rollup
-            .lines()
-            .filter(|l| l.starts_with("Rss") || l.starts_with("AnonHuge"))
-        {
-            eprintln!("{l}");
-        }
-        println!(
-            "{ef}\t{x:.1}\t{y:.1}\t{:.3}\t{:.4}\t{:.4}",
-            y / x,
-            recall[0],
-            recall[1]
-        );
+        println!("{ef}\t{x:.1}\t{y:.1}\t{:.3}", y / x);
     }
 }
 

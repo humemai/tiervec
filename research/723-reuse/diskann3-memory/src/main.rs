@@ -17,6 +17,7 @@ mod memprobe {
     }
 }
 mod recheck;
+mod replaycheck;
 #[path = "../../diskann3/src/run.rs"]
 mod run;
 mod tests;
@@ -87,6 +88,7 @@ fn main() {
         "opentime" => arms::opentime_cmd(&a),
         "vec1retrain" => vec1::retrain_cmd(&a),
         "recheck" => recheck::recheck_cmd(&a),
+        "replaycheck" => replaycheck::replaycheck_cmd(&a),
         "filtercheck" => filtercheck::filtercheck_cmd(&a),
         "test" => tests::test_cmd(&a),
         "killer" => tests::killer_cmd(&a),

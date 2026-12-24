@@ -334,6 +334,35 @@ fn block_on<F: Future>(f: F) -> F::Output {
     }
 }
 
+/// `one` on every item, on up to `threads` threads. DiskANN3's inserts and in-place deletes may run beside each other.
+fn parallel<T: Sync>(
+    threads: usize,
+    items: &[T],
+    one: impl Fn(&T) -> ANNResult<()> + Sync,
+) -> ANNResult<()> {
+    // below this, starting threads costs more than they save
+    if threads <= 1 || items.len() < 16 {
+        return items.iter().try_for_each(one);
+    }
+    let next = AtomicU32::new(0);
+    std::thread::scope(|sc| {
+        let hs: Vec<_> = (0..threads.min(items.len()))
+            .map(|_| {
+                sc.spawn(|| {
+                    while let Some(x) = items.get(next.fetch_add(1, Relaxed) as usize) {
+                        one(x)?;
+                    }
+                    Ok::<_, ANNError>(())
+                })
+            })
+            .collect();
+        hs.into_iter().try_for_each(|h| {
+            h.join()
+                .map_err(|_| ANNError::message("a graph thread panicked"))?
+        })
+    })
+}
+
 /// The squared L2 distance of a query in code units to a code.
 fn units_to_code(u: &[f32], code: &[u8]) -> f32 {
     #[cfg(target_arch = "x86_64")]
@@ -479,19 +508,25 @@ impl Graph {
         batch: Vec<(i64, Option<Box<[u8]>>)>,
         threads: usize,
     ) -> ANNResult<()> {
+        let gone: Vec<u32> = {
+            let mut map = self.rows();
+            batch
+                .iter()
+                .filter_map(|(row, _)| map.remove(row))
+                .collect()
+        };
+        parallel(threads, &gone, |slot| {
+            block_on(self.ix.inplace_delete(
+                Strategy,
+                &Ctx,
+                slot,
+                3,
+                InplaceDeleteMethod::TwoHopAndOneHop,
+            ))
+        })?;
+        slots.retired.extend(gone);
         let mut inserts = Vec::new();
         for (row, code) in batch {
-            let old = self.rows().remove(&row);
-            if let Some(slot) = old {
-                block_on(self.ix.inplace_delete(
-                    Strategy,
-                    &Ctx,
-                    &slot,
-                    3,
-                    InplaceDeleteMethod::TwoHopAndOneHop,
-                ))?;
-                slots.retired.push(slot);
-            }
             if let Some(code) = code {
                 let slot = match slots.free.pop() {
                     Some(s) => s,
@@ -506,28 +541,8 @@ impl Graph {
                 inserts.push((slot, code));
             }
         }
-        let ix = &self.ix;
-        let one =
-            |(slot, code): &(u32, Box<[u8]>)| block_on(ix.insert(&Strategy, &Ctx, slot, &**code));
-        if threads <= 1 || inserts.len() < 64 {
-            return inserts.iter().try_for_each(one);
-        }
-        let next = AtomicU32::new(0);
-        std::thread::scope(|sc| {
-            let hs: Vec<_> = (0..threads)
-                .map(|_| {
-                    sc.spawn(|| {
-                        while let Some(x) = inserts.get(next.fetch_add(1, Relaxed) as usize) {
-                            one(x)?;
-                        }
-                        Ok::<_, ANNError>(())
-                    })
-                })
-                .collect();
-            hs.into_iter().try_for_each(|h| {
-                h.join()
-                    .map_err(|_| ANNError::message("an insert thread panicked"))?
-            })
+        parallel(threads, &inserts, |(slot, code)| {
+            block_on(self.ix.insert(&Strategy, &Ctx, slot, &**code))
         })
     }
     /// DiskANN3's consolidation of one slot: replace edges to deleted slots with their neighbours, pruned.

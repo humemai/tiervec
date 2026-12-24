@@ -66,6 +66,9 @@ pub struct Options {
     pub sigmas: f32,
     /// a snapshot is written when the rows changed since the last one exceed this share of the live rows
     pub snapshot_share: f64,
+    /// a close writes a snapshot when more than a tenth of `snapshot_share` changed, so that the next open has next to nothing to
+    /// replay; after a crash the open replays up to `snapshot_share` of the rows
+    pub save_on_close: bool,
     /// a pass that removes edges to deleted slots starts when they exceed this share of the live rows
     pub consolidate_share: f64,
     /// threads of a build and of the replay at open
@@ -96,6 +99,7 @@ impl Options {
             rerank: usize::MAX,
             sigmas: 4.0,
             snapshot_share: 0.1,
+            save_on_close: true,
             consolidate_share: 0.05,
             threads: std::thread::available_parallelism().map_or(1, |n| n.get()),
             min_rows: 1000,
@@ -145,6 +149,9 @@ pub enum Apply {
     /// only in `step` (tests)
     Manual,
 }
+
+/// The log rows that one round of the running index applies.
+const BATCH: usize = 256;
 
 /// The most changes that `History` keeps (16 bytes each). A connection whose view is older than all of them is answered by a full scan.
 const MOST_CHANGES: usize = 1 << 20;
@@ -405,7 +412,8 @@ impl Index {
         {
             let mut w = lock(&s.worker);
             loop {
-                let n = s.apply_batch(&mut w, s.o.threads)?;
+                // no search runs yet: large batches keep the threads busy
+                let n = s.apply_batch(&mut w, s.o.threads, 4096)?;
                 if n == 0 {
                     break;
                 }
@@ -502,7 +510,9 @@ impl Index {
     }
     /// (live rows in the graph, slots handed out, slots free, slots retired, mean degree)
     pub fn shape(&self) -> (usize, usize, usize, usize, f64) {
-        let w = lock(&self.s.worker);
+        self.shape_of(&lock(&self.s.worker))
+    }
+    fn shape_of(&self, w: &Worker) -> (usize, usize, usize, usize, f64) {
         let g = self.s.graph.read().unwrap_or_else(PoisonError::into_inner);
         g.as_ref().map_or((0, 0, 0, 0, 0.0), |g| {
             (
@@ -583,6 +593,15 @@ impl Drop for Index {
         self.s.stop.store(true, SeqCst);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
+        }
+        if self.s.o.save_on_close {
+            let mut w = lock(&self.s.worker);
+            let live = self.shape_of(&w).0;
+            if w.changed as f64 > 0.1 * self.s.o.snapshot_share * live as f64
+                && let Err(e) = self.s.snapshot(&mut w)
+            {
+                self.s.count(&*e);
+            }
         }
     }
 }
@@ -855,9 +874,9 @@ impl Shared {
         Ok(())
     }
 
-    /// Applies the next committed log rows (at most 256). Returns how many it took. When the log no longer continues what the graph
+    /// Applies the next committed log rows (at most `most`). Returns how many it took. When the log no longer continues what the graph
     /// holds (another process trimmed past it, or the database is another history), the graph is loaded or built again.
-    fn apply_batch(&self, w: &mut Worker, threads: usize) -> Res<usize> {
+    fn apply_batch(&self, w: &mut Worker, threads: usize, most: usize) -> Res<usize> {
         let g = self.graph.read().unwrap_or_else(PoisonError::into_inner);
         let Some(g) = g.as_ref() else { return Ok(0) };
         let (at, seen) = {
@@ -872,10 +891,10 @@ impl Shared {
             return Ok(0);
         }
         let rows: Vec<(i64, Option<i64>, i64)> = tx
-            .prepare_cached(
-                "SELECT seq, id, tag FROM dk_log WHERE seq > ?1 ORDER BY seq LIMIT 256",
-            )?
-            .query_map([at.seq], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .prepare_cached("SELECT seq, id, tag FROM dk_log WHERE seq > ?1 ORDER BY seq LIMIT ?2")?
+            .query_map(params![at.seq, most as i64], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
             .collect::<Result<_, _>>()?;
         let Some(&(seq, _, tag)) = rows.last() else {
             return Ok(0);
@@ -1095,7 +1114,7 @@ impl Shared {
         if self.lost(&w)? {
             return self.reload(&mut w);
         }
-        while self.apply_batch(&mut w, 1)? > 0 {}
+        while self.apply_batch(&mut w, 1, BATCH)? > 0 {}
         self.tidy(&mut w)?;
         Ok(())
     }
@@ -1114,7 +1133,7 @@ impl Shared {
             self.reload(&mut w)?;
             return Ok(true);
         }
-        let n = self.apply_batch(&mut w, 1)?;
+        let n = self.apply_batch(&mut w, 1, BATCH)?;
         let cleaned = self.tidy(&mut w)?;
         Ok(n > 0 || cleaned)
     }

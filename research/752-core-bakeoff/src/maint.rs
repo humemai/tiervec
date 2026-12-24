@@ -24,6 +24,8 @@ struct Shared {
     cpu_us: AtomicU64,
     max_us: AtomicU64,
     error: Mutex<Option<String>>,
+    /// the CPU clock of the maintenance thread
+    clock: std::sync::OnceLock<ThreadClock>,
 }
 impl Shared {
     /// One call. `other` reads the CPU of the driver thread when the call runs beside it: the call's CPU is that of the whole process without
@@ -77,6 +79,7 @@ impl Maint {
             let (idx, s2) = (idx.clone(), s.clone());
             let driver = ThreadClock::of_this_thread();
             MaintThread::start(s.stop.clone(), move || {
+                let _ = s2.clock.set(ThreadClock::of_this_thread());
                 while !s2.stop.load(SeqCst) {
                     if s2.hold.load(SeqCst) {
                         std::thread::sleep(Duration::from_millis(1));
@@ -98,6 +101,9 @@ impl Maint {
                 }
             })
         });
+        while concurrent && s.clock.get().is_none() {
+            std::thread::yield_now();
+        }
         Maint {
             idx,
             on,
@@ -125,6 +131,10 @@ impl Maint {
     /// True when no maintenance can be running now or start before `hold(false)`: the CPU of the process is then the driver's own work.
     pub fn quiet(&self) -> bool {
         !self.concurrent || (self.s.hold.load(SeqCst) && !self.s.active.load(SeqCst))
+    }
+    /// CPU seconds of the maintenance thread so far (0 without one); readable while the thread lives, so before `drain`.
+    pub fn thread_cpu_s(&self) -> f64 {
+        self.s.clock.get().map_or(0.0, ThreadClock::s)
     }
     /// Stops the thread (its running call ends first) and calls `bk_maintain` until it has no more work.
     pub fn drain(&mut self, max: Duration) -> Drain {

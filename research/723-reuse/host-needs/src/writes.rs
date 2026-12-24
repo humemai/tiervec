@@ -133,7 +133,7 @@ pub fn summary(mut v: Vec<u64>) -> Value {
         v.get(((v.len() as f64 * p).ceil() as usize).saturating_sub(1))
             .map_or(0.0, |&x| x as f64 / 1e3)
     };
-    json!({"count": v.len(), "p50_ms": at(0.5), "p99_ms": at(0.99), "max_ms": at(1.0),
+    json!({"count": v.len(), "p50_ms": at(0.5), "p99_ms": at(0.99), "p999_ms": at(0.999), "max_ms": at(1.0),
         "total_ms": v.iter().sum::<u64>() as f64 / 1e3})
 }
 
@@ -292,10 +292,21 @@ pub fn writes_cmd(a: &Args) -> Res<()> {
         line_quiet(&out, record("txn", h))?;
     }
     for &(start_us, end_us, rows) in n.large.lock().unwrap().iter() {
-        line(
-            &out,
-            json!({"t": "large_merge", "at_s": start_us as f64 / 1e6, "seconds": (end_us - start_us) as f64 / 1e6, "rows": rows}),
-        )?;
+        line(&out, {
+            // the cleanup of that merge: from the start of its first delete to the end of its last one
+            let clean: Vec<&lock::Held> = held
+                .iter()
+                .filter(|h| {
+                    h.kind == "cleanup of images (merge thread)"
+                        && h.start_us >= start_us
+                        && h.start_us < end_us
+                })
+                .collect();
+            let from = clean.iter().map(|h| h.start_us).min().unwrap_or(0);
+            let to = clean.iter().map(|h| h.start_us + h.us).max().unwrap_or(0);
+            json!({"t": "large_merge", "at_s": start_us as f64 / 1e6, "seconds": (end_us - start_us) as f64 / 1e6, "rows": rows,
+                    "cleanup_s": (to - from) as f64 / 1e6, "cleanup_holds": clean.len()})
+        })?;
     }
     for &(op, start_us, waited, call, wal_now) in &slow {
         let mut v = slow_wait(&held, op, start_us, waited, call);

@@ -23,7 +23,8 @@
 // built from no rows gets no room. bk_stats counts a "capacity_doublings" when an add found no room all the same, and reports "full_cleanups" (the rebuilds),
 // "full_cleanup_ms", and "full_cleanup_cpu_ms", cumulative since bk_open.
 //
-// A rebuild copies the rows a batch at a time (params "rebuild_batch", default 10000), after training new centroids on a tenth of them (at least 10,000):
+// A rebuild copies the rows a batch at a time (params "rebuild_batch", default 10000), after training new centroids on a tenth of them (at least 10,000,
+// and 256 for each centroid):
 // one block of all rows, and the library's normalized copy of it, would be about 6 GB at 1,000,000 rows of 768 dimensions. The price: only the first
 // batch is linked by exact distances, the others through their codes, and the rebuild takes about twice as long. "rebuild_batch" 0 rebuilds
 // from one block. Small indexes (no more rows than a batch) always do. The old and the new graph are both held until the swap.
@@ -320,7 +321,7 @@ void graph_rebuild(const bk_index* h, Graph& g, const std::vector<std::pair<uint
     block.assign(count * h->pdim, 0.0f);
     for (size_t i = 0; i < count; ++i) std::memcpy(block.data() + i * h->pdim, rows[row(i)].second, sizeof(float) * h->dim);
   };
-  const size_t sample = std::min(n, std::max({n / 10, size_t{10000}, h->prm.num_clusters}));
+  const size_t sample = std::min(n, std::max({n / 10, size_t{10000}, 256 * h->prm.num_clusters}));
   copy(sample, [&](size_t i) { return i * n / sample; });  // evenly over the whole list, the latest rows too
   g.ix->train(block.data(), sample, threads);
   std::vector<float>().swap(block);

@@ -86,7 +86,7 @@ impl Segment {
     #[doc(hidden)]
     pub fn cut(&self, dead: &[u64]) -> Result<Segment, Error> {
         let mut out = self.grow(&[], 1)?;
-        let width = 1 + 2 * out.info.m as usize;
+        let m = out.info.m as usize;
         let gone = |r: u32| dead[r as usize >> 6] >> (r & 63) & 1 != 0;
         for row in 0..out.info.n as u32 {
             if gone(row) || !out.links0(row as usize).iter().any(|&x| gone(x)) {
@@ -109,10 +109,10 @@ impl Segment {
                 .map(|&x| (distance(&out, &from, &out.row_vector(x as usize)), x))
                 .collect();
             near.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let list = if near.len() < width {
+            let list = if near.len() <= 2 * m {
                 near.iter().map(|&(_, x)| x).collect()
             } else {
-                select(&out, &near, width - 1, true)
+                select(&out, &near, 2 * m, true)
             };
             set(out.grown.as_mut().expect("grown"), row, &list);
         }
@@ -144,16 +144,15 @@ impl Segment {
                 return Err(Error::Argument(format!("id {id} is there already")));
             }
         }
-        let width = 1 + 2 * m;
         let mut links = match &self.grown {
             Some(g) => g.clone(),
             None => {
+                // a build can leave a list longer than 2m (`force_into` of the orphan repair)
+                let longest = (0..n).map(|r| self.links0(r).len()).max().unwrap_or(0);
+                let width = 1 + longest.max(2 * m);
                 let mut flat = vec![0u32; n * width];
                 for (row, slot) in flat.chunks_exact_mut(width).enumerate() {
                     let l = self.links0(row);
-                    if l.len() >= width {
-                        return Err(Error::Argument(format!("row {row} has {} links", l.len())));
-                    }
                     slot[0] = l.len() as u32;
                     slot[1..=l.len()].copy_from_slice(l);
                 }
@@ -232,7 +231,10 @@ impl Segment {
         for (i, v) in vectors.iter().enumerate() {
             let row = (n + i) as u32;
             // a row is found once a list leads to it, so the walk sees the rows added before it
+            // the search sees the rows below this one alone: the later rows of the batch are not linked yet
+            out.info.n = row as usize;
             let hits = graph::search(&out, v, &params, ef, None, &mut scratch);
+            out.info.n = n + added.len();
             let mut near: Vec<(f32, u32)> = hits
                 .iter()
                 .filter_map(|h| out.row_of(h.id))
@@ -244,7 +246,7 @@ impl Segment {
             let chosen = select(&out, &near, m, false);
             for &other in &chosen {
                 let list = out.links0(other as usize);
-                let list = if list.len() + 1 < width {
+                let list = if list.len() < 2 * m {
                     let mut list = list.to_vec();
                     list.push(row);
                     list
@@ -256,7 +258,7 @@ impl Segment {
                         .map(|&x| (distance(&out, &from, &out.row_vector(x as usize)), x))
                         .collect();
                     near.sort_by(|a, b| a.0.total_cmp(&b.0));
-                    select(&out, &near, width - 1, true)
+                    select(&out, &near, 2 * m, true)
                 };
                 set(out.grown.as_mut().expect("grown"), other, &list);
             }

@@ -756,6 +756,9 @@ impl Segment {
     /// and a file that could not be written completely is removed. The bytes are those that Java writes for the same graph.
     pub fn write(&self, path: impl AsRef<Path>) -> Result<SegmentInfo, Error> {
         let path = path.as_ref();
+        if self.grown.is_some() {
+            return Err(Error::Unsupported("a grown segment cannot be saved".into()));
+        }
         let bytes = self.to_image();
         let mut file = OpenOptions::new()
             .write(true)

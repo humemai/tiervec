@@ -107,7 +107,8 @@ impl<T: Copy + Default> Rows<T> {
 
     /// makes the last chunk this array's own, so that the next row goes into it and no table of slots is made
     pub(crate) fn own_last(&mut self) {
-        if let Some(c) = self.chunks.last_mut() {
+        let full = CHUNK_ROWS.saturating_mul(self.width);
+        if let Some(c) = self.chunks.last_mut().filter(|c| c.len() < full) {
             Arc::make_mut(c);
         }
     }

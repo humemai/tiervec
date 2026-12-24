@@ -5,3 +5,5 @@ rabitq-old	rabitq	eed77cb7d50fe618e730a7cda97e863846f6b327	{"nbits":8,"M":16,"ef
 rabitq-new	rabitq	0057902fce71cccaa566beaaef4a1c743a1a2b5b	{"nbits":8,"M":16,"ef_construction":200,"num_clusters":16,"rebuild_dead_frac":0.2}
 qdrant-old	qdrant	eed77cb7d50fe618e730a7cda97e863846f6b327	{"m":16,"rescore":false,"ef_construct":100,"quantile":1.0}
 qdrant-tq	qdrant	0057902fce71cccaa566beaaef4a1c743a1a2b5b	{"m":16,"rescore":false,"ef_construct":100,"quantization":"tq8"}
+vsag-old	vsag	eed77cb7d50fe618e730a7cda97e863846f6b327	{"base":"sq8","rerank":"none","max_degree":32,"ef_construction":200,"remove_batch":16}
+vsag-new	vsag	6f03596f8e0da962dab6f43024f4a6ab5f7ed72a	{"base":"sq8","rerank":"none","max_degree":32,"ef_construction":200,"remove_batch":16}

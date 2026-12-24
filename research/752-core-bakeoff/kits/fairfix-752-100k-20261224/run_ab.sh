@@ -3,8 +3,10 @@
 # One driver (FROZEN_SHA), one adapter build for each library and commit in arms.tsv.
 #   build                       the driver, every arm's adapter, and its conformance at its params (untimed)
 #   truth                       the exact answers of the write stream with seed 2 (untimed)
+#   truth-aging                 the aging pool file and the exact answers of the aging stream with seed 2 (untimed)
 #   smoke                       every arm on a small write stream (untimed)
-#   <arm>-write-<c>-r1..r3      the write mix (timed). <c> is the core type of the claim: p (performance) or e (efficiency)
+#   <arm>-write-<c>-r1..r3      the write mix (timed), every arm but vsag. <c> is the core type of the claim: p (performance) or e (efficiency)
+#   vsag-<old|new>-aging-<c>-r1..r3  the aging stream (timed)
 #   summary                     each new arm beside its old arm on the same host and core type
 # Runs may share the host: nothing is refused for other programs. load.tsv keeps what ran beside each run, env.txt the quota and the KIT_ overrides.
 # A label that has a counted run (RAN) is never run again.
@@ -37,8 +39,8 @@ ARMS=()
 while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in '' | '#'*) continue ;; esac
     IFS=$'\t' read -r name lib commit params <<< "$line"
-    [[ "$name" =~ ^(faiss|rabitq|qdrant)-(old|new|tq)$ ]] || refuse "arms.tsv: bad arm name '$name'" 2
-    [[ "$lib" =~ ^(faiss|rabitq|qdrant)$ && "$commit" =~ ^[0-9a-f]{40}$ && "$params" == \{*\} ]] || refuse "arms.tsv: bad line of $name" 2
+    [[ "$name" =~ ^(faiss|rabitq|qdrant|vsag)-(old|new|tq)$ ]] || refuse "arms.tsv: bad arm name '$name'" 2
+    [[ "$lib" =~ ^(faiss|rabitq|qdrant|vsag)$ && "$commit" =~ ^[0-9a-f]{40}$ && "$params" == \{*\} ]] || refuse "arms.tsv: bad line of $name" 2
     ARMS+=("$name"); LIB[$name]="$lib"; COMMIT[$name]="$commit"; PARAMS[$name]="$params"; LINE[$name]="$line"
 done < arms.tsv
 built() { [ -f "$WORK/built/$1" ] && [ "$(cat "$WORK/built/$1")" = "${LINE[$1]}" ] && [ -x "$D" ] && [ -s "$(so_of "$1")" ]; } # arm
@@ -58,10 +60,12 @@ watch_load() { # one line a minute, and one for the rest at the end (also for a 
 }
 
 truth_file() { echo "$WORK/truth-write-$N-$WRITE_OPS-s$SEED.bin"; }
-one() { # arm n ops truth out extra... : one run of an arm
-    local arm="$1" n="$2" ops="$3" t="$4" o="$5" w rc=0; shift 5
+pool_aging() { echo "$WORK/aging-pool-$N-$AGING_OPS-s$SEED.bin"; }
+truth_aging() { echo "$WORK/truth-aging-$N-$AGING_OPS-s$SEED.bin"; }
+one() { # arm mix pool n ops truth out extra... : one run of an arm
+    local arm="$1" mix="$2" p="$3" n="$4" ops="$5" t="$6" o="$7" w rc=0; shift 7
     w="$WORK/run/$OUT-$arm"; rm -rf "${w:?}"; mkdir -p "$w"
-    TMPDIR="$w" "$D" run --adapter "$(so_of "$arm")" --pool "$POOL" --queries "$QUERIES" --truth "$t" --n "$n" --ops "$ops" --seed "$SEED" --mix write \
+    TMPDIR="$w" "$D" run --adapter "$(so_of "$arm")" --pool "$p" --queries "$QUERIES" --truth "$t" --n "$n" --ops "$ops" --seed "$SEED" --mix "$mix" \
         --metric cos --threads "$THREADS" --effort-grid "$EFFORT_GRID" --label "${LABEL:-$arm}" --params "${PARAMS[$arm]}" --work "$w" --out "$o" "$@" \
         >> "$R/console.txt" 2>&1 || rc=3
     rm -rf "${w:?}"; return "$rc"
@@ -97,6 +101,7 @@ case "$OUT" in
                 qdrant) crate "$(ARM_DIR "$arm")" ;;
                 faiss) make -B -C "$(ARM_DIR "$arm")" FAISS_ROOT="$FAISS_TREE" >> "$R/build.log" 2>&1 ;;
                 rabitq) make -C "$(ARM_DIR "$arm")" RABITQ_ROOT="$WORK/third/rabitq" >> "$R/build.log" 2>&1 ;;
+                vsag) make -B -C "$(ARM_DIR "$arm")" VSAG_ROOT="$VSAG_TREE" >> "$R/build.log" 2>&1 ;;
             esac || { tail -n 30 "$R/build.log"; fail "build of $arm"; }
             "$D" conformance --adapter "$(so_of "$arm")" --work "$WORK/tmp" --params "${PARAMS[$arm]}" > "$R/conformance-$arm.txt" 2>&1 || fail "conformance of $arm"
             mkdir -p "$WORK/built"; printf '%s' "${LINE[$arm]}" > "$WORK/built/$arm"
@@ -105,6 +110,15 @@ case "$OUT" in
     truth)
         [ -x "$D" ] || refuse "run OUT=build first"
         t="$(truth_file)"; [ -s "$t" ] || gen "$N" "$WRITE_OPS" "$t" || fail "truth of the write stream" ;;
+    truth-aging)
+        [ -x "$D" ] || refuse "run OUT=build first"
+        p="$(pool_aging)"; t="$(truth_aging)"
+        if [ ! -s "$p" ]; then
+            "$D" aging-pool --pool "$POOL" --out "$p.tmp" --n "$N" --ops "$AGING_OPS" --seed "$SEED" --settle-ops "$AGING_SETTLE_OPS" >> "$R/console.txt" 2>&1 && mv "$p.tmp" "$p" || fail "aging pool"
+        fi
+        if [ ! -s "$t" ]; then
+            "$D" gen --pool "$p" --queries "$QUERIES" --n "$N" --ops "$AGING_OPS" --mix aging --metric cos --seed "$SEED" --settle-ops "$AGING_SETTLE_OPS" --out "$t.tmp" >> "$R/console.txt" 2>&1 && mv "$t.tmp" "$t" || fail "truth of the aging stream"
+        fi ;;
     smoke)
         [ -x "$D" ] || refuse "run OUT=build first"
         rm -f "$R/PASS"; t="$WORK/tmp/truth-smoke.bin"
@@ -112,7 +126,7 @@ case "$OUT" in
         for arm in "${ARMS[@]}"; do
             built "$arm" || refuse "$arm is not built: run OUT=build"
             rm -f "${R:?}/${arm:?}.jsonl"
-            one "$arm" "$SMOKE_N" "$SMOKE_OPS" "$t" "$R/$arm.jsonl" || fail "smoke $arm"
+            one "$arm" write "$POOL" "$SMOKE_N" "$SMOKE_OPS" "$t" "$R/$arm.jsonl" || fail "smoke $arm"
             [ "$(wc -l < "$R/$arm.jsonl")" = 1 ] || fail "smoke $arm: no result row"
             ! grep -q '"violations_deleted_returned":[1-9]' "$R/$arm.jsonl" || fail "smoke $arm: a deleted row came back"
         done
@@ -121,14 +135,19 @@ case "$OUT" in
         uv run --no-project python -I -B "$HERE/summary.py" "$HERE" > "$R/table.md.tmp" && mv "$R/table.md.tmp" "$R/table.md" || fail summary
         cat "$R/table.md" ;;
     *)
-        [[ "$OUT" =~ ^((faiss|rabitq|qdrant)-(old|new|tq))-write-([pe])-r[1-3]$ ]] || refuse "unknown label $OUT" 2
-        arm="${BASH_REMATCH[1]}"; core="${BASH_REMATCH[4]}"
+        [[ "$OUT" =~ ^((faiss|rabitq|qdrant)-(old|new|tq)-write|vsag-(old|new)-aging)-([pe])-r[1-3]$ ]] || refuse "unknown label $OUT" 2
+        arm="${BASH_REMATCH[1]%-*}"; mix="${BASH_REMATCH[1]##*-}"; core="${BASH_REMATCH[5]}"
         [ -n "${COMMIT[$arm]:-}" ] || refuse "no arm $arm in arms.tsv" 2
         c="${COMMIT[$arm]}"; built "$arm" || refuse "$arm is not built: run OUT=build"
         cmp -s arms.tsv "$HERE/results/smoke/PASS" || refuse "run OUT=smoke first: it has not passed"
         [ ! -f "$R/RAN" ] || refuse "$OUT has a counted run already"
-        t="$(truth_file)"
-        [ -s "$t" ] || refuse "no truth file: run OUT=truth"
+        extra=()
+        if [ "$mix" = write ]; then
+            p="$POOL"; t="$(truth_file)"; ops="$WRITE_OPS"
+        else
+            p="$(pool_aging)"; t="$(truth_aging)"; ops="$AGING_OPS"; extra=(--settle-ops "$AGING_SETTLE_OPS")
+        fi
+        [ -s "$t" ] && [ -s "$p" ] || refuse "no truth file: run OUT=truth or OUT=truth-aging"
         [ "$allowed" = "${HUMEM_HOST_CPUS:-}" ] || refuse "cpus $allowed, given ${HUMEM_HOST_CPUS:-none}" 5
         q="${HUMEM_HOST_CPU:-}"; [ "${q%.0}" = "$CLAIM_CPU" ] || refuse "the claim must be $CLAIM_CPU cpu, is ${HUMEM_HOST_CPU:-none}" 5
         # the claim's cpus must all be of the core type that the label names (Linux lists them for hybrid processors)
@@ -146,7 +165,7 @@ case "$OUT" in
         printf '%s' "${LINE[$arm]}" > "$R/ARM"; echo "$HOST_LABEL" > "$R/HOST"; : > "$R/result.jsonl"; rc=0
         watch_load > "$R/load.tsv" 9>&- & mon=$!
         held() { echo "quota $1: $(grep -E '^(nr_periods|nr_throttled|throttled_usec) ' "$cg/cpu.stat" 2> /dev/null | tr '\n' ' ')" >> "$R/env.txt"; }
-        held "before the run"; a="$(snap)"; LABEL="$OUT" one "$arm" "$N" "$WRITE_OPS" "$t" "$R/result.jsonl" --cpus "$allowed" 9>&- || rc=$?
+        held "before the run"; a="$(snap)"; LABEL="$OUT" one "$arm" "$mix" "$p" "$N" "$ops" "$t" "$R/result.jsonl" "${extra[@]}" --cpus "$allowed" 9>&- || rc=$?
         b="$(snap)"; held "after the run"; kill "$mon" 2> /dev/null || true; wait "$mon" 2> /dev/null || true
         echo "other cores during the run: mean $(other_cores "$a" "$b"), loadavg after $(cat /proc/loadavg)" >> "$R/env.txt"
         if [ "$rc" != 0 ] || [ "$(wc -l < "$R/result.jsonl")" != 1 ]; then echo "program failed" > "$R/RAN"; fail "$arm: no result row (exit $rc)"; fi

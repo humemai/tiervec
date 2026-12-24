@@ -58,13 +58,13 @@ def main():
             name, lib = line.split("\t")[:2]
             lines[name] = line
             libs.setdefault(lib, []).append(name)
-    label = re.compile(r"([a-z]+-[a-z]+)-write-([pe])-r[1-3]")
-    groups, notes = {}, []  # (host, core) -> arm -> result lines
+    label = re.compile(r"([a-z]+-[a-z]+)-(write|aging)-([pe])-r[1-3]")
+    groups, notes = {}, []  # (mix, host, core) -> arm -> result lines
     for d in sorted((kit / "results").glob("*")):
         found = label.fullmatch(d.name)
         if not found or found[1] not in lines:
             continue
-        name, core = found.groups()
+        name, mix, core = found.groups()
         host = (d / "HOST").read_text().strip() if (d / "HOST").exists() else "unknown host"
         state = (d / "RAN").read_text().strip() if (d / "RAN").exists() else "not finished"
         if state != "result":
@@ -78,16 +78,16 @@ def main():
                 continue
             load = [float(x.split("\t")[1]) for x in (d / "load.tsv").read_text().splitlines()]
             r["_other"] = max(load, default=None)
-            groups.setdefault((host, core), {}).setdefault(name, []).append(r)
+            groups.setdefault((mix, host, core), {}).setdefault(name, []).append(r)
     rows = [*ROWS, ("cores used by other programs, largest minute", lambda r: r["_other"], 2)]
     cores = {"p": "performance cores", "e": "efficiency cores"}
-    for (host, core), runs in sorted(groups.items()):
+    for (mix, host, core), runs in sorted(groups.items()):
         for lib, names in libs.items():
             old, new = names
             if old not in runs and new not in runs:
                 continue
             pair = [runs.get(old, []), runs.get(new, [])]
-            print(f"## {lib}, write stream, seed 2, {host}, {cores[core]}\n")
+            print(f"## {lib}, {mix} stream, seed 2, {host}, {cores[core]}\n")
             print(f"| | {old} | {new} | {new} against {old} |\n|---|---|---|---|")
             print(f"| counted runs | {len(pair[0])} | {len(pair[1])} | |")
             print("| runs that met the limits | " + " | ".join(str(sum(bool(r["meets_limits"]) for r in p)) for p in pair) + " | |")

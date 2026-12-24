@@ -98,6 +98,7 @@ Every section is a plain array of one fixed-width type. Each starts at a multipl
 | 15 | `RABITQ_FACTORS` | f32 | `5 * n` | The five factors of each row. Required. |
 | 16 | `RABITQ_CENTROID` | f32 | `dim` | The centre that the residuals were taken from. Required. |
 | 17 | `SQ8_MEAN` | f32 | `dim` | The mean that the SQ8 codes are taken about (`graph.sq8Centered`). Required when present. See "Centered SQ8 codes" below. |
+| 18 | `SQ8_CHUNKS` | u32 | `1 + 2c` or `1 + 2c + n` | Only in an image that the SQLite adapter keeps in its database, instead of `SQ8_CODES`. Required when present. See "Codes in chunks" below. |
 
 Section ids are never reused. The `REQUIRED` flag (bit 0 of the section flags) is set on the sections a reader cannot do without, and matters only for ids a reader does not know.
 
@@ -173,6 +174,14 @@ With `graph.sq8Centered` ([#779](https://github.com/humemai/tiervec/issues/779);
 - A row decodes as `base + delta * code + m` in fp32, in that order.
 - The third number of `SQ8_PARAMS` (`qnorm`) is the squared norm of `base + delta * code` under L2, which is what the distance to `q - m` reads, and the squared norm of the reconstructed row (with `m`) under cosine and dot.
 - Scores on the codes: L2 is `|q - m|^2 - 2 (q - m).x' + qnorm` with `x' = base + delta * code`; cosine and dot take `q.x' + q.m` as the dot.
+
+### Codes in chunks
+
+The SQLite adapter stores the SQ8 codes of a segment outside its image, in chunks that several segments can share ([SQLITE-ADAPTER-DESIGN.md](SQLITE-ADAPTER-DESIGN.md), section 7). No file of a directory holds this section, and `Segment::load` refuses an image that has it.
+
+- Section 18, `SQ8_CHUNKS`, replaces section 11. It is marked required, so a reader that does not know it refuses the image. The two together are `Error::Corrupt`.
+- It holds u32 values: the number of chunks `c`, then for each chunk its rows and the CRC32C of its bytes, then either nothing or `n` slots, one a row. A slot is the chunk number times 16,384 plus the place in the chunk. With no slots, row `r` is in slot `r`.
+- A chunk is `rows * dim` bytes of codes. It can hold rows that no slot names (rows that were removed).
 
 ### RaBitQ codes
 

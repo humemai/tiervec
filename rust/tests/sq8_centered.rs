@@ -370,8 +370,37 @@ mod sqlite {
         }
     }
 
-    const SQ8_CODES: u16 = 11;
     const SQ8_PARAMS: u16 = 12;
+    const SQ8_CHUNKS: u16 = 18;
+
+    /// the codes of the rows of segment `seg` in row order, from its chunks and the list of the image (`SQ8_CHUNKS`)
+    fn codes_of(conn: &Connection, seg: i64, list: &[u8]) -> Vec<u8> {
+        let list: Vec<usize> = list
+            .chunks(4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize)
+            .collect();
+        let chunks: Vec<Vec<u8>> = (0..list[0])
+            .map(|k| {
+                let parts: Vec<Vec<u8>> = conn
+                    .prepare(
+                        "SELECT c.bytes FROM x_tv_ref r JOIN x_tv_chunk c ON c.id = r.chunk WHERE r.seg = ?1 AND r.k = ?2 ORDER BY c.part",
+                    )
+                    .unwrap()
+                    .query_map([seg, k as i64], |r| r.get(0))
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap();
+                parts.concat()
+            })
+            .collect();
+        let slot = &list[1 + 2 * list[0]..];
+        if slot.is_empty() {
+            return chunks.concat();
+        }
+        slot.iter()
+            .flat_map(|&s| chunks[s / 16_384][(s % 16_384) * DIM..][..DIM].to_vec())
+            .collect()
+    }
 
     /// the images of the segments of the index, each as the sections of its codes and their mean
     fn codes(conn: &Connection, name: &str) -> Vec<[Vec<u8>; 3]> {
@@ -395,8 +424,9 @@ mod sqlite {
                     .unwrap();
                 let path = dir.join(format!("{id}.tvs"));
                 fs::write(&path, parts.concat()).unwrap();
-                [SQ8_CODES, SQ8_PARAMS, SQ8_MEAN]
-                    .map(|s| section_bytes(&path, s).expect("codes and a mean"))
+                let [list, params, mean] = [SQ8_CHUNKS, SQ8_PARAMS, SQ8_MEAN]
+                    .map(|s| section_bytes(&path, s).expect("codes and a mean"));
+                [codes_of(conn, *id, &list), params, mean]
             })
             .collect();
         let _ = fs::remove_dir_all(&dir);

@@ -140,7 +140,7 @@ fn the_publish_of_a_staged_image_writes_a_bounded_number_of_pages() {
         let probe = Db::new("bounded-probe");
         let (pc, pix) = hosted(&probe, rows);
         assert!(pix.seal(&pc).unwrap());
-        pc.query_row("SELECT sum(length(bytes)) FROM v_tv_img", [], |r| r.get(0))
+        pc.query_row("SELECT (SELECT sum(length(bytes)) FROM v_tv_img) + (SELECT sum(length(bytes)) FROM v_tv_chunk)", [], |r| r.get(0))
             .unwrap()
     };
     assert!(image > 500_000, "image of {image} bytes");
@@ -553,7 +553,7 @@ fn the_staging_checkpoints_as_it_goes_so_the_wal_stays_bounded() {
     // no reader is open on the database
     let wal = wal_after(&db, &c, || assert!(ix.stage_seal(&c, &mut plan).unwrap()));
     let image: i64 = c
-        .query_row("SELECT sum(length(bytes)) FROM v_tv_img", [], |r| r.get(0))
+        .query_row("SELECT (SELECT sum(length(bytes)) FROM v_tv_img) + (SELECT sum(length(bytes)) FROM v_tv_chunk)", [], |r| r.get(0))
         .unwrap();
     assert!(image > 6 << 20, "image of {image} bytes");
     assert!(

@@ -114,3 +114,59 @@ A later change to the core that adds mutable in-memory state (a delete bitmap ke
 - **Values that fp16 cannot hold.** The host writes the blob. A read applies the rules that fp32 has: no check of a stored NaN or infinity (an fp32 column is not checked either), and an all-zero vector is as for fp32. `encode_fp16(&[f32])` makes a blob and refuses a component that is NaN, infinite, or too large (65,520 or more, which would round to an infinity), so a host that uses it never writes an infinity; a component too small for fp16 rounds to a subnormal or zero.
 - **What is not claimed.** Recall and speed of a host column in fp16 are not measured here. S34 judged tiervec's own fp16 copy at 100,000 rows (see S34 in [SCREEN-IDEAS.md](SCREEN-IDEAS.md)); the host column's fp16 values are the same rounding, and the tests show equality with the widened fp32 values, but a result at scale needs its own measurement.
 - **Bindings.** The C interface, Python, and Node do not expose `create_over`, so they have no change.
+
+## 7. Codes in chunks of their own
+
+A merge that keeps the graph (`mergeMode` `INSERT`) wrote a whole new image of the large segment, though most of its rows and their 8-bit codes had not changed. In memory the codes already lie in chunks of 16,384 rows that the old and the new segment share ([#796](https://github.com/humemai/tiervec/issues/796)). The database now stores each chunk once.
+
+The parts of an image at 100,000 rows of 768 dimensions (Cohere Wikipedia vectors, over a host column, codes only, one segment), in bytes a row:
+
+| Part | Bytes a row | At 100,000 rows | At 1,000,000 rows (same bytes a row) | After the change |
+|---|---|---|---|---|
+| `SQ8_CODES` | 768 | 76.8 MB | 768 MB | chunk rows, written when new or changed |
+| `L0_EDGES`, `UP_EDGES`, `UP_OFF` | 118 | 11.8 MB | 118 MB | in the image, as before |
+| `IDS`, `VERS`, `BYID`, `LEVEL`, `L0_OFF`, `UP_IDX`, `SQ8_PARAMS` | 41 | 4.1 MB | 41 MB | in the image, as before |
+
+So the image of a kept graph shrinks to about a sixth. What is left is mostly links, which a merge changes all over the graph (new neighbours, repaired lists, rows numbered again), so they are not worth chunking. `BYID`, `L0_OFF`, and `UP_IDX` (12 bytes a row) could be computed at open instead of stored.
+
+### Tables
+
+| Table | Holds |
+|---|---|
+| `<name>_tv_chunk` | `(id, part, uid, bytes)`: the codes of one chunk, cut into parts of at most 1 MiB. `id` comes from `next_chunk` of the manifest, `uid` is random. A row is never updated. |
+| `<name>_tv_ref` | `(seg, k, chunk)`: chunk number `k` of segment `seg`. Part of the image of the segment: written and deleted with the same rules as `<name>_tv_img`. |
+
+The image holds the section `SQ8_CHUNKS` in place of `SQ8_CODES` ([SEGMENT-FORMAT.md](SEGMENT-FORMAT.md), "Codes in chunks"): the rows and the CRC32C of each chunk, and the slot of each row when a chunk still holds removed rows. A chunk that does not match is `Error::Corrupt`, not other hits.
+
+A handle remembers, with each chunk in memory, the `(id, uid)` under which the database has it. Any change of the chunk in memory forgets it. A merge that keeps the graph therefore writes only the chunks it added to or copied to drop removed rows.
+
+### Why it is safe
+
+The one rule: **a chunk row is deleted only when no ref row names it, and a ref row is only made in a statement or transaction that knows the chunk is whole.**
+
+- A new chunk: its first part and its ref row are written in one transaction, so no committed state has the chunk without the ref. Each further part is inserted only if that ref row is still there.
+- A chunk that the database already has: one statement inserts the ref row if the chunk has this `uid` and all its bytes. SQLite runs one writer at a time, so no cleanup can come between the check and the insert. When the statement inserts nothing, the chunk is written again.
+- The tag in memory is only a hint. After a rolled back transaction it may name a chunk that is gone or, when the counter gave the `id` out again, another chunk. The `uid` then differs.
+- Ref rows are deleted by the rule of image rows: their segment is not in `<name>_tv_seg`, and it was taken by a merge, or no plan of this handle holds it and its id is older. A stale staging of another handle can lose its ref rows and so its chunks. Its publish then counts its ref rows and the bytes of their chunks, finds them short, and refuses. The plan is made again.
+- A live segment keeps its ref rows, so its chunks stay, also when an older segment that shares them is cleaned up.
+- A reader with an old snapshot reads segments, images, refs, and chunks in one read transaction, so it sees all of them as they were.
+- A kill leaves either a staged image (ref rows and chunks that the next cleanup deletes) or a published segment with all its rows. The publish writes no chunk when the plan was staged.
+
+### What it costs
+
+- A database made before this change is refused by `open` with a message that says so. No release wrote that layout, so nothing is migrated. A build from before the change refuses a new image because `SQ8_CHUNKS` is a required section that it does not know.
+- A stored chunk keeps rows that were removed since it was written, until a merge copies it: 20 to 28 percent more code rows than the segments hold, in the runs below. An open leaves those rows out of memory and remembers, with one bit a row of the chunk, which rows of the stored chunk it holds, so that a reader holds what it held before and can still name the chunk. A merge counts the removed rows of the stored chunk when it decides what to copy, as if the handle had never been closed.
+- Only SQ8 codes are chunked. The fp32 rows and the fp16 copy in the images of an index with its own vectors are written whole, as before.
+
+### Measured
+
+`rust/examples/churn_bytes.rs`: a host column of Cohere Wikipedia vectors (768 dimensions), codes only, centered, `mergeMode` `INSERT`, as many rows changed as there were at the start, in batches of 5,000 (60% updates, 20% adds, 20% deletes) with `maintain` after each. Bytes are `write_bytes` of `/proc/self/io` per added or updated row, with a checkpoint after each step, on a laptop. "Index" is what `maintain` wrote; "total" adds the host's own writes and the triggers (13 to 14 kB, the same before and after). "Segments" is the default settings, "one graph" is `maxSegments` 1 and `tailLimit` 5,000.
+
+| Rows, settings | Index, kB a row, before | after | Total, before | after |
+|---|---|---|---|---|
+| 100,000, segments | 17.9 | 10.1 | 30.5 | 22.7 |
+| 100,000, one graph | 24.1 | 11.3 | 36.8 | 24.1 |
+| 300,000, segments | 24.4 | 12.0 | 38.0 | 25.8 |
+| 300,000, one graph | 71.1 | 19.8 | 84.9 | 33.4 |
+
+At 300,000 rows, memory after an open and a first search was 285 MiB before and 288 MiB after (segments), and 291 and 293 MiB (one graph); the peak of the open fell from 560 to 390 MiB and from 568 to 370 MiB; the database file grew by 1 to 3 percent; and the peak of the churn rose from 719 to 737 MiB and from 664 to 687 MiB. 1,000,000 rows were not measured.

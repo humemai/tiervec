@@ -110,3 +110,8 @@ required-features = ["dist-count"]
 [[example]]
 name = "tail_reread"
 required-features = ["search-profile"]
+
+# bytes written per changed row by the SQLite adapter under churn (examples/churn_bytes.rs)
+[[example]]
+name = "churn_bytes"
+required-features = ["sqlite-bundled"]

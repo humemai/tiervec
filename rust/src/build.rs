@@ -624,9 +624,10 @@ impl GraphBuilder {
         kernel: Kernel,
         p: &GraphParams,
         seg: &Segment,
+        more: usize,
     ) -> Result<GraphBuilder, Error> {
         let b = GraphBuilder::new(dim, metric, kernel, p)?;
-        GraphBuilder::copy_segment(b, seg, true)
+        GraphBuilder::copy_segment(b, seg, more, true)
     }
 
     /// `from_segment` for a `new_packed` builder: links, levels and fp16 rows are copied, and the codes of the segment, or codes made of its
@@ -637,9 +638,10 @@ impl GraphBuilder {
         kernel: Kernel,
         p: &GraphParams,
         seg: &Segment,
+        more: usize,
     ) -> Result<GraphBuilder, Error> {
         let b = GraphBuilder::new_packed(dim, metric, kernel, p)?;
-        GraphBuilder::copy_segment(b, seg, false)
+        GraphBuilder::copy_segment(b, seg, more, false)
     }
 
     /// `from_segment` for a segment whose rows are not read: codes, links and levels are copied and the builder holds no fp32 row.
@@ -651,6 +653,7 @@ impl GraphBuilder {
         kernel: Kernel,
         p: &GraphParams,
         seg: &Segment,
+        more: usize,
     ) -> Result<GraphBuilder, Error> {
         if p.build_precision != Some(BuildPrecision::Sq8Sym) || !p.sq8 || seg.sq8.is_none() {
             return Err(Error::Argument(
@@ -658,11 +661,17 @@ impl GraphBuilder {
             ));
         }
         let b = GraphBuilder::new(dim, metric, kernel, p)?;
-        GraphBuilder::copy_segment(b, seg, false)
+        GraphBuilder::copy_segment(b, seg, more, false)
     }
 
-    /// fills the empty builder `b` from a segment; `rows` reads its fp32 rows into the builder
-    fn copy_segment(mut b: GraphBuilder, seg: &Segment, rows: bool) -> Result<GraphBuilder, Error> {
+    /// Fills the empty builder `b` from a segment; `rows` reads its fp32 rows into the builder. `more` is the number of rows that the caller
+    /// adds next: the array of the links gets their room at once and does not move.
+    fn copy_segment(
+        mut b: GraphBuilder,
+        seg: &Segment,
+        more: usize,
+        rows: bool,
+    ) -> Result<GraphBuilder, Error> {
         let (dim, p) = (b.dim, b.p);
         let n = seg.info().n;
         // the codes and the fp16 rows of the segment are its chunks, shared and not copied (issue #796)
@@ -688,7 +697,7 @@ impl GraphBuilder {
                 None => {}
             }
         }
-        b.links.reserve(n);
+        b.links.reserve(n + more);
         for r in 0..n {
             b.ids.push(seg.ids[r]);
             let v = if rows || (b.packed && seg.sq8.is_none()) {
@@ -1993,7 +2002,7 @@ impl GraphBuilder {
             return;
         }
         // room for the new row, so that the append below does not move the list
-        let mut cur_all = Vec::with_capacity(max_deg + 2);
+        let mut cur_all = Vec::with_capacity(node.list_len(layer) + 1);
         self.links.extend(x, &node, layer, &mut cur_all);
         if contains(&cur_all, o) {
             return;
@@ -2578,7 +2587,7 @@ mod tests {
             let built = b.finish();
             let vers = vec![0i64; n];
             let seg = segment_of(built, DIM, Metric::L2, p, &vers, SumOrder::Scalar).unwrap();
-            let mut g = GraphBuilder::from_segment(DIM, Metric::L2, kernel, &p, &seg).unwrap();
+            let mut g = GraphBuilder::from_segment(DIM, Metric::L2, kernel, &p, &seg, 0).unwrap();
             // delete about 40 percent of the rows, a different set per seed
             let mut z = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
             for id in 0..n {
@@ -2623,7 +2632,7 @@ mod tests {
             let built = b.finish();
             let seg =
                 segment_of(built, DIM, Metric::L2, p, &vec![0i64; n], SumOrder::Scalar).unwrap();
-            let mut g = GraphBuilder::from_segment(DIM, Metric::L2, kernel, &p, &seg).unwrap();
+            let mut g = GraphBuilder::from_segment(DIM, Metric::L2, kernel, &p, &seg, 0).unwrap();
             for id in (0..n).filter(|id| id % 3 == 0) {
                 g.tombstone(id as u32);
             }
@@ -2653,7 +2662,7 @@ mod tests {
             let built = b.finish();
             let seg =
                 segment_of(built, DIM, Metric::L2, p, &vec![0i64; n], SumOrder::Scalar).unwrap();
-            let mut g = GraphBuilder::from_segment(DIM, Metric::L2, kernel, &p, &seg).unwrap();
+            let mut g = GraphBuilder::from_segment(DIM, Metric::L2, kernel, &p, &seg, 0).unwrap();
             for id in (0..n).filter(|id| id % 3 == 0) {
                 g.tombstone(id as u32);
             }
@@ -2754,9 +2763,9 @@ mod tests {
             let seg =
                 segment_of(first.finish(), DIM, metric, p, &[0; 600], SumOrder::Lanes8).unwrap();
             let mut b = if packed {
-                GraphBuilder::from_segment_packed(DIM, metric, kernel, &p, &seg)
+                GraphBuilder::from_segment_packed(DIM, metric, kernel, &p, &seg, 200)
             } else {
-                GraphBuilder::from_segment(DIM, metric, kernel, &p, &seg)
+                GraphBuilder::from_segment(DIM, metric, kernel, &p, &seg, 200)
             }
             .unwrap();
             let mut hidden = vec![0u64; 10];

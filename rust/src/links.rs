@@ -5,6 +5,10 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+/// The most layer 0 slots of a row in the array: the lists of a graph with `M` above 64 rarely fill their slots, and what is longer goes to
+/// `Rest::over`.
+const MOST_SLOTS: usize = 130;
+
 /// What one row's lock guards: its part of the layer 0 array, and its other lists.
 pub(crate) struct Node {
     /// the length of the layer 0 list
@@ -15,7 +19,7 @@ pub(crate) struct Node {
 
 #[derive(Default)]
 struct Rest {
-    /// the entries of the layer 0 list from `stride` on: only `force_into` makes a list that long, or a file that holds one
+    /// the entries of the layer 0 list from `stride` on: `force_into` can make a list that long, and so can `M` above 64
     over: Vec<u32>,
     /// the lists of layer 1 and up
     upper: Vec<Vec<u32>>,
@@ -25,6 +29,14 @@ impl Node {
     /// the number of layers of the row
     pub(crate) fn layers(&self) -> usize {
         1 + self.rest.as_ref().map_or(0, |r| r.upper.len())
+    }
+
+    /// the length of the list at a layer that the row has
+    pub(crate) fn list_len(&self, layer: usize) -> usize {
+        match layer {
+            0 => self.len as usize,
+            _ => self.rest.as_ref().map_or(0, |r| r.upper[layer - 1].len()),
+        }
     }
 }
 
@@ -38,17 +50,18 @@ pub(crate) struct Links {
 }
 
 impl Links {
-    pub(crate) fn new(stride: usize) -> Links {
+    /// for layer 0 lists of up to `most` entries, but for the few that `force_into` makes longer
+    pub(crate) fn new(most: usize) -> Links {
         Links {
-            stride,
+            stride: most.min(MOST_SLOTS),
             zero: Vec::new(),
             rows: Vec::new(),
         }
     }
 
-    /// room for `n` more rows
+    /// room for `n` more rows, and no more than that: the array is large
     pub(crate) fn reserve(&mut self, n: usize) {
-        self.zero.reserve(n * self.stride);
+        self.zero.reserve_exact(n * self.stride);
         self.rows.reserve(n);
     }
 
@@ -74,6 +87,12 @@ impl Links {
     pub(crate) fn write(&self, row: u32) -> RwLockWriteGuard<'_, Node> {
         self.rows[row as usize]
             .write()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn node(&mut self, row: usize) -> &mut Node {
+        self.rows[row]
+            .get_mut()
             .unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -117,47 +136,50 @@ impl Links {
         }
     }
 
+    /// The number of layer 0 links of the rows that `map` keeps, and whether the lists can be compacted where they are: what is written must
+    /// end at or before the slots of the next row. Only lists longer than their slots can break this.
+    fn kept(&mut self, map: &[u32]) -> (usize, bool) {
+        let (mut links, mut fits) = (0, true);
+        for (o, &r) in map.iter().enumerate() {
+            if r != u32::MAX {
+                links += self.node(o).len as usize;
+                fits &= links <= (o + 1) * self.stride;
+            }
+        }
+        (links, fits)
+    }
+
     /// The layer 0 lists of the rows that `map` keeps (`u32::MAX` marks one that leaves), one after the other and renumbered by it, with the
     /// start of each row, and the end of the last, in `off0`. The array of the lists becomes the result, and the lists are gone after it;
     /// the upper layers stay.
     pub(crate) fn take_zero(&mut self, map: &[u32], off0: &mut [u32]) -> Vec<u32> {
         let stride = self.stride;
-        let mut long = false;
-        let mut links = 0;
-        for (node, &r) in self.rows.iter_mut().zip(map) {
-            let len = node.get_mut().unwrap_or_else(PoisonError::into_inner).len as usize;
-            long |= len > stride;
-            if r != u32::MAX {
-                links += len;
-            }
-        }
-        // with a list longer than its slots, the lists would not stay behind the rows that they are read from: they go into an array of
-        // their own
-        let mut own = Vec::with_capacity(if long { links } else { 0 });
+        let (links, fits) = self.kept(map);
+        // lists that do not fit go into an array of their own
+        let mut own = Vec::with_capacity(if fits { 0 } else { links });
         let mut at = 0;
         for (o, &r) in map.iter().enumerate() {
             if r == u32::MAX {
                 continue;
             }
             off0[r as usize] = at as u32;
-            if long {
+            let new = |v: u32| Some(map[v as usize]).filter(|&v| v != u32::MAX);
+            if !fits {
                 let node = self.read(o as u32);
-                own.extend(
-                    self.zero(o as u32, &node)
-                        .map(|v| map[v as usize])
-                        .filter(|&v| v != u32::MAX),
-                );
+                own.extend(self.zero(o as u32, &node).filter_map(new));
                 at = own.len();
                 continue;
             }
-            let len = self.rows[o]
-                .get_mut()
-                .unwrap_or_else(PoisonError::into_inner)
-                .len as usize;
-            // `at` is never past the slot that is read: the rows before this one hold no more links than slots
-            for i in o * stride..o * stride + len {
-                let v = map[*self.zero[i].get_mut() as usize];
-                if v != u32::MAX {
+            let len = self.node(o).len as usize;
+            for i in o * stride..o * stride + len.min(stride) {
+                if let Some(v) = new(*self.zero[i].get_mut()) {
+                    *self.zero[at].get_mut() = v;
+                    at += 1;
+                }
+            }
+            if len > stride {
+                let rest = self.node(o).rest.as_mut().expect("a long list");
+                for v in std::mem::take(&mut rest.over).into_iter().filter_map(new) {
                     *self.zero[at].get_mut() = v;
                     at += 1;
                 }
@@ -165,7 +187,7 @@ impl Links {
         }
         off0[off0.len() - 1] = at as u32;
         let mut zero = std::mem::take(&mut self.zero);
-        if long {
+        if !fits {
             return own;
         }
         zero.truncate(at);
@@ -177,10 +199,7 @@ impl Links {
 
     /// the upper lists of a row, from layer 1 on
     pub(crate) fn upper(&mut self, row: usize) -> &[Vec<u32>] {
-        let node = self.rows[row]
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner);
-        node.rest.as_ref().map_or(&[][..], |r| &r.upper)
+        self.node(row).rest.as_ref().map_or(&[][..], |r| &r.upper)
     }
 }
 
@@ -188,14 +207,24 @@ impl Links {
 mod tests {
     use super::*;
 
-    /// `take_zero` renumbers the lists and drops the rows that leave, with every list in its slots and with one that is longer than them
+    /// `take_zero` renumbers the lists and drops the rows that leave: in the array of the lists when they fit there, also with a list longer
+    /// than its slots, and else in another one
     #[test]
-    fn take_zero_is_the_same_with_and_without_a_list_longer_than_its_slots() {
-        for long in [false, true] {
+    fn take_zero_compacts_in_place_when_the_lists_fit() {
+        let short: [&[u32]; 4] = [&[1, 2, 3], &[0, 3], &[0], &[2, 1, 0]];
+        let long_first: [&[u32]; 4] = [&[1, 2, 3, 1, 3], &[0, 3], &[0], &[2, 1, 0]];
+        let long_later: [&[u32]; 4] = [&[2], &[0, 3], &[0, 1, 3, 2, 0], &[2, 1, 0]];
+        let long_leaves: [&[u32]; 4] = [&[1, 2, 3], &[0, 3, 2, 0, 3], &[0], &[2, 1, 0]];
+        for (lists, in_place) in [
+            (short, true),
+            (long_first, false),
+            (long_later, true),
+            (long_leaves, true),
+        ] {
             let mut links = Links::new(3);
+            links.reserve(4);
             (0..4).for_each(|_| links.push(0));
-            let first: &[u32] = if long { &[1, 2, 3, 1, 3] } else { &[1, 2, 3] };
-            for (row, list) in [first, &[0, 3], &[0], &[2, 1, 0]].into_iter().enumerate() {
+            for (row, list) in lists.into_iter().enumerate() {
                 let mut node = links.write(row as u32);
                 links.set(row as u32, &mut node, 0, list);
                 let mut got = Vec::new();
@@ -204,12 +233,18 @@ mod tests {
             }
             // row 1 leaves
             let map = [0, u32::MAX, 1, 2];
+            let (mut want, mut want_off) = (Vec::new(), vec![0]);
+            for row in [0, 2, 3] {
+                let kept = lists[row].iter().map(|&v| map[v as usize]);
+                want.extend(kept.filter(|&v| v != u32::MAX));
+                want_off.push(want.len() as u32);
+            }
+            assert_eq!(links.zero.capacity(), 12, "the reserve is exact");
+            assert_eq!(links.kept(&map).1, in_place, "{lists:?}");
             let mut off0 = [0; 4];
             let edges = links.take_zero(&map, &mut off0);
-            let first: &[u32] = if long { &[1, 2, 2] } else { &[1, 2] };
-            assert_eq!(edges, [first, &[0], &[1, 0]].concat(), "long {long}");
-            let n = first.len() as u32;
-            assert_eq!(off0, [0, n, n + 1, n + 3], "long {long}");
+            assert_eq!(edges, want, "{lists:?}");
+            assert_eq!(off0, want_off[..], "{lists:?}");
         }
     }
 }

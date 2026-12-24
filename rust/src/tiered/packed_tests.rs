@@ -367,7 +367,8 @@ fn a_merge_gives_the_segment_of_an_fp32_held_build_in_both_modes() {
                     let big = &parts[0];
                     // today's insert merge: the graph of the large segment with its codes, or codes made of its fp16 rows (RaBitQ alone)
                     b = if cfg.graph.sq8 {
-                        GraphBuilder::from_segment(DIM, metric, t.kernel, &p, &big.segment).unwrap()
+                        GraphBuilder::from_segment(DIM, metric, t.kernel, &p, &big.segment, 0)
+                            .unwrap()
                     } else {
                         let mut with_codes = Segment::from_image(
                             big.segment
@@ -377,7 +378,8 @@ fn a_merge_gives_the_segment_of_an_fp32_held_build_in_both_modes() {
                         )
                         .unwrap();
                         with_codes.rabitq = None;
-                        GraphBuilder::from_segment(DIM, metric, t.kernel, &p, &with_codes).unwrap()
+                        GraphBuilder::from_segment(DIM, metric, t.kernel, &p, &with_codes, 0)
+                            .unwrap()
                     };
                     let bits = big.hidden_bits();
                     b.delete_rows(&bits);
@@ -757,7 +759,7 @@ fn codes_only_builds_give_the_graph_of_an_sq8sym_build_that_holds_the_fp32_rows(
                 let (mut b, p) = fp32_builder(metric, &cfg);
                 let mut rows: Vec<(i64, i64, Vec<f32>)> = if mode == MergeMode::Insert {
                     let big = &parts[0];
-                    b = GraphBuilder::from_segment(DIM, metric, t.kernel, &p, &big.segment)
+                    b = GraphBuilder::from_segment(DIM, metric, t.kernel, &p, &big.segment, 0)
                         .unwrap();
                     let bits = big.hidden_bits();
                     b.delete_rows(&bits);

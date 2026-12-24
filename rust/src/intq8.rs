@@ -11,12 +11,48 @@ pub(crate) struct IntQuery {
     unit: f32,
     /// the Euclidean norm of `q - values * unit`: a dot with a row of codes `c` is off by at most `error * |c|`
     pub(crate) error: f32,
+    /// which of the forms under measurement the dots take, and the query in the order of the split forms
+    #[cfg(feature = "kernel-bench")]
+    form: u8,
+    #[cfg(feature = "kernel-bench")]
+    split: Vec<i16>,
 }
+
+#[cfg(feature = "kernel-bench")]
+#[path = "intq8_forms.rs"]
+pub mod forms;
 
 impl IntQuery {
     /// `None` for a query that is zero, not finite, or so small that the squares of what the rounding loses underflow (`error` would read
     /// 0): the float kernel answers
     pub(crate) fn new(q: &[f32]) -> Option<IntQuery> {
+        #[cfg(feature = "kernel-bench")]
+        return IntQuery::in_form(q, forms::walk_form());
+        #[cfg(not(feature = "kernel-bench"))]
+        IntQuery::rounded(q)
+    }
+
+    /// `new` for the scan of the coded tail
+    pub(crate) fn for_tail(q: &[f32]) -> Option<IntQuery> {
+        #[cfg(feature = "kernel-bench")]
+        return IntQuery::in_form(q, forms::tail_form());
+        #[cfg(not(feature = "kernel-bench"))]
+        IntQuery::rounded(q)
+    }
+
+    /// the query for the dots of one form under measurement; `None` for the float form
+    #[cfg(feature = "kernel-bench")]
+    pub(crate) fn in_form(q: &[f32], form: u8) -> Option<IntQuery> {
+        if form == 0 {
+            return None;
+        }
+        let mut out = IntQuery::rounded(q)?;
+        out.form = form;
+        out.split = forms::split(&out.values, if form == 6 { 16 } else { 32 });
+        Some(out)
+    }
+
+    fn rounded(q: &[f32]) -> Option<IntQuery> {
         if !q.iter().all(|x| x.is_finite()) {
             return None;
         }
@@ -35,6 +71,10 @@ impl IntQuery {
         let mut values = vec![0i16; q.len()];
         let lost = quantize(q, scale, unit, &mut values);
         Some(IntQuery {
+            #[cfg(feature = "kernel-bench")]
+            form: 1,
+            #[cfg(feature = "kernel-bench")]
+            split: Vec::new(),
             values,
             unit,
             error: lost.sqrt(),
@@ -46,6 +86,10 @@ impl IntQuery {
     pub(crate) fn dot4(&self, rows: [&[i8]; 4]) -> [f32; 4] {
         let n = self.values.len();
         let rows = rows.map(|c| &c[..n]);
+        #[cfg(all(feature = "kernel-bench", target_arch = "x86_64"))]
+        if self.form > 1 {
+            return self.candidate(rows).map(|d| d as f32 * self.unit);
+        }
         dot4(&self.values, rows).map(|d| d as f32 * self.unit)
     }
 
@@ -53,7 +97,28 @@ impl IntQuery {
     #[inline]
     pub(crate) fn dot(&self, row: &[i8]) -> f32 {
         let row = &row[..self.values.len()];
+        #[cfg(all(feature = "kernel-bench", target_arch = "x86_64"))]
+        if self.form > 1 {
+            return self.candidate([row])[0] as f32 * self.unit;
+        }
         dot1(&self.values, row) as f32 * self.unit
+    }
+}
+
+#[cfg(all(feature = "kernel-bench", target_arch = "x86_64"))]
+impl IntQuery {
+    fn candidate<const M: usize>(&self, rows: [&[i8]; M]) -> [i64; M] {
+        let (q, s) = (&self.values, &self.split);
+        // SAFETY: `set_form` takes only a form that this CPU runs, and `dot` and `dot4` cut every row to the length of the query
+        unsafe {
+            match self.form {
+                2 => forms::x86::vnni(q, rows),
+                3 => forms::x86::sse(q, rows),
+                4 => forms::x86::split(q, s, rows),
+                5 => forms::x86::split_vnni(q, s, rows),
+                _ => forms::x86::split_sse(q, s, rows),
+            }
+        }
     }
 }
 
@@ -256,6 +321,43 @@ mod arm {
 #[cfg(test)]
 mod tests {
     use super::{IntQuery, dot1, dot4, portable_dot, portable_quantize, quantize};
+
+    #[cfg(feature = "kernel-bench")]
+    #[test]
+    fn every_candidate_form_gives_the_bits_of_the_portable_dot() {
+        use super::forms::{FORMS, available};
+        for dim in [
+            1usize, 15, 16, 17, 31, 32, 33, 63, 768, 771, 1023, 1024, 4_099, 65_536,
+        ] {
+            let q: Vec<f32> = (0..dim)
+                .map(|i| ((i * 37 % 101) as f32 - 50.0) / 977.0)
+                .collect();
+            // the extremes first: the most that a lane takes
+            let rows: [Vec<i8>; 4] = [
+                vec![-128; dim],
+                q.iter()
+                    .map(|&x| if x < 0.0 { -128 } else { 127 })
+                    .collect(),
+                (0..dim).map(|i| (i * 89 % 256) as u8 as i8).collect(),
+                (0..dim).map(|i| (i * 251 % 256) as u8 as i8).collect(),
+            ];
+            for form in (1..FORMS.len()).filter(|&f| available(f)) {
+                let iq =
+                    IntQuery::in_form(&q, form as u8).expect("a finite query that is not zero");
+                let four = iq.dot4([&rows[0], &rows[1], &rows[2], &rows[3]]);
+                for (row, got) in rows.iter().zip(four) {
+                    let want = portable_dot(&iq.values, row) as f32 * iq.unit;
+                    assert_eq!(got.to_bits(), want.to_bits(), "{} dim {dim}", FORMS[form]);
+                    assert_eq!(
+                        iq.dot(row).to_bits(),
+                        want.to_bits(),
+                        "{} dim {dim}",
+                        FORMS[form]
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn the_forms_of_this_cpu_give_the_bits_of_the_portable_form() {

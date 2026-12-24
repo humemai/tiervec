@@ -658,7 +658,7 @@ impl TailRef {
             0.0
         };
         let int = (kept.is_some() && scan.integer && kernel.int_q8)
-            .then(|| IntQuery::new(query))
+            .then(|| IntQuery::for_tail(query))
             .flatten();
         let mut bound = if kept.is_some() {
             CodedQuery::new(query, qn2, scan.metric)

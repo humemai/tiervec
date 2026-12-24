@@ -41,6 +41,8 @@ kill-points = ["sqlite"]
 dist-count = []
 # measurements only: the walk of one graph counts its expanded rows and distances (src/graph.rs, `walk_counts`)
 walk-count = []
+# measurements only: the candidate forms of the integer dot and a switch between them (src/intq8_forms.rs, examples/int_kernel.rs)
+kernel-bench = []
 # the example mem164 (issue #164) counts the host rows that a search fetches with SQLite's row trace; no library user pays for it
 bench-trace = ["sqlite-bundled", "rusqlite/trace"]
 # the time of the parts of a search (sqlite.rs `profile`), for the test of issue #735; no library user pays for it
@@ -100,6 +102,11 @@ test = true
 [[example]]
 name = "insert_merge"
 required-features = ["sqlite-bundled", "dist-count"]
+
+# the integer dot: its forms alone and under the walk (tiervec#752, examples/int_kernel.rs)
+[[example]]
+name = "int_kernel"
+required-features = ["kernel-bench"]
 
 # peak memory of the builds with an fp16 copy and codes (tiervec#642, examples/build_mem.rs)
 [[example]]

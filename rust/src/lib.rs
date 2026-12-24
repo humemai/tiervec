@@ -63,6 +63,8 @@ mod index;
 mod intq8;
 mod ivf;
 mod kernel;
+#[cfg(feature = "kernel-bench")]
+pub mod kernel_bench;
 mod lock;
 mod manifest;
 mod mapped;

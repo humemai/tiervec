@@ -28,7 +28,10 @@ mkdir -p "$WORK/tmp"
 case "$(stat -f -c %T "$WORK")" in tmpfs | ramfs) refuse "WORK is in memory ($WORK): its files would count as memory of the runs" ;; esac
 [ "$(realpath "$WORK")" != "$(realpath "$FINAL_WORK")" ] || refuse "WORK is the final's work folder"
 export TMPDIR="$WORK/tmp"
-[[ "$OUT" != *-aging && "$OUT" != *-aging-r2 ]] || [ ! -f "$R/RAN" ] || refuse "$OUT has a counted run already"
+if [[ "$OUT" == *-aging || "$OUT" == *-aging-r2 ]]; then
+    exec 9> "$R/lock"; flock -n 9 || refuse "$OUT is running already"
+    [ ! -f "$R/RAN" ] || refuse "$OUT has a counted run already"
+fi
 allowed="$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status)"
 cg="/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)"
 [ ! -f "$R/env.txt" ] || cat "$R/env.txt" >> "$R/attempts.log"
@@ -109,7 +112,7 @@ case "$OUT" in
         E="$WORK/adapters"; C="$E/src/research/752-core-bakeoff"
         checkout "$E/src" "$ADAPTERS_SHA" >> "$R/console.txt" 2>&1 || fail "cannot fetch $ADAPTERS_SHA"
         cmp -s "$C/include/bakeoff.h" "$B/include/bakeoff.h" || refuse "the adapter interface at $ADAPTERS_SHA differs from the driver's"
-        for f in faiss/fetch.sh faiss/build-deps.sh vsag/fetch.sh vsag/build-deps.sh rabitq/fetch.sh; do  # the third-party builds are the final's
+        for f in faiss/fetch.sh faiss/build-deps.sh faiss/PIN vsag/fetch.sh vsag/build-deps.sh vsag/PIN rabitq/fetch.sh rabitq/PIN; do  # the third-party builds are the final's
             cmp -s "$C/adapters/$f" "$B/adapters/$f" || refuse "$f at $ADAPTERS_SHA differs: the final's third-party build does not serve it"
         done
         export PATH="$HOME/.cargo/bin:$PATH" CARGO_BUILD_JOBS=4 JOBS=4
@@ -119,8 +122,9 @@ case "$OUT" in
             crate "$C/adapters/diskann3" && crate "$C/adapters/qdrant" && make -C "$C/adapters/faiss" && make -C "$C/adapters/vsag" &&
             make -C "$C/adapters/rabitq" BUILD="$E/rabitq-build"
         ) > "$R/build.log" 2>&1 || { tail -n 30 "$R/build.log"; fail build; }
-        for a in diskann3 qdrant; do cp "$C/adapters/$a/target/release/libbk_$a.so" "$BIN/libbk_$a.so"; done
-        for a in faiss vsag rabitq; do cp "$C/adapters/$a/build/libbk_$a.so" "$BIN/libbk_$a.so"; done
+        place() { cp "$1" "$2.new" && mv "$2.new" "$2"; }
+        for a in diskann3 qdrant; do place "$C/adapters/$a/target/release/libbk_$a.so" "$BIN/libbk_$a.so" || fail "copy of $a"; done
+        for a in faiss vsag rabitq; do place "$C/adapters/$a/build/libbk_$a.so" "$BIN/libbk_$a.so" || fail "copy of $a"; done
         for a in $OTHERS; do
             params='{}'; [ "$a" != faiss ] || params='{"index":"hnswsq","rerank_k":2000}'
             w="$E/conformance/$a"; mkdir -p "$w"
@@ -137,7 +141,7 @@ case "$OUT" in
     truth)
         stream "$POOL_AGING" "$TRUTH" "$N" "$OPS" "$SETTLE_OPS" || fail truth ;;
     smoke)
-        rm -f "$R/PASS" "$WORK/smoke-pool.bin" "$WORK/smoke-truth.bin"; : > "$R/result.jsonl"
+        rm -f "$R/PASS"; : > "$R/result.jsonl"
         stream "$WORK/smoke-pool.bin" "$WORK/smoke-truth.bin" "$SMOKE_N" "$SMOKE_OPS" "$SMOKE_SETTLE_OPS" || fail truth
         for l in $LIBRARIES; do
             small "$l" "$BIN/libbk_$l.so" "$(picked "$l")" "$R/result.jsonl" || fail "smoke $l"
@@ -164,17 +168,18 @@ case "$OUT" in
         cmp -s "$C/include/bakeoff.h" "$B/include/bakeoff.h" || refuse "the adapter interface at $commit differs from the driver's"
         (cd "$C/adapters/tiervec" && PATH="$HOME/.cargo/bin:$PATH" CARGO_BUILD_JOBS=4 cargo build --release --locked) > "$R/build.log" 2>&1 || { tail -n 30 "$R/build.log"; fail build; }
         cp "$C/adapters/tiervec/target/release/libbk_tiervec.so" "$E/libbk_tiervec.so"
-        "$D" conformance --adapter "$E/libbk_tiervec.so" --work "$E" --params "$params" > "$R/conformance.txt" 2>&1 || fail conformance
+        "$D" conformance --adapter "$E/libbk_tiervec.so" --work "$E" --params '{}' > "$R/conformance.txt" 2>&1 || fail conformance
         small "$name" "$E/libbk_tiervec.so" "$params" "$R/result.jsonl" || fail "small run"
         ! grep -q '"violations_deleted_returned":[1-9]' "$R/result.jsonl" || fail "a deleted row came back"
         sha256sum "$E/libbk_tiervec.so" > "$R/built.sha256"; printf '%s\n' "$line" > "$R/line" ;;
     summary)
+        built="$(cat "$HERE/results/adapters/commit" 2> /dev/null)" || refuse "no adapters were built"
         shopt -s nullglob; files=("$HERE"/results/*-aging/result.jsonl "$HERE"/results/*-aging-r2/result.jsonl)
         [ "${#files[@]}" -gt 0 ] || refuse "no run to summarize"
         good=(); for f in "${files[@]}"; do [ "$(cat "${f%/result.jsonl}/RAN" 2> /dev/null)" != result ] || good+=("$f"); done
         [ "${#good[@]}" -gt 0 ] || refuse "no counted run to summarize"
         uv run --no-project python -I -B "$BIN/summarize.py" "${good[@]}" > "$R/runs.md" || fail summary
-        {   printf '## Aging, 1,000,000 rows: the picked settings of the fair round. Six runs at a time on efficiency cores: the times are not compared with other results.\n\nDriver and tiervec adapter: %s. The other five adapters: %s.\n\n' "$TIERVEC_SHA" "$ADAPTERS_SHA"
+        {   printf '## Aging, 1,000,000 rows: the picked settings of the fair round. Six runs at a time on efficiency cores: the times are not compared with other results.\n\nDriver and tiervec adapter: %s. The other five adapters: %s.\n\n' "$TIERVEC_SHA" "$built"
             sed 's/| a minute later |/| 10 minutes after the burst |/' "$R/runs.md"
             printf '\n| label | run |\n|---|---|\n'
             for l in $LIBRARIES $(built_names); do for d in "$HERE/results/$l-aging" "$HERE/results/$l-aging-r2"; do
@@ -202,7 +207,6 @@ case "$OUT" in
         [ -s "$TRUTH" ] && [ -s "$POOL_AGING" ] || refuse "run OUT=truth first"
         [ "$allowed" = "${HUMEM_HOST_CPUS:-}" ] || refuse "cpus $allowed, given ${HUMEM_HOST_CPUS:-none}" 5
         q="${HUMEM_HOST_CPU:-}"; [ "${q%.0}" = "$CLAIM_CPU" ] || refuse "the claim must be $CLAIM_CPU cpu, is ${HUMEM_HOST_CPU:-none}" 5
-        exec 9> "$R/lock"; flock -n 9 || refuse "$OUT is running already"
         : > "$R/result.jsonl"; rc=0
         watch_load > "$R/load.tsv" 9>&- & mon=$!
         held() { echo "quota $1: $(grep -E '^(nr_periods|nr_throttled|throttled_usec) ' "$cg/cpu.stat" 2> /dev/null | tr '\n' ' ') memory.peak $(cat "$cg/memory.peak" 2> /dev/null || echo unknown)" >> "$R/env.txt"; }

@@ -83,7 +83,7 @@ The arms `tv-segments` and `tv-onegraph-t5000` ([`src/tv.rs`](src/tv.rs)) run ti
 
 | | `dkm` (DiskANN3) | `tv-*` (tiervec) |
 |---|---|---|
-| exact vectors in a search | the candidates that can be among the `k` nearest are reranked with the fp32 rows of `base` (at most 40 before) | codes only: none for a sealed row. `-recheck`: as many candidates as the effort are rescored from `base` |
+| exact vectors in a search | the candidates that can be among the `k` nearest are reranked with the fp32 rows of `base` (at most 40 before) | codes only: none for a sealed row. `-recheck`: the candidates that can be among the `k` nearest are rescored from `base`, by the same rule ([#839](https://github.com/humemai/tiervec/pull/839)) |
 | maintenance | one thread, applies each committed row | two threads: one seals at `tailLimit` rows, one merges; a merge builds on up to 3 threads |
 | index on disk | a snapshot file beside the database | segment images inside the database |
 | close and open | the open loads the file and replays the log | the open reads the manifest, the first search reads the segments; both are in `open_ms` |

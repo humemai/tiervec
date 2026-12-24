@@ -551,7 +551,7 @@ impl Shared {
     /// The estimate of a candidate is the squared L2 distance `D` from the query (not quantized here) to its decoded code. The graph's codes
     /// have one step `delta`, so each coordinate of a decoded row is off by at most half of it, taken as evenly spread. `D` is then larger
     /// than the exact distance by `dim * delta^2 / 12` on average, and off around that by a variance of
-    /// `delta^2 * ((D - dim * delta^2 / 12) / 3 + dim * delta^4 / 180)`. Cosine is half the squared L2 of unit vectors, for the expected
+    /// `delta^2 * ((D - dim * delta^2 / 12) / 3 + dim * delta^2 / 180)`. Cosine is half the squared L2 of unit vectors, for the expected
     /// distance and its deviation. The bound is statistical.
     ///
     /// Values that the quantizer clamped are not in it. Rows outside the trained range (data that drifted after the build) can get an

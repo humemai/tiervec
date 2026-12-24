@@ -2,9 +2,10 @@
 //! `base(id, v)` table, behind the same harness as the arm `dkm`. Host-column mode (the vectors are only in `base`), 8-bit codes in the
 //! segments, centred, `mergeMode` INSERT, `graph.M` 16 (32 links in layer 0), `buildThreads` 3. Without `-recheck` the codes are all that a
 //! sealed row is scored on (`graph.sq8Only`): the settings `tv-c-segments` and `tv-c-onegraph-t5000` of the bake-off
-//! (research/752-core-bakeoff). With `-recheck`, `graph.sq8Only` is off: a search rescores its candidates from `base`, as the arm `dkm` does
-//! (`dkm` reads those of its candidates that can be among the `k` nearest), and the segments still hold no copy of the vectors. Writes are plain SQL on `base`; the triggers of the adapter note them. Maintenance runs on two threads, each
-//! with its own connection, as the module comment of `rust/src/sqlite.rs` says a host does: one seals and settles, one merges.
+//! (research/752-core-bakeoff). With `-recheck`, `graph.sq8Only` is off: a search rescores from `base` those of its candidates that can be
+//! among the `k` nearest, as the arm `dkm` does, and the segments still hold no copy of the vectors. Writes are plain SQL on `base`; the
+//! triggers of the adapter note them. Maintenance runs on two threads, each with its own connection, as the module comment of
+//! `rust/src/sqlite.rs` says a host does: one seals and settles, one merges.
 //! The connections have the database settings of the arm `dkm`: the writer as its writer, the maintenance ones as its index's own
 //! connection (WAL, synchronous NORMAL, SQLite's default page cache).
 use crate::Res;

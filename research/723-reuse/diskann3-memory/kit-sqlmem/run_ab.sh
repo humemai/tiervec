@@ -60,10 +60,10 @@ kind_of() {
 run() { # n ops truth arm outdir; the database stays in $w until the open time is read
     local kind; kind="$(kind_of "$4")"
     # the settings of dkm come from the environment: the defaults of the program, but for these
-    env -u DKM_RERANK -u DKM_SIGMAS DKM_APPLY=background DKM_THREADS="$BUILD_THREADS" \
-        "$BIN" stream --metric "$METRIC" --arm "$kind" --n "$1" --ops "$2" --mix write --rate 200 --target "$TARGET" --pool "$POOL" \
+    local with=(env -u DKM_RERANK -u DKM_SIGMAS DKM_APPLY=background DKM_THREADS="$BUILD_THREADS")
+    "${with[@]}" "$BIN" stream --metric "$METRIC" --arm "$kind" --n "$1" --ops "$2" --mix write --rate 200 --target "$TARGET" --pool "$POOL" \
         --queries "$QUERIES" --truth "$3" --work "$w" --out "$5/result.jsonl" >> "$R/console.txt" 2>&1 &&
-        "$BIN" opentime --arm "$kind" --metric "$METRIC" --db "$w/$kind-write-$1-r1.db" 2>> "$R/console.txt" >> "$5/open.json"
+        "${with[@]}" "$BIN" opentime --arm "$kind" --metric "$METRIC" --db "$w/$kind-write-$1-r1.db" 2>> "$R/console.txt" >> "$5/open.json"
 }
 case "$OUT" in
     truth-*)

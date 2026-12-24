@@ -17,7 +17,7 @@ const VARIANTS: [(&str, f32, usize); 4] = [
     ("bound-cap-40", 4.0, 40),
     ("read-whole-list", 0.0, usize::MAX),
 ];
-/// the efforts of the arm `dkm` (`Arm::settings`)
+/// efforts over the range of the arm `dkm`, fewer than the stream tries (`arms::EFFORTS`)
 const EFFORTS: [usize; 8] = [20, 30, 40, 60, 80, 120, 200, 320];
 /// queries of the finer recall figure and of the times
 const QUERIES: usize = 1000;
@@ -42,7 +42,8 @@ pub fn recheck_cmd(a: &Args) -> Res<()> {
     )?;
     if have == 0 {
         // one transaction: a load that is cut short leaves no table, and the next run loads again
-        c.execute_batch("BEGIN; CREATE TABLE base(id INTEGER PRIMARY KEY, v BLOB NOT NULL)")?;
+        c.execute_batch("BEGIN; CREATE TABLE pool(file TEXT NOT NULL); CREATE TABLE base(id INTEGER PRIMARY KEY, v BLOB NOT NULL)")?;
+        c.execute("INSERT INTO pool VALUES (?1)", [a.req("pool")])?;
         for i in 0..n {
             c.execute(
                 "INSERT INTO base VALUES (?1, ?2)",
@@ -50,6 +51,10 @@ pub fn recheck_cmd(a: &Args) -> Res<()> {
             )?;
         }
         c.execute_batch("COMMIT")?;
+    }
+    let loaded: String = c.query_row("SELECT file FROM pool", [], |r| r.get(0))?;
+    if loaded != a.req("pool") {
+        return Err(format!("{} holds rows of {loaded}: remove it first", db.display()).into());
     }
     let mut o = options(bin.d);
     o.apply = Apply::Manual;

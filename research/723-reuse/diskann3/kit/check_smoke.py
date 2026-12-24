@@ -52,7 +52,7 @@ for r in rows:
     if len(r.get("search_by_tenth", [])) != 10:
         bad.append(f"{key}: search_by_tenth is not 10 entries")
     if "@" not in r["arm"] and not r.get("target_met"):
-        bad.append(f"{key}: the setting never reached recall {r['target']} (best setting {r['setting']}): the settings list is too short")
+        bad.append(f"{key}: the setting never reached recall {r['target']} (setting {r['setting']}, the least within 0.002 of the best): the settings list is too short")
     if r["violations_deleted_returned"]:
         bad.append(f"{key}: {r['violations_deleted_returned']} deleted rows returned")
     if r["probe_checked"] and r["probe_not_found"] / r["probe_checked"] > 0.05:

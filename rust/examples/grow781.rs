@@ -37,7 +37,7 @@ fn rows(path: &str, from: usize, n: usize) -> Vec<f32> {
         .iter()
         .map(|b| f32::from_le_bytes(*b))
         .collect();
-    for row in v.chunks_exact_mut(DIM) {
+    for row in v.as_chunks_mut::<DIM>().0 {
         let n = row.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-20);
         row.iter_mut().for_each(|x| *x /= n);
     }
@@ -57,7 +57,7 @@ fn measure(
         for round in 0..6 {
             let c = cpu();
             found = 0;
-            for (q, want) in queries.chunks_exact(DIM).zip(truth) {
+            for (q, want) in queries.as_chunks::<DIM>().0.iter().zip(truth) {
                 let got = search(q, &params, &mut scratch);
                 found += got.iter().filter(|id| want.contains(id)).count();
             }
@@ -109,10 +109,12 @@ fn dead(grown: Segment, queries: &[f32], base: &str, n: usize, add: usize, batch
             share * 100.0
         );
         let truth: Vec<Vec<i64>> = queries
-            .chunks_exact(DIM)
+            .as_chunks::<DIM>()
+            .0
+            .iter()
             .map(|q| {
                 let mut top: Vec<(f32, i64)> = Vec::new();
-                for (i, v) in all.chunks_exact(DIM).enumerate() {
+                for (i, v) in all.as_chunks::<DIM>().0.iter().enumerate() {
                     if bits[i >> 6] >> (i & 63) & 1 != 0 {
                         continue;
                     }
@@ -158,7 +160,9 @@ fn main() {
     let answers = |s: &Segment| -> Vec<Vec<(i64, u32)>> {
         let mut scratch = Scratch::new();
         queries
-            .chunks_exact(DIM)
+            .as_chunks::<DIM>()
+            .0
+            .iter()
             .map(|q| {
                 s.search(q, &params, &mut scratch)
                     .unwrap()
@@ -179,9 +183,11 @@ fn main() {
     let mut spent = Vec::new();
     for (b, part) in new.chunks(batch * DIM).enumerate() {
         let added: Vec<(i64, i64, &[f32])> = part
-            .chunks_exact(DIM)
+            .as_chunks::<DIM>()
+            .0
+            .iter()
             .enumerate()
-            .map(|(i, v)| ((n + b * batch + i + 1) as i64, 1, v))
+            .map(|(i, v)| ((n + b * batch + i + 1) as i64, 1, v.as_slice()))
             .collect();
         let c = cpu();
         grown = grown.grow(&added, 200).unwrap();
@@ -204,10 +210,12 @@ fn main() {
     }
     let all = rows(base, 0, n + add);
     let truth: Vec<Vec<i64>> = queries
-        .chunks_exact(DIM)
+        .as_chunks::<DIM>()
+        .0
+        .iter()
         .map(|q| {
             let mut top: Vec<(f32, i64)> = Vec::new();
-            for (i, v) in all.chunks_exact(DIM).enumerate() {
+            for (i, v) in all.as_chunks::<DIM>().0.iter().enumerate() {
                 let s: f32 = q.iter().zip(v).map(|(a, b)| a * b).sum();
                 if top.len() < 10 || s > top[9].0 {
                     let at = top.partition_point(|x| x.0 > s);
@@ -256,7 +264,7 @@ fn main() {
     }
     let t = TieredIndex::open(dir, Config::from_map(map).unwrap()).unwrap();
     for (b, part) in new.chunks(batch * DIM).enumerate() {
-        for (i, v) in part.chunks_exact(DIM).enumerate() {
+        for (i, v) in part.as_chunks::<DIM>().0.iter().enumerate() {
             t.add((n + b * batch + i + 1) as i64, v).unwrap();
         }
     }

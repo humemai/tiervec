@@ -15,7 +15,12 @@
 //! without a write-ahead log the writes since the last flush are durable at `bk_save`, as with the other adapters.
 //!
 //! Defaults are the library's: the graph builder `auto` (PiPNN for large segments, HNSW for the rest), indexing effort `medium`, no rescoring
-//! of the 8-bit codes. The one departure is where the graph links live: on the heap (`memory: pinned`) and not in a mapped file, so that they
+//! of the 8-bit codes.
+//!
+//! `quantization` `tq1tq8` is the library's look at 1-bit codes followed by a check at 8 bits, with no float32 vector anywhere: the vectors are
+//! stored as TurboQuant 8 bit (`datatype: turbo8`), the graph and the unindexed segment are searched by TurboQuant 1-bit codes beside them, and
+//! what the search returns is scored again from the 8-bit store (the library's default for 1-bit codes). The library's default oversampling is
+//! none: only the `k` results of the 1-bit search are scored again; `oversampling` (a factor, or `beam` for `ef` / `k`) asks for more. The one departure is where the graph links live: on the heap (`memory: pinned`) and not in a mapped file, so that they
 //! count as the index's own memory.
 //!
 //!
@@ -36,7 +41,8 @@ use qdrant_edge::{
     Match, MatchValue, Memory, NamedQuery, Payload, PayloadFieldSchema, PayloadSchemaType, PointId,
     PointInsertOperations, PointOperations, PointStructPersisted, QuantizationSearchParams,
     QueryEnum, ScalarQuantizationConfig, ScalarType, ScrollRequestBuilder, SearchParams,
-    SearchRequest, UpdateOperation, ValueVariants, VectorInternal, VectorStructPersisted,
+    SearchRequest, UpdateOperation, ValueVariants, VectorInternal, VectorStorageDatatype,
+    VectorStructPersisted,
 };
 
 #[path = "../../rust-shim/shim.rs"]
@@ -61,6 +67,9 @@ struct Settings {
     /// quantized codes (TurboQuant 8 bit, or int8 scalar with `sq8`)
     sq8: bool,
     tq8: bool,
+    /// 1-bit codes in front of a TurboQuant 8-bit vector store (no float32)
+    tq1tq8: bool,
+    oversampling: Oversampling,
     quantile: f32,
     rescore: bool,
     algorithm: IndexingAlgorithm,
@@ -71,6 +80,16 @@ struct Settings {
     /// Small values make the conformance test exercise the HNSW segments.
     indexing_threshold_kb: usize,
     full_scan_threshold_kb: usize,
+}
+
+/// How many candidates of the search by codes are scored again, when they are (`rescore`).
+#[derive(Clone, Copy)]
+enum Oversampling {
+    /// the library's default: none, so `k`
+    Library,
+    /// the whole beam: `ef` / `k`
+    Beam,
+    Times(f64),
 }
 
 pub struct Qdrant {
@@ -98,13 +117,24 @@ pub struct Qdrant {
 fn settings(o: &Params) -> R<Settings> {
     let quant = shim::text(o, "quantization", "tq8")?;
     let tq8 = quant == "tq8";
+    let tq1tq8 = quant == "tq1tq8";
     let sq8 = match quant.as_str() {
-        "sq8" | "tq8" => true,
+        "sq8" | "tq8" | "tq1tq8" => true,
         "none" => false,
-        _ => return arg("params: `quantization` is sq8, tq8, or none"),
+        _ => return arg("params: `quantization` is tq8, sq8, tq1tq8, or none"),
     };
-    // the library's default for 8-bit codes: no second look at the full vectors
-    let rescore = sq8 && shim::flag(o, "rescore", false)?;
+    // the library's defaults: no second look at full vectors after 8-bit codes, a second look at the 8-bit store after 1-bit codes
+    let rescore = sq8 && shim::flag(o, "rescore", tq1tq8)?;
+    let oversampling = match o.get("oversampling") {
+        // float32 rescoring takes the whole beam unless told otherwise
+        None | Some(serde_json::Value::Null) if tq1tq8 => Oversampling::Library,
+        None | Some(serde_json::Value::Null) => Oversampling::Beam,
+        Some(serde_json::Value::String(s)) if s == "beam" => Oversampling::Beam,
+        Some(v) => match v.as_f64() {
+            Some(f) if f >= 1.0 => Oversampling::Times(f),
+            _ => return arg("params: `oversampling` is a number of at least 1, or \"beam\""),
+        },
+    };
     let algorithm = match shim::text(o, "indexing_algorithm", "auto")?.as_str() {
         "hnsw" => IndexingAlgorithm::Hnsw,
         "auto" => IndexingAlgorithm::Auto,
@@ -122,18 +152,24 @@ fn settings(o: &Params) -> R<Settings> {
         None | Some(serde_json::Value::Null) => None,
         Some(_) => Some(shim::num(o, "ef_construct", 0.0)? as usize),
     };
+    if !rescore && o.get("oversampling").is_some_and(|v| !v.is_null()) {
+        return arg("params: `oversampling` has an effect only with `rescore`");
+    }
     let s = Settings {
         m: shim::num(o, "m", 16.0)? as usize,
         ef_construct,
         effort,
         sq8,
         tq8,
+        tq1tq8,
+        oversampling,
         quantile: shim::num(o, "quantile", 0.99)? as f32,
         rescore,
         algorithm,
         wal: shim::flag(o, "wal", false)?,
         // codes only: the float32 vectors are read by no search, so they are not loaded into memory either
-        vectors_cold: shim::flag(o, "vectors_cold", sq8 && !rescore)?,
+        // (the 8-bit store of `tq1tq8` is read by every search, so it stays in memory)
+        vectors_cold: shim::flag(o, "vectors_cold", sq8 && !rescore && !tq1tq8)?,
         segments: shim::num(o, "segments", 0.0)? as usize,
         indexing_threshold_kb: shim::num(o, "indexing_threshold_kb", 0.0)? as usize,
         full_scan_threshold_kb: shim::num(o, "full_scan_threshold_kb", 0.0)? as usize,
@@ -155,6 +191,9 @@ fn config(dim: usize, cosine: bool, s: &Settings, threads: usize) -> EdgeConfig 
         Distance::Euclid
     };
     let mut vector = EdgeVectorParams::builder(dim, distance).build();
+    if s.tq1tq8 {
+        vector.datatype = Some(VectorStorageDatatype::Turbo8);
+    }
     if s.vectors_cold {
         vector.memory = Some(Memory::Cold);
     }
@@ -173,7 +212,12 @@ fn config(dim: usize, cosine: bool, s: &Settings, threads: usize) -> EdgeConfig 
         wal_enabled: Some(s.wal),
         ..Default::default()
     };
-    if s.tq8 {
+    if s.tq1tq8 {
+        c.quantization_config = serde_json::from_value(
+            serde_json::json!({"turbo": {"bits": "bits1", "memory": "pinned"}}),
+        )
+        .expect("qdrant-edge reads its own TurboQuant config");
+    } else if s.tq8 {
         // TurboQuant with 8 bits (a byte a component in -127 to 127 after a fixed rotation, and one f32 scale a vector). The crate does not
         // export the types, so the config is read through their public Deserialize.
         c.quantization_config = serde_json::from_value(
@@ -339,10 +383,12 @@ impl Qdrant {
         let quantization = self.set.sq8.then(|| QuantizationSearchParams {
             ignore: false,
             rescore: Some(self.set.rescore),
-            oversampling: self
-                .set
-                .rescore
-                .then(|| (effort as f64 / k as f64).max(1.0)),
+            oversampling: match self.set.oversampling {
+                _ if !self.set.rescore => None,
+                Oversampling::Library => None,
+                Oversampling::Beam => Some((effort as f64 / k as f64).max(1.0)),
+                Oversampling::Times(f) => Some(f),
+            },
         });
         let mut req = SearchRequest::new(
             QueryEnum::Nearest(NamedQuery {
@@ -428,8 +474,8 @@ impl Backend for Qdrant {
             "cpu_features": cpu::cpu_features(),
             "name": "qdrant-edge", "version": env!("QDRANT_EDGE_VERSION"), "commit": env!("QDRANT_EDGE_CHECKSUM"), "license": "Apache-2.0", "language": "rust",
             "metrics": ["l2", "cosine"], "code_widths": [32, 8],
-            "code_note": "params quantization=tq8 (default; TurboQuant 8 bit, codes pinned in RAM), sq8 (int8 scalar quantization, quantile 0.99, pinned), or none; rows that are not yet in an HNSW segment are searched by their codes under tq8 and as float32 under sq8 and none",
-            "rerank": "codes only (rescore false, default); fp32 mapped, the whole beam (rescore true)",
+            "code_note": "params quantization=tq8 (default; TurboQuant 8 bit, codes pinned in RAM), sq8 (int8 scalar quantization, quantile 0.99, pinned), tq1tq8 (TurboQuant 1 bit pinned, then a check against a TurboQuant 8-bit vector store, no float32), or none; rows that are not yet in an HNSW segment are searched by their codes under tq8 and as float32 under sq8 and none",
+            "rerank": "tq8 and sq8: codes only (rescore false, default), or fp32 mapped, the whole beam (rescore true); tq1tq8: the 8-bit store (default), oversampling none (default), a factor, or beam",
             "vectors": "mapped", "borrows_vectors": false,
             "native_update": true, "native_delete": true,
             "delete_note": "DeletePoints marks the point in every segment and searches skip it; the space comes back when bk_maintain (EdgeShard::optimize, and a flush at most every 5 s) vacuums a segment with more than 0.2 deleted and at least 1,000 points, or merges segments",
@@ -438,7 +484,7 @@ impl Backend for Qdrant {
             // holder "to allow read access to segments" (src/shard/segment_holder/locked.rs)
             "search_beside_write": true,
             "filters": true, "add_before_build": true, "maintain": true, "maintain_concurrent": true, "persist": true,
-            "effort_name": "hnsw_ef of every segment; with rescore the whole beam is rescored (oversampling = ef / k)",
+            "effort_name": "hnsw_ef of every segment; with rescore of tq8 or sq8 the whole beam is rescored (oversampling = ef / k)",
             "effort_grid": [10, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768], "effort_auto": false, "abi": 1
         })
     }
@@ -473,6 +519,14 @@ impl Backend for Qdrant {
             match c.vectors.get(VECTOR) {
                 Some(v) if v.size == dim && v.distance == want => {}
                 _ => return arg("dim or metric differ from the saved index"),
+            }
+            // the codes and the store are the saved index's: other params would search it as something it is not
+            let asked = config(dim, cosine, &set, _threads);
+            if c.quantization_config != asked.quantization_config
+                || c.vectors.get(VECTOR).map(|v| v.datatype)
+                    != asked.vectors.get(VECTOR).map(|v| v.datatype)
+            {
+                return arg("params: `quantization` differs from the saved index");
             }
         }
         let mut ids = Vec::new();
@@ -541,11 +595,14 @@ impl Backend for Qdrant {
             "code_bits": if self.set.sq8 { 8 } else { 32 }, "rescore": self.set.rescore, "m": self.set.m, "m0": self.set.m * 2,
             "ef_construct": self.set.ef_construct.unwrap_or_else(|| self.set.effort.unwrap_or_default().default_ef_construct()),
             "indexing_algorithm": self.set.algorithm, "indexing_effort": self.set.effort.unwrap_or_default(), "graph_memory": "pinned",
-            "quantization": if self.set.tq8 { "tq8" } else if self.set.sq8 { "sq8" } else { "none" }, "wal": self.set.wal, "vectors_cold": self.set.vectors_cold,
+            "look_bits": if self.set.tq1tq8 { Some(1) } else { None },
+            "oversampling": match self.set.oversampling { _ if !self.set.rescore => serde_json::json!("none"), Oversampling::Library => serde_json::json!("none"), Oversampling::Beam => serde_json::json!("beam"), Oversampling::Times(f) => serde_json::json!(f) },
+            "quantization": if self.set.tq1tq8 { "tq1tq8" } else if self.set.tq8 { "tq8" } else if self.set.sq8 { "sq8" } else { "none" }, "wal": self.set.wal, "vectors_cold": self.set.vectors_cold,
             "optimizes": self.optimizes.load(Ordering::Relaxed), "optimize_ms": self.optimize_ms.load(Ordering::Relaxed),
             "flushes": self.flushes.load(Ordering::Relaxed), "flush_ms": self.flush_ms.load(Ordering::Relaxed), "dir_bytes": shim::dir_bytes(self.dir.path()),
             // the originals on disk, which `save` copies: every file of a vector_storage directory that is not of the quantized codes
-            "saved_full_vector_bytes": original_bytes(self.dir.path(), false),
+            // under tq1tq8 the files of the vector storage are the 8-bit store: no full vector is written
+            "saved_full_vector_bytes": if self.set.tq1tq8 { 0 } else { original_bytes(self.dir.path(), false) },
         })
     }
 

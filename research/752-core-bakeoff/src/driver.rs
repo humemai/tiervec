@@ -542,11 +542,12 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         memstat::mapping_rss_kib(s, e)
     };
     let pool_resident_before = pool_resident(&pool);
-    let sampler = Sampler::start();
     // what the driver's own setup freed goes back first, so that the adapter does not fill it unseen
     memstat::trim_heap();
     memstat::reset_hwm();
     let base = memstat::now();
+    // started after the trim and the base reading, so that no peak holds what the driver had already freed
+    let sampler = Sampler::start();
     let cpus_allowed = fs::read_to_string("/proc/self/status")
         .ok()
         .and_then(|s| {

@@ -84,7 +84,9 @@ impl Stream {
         };
         s.ops = match a.get("ops") {
             Some(_) => a.num("ops", None),
-            None if mix == "write" && min > 0.0 => s.ops_for(min),
+            None if mix == "write" && min > 0.0 => s.ops_for(min).ok_or_else(|| {
+                format!("--min-dead-share {min}: the stream does not reach it; use a lower share")
+            })?,
             None => return Err("--ops is required".into()),
         };
         check_ops(s.ops)?;
@@ -94,9 +96,12 @@ impl Stream {
             let share = s.shape().dead_share(n);
             if share < min {
                 return Err(format!(
-                    "--ops {}: the dead share ends at {share:.3} of the stored rows, below {min}: a cleanup that waits for that share would never run. Give at least {} (or leave --ops out); --min-dead-share 0 allows it",
+                    "--ops {}: the dead share ends at {share:.3} of the stored rows, below {min}: a cleanup that waits for that share would never run. {}; --min-dead-share 0 allows it",
                     s.ops,
-                    s.ops_for(min)
+                    s.ops_for(min).map_or_else(
+                        || "The stream does not reach that share: use a lower one".into(),
+                        |o| format!("Give at least {o} (or leave --ops out)")
+                    )
                 )
                 .into());
             }
@@ -104,7 +109,7 @@ impl Stream {
         Ok(s)
     }
     /// The fewest operations, a multiple of 10, after which the dead share is at least `min`.
-    fn ops_for(&self, min: f64) -> usize {
+    fn ops_for(&self, min: f64) -> Option<usize> {
         let mut w = Workload::new(self.seed, self.n, QUERY_ROWS, &self.mix);
         let mut s = self.empty_shape();
         let mut i = 0;
@@ -113,10 +118,10 @@ impl Stream {
             s.count(w.next_op());
             i += 1;
             if i % 10 == 0 && s.dead_share(self.n) >= min {
-                break;
+                return Some(i);
             }
         }
-        i
+        None
     }
     fn empty_shape(&self) -> Shape {
         Shape {

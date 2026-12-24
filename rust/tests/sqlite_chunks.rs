@@ -294,6 +294,66 @@ fn an_index_without_the_chunk_tables_is_refused() {
     );
 }
 
+#[test]
+fn a_cleanup_that_cannot_read_the_chunk_names_deletes_no_chunk() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    for (table, column) in [("x_tv_ref", "chunk"), ("x_tv_chunk", "id")] {
+        let db = Db::new(&format!("masked-{table}"));
+        let (mut c, ix) = db.open();
+        put(&c, ROWS..ROWS + 500);
+        let before = answers(&c, &ix);
+        let chunks = count(&c, "SELECT count(*) FROM x_tv_chunk");
+        let mut plan = ix.prepare_seal(&c).unwrap().unwrap();
+        c.authorizer(Some(move |ctx: AuthContext<'_>| match ctx.action {
+            AuthAction::Read {
+                table_name,
+                column_name,
+            } if table_name == table && column_name == column => Authorization::Ignore,
+            _ => Authorization::Allow,
+        }))
+        .unwrap();
+        let error = ix.stage_seal(&c, &mut plan).unwrap_err().to_string();
+        assert!(error.contains(table) && error.contains(column), "{error}");
+        c.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+            .unwrap();
+        assert_eq!(count(&c, "SELECT count(*) FROM x_tv_chunk"), chunks);
+        assert_eq!(reread(&db), before);
+    }
+}
+
+/// An unstaged publish whose write to a table of the index a host trigger ignores is refused and rolled back.
+#[test]
+fn an_unstaged_publish_that_loses_a_write_is_rolled_back() {
+    for (table, when) in [
+        ("x_tv_ref", "1"),
+        ("x_tv_chunk", "new.part = 0"),
+        ("x_tv_chunk", "new.part > 0"),
+        ("x_tv_img", "1"),
+    ] {
+        let db = Db::new(&format!("ignored-{table}-{}", when.len()));
+        let (c, ix) = db.open();
+        // enough rows that the chunk the merge writes, the copy of the small one and these, has several parts
+        put(&c, ROWS + 500..ROWS + 4500);
+        change(&c, &ix);
+        let before = answers(&c, &ix);
+        let plan = ix.prepare_merge(&c, false).unwrap().unwrap();
+        c.execute_batch(&format!(
+            "CREATE TRIGGER lose BEFORE INSERT ON {table} WHEN {when} BEGIN SELECT RAISE(IGNORE); END"
+        ))
+        .unwrap();
+        let Err(error) = ix.publish_merge(&c, &plan) else {
+            panic!("{table} {when}: published")
+        };
+        let error = error.to_string();
+        assert!(error.contains(table), "{table} {when}: {error}");
+        assert_eq!(ix.segment_count(&c).unwrap(), 2, "{table} {when}");
+        assert_eq!(reread(&db), before, "{table} {when}");
+        c.execute_batch("DROP TRIGGER lose").unwrap();
+        assert!(ix.publish_merge(&c, &plan).unwrap());
+        assert_eq!(reread(&db), answers(&c, &ix), "{table} {when}");
+    }
+}
+
 /// The child of the kill test: a staged merge of the database that the parent made.
 #[cfg(feature = "kill-points")]
 #[test]

@@ -1177,7 +1177,7 @@ impl Segment {
     }
 
     /// Sets the measured effort of the footer and the rows changed since it was measured (issue #810), with the `file_length` that goes with
-    /// them: the count lengthens the footer, and a staged write compares that length with the bytes that it wrote. The only way to set them.
+    /// them: the count lengthens the footer. The only way to set them.
     pub(crate) fn set_measured(&mut self, effort: u32, changed: u32) {
         let info = &mut self.info;
         info.file_length =

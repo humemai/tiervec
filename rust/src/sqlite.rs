@@ -1352,6 +1352,19 @@ fn require_readable(conn: &Connection, table: &str, column: &str, needed_for: &s
     Ok(())
 }
 
+/// Refuses a write of a publish that changed no row, as a host trigger with `RAISE(IGNORE)` makes it: the publish would go on without the
+/// bytes or the name of them, and is rolled back instead.
+fn one_row(changed: usize, table: &str) -> Result<()> {
+    if changed == 1 {
+        return Ok(());
+    }
+    Err(Error::Argument(format!(
+        "a write to `{}` changed no row (a trigger on the table of the index?): nothing was published",
+        local(table).trim_matches('"')
+    ))
+    .into())
+}
+
 /// the refusal of a call on a connection that may not read `table.column`
 fn hidden_column(table: &str, column: &str, needed_for: &str) -> SqliteError {
     let table = local(table).trim_matches('"');
@@ -3522,8 +3535,8 @@ impl SqliteIndex {
                         )
                         .optional()?
                         .ok_or_else(dropped)?;
-                    first.execute(params![id, uid, head])?;
-                    name_new.execute(params![seg, k_sql, id])?;
+                    one_row(first.execute(params![id, uid, head])?, &self.t_chunk)?;
+                    one_row(name_new.execute(params![seg, k_sql, id])?, &self.t_ref)?;
                     tag = Some(ChunkTag { id, uid });
                     Ok(1)
                 })
@@ -3534,7 +3547,7 @@ impl SqliteIndex {
                 self.staged_bytes(conn, since, head.len())?;
             }
             for (p, part) in rest.chunks(cap).enumerate() {
-                one(&mut || {
+                let written = one(&mut || {
                     Ok(further.execute(params![
                         tag.id,
                         p as i64 + 1,
@@ -3545,6 +3558,10 @@ impl SqliteIndex {
                         self.instance
                     ])?)
                 })?;
+                // a staging that lost its chunk to another handle's cleanup is refused by its publish (`staged_intact`)
+                if !staged {
+                    one_row(written, &self.t_chunk)?;
+                }
                 if let Some(since) = staging.as_deref_mut() {
                     self.staged_bytes(conn, since, part.len())?;
                 }
@@ -3611,7 +3628,7 @@ impl SqliteIndex {
                     .into());
                 }
             } else {
-                st.execute(params![seg, k, bytes])?;
+                one_row(st.execute(params![seg, k, bytes])?, &self.t_img)?;
             }
             kill_point!("{_step}.image_part.{k}");
             parts += 1;
@@ -3742,6 +3759,10 @@ impl SqliteIndex {
         merged: &[i64],
         stop: &dyn Fn() -> bool,
     ) -> Result<()> {
+        // a masked column reads as NULL: no chunk would seem to be named, and every chunk would be deleted
+        let why = "a cleanup that cannot read which chunk a segment names would delete the chunks of live segments";
+        require_readable(conn, &self.t_ref, "chunk", why)?;
+        require_readable(conn, &self.t_chunk, "id", why)?;
         let list = |ids: &[i64]| ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
         let dead = format!(
             "seg NOT IN (SELECT id FROM {s}) AND (seg IN ({merged}) OR (seg NOT IN ({live}) AND seg < ?1))",
@@ -3762,7 +3783,7 @@ impl SqliteIndex {
             r = self.t_ref
         );
         let chunks = format!(
-            "DELETE FROM {c} WHERE rowid IN (SELECT c.rowid FROM {c} AS c WHERE NOT EXISTS (SELECT 1 FROM {r} AS r WHERE r.chunk = c.id) LIMIT 4) AND {ours}",
+            "DELETE FROM {c} WHERE rowid IN (SELECT c.rowid FROM {c} AS c WHERE c.id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM {r} AS r WHERE r.chunk = c.id) AND NOT EXISTS (SELECT 1 FROM {r} AS r WHERE r.chunk IS NULL) LIMIT 4) AND {ours}",
             c = self.t_chunk,
             r = self.t_ref
         );

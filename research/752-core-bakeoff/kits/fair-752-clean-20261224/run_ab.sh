@@ -53,35 +53,42 @@ library_so() { # library
 }
 
 # --- the names: versions.tsv, and the five libraries with their picked settings ---
-declare -A KIND=() COMMIT=() PARAMS=() LINE=() SETTING=() SETLIB=() LIB=() CHOSEN=()
+declare -A KIND=() COMMIT=() PARAMS=() LINE=() SETTING=() SETLIB=() SETVERSION=() LIB=() CHOSEN=()
 VERSIONS=()
 while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in '' | '#'*) continue ;; esac
     [[ "$line" != *$'\t\t'* ]] || refuse "versions.tsv: one tab between the columns: $line" 2
     IFS=$'\t' read -r name commit params _ <<< "$line"
-    [[ "$name" =~ ^[a-z0-9]+$ ]] && [[ " $LIBRARIES summary pick order smoke truth build data " != *" $name "* ]] || refuse "versions.tsv: bad name '$name'" 2
+    [[ "$name" =~ ^[a-z0-9]+$ ]] && [[ " $LIBRARIES tiervec summary pick order smoke truth build data " != *" $name "* && "$name" != *b200 ]] || refuse "versions.tsv: bad name '$name'" 2
     [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || refuse "versions.tsv: $name: the commit is 40 hex digits" 2
     [[ "$params" == \{*\} ]] || refuse "versions.tsv: $name: the params are one JSON object" 2
     [ -z "${KIND[$name]:-}" ] || refuse "$name is listed twice" 2
     KIND[$name]=version; COMMIT[$name]="$commit"; PARAMS[$name]="$params"; VERSIONS+=("$name")
     LINE[$name]="$name $commit $params driver $DRIVER_SHA"
 done < versions.tsv
-[ "${#VERSIONS[@]}" -ge 1 ] && [ "${#VERSIONS[@]}" -le 6 ] || refuse "versions.tsv: 1 to 6 versions, found ${#VERSIONS[@]}" 2
+[ "${#VERSIONS[@]}" -ge 1 ] && [ "${#VERSIONS[@]}" -le 8 ] || refuse "versions.tsv: 1 to 8 versions, found ${#VERSIONS[@]}" 2
 while IFS=$'\t' read -r name lib params || [ -n "$name" ]; do # name<TAB>library<TAB>params, any number of lines for a library
     case "$name" in '' | '#'*) continue ;; esac
-    [[ " $LIBRARIES tiervec " == *" $lib "* && "$name" =~ ^$lib(-[a-z0-9]+)+$ && "$params" == \{*\} ]] || refuse "settings.tsv: bad line of '$name' (<library>-<id>, library, JSON, one tab between)" 2
+    [[ " $LIBRARIES " == *" $lib "* && "$name" =~ ^$lib(-[a-z0-9]+)+$ && "$params" == \{*\} ]] || refuse "settings.tsv: bad line of '$name' (<library>-<id>, library, JSON, one tab between)" 2
     [ -z "${SETTING[$name]:-}" ] || refuse "settings.tsv: $name is there twice" 2
     SETTING[$name]="$params"; SETLIB[$name]="$lib" # the library is the second column: a name may have more dashes
 done < settings.tsv
+# tiervec's candidates for its one place are the versions of versions.tsv: each is a setting of library tiervec, run with its own commit
+for v in "${VERSIONS[@]}"; do SETTING[tiervec-$v]="${PARAMS[$v]}"; SETLIB[tiervec-$v]=tiervec; SETVERSION[tiervec-$v]="$v"; done
 has_setting() { [[ " ${SETLIB[*]} " == *" $1 "* ]]; } # library
-if has_setting tiervec; then KIND[tiervec]=version; COMMIT[tiervec]="${COMMIT[${VERSIONS[0]}]}"; fi
 setting_line() { # setting : a tiervec setting records its version's commit too
-    local c=""; [ "${SETLIB[$1]}" != tiervec ] || c=" commit ${COMMIT[tiervec]}"
+    local c=""; [ "${SETLIB[$1]}" != tiervec ] || c=" commit ${COMMIT[${SETVERSION[$1]}]}"
     echo "$1 ${SETTING[$1]} driver $DRIVER_SHA adapters $ADAPTERS_SHA n $TUNE_N ops ${TUNE_OPS:-default} seed $TUNE_SEED scored $DEV_SCORED_FIRST+$SCORED effort $DEV_EFFORT_FIRST+$EFFORT$c"
 }
-pins() { echo "$DRIVER_SHA $ADAPTERS_SHA $(sha256sum < settings.tsv | cut -c1-16) ${COMMIT[tiervec]:-}"; } # versions.tsv is not in SHA256SUMS
+pins() { echo "$DRIVER_SHA $ADAPTERS_SHA $(sha256sum < settings.tsv | cut -c1-16) $(cat tiervec-aging.tsv 2> /dev/null | sha256sum | cut -c1-16)"; }
 chosen_is_current() { [ -f "$HERE/results/pick-1m/chosen.tsv" ] && [ "$(cat "$HERE/results/pick-1m/PINS" 2> /dev/null)" = "$(pins)" ]; }
-picked_is_current() { [ -s "$HERE/results/pick/picked.tsv" ] && [ "$(cat "$HERE/results/pick/PINS" 2> /dev/null)" = "$(pins)" ]; }
+# the versions that the pick chose from, as they were then: one added later (an appendix version) leaves the pick as it is, a changed line does not
+candidates_stand() {
+    local v c p
+    [ -s "$HERE/results/pick/CANDIDATES" ] || return 1
+    while IFS=$'\t' read -r v c p; do [ "${COMMIT[$v]:-} ${PARAMS[$v]:-}" = "$c $p" ] || return 1; done < "$HERE/results/pick/CANDIDATES"
+}
+picked_is_current() { [ -s "$HERE/results/pick/picked.tsv" ] && [ "$(cat "$HERE/results/pick/PINS" 2> /dev/null)" = "$(pins)" ] && candidates_stand; }
 if [ -f "$TREE/IMPORTED" ]; then
     libs=""; while IFS= read -r d; do [ -z "$d" ] || libs="$libs${libs:+:}$WORK/$d"; done < "$TREE/IMPORTED"
     export LD_LIBRARY_PATH="$libs"
@@ -103,11 +110,10 @@ foreign() { # file : a library it loads that must come from the work folder and 
 }
 NAMES=("${VERSIONS[@]}")
 if picked_is_current; then
-    while IFS=$'\t' read -r name lib params; do
-        [ -z "${LINE[$name]:-}" ] || refuse "versions.tsv: the name $name is taken by a picked setting" 2
+    while IFS=$'\t' read -r name lib params version; do
         PARAMS[$name]="$params"; NAMES+=("$name")
         if [ "$lib" = tiervec ]; then
-            KIND[$name]=version; COMMIT[$name]="${COMMIT[${VERSIONS[0]}]}"; LINE[$name]="$name ${COMMIT[$name]} $params driver $DRIVER_SHA"
+            KIND[$name]=version; COMMIT[$name]="${COMMIT[$version]}"; LINE[$name]="$name ${COMMIT[$name]} $params driver $DRIVER_SHA"
         else
             KIND[$name]=library; LIB[$name]="$lib"; LINE[$name]="$name $params driver $DRIVER_SHA adapters $ADAPTERS_SHA"
         fi
@@ -118,17 +124,6 @@ if picked_is_current; then
 else
     for l in $LIBRARIES; do NAMES+=("$l"); done
 fi
-VERSIONS_1M=0 # how many versions there are, the picked tiervec setting counted
-for n in "${NAMES[@]}"; do [ "${KIND[$n]:-}" != version ] || VERSIONS_1M=$((VERSIONS_1M + 1)); done
-if [ -n "$TIERVEC_1M" ]; then
-    IFS=, read -r -a chosen_versions <<< "$TIERVEC_1M"
-    [ "${#chosen_versions[@]}" -le 3 ] || refuse "config.env: TIERVEC_1M names at most three versions" 2
-    for n in "${chosen_versions[@]}"; do [ "${KIND[$n]:-}" = version ] || refuse "config.env: TIERVEC_1M: no version $n" 2; done
-fi
-runs_at() { # name size : whether the kit runs this name at this size
-    [ "$2" = 1m ] && [ "${KIND[$1]:-}" = version ] || return 0
-    if [ -n "$TIERVEC_1M" ]; then [[ ",$TIERVEC_1M," == *",$1,"* ]]; else [ "$VERSIONS_1M" -le 3 ]; fi
-}
 so_of() { if [ "${KIND[$1]:-library}" = version ]; then tiervec_so "${COMMIT[$1]}"; else library_so "${LIB[$1]:-$1}"; fi; } # name or library
 
 MAIN_RANGES=(--first-scored-query "$SCORED_FIRST" --scored-queries "$SCORED" --first-tune-query "$EFFORT_FIRST" --tune-queries "$EFFORT")
@@ -238,6 +233,7 @@ case "$OUT" in
         [ -d "$SRC/.git" ] || git clone -q "$REPO" "$SRC" || refuse "cannot clone $REPO"
         git -C "$SRC" fetch -q origin || refuse "cannot fetch from $REPO"
         have() { git -C "$SRC" cat-file -e "$1^{commit}" 2> /dev/null || git -C "$SRC" fetch -q origin "$1" || fail "commit $1 is not on GitHub"; }
+        third_key() { local t; t="$(git -C "$SRC" ls-tree -r "$1" 2> /dev/null | grep -E $'\t(PIN|fetch\\.sh|build-deps\\.sh|patches/.*|.*\\.patch)$')" || t="none $1"; echo "$t" | sha256sum | cut -c1-16; }
         crate() { (cd "$1" && cargo build --release --locked) >> "$R/build.log" 2>&1; } # from the crate's folder: its rust-toolchain.toml names the compiler
         conform() { "$D" conformance --adapter "$1" --work "$WORK/tmp" --params "$3" > "$R/conformance-$2.txt" 2>&1 || fail "conformance of $2"; } # so name params
         unpack() { # folder commit:path... : moved into place when complete
@@ -269,12 +265,23 @@ case "$OUT" in
             dir="$ADAPTERS/src/$a/adapters/$l"
             case "$l" in
                 qdrant | diskann3) crate "$dir" ;;
-                *)  # the library's sources at the commit of the adapter's PIN, built at the level of every candidate (the adapter's scripts set it)
+                *)  # the library's sources at the commit of the adapter's PIN, built at the level of every candidate (the adapter's scripts set it). Kept by
+                    # what they depend on, so that a change of the adapter alone rebuilds the adapter alone
                     root="${l^^}_ROOT"
+                    key="$(third_key "$ADAPTERS_SHA:$a/adapters/$l")"
+                    at="$THIRD/$l-$key"
+                    # a folder that an earlier form of this kit built from the same files is taken where it is (its libraries name their own paths)
+                    for old in "$WORK"/third/"$l"-* "$WORK"/third-*/"$l"; do
+                        [ -d "$old" ] && [ ! -d "$at" ] || continue
+                        was="${old##*/$l-}"; [ "$was" != "$old" ] || { was="${old%/$l}"; was="${was##*/third-}:$a/adapters/$l"; }
+                        [ "$(cat "$old/.kit-key" 2> /dev/null || third_key "$was")" != "$key" ] || at="$old"
+                    done
+                    echo "$l: third-party folder $at" >> "$R/console.txt"
                     (
-                        # a new commit that leaves this adapter's folder as it was takes the libraries already built
-                        export "$root=$THIRD/$l-$(git -C "$SRC" rev-parse "$ADAPTERS_SHA:$a/adapters/$l")"
-                        bash "$dir/fetch.sh" && { [ "$l" = rabitq ] || bash "$dir/build-deps.sh"; } && make -B -C "$dir"
+                        export "$root=$at"
+                        if [ "$(cat "$at/.kit-key" 2> /dev/null)" != "$key" ]; then
+                            bash "$dir/fetch.sh" && { [ "$l" = rabitq ] || bash "$dir/build-deps.sh"; } && echo "$key" > "$at/.kit-key"
+                        fi && make -B -C "$dir"
                     ) >> "$R/build.log" 2>&1 ;;
             esac || { tail -n 30 "$R/build.log"; fail "build of $l"; }
             params='{}'; [ "$l" != faiss ] || params='{"index":"hnswsq","rerank_k":2000}'
@@ -378,7 +385,7 @@ case "$OUT" in
     *-write)
         s="${OUT%-write}"
         [ -n "${SETTING[$s]:-}" ] || refuse "no setting $s in settings.tsv" 2
-        l="${SETLIB[$s]}"
+        l="${SETLIB[$s]}"; [ "$l" != tiervec ] || l="${SETVERSION[$s]}" # a tiervec candidate runs as its version
         check_settings
         [ -s "$(so_of "$l")" ] || refuse "$l is not built: run OUT=build"
         [ -s "$TRUTH_DEV" ] || refuse "run OUT=truth-dev first"
@@ -390,12 +397,15 @@ case "$OUT" in
     pick)
         ! { main_runs && picked_is_current; } || refuse "main runs exist: the picked settings do not move"
         check_settings
-        for l in $LIBRARIES; do has_setting "$l" || refuse "settings.tsv has no setting of $l" 2; done
+        for l in $LIBRARIES tiervec; do has_setting "$l" || refuse "settings.tsv has no setting of $l" 2; done
         for s in "${!SETTING[@]}"; do
             d="$HERE/results/$s-write"
             [ -f "$d/RAN" ] && [ "$(cat "$d/LINE")" = "$(setting_line "$s")" ] || refuse "$s-write has no run with the present pins"
         done
-        uv run --no-project python -I -B "$HERE/pick.py" settings settings.tsv "$HERE/results" "$R/picked.tsv" 2>&1 | tee -a "$R/console.txt" || fail pick
+        { cat settings.tsv; for v in "${VERSIONS[@]}"; do printf 'tiervec-%s\ttiervec\t%s\t%s\t%s\n' "$v" "${PARAMS[$v]}" "$v" "${COMMIT[$v]}"; done; } > "$R/settings-all.tsv"
+        for v in "${VERSIONS[@]}"; do printf '%s\t%s\t%s\n' "$v" "${COMMIT[$v]}" "${PARAMS[$v]}"; done > "$R/CANDIDATES"
+        [ -s tiervec-aging.tsv ] || refuse "tiervec-aging.tsv is missing: the figures of the version tests' aging runs" 2
+        uv run --no-project python -I -B "$HERE/pick.py" settings "$R/settings-all.tsv" "$HERE/results" "$R/picked.tsv" tiervec-aging.tsv 2>&1 | tee -a "$R/console.txt" || fail pick
         pins > "$R/PINS"; cat "$R/picked.tsv" ;;
     pick-1m)
         picked_is_current || refuse "run OUT=pick first"
@@ -411,14 +421,13 @@ case "$OUT" in
         pins > "$R/PINS" ;;
     smoke)
         [ -x "$D" ] || refuse "run OUT=build first"
-        picked_is_current || echo "no current pick: the smoke covers the tiervec versions only; run it again after OUT=pick for the libraries" | tee -a "$R/console.txt"
+        picked_is_current || refuse "run OUT=pick first"
         t="$WORK/tmp/truth-smoke.bin"; p="$WORK/tmp/aging-pool-smoke.bin"; ta="$WORK/tmp/truth-smoke-aging.bin"
         gen "$POOL_DEV" "$QUERIES_SOURCE" "$SMOKE_N" "$SMOKE_OPS" write "$TUNE_SEED" "$t" "${DEV_RANGES[@]}" || fail truth
         aging_pool "$POOL_DEV" "$SMOKE_N" "$SMOKE_AGING_OPS" "$TUNE_SEED" "$SMOKE_SETTLE_OPS" "$p" || fail "aging pool"
         gen "$p" "$QUERIES_SOURCE" "$SMOKE_N" "$SMOKE_AGING_OPS" aging "$TUNE_SEED" "$ta" --settle-ops "$SMOKE_SETTLE_OPS" "${DEV_RANGES[@]}" || fail "truth of the aging stream"
         bad=()
         for s in "${NAMES[@]}"; do
-            [ -n "${LINE[$s]:-}" ] || continue
             [ "$(cat "$R/$s.pass" 2> /dev/null)" != "${LINE[$s]}" ] || continue
             [ -s "$(so_of "$s")" ] || { bad+=("$s"); continue; }
             rm -f "${R:?}/${s:?}.pass" "${R:?}/${s:?}.jsonl"
@@ -430,7 +439,11 @@ case "$OUT" in
         [ "${#bad[@]}" = 0 ] || fail "smoke failed: ${bad[*]}" ;;
     order)
         base=(); extra=(); use=()
-        for n in "${NAMES[@]}"; do if [[ "$n" == *b200 ]]; then extra+=("$n"); else base+=("$n"); fi; done
+        picked_is_current || base+=(tiervec)
+        for n in "${NAMES[@]}"; do
+            [[ " ${VERSIONS[*]} " != *" $n "* ]] || continue # the appendix versions are not in the rounds
+            if [[ "$n" == *b200 ]]; then extra+=("$n"); else base+=("$n"); fi
+        done
         for l in "${!CHOSEN[@]}"; do use+=("$l=${CHOSEN[$l]}"); done
         for block in $PLAN; do
             IFS=: read -r host core lanes what <<< "$block"
@@ -438,34 +451,27 @@ case "$OUT" in
             args=()
             [ "$what" != 1m-write ] || args+=(--first "$(IFS=,; echo "${extra[*]}")")
             [[ "$what" != 1m-* ]] || args+=(--use "$(IFS=,; echo "${use[*]}")")
-            here=()
-            for n in "${base[@]}"; do ! runs_at "$n" "${what%-*}" || here+=("$n"); done
-            uv run --no-project python -I -B "$HERE/order.py" "${args[@]}" "$lanes" "$what" "$core" "${here[@]}" || fail order
+            uv run --no-project python -I -B "$HERE/order.py" "${args[@]}" "$lanes" "$what" "$core" "${base[@]}" || fail order
         done | tee "$R/order.txt"
         [ -s "$R/order.txt" ] || refuse "PLAN has no block for host $HOST_LABEL" 2
-        { echo "Can start before OUT=pick (after build, data, their truth files, and smoke): every label of the tiervec versions: ${VERSIONS[*]}. The labels of the libraries wait for pick and the smoke after it."
-          [ "$VERSIONS_1M" -le 3 ] || [ -n "$TIERVEC_1M" ] || echo "1m: no tiervec version is listed: there are more than three, and config.env names none (TIERVEC_1M)."; } | tee -a "$R/order.txt"
+        echo "Appendix, later and only if wanted: the other tiervec versions under their own names (${VERSIONS[*]}), in no rule." | tee -a "$R/order.txt"
         [ "${#extra[@]}" = 0 ] || [ "${#CHOSEN[@]}" != 0 ] || echo "1m: ${extra[*]} run round 1 of the write test beside their base setting; then OUT=pick-1m, and OUT=order again. Until then no other 1m run of these libraries starts." | tee -a "$R/order.txt" ;;
     summary)
         [ -s "$HERE/results/build/cpu.txt" ] || refuse "run OUT=build first: no record of the CPU level"
         picked_is_current || refuse "run OUT=pick first (or copy results/pick of $PICK_HOST here)"
-        for size in $SIZES; do for s in "${NAMES[@]}"; do [[ "$s" != *b200 || "$size" = 1m ]] || continue; runs_at "$s" "$size" || continue; printf '%s\t%s\t%s\n' "$s" "$size" "${LINE[$s]} $(sizes "$size")"; done; done > "$R/names.tsv"
+        for size in $SIZES; do for s in "${NAMES[@]}"; do [[ "$s" != *b200 || "$size" = 1m ]] || continue; printf '%s\t%s\t%s\n' "$s" "$size" "${LINE[$s]} $(sizes "$size")"; done; done > "$R/names.tsv"
         for l in "${!CHOSEN[@]}"; do printf '%s\t%s\n' "$l" "${CHOSEN[$l]}"; done > "$R/chosen.tsv"
-        uv run --no-project python -I -B "$HERE/summary.py" "$HERE" "$R/names.tsv" "$DRIVER_SHA" "$ADAPTERS_SHA" "$R/chosen.tsv" > "$R/table.md.tmp" &&
+        uv run --no-project python -I -B "$HERE/summary.py" "$HERE" "$R/names.tsv" "$DRIVER_SHA" "$ADAPTERS_SHA" "$R/chosen.tsv" "$(IFS=,; echo "${VERSIONS[*]}")" > "$R/table.md.tmp" &&
             mv "$R/table.md.tmp" "$R/table.md" || fail summary
         { printf '\nBuilt for, and chosen at run time (this host):\n\n```\n'; sed "s|$WORK/||g" "$HERE/results/build/cpu.txt"; printf '```\n'; } >> "$R/table.md"
         cat "$R/table.md" ;;
     *)
         [[ "$OUT" =~ ^([a-z0-9]+)-([0-9]+[km])-(write|aging)-([pe])-r[1-5]$ ]] || refuse "unknown label $OUT" 2
         s="${BASH_REMATCH[1]}"; size="${BASH_REMATCH[2]}"; mix="${BASH_REMATCH[3]}"; core="${BASH_REMATCH[4]}"
-        # a tiervec version does not depend on the settings step; every other name comes from the pick
-        if [ -z "${LINE[$s]:-}" ]; then
-            picked_is_current || refuse "run OUT=pick first (or copy results/pick of $PICK_HOST here)"
-            refuse "no name $s" 2
-        fi
+        picked_is_current || refuse "run OUT=pick first (or copy results/pick of $PICK_HOST here)"
+        [ -n "${LINE[$s]:-}" ] || refuse "no name $s" 2
         [ "$(cat "$HERE/results/smoke/$s.pass" 2> /dev/null)" = "${LINE[$s]}" ] || refuse "run OUT=smoke first: $s has not passed with this line"
         size_vars "$size"
-        runs_at "$s" "$size" || refuse "$s does not run at 1m: config.env names the versions that do (TIERVEC_1M)" 2
         # a pair of build efforts: only round 1 of the 1m write test runs both; pick-1m chooses the one that goes on at 1m
         pair="${s%b200}"
         [ "$s" = "$pair" ] || [ "$size" = 1m ] || refuse "$s runs at 1m only" 2

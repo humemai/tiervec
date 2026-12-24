@@ -1,6 +1,7 @@
 # name<TAB>library<TAB>params, any number for a library, no two with the same params. The library is the second column. Six each: FAISS and DiskANN3 (the first
 # round's), Qdrant, vsag, and rabitq (from the repairs of their adapters). Two 1-bit forms each for FAISS, Qdrant, and vsag, settings of the same library (the
-# pick chooses among all of them). A line of library tiervec is run with the commit of the first line of versions.tsv. After a change: write SHA256SUMS again.
+# pick chooses among all of them), and a row s7 of each with twice the links (64 at the bottom layer, build effort 200). tiervec's candidates are not here but in
+# versions.tsv. After a change: write SHA256SUMS again.
 faiss-s1	faiss	{"index":"hnswsq","M":16,"rerank_k":0,"ef_construction":40}
 faiss-s2	faiss	{"index":"hnswsq","M":16,"rerank_k":0,"ef_construction":100}
 faiss-s3	faiss	{"index":"hnswsq","M":16,"rerank_k":0,"ef_construction":200}
@@ -37,3 +38,8 @@ vsag-1bit-s2	vsag	{"base":"rabitq8","rerank":"none","max_degree":32,"ef_construc
 vsag-1bit-s3	vsag	{"base":"rabitq8","rerank":"none","max_degree":32,"ef_construction":400}
 qdrant-1bit-s1	qdrant	{"m":16,"quantization":"tq1tq8","oversampling":"beam"}
 qdrant-1bit-s2	qdrant	{"m":16,"quantization":"tq1tq8","oversampling":"beam","indexing_effort":"high"}
+faiss-s7	faiss	{"index":"hnswsq","M":32,"rerank_k":0,"ef_construction":200}
+diskann3-s7	diskann3	{"repr":"scalar","bits":8,"rerank":"none","R":56,"max_degree":64,"L_build":200,"alpha":1.2,"scalar_std":2.0}
+vsag-s7	vsag	{"base":"sq8","rerank":"none","max_degree":64,"ef_construction":200,"remove_batch":16}
+qdrant-s7	qdrant	{"m":32,"quantization":"tq8","rescore":false,"indexing_effort":"high"}
+rabitq-s7	rabitq	{"nbits":8,"M":32,"ef_construction":200,"num_clusters":16,"rebuild_dead_frac":0.1}

@@ -23,7 +23,8 @@ while IFS= read -r line || [ -n "$line" ]; do
     git cat-file -e "$commit:rust" 2> /dev/null || refuse "versions.tsv: $name: commit $commit is not in this clone"
     versions=$((versions + 1))
 done < versions.tsv
-[ "$versions" -ge 1 ] && [ "$versions" -le 6 ] || refuse "versions.tsv: 1 to 6 versions, found $versions"
+grep -q "^base$(printf '\t')" versions.tsv || refuse "versions.tsv: no version base"
+[ "$versions" -ge 1 ] && [ "$versions" -le 8 ] || refuse "versions.tsv: 1 to 8 versions, found $versions"
 sed -i "s/^DRIVER_SHA=.*/DRIVER_SHA=$sha/; s/^ADAPTERS_SHA=.*/ADAPTERS_SHA=$sha/" config.env
 sha256sum README.txt config.env run_ab.sh data.py order.py pick.py pins.sh settings.tsv summary.py > SHA256SUMS
 echo "pins: DRIVER_SHA and ADAPTERS_SHA are $sha; SHA256SUMS written. Commit config.env and SHA256SUMS."

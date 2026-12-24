@@ -114,6 +114,8 @@ ROWS = [
     ("own memory at the end after malloc_trim (MiB)", lambda r: r["mem"]["library_end_anon_trimmed_kib"] / 1024, 0, ""),
     ("vectors the caller must keep, beside memory and disk (MiB)", lambda r: kept(r) / 2**20, 0, ""),
     (*DISK, 1, ""),
+    ("dead rows at the end of the stream", lambda r: (r["checkpoints"][-1].get("adapter_stats") or {}).get("dead_rows"), 0, ""),
+    ("dead rows after the drain", lambda r: (r.get("adapter_stats_end") or {}).get("dead_rows"), 0, ""),
     ("maintenance still owed at the end (s)", lambda r: r["maintain"]["drain"]["wall_s"], 1, ""),
     ("its CPU (s)", lambda r: r["maintain"]["drain"]["cpu_s"], 1, ""),
     ("full cleanups", lambda r: r["maintain"]["full_cleanups"], 0, ""),
@@ -300,7 +302,8 @@ def repeats(cells, names):
 PICK_RULE = (
     "Pick rule, the same for every library: among the settings that meet every limit, the lowest geometric mean of back-to-back search p50 and CPU per "
     "1,000 operations (the lowest CPU alone gave FAISS a weak graph that needed three times the search time at 1,000,000 rows). A pick with a build "
-    "effort below 200 also enters round 1 of the 1m write test at 200, and the same rule chooses between the two for the rest of 1m."
+    "effort below 200 also enters round 1 of the 1m write test at 200, and the same rule chooses between the two for the rest of 1m. tiervec's candidates are "
+    "its versions; its pick must also not be worse than base by more than 0.005 in recall or 10% in back-to-back search in the version tests' aging runs."
 )
 DROP_RULE = (
     "Drop rule: X is dropped when another candidate that meets all limits is, in the write test and in the aging test of the same size, no worse than X "
@@ -311,7 +314,8 @@ DROP_RULE = (
     "once; two failures drop. After round 3, when more than three candidates other than tiervec are left, they are ranked by the geometric mean of "
     "back-to-back search p50, CPU, and peak own memory, and the first three stay. An index that cannot be saved has no disk figure: not a reason to drop. A run whose cleanup was not finished when the driver "
     "stopped waiting has a CPU figure that is a lower bound: its candidate drops nobody, its CPU counts as the highest in the ranking, and the pick takes "
-    "its setting only when none finished."
+    "its setting only when none finished. The rule and the ranking are applied twice, without and with the vectors that a library makes its caller keep "
+    "(added to its own memory and disk): a candidate is dropped only when both views drop it. tiervec is one candidate, chosen on development rows."
 )
 # main measures where less is better: title, figure of a run, is a time in ms
 MAIN = [
@@ -338,10 +342,17 @@ def figures(cell):
         for title, get, _ in MAIN:
             v = [x for r in runs if (x := get(r)) is not None]
             out[title] = median(v) if v else None
+        held = median(kept(r) for r in runs)  # the second view: the vectors that the caller must keep, in its memory and on its disk
+        out["own memory, with kept"] = out["own memory"] + held / 2**20
+        out["disk, with kept"] = None if out["disk"] is None else out["disk"] + held / 1e6
     return out
 
 
-def beats(y, x):
+def view(title, with_kept):
+    return f"{title}, with kept" if with_kept and title in ("own memory", "disk") else title
+
+
+def beats(y, x, with_kept=False):
     """Whether y is, in one table, no worse than x in every main measure and BETTER times better in at least two."""
     margin = NO_WORSE_ONE_RUN if min(y["runs"], x["runs"]) == 1 else NO_WORSE_MEDIANS
     # y's CPU is a lower bound: that it is no worse than x cannot be shown, so y drops nobody. An x with a lower bound needs nothing else: a y that is
@@ -352,7 +363,7 @@ def beats(y, x):
         return False
     better = 0
     for title, _, is_ms in MAIN:
-        a, b = y[title], x[title]
+        a, b = y[view(title, with_kept)], x[view(title, with_kept)]
         if a is None or b is None:  # an index that cannot be saved: no disk figure, no reason either way
             continue
         if is_ms and max(a, b) < EQUAL_MS and abs(a - b) < EQUAL_DIFF_MS:
@@ -364,7 +375,18 @@ def beats(y, x):
 
 
 def drop(size, groups, candidates, versions):
-    """name -> what the drop rule says of it at this size."""
+    """name -> (what the drop rule says of it at this size, without the kept vectors, with them). Dropped only when both views drop it."""
+    two = [drop_in_view(size, groups, candidates, versions, with_kept) for with_kept in (False, True)]
+    out = {}
+    for x in candidates:
+        a, b = two[0][x], two[1][x]
+        both = "**dropped**" in a and "**dropped**" in b
+        either = "**dropped**" in a or "**dropped**" in b
+        out[x] = (a if both else "stays (the rule holds in one view only)" if either else a, a, b)
+    return out
+
+
+def drop_in_view(size, groups, candidates, versions, with_kept):
     tables = {}
     for (s, test, host, core), cells in groups.items():
         if s == size:
@@ -385,7 +407,7 @@ def drop(size, groups, candidates, versions):
                     for y in candidates
                     if y != x
                     and all(
-                        (both := [t for t in tables[test] if x in t and t[x]["runs"] and y in t]) and all(t[y]["meets"] and beats(t[y], t[x]) for t in both)
+                        (both := [t for t in tables[test] if x in t and t[x]["runs"] and y in t]) and all(t[y]["meets"] and beats(t[y], t[x], with_kept) for t in both)
                         for test in ("write", "aging")
                     )
                 ),
@@ -405,7 +427,7 @@ def drop(size, groups, candidates, versions):
                     if n not in t or not t[n]["runs"]:
                         continue
                     for m in RANKED:
-                        value = t[n][m]
+                        value = t[n][view(m, with_kept)]
                         if m == "CPU" and t[n]["unfinished"]:  # a lower bound never wins a place: it counts as the highest of the table
                             value = max(t[o]["CPU"] for o in others if o in t and t[o]["runs"])
                         v.append(value)
@@ -441,10 +463,10 @@ def rules(groups, names, chosen, versions):
             else:
                 said[base] = said[f"{base}b200"] = "waits for pick-1m"
         candidates = [n for n in here if n not in said]
-        said.update(drop(size, groups, candidates, versions))
-        print(f"### Drop rule at {size}\n\n| candidate | says |\n|---|---|")
+        judged = drop(size, groups, candidates, versions)
+        print(f"### Drop rule at {size}\n\n| candidate | says | without the kept vectors | with them |\n|---|---|---|---|")
         for n in here:
-            print(f"| {n} | {said.get(n, 'waits')} |")
+            print(f"| {n} | " + " | ".join(judged[n] if n in judged else (said.get(n, "waits"), "", "")) + " |")
         if missing := no_disk(groups, size):
             print(f"\nNo disk figure (the index cannot be saved): {', '.join(missing)}.")
         print()
@@ -453,25 +475,38 @@ def rules(groups, names, chosen, versions):
 def main():
     kit = Path(sys.argv[1])
     names = {(n, size): line for n, size, line in (x.split("\t") for x in Path(sys.argv[2]).read_text().splitlines())}
-    every = list(dict.fromkeys(n for n, _ in names))
+    appendix = [n for n in sys.argv[6].split(",") if n]  # tiervec versions under their own names: their own tables, in no rule
+    every = list(dict.fromkeys(n for n, _ in names if n not in appendix))
     groups, notes = read(kit, names)
     chosen = dict(x.split("\t") for x in Path(sys.argv[5]).read_text().splitlines())  # the choices of pick-1m made with the present pins
     # tiervec: a line that records a driver and no adapters commit
     versions = {n for (n, _), line in names.items() if " adapters " not in line}
+    ruled = {key: line for key, line in names.items() if key[0] not in appendix}
     print(f"Driver and tiervec adapter: `{sys.argv[3]}`. Adapters of the other libraries: `{sys.argv[4]}`.\n")
     print(f"`tie`: within {TIE} of the highest recall of the row. `varies`: still more than 5% apart after 5 runs.\n")
     cores = {"p": "performance cores", "e": "efficiency cores"}
     order = lambda g: (list(dict.fromkeys(s for _, s in names)).index(g[0][0]), g[0][1] != "write", g[0])
-    for (size, test, host, core), cells in sorted(groups.items(), key=order):
+    main_groups = {g: {n: c for n, c in cells.items() if n not in appendix} for g, cells in groups.items()}
+    for (size, test, host, core), cells in sorted(main_groups.items(), key=order):
+        if not cells:
+            continue
         print(f"## {size}, {test} stream, {host}, {cores[core]}\n")
         table(cells, every, ROWS + (AGING_ROWS if test == "aging" else []))
         if test == "aging":
             by_checkpoint(cells, every)
         print("Searches inside the paced stream, apart:\n")
         table(cells, every, PACED_ROWS, counts_too=False)
-        repeats(cells, asked(names, chosen, size))
+        repeats(cells, asked(ruled, chosen, size))
         neighbourhood(cells, every)
-    rules(groups, names, chosen, versions)
+    rules(main_groups, ruled, chosen, versions)
+    extra = {g: {n: c for n, c in cells.items() if n in appendix} for g, cells in groups.items()}
+    if any(extra.values()):
+        print("## Appendix: other tiervec versions\n\nRun under their own names, after the choice. They are in no rule: they never drop, replace, or rank against a library.\n")
+        for (size, test, host, core), cells in sorted(extra.items(), key=order):
+            if not cells:
+                continue
+            print(f"### Appendix: {size}, {test} stream, {host}, {cores[core]}\n")
+            table(cells, appendix, ROWS + (AGING_ROWS if test == "aging" else []))
     overridden = sorted(d.parent.name for d in [*(kit / "results").glob("*-r[1-5]/env.txt"), *(kit / "peers").glob("*/*-r[1-5]/env.txt")] if re.search(r"^KIT overrides: \S", d.read_text(), re.M))
     if overridden:
         print(f"**Runs made with KIT_ overrides, not to be compared:** {', '.join(overridden)}\n")

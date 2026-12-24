@@ -185,7 +185,15 @@ impl Search<'_> {
             // the rows of this step: the nearest, and as many of the next ones as the width allows and the walk would still expand
             front[0] = c;
             let mut taken = 1;
+            // a walk with a budget of visits or a sample of the filter due widens only while the rows taken so far cannot reach that
+            // limit, so that it stops or samples where the walk of one row a step would
+            let limited = budget > 0 || calls > 0;
+            let links = |c: usize| (self.seg.off0[c + 1] - self.seg.off0[c]) as usize;
+            let mut most = if limited { links(c) } else { 0 };
             while taken < width {
+                if (budget > 0 && visited + most > budget) || (calls > 0 && asked + most > calls) {
+                    break;
+                }
                 let next = if open {
                     let worst = pool.top().map(|(key, _)| -key);
                     match s.candidates.top() {
@@ -203,6 +211,9 @@ impl Search<'_> {
                 };
                 front[taken] = next as usize;
                 taken += 1;
+                if limited {
+                    most += links(next as usize);
+                }
             }
             let front = &front[..taken];
             let list_of = |c: usize| {

@@ -473,7 +473,7 @@ The code kinds rank poorly on the tiny vectors of the conformance test (2,000 ro
 | 8-bit graph | `{"index":"hnswsq","rerank_k":0}` | HNSW on 8-bit codes, no float32 copy |
 | RaBitQ graph, 1 bit then 8 | `{"index":"hnswrabitq","nb_bits":8,"rerank_k":0}` | `IndexHNSWRaBitQ`: the 8-bit distance is computed only where the 1-bit bound cannot rule a row out. L2 (unit rows under cosine), 788 bytes a row at 768 dimensions before the graph. Deletes and rebuild as in the 8-bit graph. FAISS builds the graph on 1-bit distances; at 32 dimensions some rows were not reachable with M 16 (3 conformance tests) |
 
-The number of lists is chosen from the number of rows (the power of two nearest to 4 times its square root), 4,096 at 1,000,000 rows. RaBitQ uses the query bits that FAISS sets by default (4 for `ivfrabitq`, 8 for `ivfrabitqfs`) unless `rabitq_qb` is given.
+The number of lists is chosen from the number of rows (the power of two nearest to 4 times its square root), 4,096 at 1,000,000 rows. RaBitQ uses the query bits that FAISS sets by default (4 for `ivfrabitq` and `hnswrabitq`, 8 for `ivfrabitqfs`) unless `rabitq_qb` is given.
 
 ### Check at 100,000 vectors (not a claim about FAISS)
 
@@ -564,7 +564,7 @@ Not fitting: no update call; no incremental or budgeted cleanup; the vectors are
 | Exact copy (`rerank`) | `fp16` (default), `fp32`, or `none`. With a copy the graph is built on it, without one on the codes |
 | Delete | `FORCE_REMOVE` with `support_force_remove` and `use_reverse_edges`: the neighbours are pruned again, the last row moves into the hole, and the storage shrinks. One id per call by default; `remove_batch` N groups them (below) |
 | Update | none in the adapter (the driver removes and adds); vsag's `UpdateVector` does not do the delete repair |
-| Threads | vsag lets searches run beside adds, and a force remove takes an exclusive lock. `run` calls from one thread; `beside` and `conformance` search from a second one (`search_beside_write`). `maintain` is false |
+| Threads | vsag lets searches run beside adds, and a force remove takes an exclusive lock (`rabitq8` excepted: vsag declares no add beside search for its layout, so the adapter lets an add or remove run alone there, and the wait counts in the latency). `run` calls from one thread; `beside` and `conformance` search from a second one (`search_beside_write`). `maintain` is false |
 | Effort | `ef_search` |
 
 Seen in the source and in the checks:

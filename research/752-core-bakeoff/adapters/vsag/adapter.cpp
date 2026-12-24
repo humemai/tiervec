@@ -20,11 +20,11 @@
 // N-th delete removes the N marked rows with one FORCE_REMOVE call, so one shrink; that call is N times the work under the exclusive lock.
 // vsag adds a marked label again as a second row under the same label, and FORCE_REMOVE of that label would then take the new row. So an id that is
 // added while its old row waits gets a fresh internal label (from 2^62 up; ids must be below 2^62 when N > 1) that searches translate back.
+// With remove_batch: vsag does not save its marks, so bk_save first removes the pending rows (a save changes the graph) and writes the fresh labels to labels.txt.
 // base "rabitq8" (vsag's split RaBitQ codes in its "fused" datacell: a 1-bit filter code and 7 more bits, 800 bytes a row at 768 dimensions before
 // the graph) is the exception: vsag's other split layout cannot add to a built index without the full vectors, and the fused one has no force
 // remove. So every delete only marks, whatever remove_batch says, the marked rows stay in memory until a rebuild (there is none), a re-added id
 // takes a new label, and bk_save writes the marks to marks.txt, which bk_load applies again.
-// vsag does not save its marks, so bk_save first removes the pending rows (a save changes the graph) and writes the fresh labels to labels.txt.
 // Updates: no call here; the driver removes and adds (vsag's UpdateVector rewrites the vector without this repair, so it is not used).
 // Threads: searches run beside adds and removes ("search_beside_write"). The library says so itself: HGraph declares SUPPORT_SEARCH_CONCURRENT,
 // SUPPORT_ADD_SEARCH_CONCURRENT and SUPPORT_ADD_SEARCH_DELETE_CONCURRENT (src/algorithm/hgraph/hgraph_build.cpp at the commit in PIN), and a
@@ -52,6 +52,7 @@
 #include <random>
 #include <shared_mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -247,6 +248,7 @@ struct bk_index {
   }
   std::shared_mutex labels_mu;        // searches read the label maps while a write changes them
   std::shared_mutex fused_mu;         // rabitq8 only: a write runs alone (see Threads at the top)
+  std::atomic<int> fused_writers{0};  // a search waits while one is queued: glibc lets new readers pass a waiting writer
   std::atomic<bool> used_fresh{false};  // a fresh label was made or loaded: an unmapped one of 2^62 and up is not a row's id
 };
 
@@ -561,9 +563,8 @@ int bk_add(bk_index* h, uint64_t id, const float* vector) {
   std::vector<float> normalized;
   auto part = rows(h, 1, &label, unit(h, vector, 1, normalized));
   std::unique_lock<std::shared_mutex> alone(h->fused_mu, std::defer_lock);
-  if (h->marks_only()) alone.lock();
-  auto r = h->index->Add(part);
-  if (alone.owns_lock()) alone.unlock();
+  if (h->marks_only()) { ++h->fused_writers; alone.lock(); --h->fused_writers; }
+  auto r = h->index->Add(part);  // the lock stays until the label maps know the row
   if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag add: " + r.error().message);
   if (!r.value().empty()) return fail(h, BK_E_INTERNAL, "vsag add rejected the row");
   h->tags.set(id, 0);
@@ -592,7 +593,7 @@ int bk_remove(bk_index* h, uint64_t id) {
   if (!h->built || !h->index->CheckIdExist(label)) return fail(h, BK_E_NOT_FOUND, "id is not live");
   const bool batched = h->marks_only() || h->prm.remove_batch > 1;
   std::unique_lock<std::shared_mutex> alone(h->fused_mu, std::defer_lock);
-  if (h->marks_only()) alone.lock();
+  if (h->marks_only()) { ++h->fused_writers; alone.lock(); --h->fused_writers; }
   auto r = h->index->Remove(label, batched ? vsag::RemoveMode::MARK_REMOVE : vsag::RemoveMode::FORCE_REMOVE);
   if (alone.owns_lock()) alone.unlock();
   if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag remove: " + r.error().message);
@@ -638,7 +639,10 @@ static int search_rows(bk_index* h, const float* query, uint32_t k, double effor
     return h->index->KnnSearch(q, k, how, std::make_shared<OwnerFilter>(h, *tag, std::min(ratio, 1.0f)));
   };
   std::shared_lock<std::shared_mutex> beside(h->fused_mu, std::defer_lock);
-  if (h->marks_only()) beside.lock();
+  if (h->marks_only()) {
+    while (h->fused_writers.load()) std::this_thread::yield();
+    beside.lock();
+  }
   auto r = search();
   if (beside.owns_lock()) beside.unlock();
   if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag search: " + r.error().message);
@@ -707,7 +711,7 @@ int bk_stats(bk_index* h, char* buf, size_t cap, size_t* needed) {
   std::string s = "{\"saved_full_vector_bytes\":" + std::to_string(full) + ",\"code_bits\":" + std::to_string(bits) + ",\"base\":\"" + h->prm.base + "\",\"rerank\":\"" + h->prm.rerank +
                   "\",\"elements\":" + std::to_string(h->built ? h->index->GetNumElements() : 0) +
                   ",\"max_degree\":" + std::to_string(h->prm.max_degree) + ",\"ef_construction\":" + std::to_string(h->prm.ef_construction) +
-                  ",\"force_removes\":" + std::to_string(h->force_removes) + ",\"remove_batch\":" + std::to_string(h->prm.remove_batch) + ",\"graph_type\":\"" + h->prm.graph_type + "\",\"block_bytes\":" + std::to_string(kBlockBytes) +
+                  ",\"force_removes\":" + std::to_string(h->force_removes) + ",\"adapter_write_lock\":" + (h->marks_only() ? "true" : "false") + ",\"remove_batch\":" + std::to_string(h->prm.remove_batch) + ",\"graph_type\":\"" + h->prm.graph_type + "\",\"block_bytes\":" + std::to_string(kBlockBytes) +
                   ",\"remove_batches\":" + std::to_string(h->remove_batches) + ",\"removes_pending\":" + std::to_string(h->pending.size()) +
                   ",\"relabelled_adds\":" + std::to_string(h->relabelled_adds) +
                   ",\"bytes_held\":" + std::to_string(h->built ? h->index->GetMemoryUsage() : 0) +

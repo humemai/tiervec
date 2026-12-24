@@ -21,3 +21,4 @@ norm120	463bc22bad11759abff944cdb7574fac84c77bc4	{"graph.sq8":true,"graph.sq8Onl
 norm120a11	463bc22bad11759abff944cdb7574fac84c77bc4	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500,"graph.efConstruction":120,"graph.alpha":1.1}	norm120
 warm140	1b20479798aff2f7c704bed2f225464ad84911ef	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500,"graph.efConstruction":140}	norm140
 warm100	1b20479798aff2f7c704bed2f225464ad84911ef	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500,"graph.efConstruction":100}	norm100
+warm70	1b20479798aff2f7c704bed2f225464ad84911ef	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500,"graph.efConstruction":70}	warm100

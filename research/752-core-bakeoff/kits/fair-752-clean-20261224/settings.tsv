@@ -60,3 +60,10 @@ vsag-1bit-s4	vsag	{"base":"rabitq8","rerank":"none","max_degree":32,"ef_construc
 rabitq-s8	rabitq	{"nbits":8,"M":16,"ef_construction":100,"num_clusters":64,"rebuild_dead_frac":0.2}
 rabitq-s9	rabitq	{"nbits":8,"M":16,"ef_construction":60,"num_clusters":256,"rebuild_dead_frac":0.2}
 rabitq-s10	rabitq	{"nbits":8,"M":16,"ef_construction":100,"num_clusters":256,"rebuild_dead_frac":0.1}
+diskann3-s12	diskann3	{"repr":"scalar","bits":8,"rerank":"none","R":28,"max_degree":32,"L_build":40,"alpha":1.2,"scalar_std":3.0}
+faiss-s11	faiss	{"index":"hnswsq","M":16,"rerank_k":0,"ef_construction":40,"rebuild_dead_frac":0.2}
+faiss-s12	faiss	{"index":"hnswsq","M":16,"rerank_k":0,"ef_construction":60,"rebuild_dead_frac":0.3}
+vsag-s10	vsag	{"base":"sq8","rerank":"none","max_degree":32,"ef_construction":40,"remove_batch":16}
+vsag-1bit-s5	vsag	{"base":"rabitq8","rerank":"none","max_degree":32,"ef_construction":60}
+rabitq-s11	rabitq	{"nbits":8,"M":16,"ef_construction":40,"num_clusters":64,"rebuild_dead_frac":0.2}
+rabitq-s12	rabitq	{"nbits":8,"M":16,"ef_construction":60,"num_clusters":64,"rebuild_dead_frac":0.2}

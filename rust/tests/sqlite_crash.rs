@@ -346,8 +346,11 @@ mod steps {
                 r.get(0)
             })
             .unwrap();
+        let log: i64 = c
+            .query_row("SELECT count(*) FROM v_tv_log", [], |r| r.get(0))
+            .unwrap();
         format!(
-            "len {} segments {segments} parts {parts} tail {} version {version} next_seg {next_seg} marks0 {marks0} {}",
+            "len {} segments {segments} parts {parts} tail {} version {version} next_seg {next_seg} log {log} marks0 {marks0} {}",
             ix.len(&c).unwrap(),
             ix.tail_rows(&c).unwrap(),
             answers.join(";")
@@ -472,6 +475,13 @@ mod steps {
             std::env::temp_dir().join(format!("tiervec-sqlite-settle-{}.db", std::process::id()));
         clean(&path);
         setup(&path, true);
+        // two changes of one tail row: the settle also removes the log entries that a later one supersedes
+        {
+            let c = open_small(&path);
+            put(&c, 200);
+            c.execute("UPDATE h SET v = ?1 WHERE id = 200", [blob(&vector(201))])
+                .unwrap();
+        }
         let before = state(&path, true);
         let point = "settle.end";
         assert!(kill_at(&path, true, "settle", point), "{point} not reached");
@@ -479,7 +489,14 @@ mod steps {
         assert!(!kill_at(&path, true, "settle", "none"));
         let after = state(&path, true);
         assert_ne!(after, before);
-        assert!(after.contains("marks0 0"), "{after}");
+        // the mark of the deleted row went (that of the updated row stays), and so did the superseded entries of the log
+        assert!(before.contains("marks0 2"), "{before}");
+        assert!(after.contains("marks0 1"), "{after}");
+        let log = |s: &str| {
+            let rest = s.split_once(" log ").unwrap().1;
+            rest.split_once(' ').unwrap().0.parse::<i64>().unwrap()
+        };
+        assert!(log(&after) < log(&before), "{after}");
         // answers are the same bits as before
         let strip = |s: &str| {
             s.split_once("marks0 ")

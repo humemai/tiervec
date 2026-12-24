@@ -325,6 +325,7 @@ impl View {
                 filter: params.filter,
                 at: self.at,
                 context: params.context,
+                integer: params.integer_tail,
             };
             // the active tail, then the frozen one: the rows that a seal holds are older than those of the active tail, and a row that was
             // replaced in either is retired in it at the version of the write

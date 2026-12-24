@@ -30,6 +30,7 @@ use std::collections::HashMap;
 use crate::config::{Config, Quant};
 use crate::flat::encode_sq8;
 use crate::graph::{Hit, IdFilter};
+use crate::intq8::IntQuery;
 use crate::kernel::Kernel;
 use crate::segment::Metric;
 use crate::sync::{Arc, AtomicI64, AtomicU32, AtomicU64, Ordering};
@@ -515,6 +516,8 @@ pub(crate) struct Scan<'a> {
     pub(crate) filter: Option<&'a dyn IdFilter>,
     pub(crate) at: u64,
     pub(crate) context: Option<&'a dyn crate::context::SearchContext>,
+    /// a scan on codes takes their dots in integers (`SearchParams::integer_tail`); the hits are the same
+    pub(crate) integer: bool,
 }
 
 /// The tail as a view sees it: the first `slots` slots of the chunks. Cheap to clone.
@@ -654,11 +657,17 @@ impl TailRef {
         } else {
             0.0
         };
-        let bound = if kept.is_some() {
+        let int = (kept.is_some() && scan.integer && kernel.int_q8)
+            .then(|| IntQuery::new(query))
+            .flatten();
+        let mut bound = if kept.is_some() {
             CodedQuery::new(query, qn2, scan.metric)
         } else {
             CodedQuery::default()
         };
+        if let Some(int) = &int {
+            bound.widen(int.error, scan.dim, scan.metric);
+        }
         // the rows that this scan has scored: the ones that pass the filter among those that the version sees
         let mut offered = 0usize;
         // the kept rows from which the codes are judged; after a judgement twice what it left, so that the drops cost as much as the keeps
@@ -679,6 +688,7 @@ impl TailRef {
                     match kept.as_deref_mut() {
                         Some(kept) => scan.offer_coded(
                             query,
+                            int.as_ref(),
                             bound,
                             chunk,
                             &mut waiting,
@@ -725,6 +735,7 @@ impl TailRef {
                     match kept.as_deref_mut() {
                         Some(kept) => scan.offer_coded(
                             query,
+                            int.as_ref(),
                             bound,
                             chunk,
                             &mut waiting,
@@ -737,9 +748,16 @@ impl TailRef {
                 }
             }
             match kept.as_deref_mut() {
-                Some(kept) => {
-                    scan.offer_coded(query, bound, chunk, &mut waiting, &mut codes, top, kept)
-                }
+                Some(kept) => scan.offer_coded(
+                    query,
+                    int.as_ref(),
+                    bound,
+                    chunk,
+                    &mut waiting,
+                    &mut codes,
+                    top,
+                    kept,
+                ),
                 None => scan.offer_waiting(query, chunk, &mut waiting, &mut rows, top),
             }
         }
@@ -822,6 +840,7 @@ impl Scan<'_> {
     fn offer_coded(
         &self,
         query: &[f32],
+        int: Option<&IntQuery>,
         bound: CodedQuery,
         chunk: &Chunk,
         waiting: &mut Vec<(usize, i64)>,
@@ -831,21 +850,26 @@ impl Scan<'_> {
     ) {
         if waiting.len() == 4 {
             let [a, b, c, d] = codes;
-            let dots = (self.kernel.dot_q8_4)(
-                query,
-                [
-                    chunk.codes(waiting[0].0, self.dim, a),
-                    chunk.codes(waiting[1].0, self.dim, b),
-                    chunk.codes(waiting[2].0, self.dim, c),
-                    chunk.codes(waiting[3].0, self.dim, d),
-                ],
-            );
+            let rows = [
+                chunk.codes(waiting[0].0, self.dim, a),
+                chunk.codes(waiting[1].0, self.dim, b),
+                chunk.codes(waiting[2].0, self.dim, c),
+                chunk.codes(waiting[3].0, self.dim, d),
+            ];
+            let dots = match int {
+                Some(int) => int.dot4(rows),
+                None => (self.kernel.dot_q8_4)(query, rows),
+            };
             for (&(off, id), dot) in waiting.iter().zip(dots) {
                 self.keep(chunk, (off, id), bound, dot, top, kept);
             }
         } else {
             for &(off, id) in waiting.iter() {
-                let dot = (self.kernel.dot_q8)(query, chunk.codes(off, self.dim, &mut codes[0]));
+                let row = chunk.codes(off, self.dim, &mut codes[0]);
+                let dot = match int {
+                    Some(int) => int.dot(row),
+                    None => (self.kernel.dot_q8)(query, row),
+                };
                 self.keep(chunk, (off, id), bound, dot, top, kept);
             }
         }
@@ -873,7 +897,8 @@ impl Scan<'_> {
             (a, a.abs())
         };
         // and the rounding of the fp32 sums, which is all that is left where the residual or the query has no spread
-        let half = query.spread * lost_norm + 16.0 * f32::EPSILON * size;
+        // and of an integer query (`CodedQuery::widen`)
+        let half = query.spread * lost_norm + query.rounded * scale + 16.0 * f32::EPSILON * size;
         let slot = chunk.start + off;
         let (mut low, mut high) = (estimate - half, estimate + half);
         // a norm that overflows fp32 gives no interval: such a row is kept and scored in fp32
@@ -985,9 +1010,18 @@ struct CodedQuery {
     mean: f32,
     /// times the `lost_norm` of a row, half the width of its interval: `|q - mean q|`, twice that for a squared distance
     spread: f32,
+    /// times the `scale` of a row: what the rounding of the query to integers can add to either side of its interval
+    rounded: f32,
 }
 
 impl CodedQuery {
+    /// Widens the intervals for dots taken with a query that is off by `error` (Euclidean norm) from the query: a dot with the codes of a
+    /// row is off by at most `error * |codes|`, and a code is at most 127.
+    fn widen(&mut self, error: f32, dim: usize, metric: Metric) {
+        let twice = if metric == Metric::L2 { 2.0 } else { 1.0 };
+        self.rounded = twice * error * 127.0 * (dim as f32).sqrt();
+    }
+
     fn new(query: &[f32], norm2: f32, metric: Metric) -> CodedQuery {
         let dim = query.len().max(1) as f64;
         let mean = query.iter().map(|&x| f64::from(x)).sum::<f64>() / dim;
@@ -1002,6 +1036,7 @@ impl CodedQuery {
             norm2,
             mean: mean as f32,
             spread: (twice * left) as f32,
+            rounded: 0.0,
         }
     }
 }
@@ -1170,6 +1205,7 @@ mod tests {
                 filter: None,
                 at: n as u64 + 1,
                 context: None,
+                integer: false,
             };
             let hits = snap.search(&scan, &[0.0, 0.0], 100, &mut crate::graph::Scratch::new());
             assert_eq!(hits.len(), n + 1);
@@ -1183,6 +1219,7 @@ mod tests {
             filter: None,
             at: 101,
             context: None,
+            integer: false,
         };
         let now = w
             .snapshot()
@@ -1556,6 +1593,7 @@ mod tests {
             filter: None,
             at,
             context: None,
+            integer: false,
         }
     }
 

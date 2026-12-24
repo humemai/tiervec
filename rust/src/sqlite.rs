@@ -3891,6 +3891,7 @@ impl SqliteIndex {
                 filter: params.filter,
                 at: *at,
                 context: params.context,
+                integer: params.integer_tail,
             };
             let hits = prof!(6, tail.search(&scan, &stored, params.k, scratch));
             if scratch.poll_stopped() {

@@ -167,6 +167,8 @@ impl Search<'_> {
             let list = self.seg.edges0.get(from..to).unwrap_or_default();
             stopped = self.gather(s, list, pick);
             visited += pick.len();
+            count_walk(0, 1);
+            count_walk(1, pick.len());
             if ask {
                 for &x in pick.iter() {
                     one.prefetch(x as usize);
@@ -218,6 +220,7 @@ impl Search<'_> {
             {
                 prefetch::range(&self.seg.edges0, self.seg.off0[next as usize] as usize, 32);
             }
+            count_walk(2, need.len());
             if !need.is_empty() {
                 let mut dist = std::mem::take(&mut s.dist);
                 self.score_rows(&s.query, need, &mut dist);

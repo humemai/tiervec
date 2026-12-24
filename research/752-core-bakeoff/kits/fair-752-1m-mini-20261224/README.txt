@@ -1,0 +1,6 @@
+fair-752-1m-mini-20261224 (humemai/tiervec#752): one round of the fair round's final on the mini, as a second machine's view. Its times are never averaged with those of the EX63 kit fair-752-1m-20261224.
+The same TIERVEC_SHA, driver, adapters, data, N, operations, seed, effort grid, quiet rule, and picked settings as the EX63 kit. picked.tsv is a copy of that kit's results/pick/picked.tsv; the step pick is not run.
+Claims of the untimed steps build, truth, and smoke: 4 cpu, 8 GB, no core_type. Claims of the timed runs: 8 cpu, core_type performance, one at a time, nothing else running on the host.
+The performance cores of the mini have two threads each and those of EX63 one. A timed run is set to one thread on each of 4 physical cores of the set it is given (env.txt names them), and the quota of 8 does not bind. EX63 instead runs on all its performance cores under a quota of 4, so a library that sizes its pools from the CPUs that it sees finds 4 here.
+Labels, in this order: build, truth, smoke, then vsag-r1, qdrant-r1, rabitq-r1, tiervec-r1, diskann3-r1, faiss-r1 (the kit refuses another order), summary.
+After any change of a file: sha256sum README.txt config.env run_ab.sh settings.tsv picked.tsv > SHA256SUMS. A later change is a new kit.

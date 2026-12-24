@@ -91,6 +91,8 @@ A library with no eligible setting still enters the final. Of its runs that were
 
 Each kit makes the exact answers of its own stream (`truth`). All three rounds are reported. No run that counted is run again.
 
+One more round, in the order of round 3, runs on a second machine ([`fair-752-1m-mini-20261224`](kits/fair-752-1m-mini-20261224/README.txt)) with the same picked settings. It is a second machine's view: its times are never averaged with those of the final.
+
 **Other programs.** The final's runs are alone on the host. Before each one the kit measures 60 seconds of the host's busy CPU time less its own, and refuses to start above 0.5 cores. It measures the same during the run, and a run with more than 0.5 cores on average, or more than 2 cores in any minute, does not count and is run again. `env.txt` has the figures and the load average before and after. The tuning runs may share the host, two at a time: they only choose between the settings of one library, and the one CPU figure that decides is a sum of CPU time, not a latency. What ran beside them is in `load.tsv`, and no figure of theirs is compared between libraries.
 
 **What stays unequal**

@@ -6,3 +6,5 @@ beam	b56d1132aaf269452092f343643e3ccf519d41b8	{"graph.sq8":true,"graph.sq8Only":
 tail500	eed77cb7d50fe618e730a7cda97e863846f6b327	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500}
 onegraph	eed77cb7d50fe618e730a7cda97e863846f6b327	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","maxSegments":1,"tailLimit":5000}
 m32	eed77cb7d50fe618e730a7cda97e863846f6b327	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","graph.M":32}
+beamint500	df9bb0ab656d3a665863130eeb8f918ff9be8c35	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500}
+beamint500r5	df9bb0ab656d3a665863130eeb8f918ff9be8c35	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500,"mergeTriggerRatio":0.05}

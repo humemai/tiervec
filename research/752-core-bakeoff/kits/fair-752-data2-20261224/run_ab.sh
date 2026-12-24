@@ -4,9 +4,9 @@
 #   data             check the vector files, then write the pool file and the query file in the driver's form (untimed)
 #   truth            the exact answers of the stream (untimed)
 #   smoke            every picked setting at the small size: a row exists and no deleted row came back (untimed)
-#   <library>-data2  one run of the write mix with the picked setting of a library; any order, two at a time
+#   <library>-data2  one run of the write mix with the picked setting of a library; any order, one at a time, on 4 physical cores
 #   summary          the table of every run, and what else ran beside each
-# Runs may share the host: nothing is refused for other programs. load.tsv keeps what ran beside each run. A label that has a counted run (RAN) is never run again.
+# Runs may share the host with other jobs: nothing is refused for other programs. load.tsv keeps what ran beside each run. A label that has a counted run (RAN) is never run again.
 # Results: results/$OUT/{result.jsonl, console.txt, env.txt, load.tsv, RAN}. Exit: 0 ran (the row says whether the limits are met), 2 usage or
 # SHA256SUMS, 3 the program failed, 4 precondition (run it again), 5 cpus.
 set -euo pipefail
@@ -49,6 +49,19 @@ watch_load() { # one line a minute, and one for the rest at the end when it is 2
     while :; do sleep 60 & nap=$!; wait "$nap"; window; done
 }
 
+# the run's CPU set on a host whose performance cores have two threads each: the first thread of each of the first 4 physical cores of the set given
+four_cores() { # a CPU list such as 0-11
+    local part c key seen=" " out="" n=0
+    for part in ${1//,/ }; do
+        for c in $(seq "${part%-*}" "${part#*-}"); do
+            key="$(cat "/sys/devices/system/cpu/cpu$c/topology/thread_siblings_list")" || return 1
+            case "$seen" in *" $key "*) continue ;; esac
+            seen+="$key "; out+="${out:+,}$c"; n=$((n + 1))
+            [ "$n" != 4 ] || { echo "$out"; return 0; }
+        done
+    done
+    return 1
+}
 gen() { # truth n ops : the exact answers, written under another name first
     "$D" gen --pool "$POOL" --queries "$QUERIES" --n "$2" --ops "$3" --mix write --metric cos --seed "$SEED" --out "$1.tmp" >> "$R/console.txt" 2>&1 && mv "$1.tmp" "$1"
 }
@@ -108,7 +121,8 @@ def head(path, size):
 write(pool, rows, head(src + "/corpus.f32", rows * dim * 4))
 q = open(src + "/queries.f32", "rb").read()
 have = len(q) // (dim * 4)
-assert len(q) % (dim * 4) == 0 and 2000 <= have, have
+# the tuning queries are rows 4000..4999 of the file written below and the scored ones rows 0..99: none of the same query
+assert len(q) % (dim * 4) == 0 and have >= 1000 and all(i % have >= 100 for i in range(4000, 5000)), have
 write(queries, 5000, [(q * (5000 // have + 1))[: 5000 * dim * 4]])
 print("pool", rows, "rows; queries", have, "of the set, repeated to 5000; dimension", dim)
 PY
@@ -131,12 +145,13 @@ PY
         uv run --no-project python -I -B "$BIN/summarize.py" "${files[@]}" > "$R/runs.md" || fail summary
         {   printf '## Write mix, 100,000 rows of a second data set (BGE-base-en-v1.5, BEIR NQ), the picked settings of the fair round. Runs may have shared the host.\n\n'
             cat "$R/runs.md"
-            printf '\n| library | run |\n|---|---|\n'
-            for l in $LIBRARIES; do
-                d="$HERE/results/$l-data2"; s="$(cat "$d/RAN" 2> /dev/null || true)"
+            printf '\n| label | run |\n|---|---|\n'
+            for l in $LIBRARIES; do for d in "$HERE/results/$l-data2" "$HERE/results/$l-data2-r2"; do
+                [[ "$d" != *-r2 || -d "$d" ]] || continue
+                s="$(cat "$d/RAN" 2> /dev/null || true)"
                 if [ -z "$s" ]; then s="NOT COUNTED (not run, still running, or stopped)"; elif [ "$s" != result ]; then s="FAILED: $s"; fi
-                echo "| $l | $s |"
-            done
+                echo "| ${d##*/} | $s |"
+            done; done
             printf '\n| run | cores used by other programs, largest minute |\n|---|---|\n'
             for f in "${files[@]}"; do d="${f%/result.jsonl}"; echo "| ${d##*/} | $(cut -f2 "$d/load.tsv" | sort -g | tail -n 1) |"; done
         } > "$R/table.md" || fail summary
@@ -148,11 +163,15 @@ PY
         [ ! -f "$R/RAN" ] || refuse "$OUT has a counted run already"
         [ -s "$TRUTH" ] && [ -s "$POOL" ] || refuse "run OUT=truth first"
         [ "$allowed" = "${HUMEM_HOST_CPUS:-}" ] || refuse "cpus $allowed, given ${HUMEM_HOST_CPUS:-none}" 5
-        q="${HUMEM_HOST_CPU:-}"; [ "${q%.0}" = 4 ] || refuse "the claim must be 4 cpu, is ${HUMEM_HOST_CPU:-none}" 5
+        q="${HUMEM_HOST_CPU:-}"; [ "${q%.0}" = 8 ] || refuse "the claim must be 8 cpu, is ${HUMEM_HOST_CPU:-none}" 5
+        four="$(four_cores "$allowed")" || refuse "no 4 physical cores in cpus $allowed" 5
+        echo "run cpus $four of $allowed" >> "$R/env.txt"
         exec 9> "$R/lock"; flock -n 9 || refuse "$OUT is running already"
+        exec 8> "$WORK/runs.lock"; mode=-s; [[ "$OUT" != *-r2 ]] || mode=-x; flock "$mode" -n 8 || refuse "a -r2 run runs without other runs of this kit: one of them is going"
         : > "$R/result.jsonl"; rc=0
         watch_load > "$R/load.tsv" 9>&- & mon=$!
-        a="$(snap)"; LABEL="$OUT" one "$lib" "$TRUTH" "$N" "$OPS" "$R/result.jsonl" --cpus "$allowed" 9>&- || rc=$?
+        taskset -a -p -c "$four" $$ > /dev/null || refuse "cannot set the cpus $four" 5  # before the program starts: it and all its threads inherit the set
+        a="$(snap)"; LABEL="$OUT" one "$lib" "$TRUTH" "$N" "$OPS" "$R/result.jsonl" --cpus "$four" 9>&- || rc=$?
         b="$(snap)"; kill "$mon" 2> /dev/null || true; wait "$mon" 2> /dev/null || true
         echo "other cores during the run: mean $(other_cores "$a" "$b"), loadavg after $(cat /proc/loadavg)" >> "$R/env.txt"
         if [ "$rc" != 0 ] || [ "$(wc -l < "$R/result.jsonl")" != 1 ]; then echo "program failed" > "$R/RAN"; fail "$lib: no result row (exit $rc)"; fi

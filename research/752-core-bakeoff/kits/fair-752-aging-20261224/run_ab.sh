@@ -99,12 +99,13 @@ case "$OUT" in
         uv run --no-project python -I -B "$BIN/summarize.py" "${files[@]}" > "$R/runs.md" || fail summary
         {   printf '## Aging, 100,000 rows: the picked settings of the fair round. Runs may have shared the host, so read the times beside the load below.\n\n'
             cat "$R/runs.md"
-            printf '\n| library | run |\n|---|---|\n'
-            for l in $LIBRARIES; do
-                d="$HERE/results/$l-aging"; s="$(cat "$d/RAN" 2> /dev/null || true)"
+            printf '\n| label | run |\n|---|---|\n'
+            for l in $LIBRARIES; do for d in "$HERE/results/$l-aging" "$HERE/results/$l-aging-r2"; do
+                [[ "$d" != *-r2 || -d "$d" ]] || continue
+                s="$(cat "$d/RAN" 2> /dev/null || true)"
                 if [ -z "$s" ]; then s="NOT COUNTED (not run, still running, or stopped)"; elif [ "$s" != result ]; then s="FAILED: $s"; fi
-                echo "| $l | $s |"
-            done
+                echo "| ${d##*/} | $s |"
+            done; done
             printf '\n| run | cores used by other programs, largest minute |\n|---|---|\n'
             for f in "${files[@]}"; do d="${f%/result.jsonl}"; echo "| ${d##*/} | $(cut -f2 "$d/load.tsv" | sort -g | tail -n 1) |"; done
         } > "$R/table.md" || fail summary
@@ -118,6 +119,7 @@ case "$OUT" in
         [ "$allowed" = "${HUMEM_HOST_CPUS:-}" ] || refuse "cpus $allowed, given ${HUMEM_HOST_CPUS:-none}" 5
         q="${HUMEM_HOST_CPU:-}"; [ "${q%.0}" = 4 ] || refuse "the claim must be 4 cpu, is ${HUMEM_HOST_CPU:-none}" 5
         exec 9> "$R/lock"; flock -n 9 || refuse "$OUT is running already"
+        exec 8> "$WORK/runs.lock"; mode=-s; [[ "$OUT" != *-r2 ]] || mode=-x; flock "$mode" -n 8 || refuse "a -r2 run runs without other runs of this kit: one of them is going"
         : > "$R/result.jsonl"; rc=0
         watch_load > "$R/load.tsv" 9>&- & mon=$!
         a="$(snap)"; LABEL="$OUT" one "$lib" "$POOL_AGING" "$TRUTH" "$N" "$OPS" "$R/result.jsonl" --settle-ops "$SETTLE_OPS" --cpus "$allowed" 9>&- || rc=$?

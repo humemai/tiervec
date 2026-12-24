@@ -123,7 +123,7 @@ impl<'a> SearchParams<'a> {
             small_beam: true,
             one_bit_descent: false,
             early_marks: false,
-            integer_tail: false,
+            integer_tail: true,
             scan_below: DEFAULT_BELOW,
             walk_first: true,
             filter: None,
@@ -188,7 +188,7 @@ impl<'a> SearchParams<'a> {
         self
     }
 
-    /// Research switch, off by default. When on, the scan of the rows that are not yet sealed takes the dots with their 8-bit codes in
+    /// Research arm: on by default. When on, the scan of the rows that are not yet sealed takes the dots with their 8-bit codes in
     /// 16-bit integers, as the walk of a graph does, and widens the bound of each row by what the rounding of the query can add. The hits
     /// and their scores are the same. It changes no file and no memory.
     #[doc(hidden)]

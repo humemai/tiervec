@@ -167,7 +167,7 @@ fn run() {
         let mut params = t.default_params(10).compact_ef(ef);
         params = params.one_bit_descent(std::env::args().any(|a| a == "--upper1bit"));
         params = params.early_marks(std::env::args().any(|a| a == "--marks"));
-        params = params.integer_tail(std::env::args().any(|a| a == "--tail-int"));
+        params = params.integer_tail(!std::env::args().any(|a| a == "--tail-float"));
         // `--scan`: no walk, an exact scan on the codes; what the codes alone can reach
         if std::env::args().any(|a| a == "--scan") {
             params = params.filter(&all).walk_first(false).scan_below(1.0);
@@ -239,7 +239,7 @@ fn ab() {
         let b = match arg("--b", "marks").as_str() {
             "upper1bit" => a.one_bit_descent(true),
             "marks" => a.early_marks(true),
-            "tailint" => a.integer_tail(true),
+            "tailfloat" => a.integer_tail(false),
             "same" => a,
             other => panic!("--b {other}"),
         };

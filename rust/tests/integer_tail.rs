@@ -1,4 +1,4 @@
-//! `SearchParams::integer_tail` (research switch): the scan of the unsealed rows returns the same ids and score bits with it on and off.
+//! `SearchParams::integer_tail` (on by default in this research arm): the scan of the unsealed rows returns the same ids and score bits with it on and off.
 use tiervec::{Config, IdFilter, Metric, Scratch, SearchParams, TieredIndex};
 
 fn vector(dim: usize, i: u64) -> Vec<f32> {
@@ -42,7 +42,7 @@ fn the_hits_are_the_same() {
                 let q = vector(dim, if q % 2 == 0 { q * 17 } else { 100_000 + q });
                 for k in [1, 10, 50] {
                     for filter in [None, Some(&odd as &dyn IdFilter)] {
-                        let mut p = SearchParams::new(k, 100);
+                        let mut p = SearchParams::new(k, 100).integer_tail(false);
                         if let Some(f) = filter {
                             p = p.filter(f);
                         }

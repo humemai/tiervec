@@ -108,7 +108,7 @@ case "$OUT" in
         for d in "$HERE"/results/*-beside "$HERE"/results/*-beside-r2; do [ "$(cat "$d/RAN" 2> /dev/null)" != result ] || good+=("$d/result.jsonl"); done
         [ "${#good[@]}" -gt 0 ] || refuse "no counted run to summarize"
         {   printf '## Searching threads beside one writing thread, 100,000 rows, the picked settings of the fair round\n\n'
-            uv run --no-project python -I -B "$HERE/summarize_beside.py" "${good[@]}" || exit 1  # set -e is off in a group before ||
+            uv run --no-project python -I -B "$HERE/summarize_beside.py" "${good[@]}" || fail summary  # set -e is off in a group before ||
             printf '\n| label | run |\n|---|---|\n'
             for l in $LIBRARIES; do for d in "$HERE/results/$l-beside" "$HERE/results/$l-beside-r2"; do
                 [[ "$d" != *-r2 || -d "$d" ]] || continue
@@ -140,7 +140,8 @@ case "$OUT" in
         if [ "$rc" != 0 ] || [ "$(wc -l < "$R/result.jsonl")" != "$((2 * $(wc -w <<< "$SEARCH_THREADS")))" ]; then echo "program failed" > "$R/RAN"; fail "$lib: a run gave no result row (exit $rc)"; fi
         ! grep -q '"violations_deleted_returned":[1-9]' "$R/result.jsonl" || { echo "a deleted row came back" > "$R/RAN"; fail "a deleted row came back"; }
         echo "result" > "$R/RAN"
-        uv run --no-project python -I -B "$HERE/summarize_beside.py" "$R/result.jsonl" | tee -a "$R/console.txt" ;;
+        # the run has counted: a table that cannot be printed now is made again by OUT=summary
+        uv run --no-project python -I -B "$HERE/summarize_beside.py" "$R/result.jsonl" | tee -a "$R/console.txt" || echo "no table printed; OUT=summary makes it" >&2 ;;
     *) echo "unknown OUT $OUT" >&2; exit 2 ;;
 esac
 [ "$OUT" != smoke ] || : > "$R/PASS"

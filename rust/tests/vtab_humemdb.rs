@@ -551,3 +551,52 @@ fn another_process_reads_and_another_one_writes() {
     drop(input);
     assert!(child.wait().unwrap().success());
 }
+
+/// HumemDB makes the index over rows it already has: it rebuilds while the table is empty and fills it in one transaction. Until the
+/// upkeep has sealed them, every row is found: inside the filling transaction, after it, among given rowids, and with a K of every row
+#[test]
+fn a_fill_after_an_empty_rebuild_builds_nothing_and_every_row_is_found() {
+    let db = Db::new("fill");
+    let c = db.open();
+    let n = 2500;
+    source(&c, n);
+    c.execute_batch(
+        "CREATE VIRTUAL TABLE t USING vec1(vector); INSERT INTO t(cmd, arg) VALUES ('rebuild', '{index:\"graph\", distance:\"cos\"}'); BEGIN IMMEDIATE",
+    )
+    .unwrap();
+    c.execute_batch("INSERT INTO t(rowid, vector) SELECT id, emb FROM docs")
+        .unwrap();
+    let check = |c: &Connection, rows: i64| {
+        for i in [1, 777, rows] {
+            assert_eq!(first(c, i), i);
+        }
+        assert_eq!(
+            ids(
+                c,
+                "SELECT rowid FROM t(?1, '{K:1}') WHERE rowid IN (SELECT id FROM docs WHERE id % 10 = 7)",
+                777
+            ),
+            [777]
+        );
+        assert_eq!(hits(c, 1, rows as usize).len(), rows as usize);
+    };
+    let no_index = "SELECT count(*) FROM sqlite_schema WHERE name = 't_tv_manifest'";
+    check(&c, n);
+    assert_eq!(count(&c, no_index), 0);
+    c.execute_batch("COMMIT").unwrap();
+    check(&c, n);
+    // the same after the index was made and before it sealed anything: an upkeep that was stopped leaves that state, and so does
+    // a fill after an upkeep that found few rows
+    c.execute_batch("DELETE FROM t WHERE rowid > 100").unwrap();
+    let (upkeep, other) = (Upkeep::new(), db.open());
+    assert_eq!(upkeep.maintain(&other, "t").unwrap().sealed, 0);
+    assert_eq!(count(&c, no_index), 1);
+    c.execute_batch(
+        "BEGIN IMMEDIATE; INSERT INTO t(rowid, vector) SELECT id, emb FROM docs WHERE id > 100",
+    )
+    .unwrap();
+    check(&c, n);
+    c.execute_batch("COMMIT").unwrap();
+    check(&c, n);
+    assert_eq!(segments(&c), 0);
+}

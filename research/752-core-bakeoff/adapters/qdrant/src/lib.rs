@@ -7,7 +7,17 @@
 //! (and at least 1,000) are deleted (`vacuum`). A delete marks the point in every segment (`SegmentHolder`, `delete_points`); searches skip marked
 //! points; the space comes back at a vacuum or merge. An update of a point in an immutable segment marks it there and writes the new version into the
 //! appendable segment, so it is native and visible at once. Optimize runs beside writes (it puts proxy segments over the ones it rewrites), so
-//! `maintain_concurrent` is true. Replaced segment files are removed at the next flush, so `bk_maintain` flushes after an optimize that did work.
+//! `maintain_concurrent` is true. The end of an optimize holds the library's update lock while it syncs the new segment, so writes wait for it.
+//!
+//! Replaced segments are released (files and memory) only by a flush. The server flushes in the background every 5 s; the public API of the
+//! crate has only a synchronous flush, which holds the read lock of every segment while it syncs, so a write can wait for it. `bk_maintain`
+//! therefore flushes only when an optimize has replaced something, and at most once in 5 s. Nothing else is synced while the stream runs:
+//! without a write-ahead log the writes since the last flush are durable at `bk_save`, as with the other adapters.
+//!
+//! Defaults are the library's: the graph builder `auto` (PiPNN for large segments, HNSW for the rest), indexing effort `medium`, no rescoring
+//! of the 8-bit codes. The one departure is where the graph links live: on the heap (`memory: pinned`) and not in a mapped file, so that they
+//! count as the index's own memory.
+//!
 //!
 //! The adapter adds no filter of its own: an id that the library returned after its delete would reach the driver.
 
@@ -16,11 +26,12 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use qdrant_edge::{
     Condition, CreateIndex, Distance, EdgeConfig, EdgeShard, EdgeVectorParams, FieldCondition,
-    FieldIndexOperations, Filter, HnswIndexConfig, IndexingAlgorithm, JsonPath, Match, MatchValue,
-    Memory, NamedQuery, Payload, PayloadFieldSchema, PayloadSchemaType, PointId,
+    FieldIndexOperations, Filter, HnswIndexConfig, IndexingAlgorithm, IndexingEffort, JsonPath,
+    Match, MatchValue, Memory, NamedQuery, Payload, PayloadFieldSchema, PayloadSchemaType, PointId,
     PointInsertOperations, PointOperations, PointStructPersisted, QuantizationSearchParams,
     QueryEnum, ScalarQuantizationConfig, ScalarType, ScrollRequestBuilder, SearchParams,
     SearchRequest, UpdateOperation, ValueVariants, VectorInternal, VectorStructPersisted,
@@ -35,12 +46,17 @@ const OWNER: &str = "owner";
 
 const VECTOR: &str = qdrant_edge::DEFAULT_VECTOR_NAME;
 const BUILD_BATCH: usize = 1000;
+/// The server's `flush_interval_sec`.
+const FLUSH_EVERY: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 struct Settings {
     m: usize,
-    ef_construct: usize,
-    /// quantized codes (int8 scalar, or TurboQuant with `tq8`)
+    /// `None`: the library derives it from the indexing effort. PiPNN does not read it.
+    ef_construct: Option<usize>,
+    /// `None`: the library's default, `medium`
+    effort: Option<IndexingEffort>,
+    /// quantized codes (TurboQuant 8 bit, or int8 scalar with `sq8`)
     sq8: bool,
     tq8: bool,
     quantile: f32,
@@ -67,6 +83,10 @@ pub struct Qdrant {
     optimizes: AtomicU64,
     optimize_ms: AtomicU64,
     flush_ms: AtomicU64,
+    flushes: AtomicU64,
+    /// set by an optimize that did work, cleared by the flush that releases what it replaced; with the time of the last flush
+    unflushed: AtomicBool,
+    flushed_at: Mutex<Instant>,
     /// the owner of every row of a filtered test: a write sends the whole point, so an update sends the owner again
     owners: Mutex<HashMap<u64, u32>>,
     /// set once the payload index of the owner exists
@@ -74,22 +94,36 @@ pub struct Qdrant {
 }
 
 fn settings(o: &Params) -> R<Settings> {
-    let quant = shim::text(o, "quantization", "sq8")?;
+    let quant = shim::text(o, "quantization", "tq8")?;
     let tq8 = quant == "tq8";
     let sq8 = match quant.as_str() {
         "sq8" | "tq8" => true,
         "none" => false,
         _ => return arg("params: `quantization` is sq8, tq8, or none"),
     };
-    let rescore = sq8 && shim::flag(o, "rescore", true)?;
-    let algorithm = match shim::text(o, "indexing_algorithm", "hnsw")?.as_str() {
+    // the library's default for 8-bit codes: no second look at the full vectors
+    let rescore = sq8 && shim::flag(o, "rescore", false)?;
+    let algorithm = match shim::text(o, "indexing_algorithm", "auto")?.as_str() {
         "hnsw" => IndexingAlgorithm::Hnsw,
         "auto" => IndexingAlgorithm::Auto,
         _ => return arg("params: `indexing_algorithm` is hnsw or auto"),
     };
+    let effort = match shim::text(o, "indexing_effort", "")?.as_str() {
+        "" => None,
+        "low" => Some(IndexingEffort::Low),
+        "medium" => Some(IndexingEffort::Medium),
+        "high" => Some(IndexingEffort::High),
+        "xhigh" => Some(IndexingEffort::XHigh),
+        _ => return arg("params: `indexing_effort` is low, medium, high, or xhigh"),
+    };
+    let ef_construct = match o.get("ef_construct") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(_) => Some(shim::num(o, "ef_construct", 0.0)? as usize),
+    };
     let s = Settings {
         m: shim::num(o, "m", 16.0)? as usize,
-        ef_construct: shim::num(o, "ef_construct", 200.0)? as usize,
+        ef_construct,
+        effort,
         sq8,
         tq8,
         quantile: shim::num(o, "quantile", 0.99)? as f32,
@@ -102,7 +136,7 @@ fn settings(o: &Params) -> R<Settings> {
         indexing_threshold_kb: shim::num(o, "indexing_threshold_kb", 0.0)? as usize,
         full_scan_threshold_kb: shim::num(o, "full_scan_threshold_kb", 0.0)? as usize,
     };
-    if s.m == 0 || s.ef_construct == 0 || !(0.5..=1.0).contains(&s.quantile) {
+    if s.m == 0 || s.ef_construct == Some(0) || !(0.5..=1.0).contains(&s.quantile) {
         return arg("params: m and ef_construct are positive, quantile is 0.5 to 1");
     }
     Ok(s)
@@ -123,9 +157,11 @@ fn config(dim: usize, cosine: bool, s: &Settings, threads: usize) -> EdgeConfig 
         vectors: HashMap::from([(VECTOR.to_string(), vector)]),
         hnsw_config: Some(HnswIndexConfig {
             m: s.m,
-            ef_construct: Some(s.ef_construct),
+            ef_construct: s.ef_construct,
             max_indexing_threads: threads,
             indexing_algorithm: Some(s.algorithm),
+            indexing_effort: s.effort,
+            memory: Some(Memory::Pinned),
             ..Default::default()
         }),
         max_search_threads: Some(threads),
@@ -230,6 +266,9 @@ impl Qdrant {
             optimizes: AtomicU64::new(0),
             optimize_ms: AtomicU64::new(0),
             flush_ms: AtomicU64::new(0),
+            flushes: AtomicU64::new(0),
+            unflushed: AtomicBool::new(false),
+            flushed_at: Mutex::new(Instant::now()),
             owners: Mutex::new(HashMap::new()),
             indexed: AtomicBool::new(false),
         }
@@ -330,13 +369,13 @@ impl Qdrant {
             .collect()
     }
 
-    /// The library's optimizers until none has a plan (it has no time budget, so `bk_maintain`'s is not kept: it runs on the second thread), then a flush, which also removes the replaced segment files.
+    /// The library's optimizers until none has a plan (it has no time budget, so `bk_maintain`'s is not kept: it runs on the second thread).
     fn optimize(&self) -> R<bool> {
         let seen = self.writes.load(Ordering::SeqCst);
         if self.idle_at.load(Ordering::SeqCst) == seen {
             return Ok(false);
         }
-        let t = std::time::Instant::now();
+        let t = Instant::now();
         let did = self.shard.optimize().map_err(internal("optimize"))?;
         if !did {
             self.idle_at.store(seen, Ordering::SeqCst);
@@ -345,16 +384,34 @@ impl Qdrant {
         self.optimizes.fetch_add(1, Ordering::Relaxed);
         self.optimize_ms
             .fetch_add(t.elapsed().as_millis() as u64, Ordering::Relaxed);
-        self.flush()?;
+        self.unflushed.store(true, Ordering::SeqCst);
         Ok(true)
     }
 
     fn flush(&self) -> R<()> {
-        let t = std::time::Instant::now();
+        let t = Instant::now();
+        self.unflushed.store(false, Ordering::SeqCst);
         self.shard.flush().map_err(internal("flush"))?;
+        *self.flushed_at.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        self.flushes.fetch_add(1, Ordering::Relaxed);
         self.flush_ms
             .fetch_add(t.elapsed().as_millis() as u64, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// The flush that releases replaced segments, when one is due (see the header). True when it flushed.
+    fn flush_if_due(&self) -> R<bool> {
+        let due = self.unflushed.load(Ordering::SeqCst)
+            && self
+                .flushed_at
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .elapsed()
+                >= FLUSH_EVERY;
+        if due {
+            self.flush()?;
+        }
+        Ok(due)
     }
 }
 
@@ -365,11 +422,11 @@ impl Backend for Qdrant {
         serde_json::json!({
             "name": "qdrant-edge", "version": env!("QDRANT_EDGE_VERSION"), "commit": env!("QDRANT_EDGE_CHECKSUM"), "license": "Apache-2.0", "language": "rust",
             "metrics": ["l2", "cosine"], "code_widths": [32, 8],
-            "code_note": "params quantization=sq8 (default; int8 scalar quantization, quantile 0.99, codes pinned in RAM), tq8 (TurboQuant 8 bit, pinned), or none; rows that are not yet in an HNSW segment are searched as float32",
-            "rerank": "fp32 mapped, the whole beam (rescore true, default); codes only (rescore false)",
+            "code_note": "params quantization=tq8 (default; TurboQuant 8 bit, codes pinned in RAM), sq8 (int8 scalar quantization, quantile 0.99, pinned), or none; rows that are not yet in an HNSW segment are searched by their codes under tq8 and as float32 under sq8 and none",
+            "rerank": "codes only (rescore false, default); fp32 mapped, the whole beam (rescore true)",
             "vectors": "mapped", "borrows_vectors": false,
             "native_update": true, "native_delete": true,
-            "delete_note": "DeletePoints marks the point in every segment and searches skip it; the space comes back when bk_maintain (EdgeShard::optimize, then flush) vacuums a segment with more than 0.2 deleted and at least 1,000 points, or merges segments",
+            "delete_note": "DeletePoints marks the point in every segment and searches skip it; the space comes back when bk_maintain (EdgeShard::optimize, and a flush at most every 5 s) vacuums a segment with more than 0.2 deleted and at least 1,000 points, or merges segments",
             // the library's code, qdrant-edge 0.10.0: `EdgeShard::update` applies a write under `segments.read()`, the shared side that a
             // search takes (src/edge/edge_shard/update.rs), and the lock that stops writes during maintenance is kept outside the segment
             // holder "to allow read access to segments" (src/shard/segment_holder/locked.rs)
@@ -464,7 +521,9 @@ impl Backend for Qdrant {
 
     fn maintain(&self, _budget_us: u64) -> R<bool> {
         // the library has no time budget: one call runs its optimizers until they have no plan
-        self.optimize()
+        let optimized = self.optimize()?;
+        let flushed = self.flush_if_due()?;
+        Ok(optimized || flushed)
     }
 
     fn stats(&self) -> serde_json::Value {
@@ -474,9 +533,11 @@ impl Backend for Qdrant {
             "points": info.as_ref().map(|i| i.points_count),
             "indexed_vectors": info.as_ref().map(|i| i.indexed_vectors_count),
             "code_bits": if self.set.sq8 { 8 } else { 32 }, "rescore": self.set.rescore, "m": self.set.m, "m0": self.set.m * 2,
-            "ef_construct": self.set.ef_construct, "wal": self.set.wal, "vectors_cold": self.set.vectors_cold,
+            "ef_construct": self.set.ef_construct.unwrap_or_else(|| self.set.effort.unwrap_or_default().default_ef_construct()),
+            "indexing_algorithm": self.set.algorithm, "indexing_effort": self.set.effort.unwrap_or_default(), "graph_memory": "pinned",
+            "quantization": if self.set.tq8 { "tq8" } else if self.set.sq8 { "sq8" } else { "none" }, "wal": self.set.wal, "vectors_cold": self.set.vectors_cold,
             "optimizes": self.optimizes.load(Ordering::Relaxed), "optimize_ms": self.optimize_ms.load(Ordering::Relaxed),
-            "flush_ms": self.flush_ms.load(Ordering::Relaxed), "dir_bytes": shim::dir_bytes(self.dir.path()),
+            "flushes": self.flushes.load(Ordering::Relaxed), "flush_ms": self.flush_ms.load(Ordering::Relaxed), "dir_bytes": shim::dir_bytes(self.dir.path()),
             // the originals on disk, which `save` copies: every file of a vector_storage directory that is not of the quantized codes
             "saved_full_vector_bytes": original_bytes(self.dir.path(), false),
         })

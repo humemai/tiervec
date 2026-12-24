@@ -657,12 +657,12 @@ One run of each at 100,000 vectors (20,000 operations; `aging` at 10,000 rows an
 
 [`qdrant-edge`](https://crates.io/crates/qdrant-edge) 0.10.0 (Apache-2.0) is the segment, HNSW, quantization and optimizer code of the Qdrant server as an in-process library over a directory. The server's network layer and background workers are not in it: optimization runs when the caller calls `EdgeShard::optimize`, which is `bk_maintain`. The header of [`adapters/qdrant/src/lib.rs`](adapters/qdrant/src/lib.rs) says how it stores writes.
 
-- **Index**: HNSW, `m` 16 (32 links per row on the base layer: the library doubles `m` there), `ef_construct` 200, int8 scalar codes (`quantile` 0.99) pinned in memory, float32 originals in mapped files. `indexing_algorithm` is `hnsw`; the library's `auto` may build large segments with PiPNN, which does not take `ef_construct`.
-- **Writes**: an upsert goes into the appendable segment, which has no graph and is searched exactly, so it is visible at once. `bk_update` is an upsert.
+- **Index**: HNSW graph, `m` 16 (32 links per row on the base layer: the library doubles `m` there), TurboQuant 8-bit codes (`tq8`) pinned in memory, float32 originals in mapped files that no search reads. The builder (`indexing_algorithm` `auto`: PiPNN for segments of 30,000 rows and more, HNSW below) and the indexing effort (`medium`) are the library's defaults; `indexing_algorithm` `hnsw`, `indexing_effort` `low` to `xhigh`, and `ef_construct` (read by HNSW only) are params. The graph links are loaded to the heap (`memory: pinned`) and not mapped, so that they count as the index's own memory. int8 scalar codes are `quantization` `sq8`; the runs of this folder made before 2026-12-24 used them, with the HNSW builder.
+- **Writes**: an upsert goes into the appendable segment, which has no graph and is scanned, so it is visible at once: by its own `tq8` codes (the library's default), or in float32 with `sq8`. `bk_update` is an upsert.
 - **Delete**: the point is marked in every segment and searches skip it. The graph keeps the node. A segment is rebuilt (`vacuum`) when more than 0.2 of its points, and at least 1,000, are deleted.
-- **Maintenance**: `optimize` (index, merge, vacuum) until it has no plan, then `flush`, which removes the replaced files. It runs beside writes (proxy segments). The call takes no time budget, so `budget_us` is not honored.
+- **Maintenance**: `optimize` (index, merge, vacuum) until it has no plan. It runs beside writes (proxy segments), except that its last step holds the update lock while it syncs the new segment, so writes wait for that. The replaced segments are released by a `flush`; the crate has only a synchronous one, which writes can wait for, so the adapter calls it only after an optimize that did work and at most once in 5 s (the server's flush interval). The call takes no time budget, so `budget_us` is not honored.
 - **Not the server**: the write-ahead log is off (`wal`), as the other adapters have none. A bulk load is one upload and then one `optimize`, the documented bulk pattern.
-- **Effort**: `hnsw_ef`. With `rescore` (the default) the whole beam is rescored with the float32 vectors; `{"rescore":false}` ranks by codes only and leaves the originals out of memory.
+- **Effort**: `hnsw_ef`. By default candidates are ranked by the codes only, as the library does for 8-bit codes, and the originals stay out of memory; `{"rescore":true}` rescores the whole beam with the float32 vectors.
 
 ## The Lance adapter (`adapters/lance`)
 
@@ -679,7 +679,7 @@ One run of each at 100,000 vectors (20,000 operations; `aging` at 10,000 rows an
 
 | `params` | What |
 | --- | --- |
-| `{}` | 8-bit codes with a recheck against float32 (both libraries) |
+| `{}` | Qdrant: 8-bit codes only; Lance: 8-bit codes with a recheck against float32 |
 | `{"rescore":false}` | 8-bit codes only (both libraries) |
 
 ### Check at 100,000 vectors (not a claim about either library)
@@ -699,7 +699,7 @@ One run of each, cosine, `--cpus 0-3`, 3 threads, on the laptop while it ran oth
 
 - Lance's working directory grew during the streams with most writes: 401 MB after the load and 1,817 MB at the end of `write`, 40 MB and 1,710 MB in `aging` (32 and 42 maintenance commits lost against the writes). `bk_save` cleans all of it up, so the size the driver reports does not show it.
 - Deleted ids came back in none of the runs, and no probe for a new row missed.
-- Qdrant with codes only stays below the 0.95 recall target: its `int8` codes use the values 0 to 127 with one scale for all dimensions. Without quantile clipping (`quantile` 1.0) the lowest recall was 0.880 against 0.876 with 0.99, one run each.
+- In this check, made with `int8` codes (then the adapter's default, as was the recheck), Qdrant with codes only stays below the 0.95 recall target: its `int8` codes use the values 0 to 127 with one scale for all dimensions. Without quantile clipping (`quantile` 1.0) the lowest recall was 0.880 against 0.876 with 0.99, one run each.
 - Lance did not keep up with the stream in any of these runs: every write is a commit of its own, and compaction and index optimization run beside the writes. How often to run them (`optimize_every`, `max_deltas`) I set after a few short runs on the same loaded laptop, so they may not be the best values.
 
 ## The candidates of #752

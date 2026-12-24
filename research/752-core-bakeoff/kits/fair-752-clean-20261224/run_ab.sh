@@ -258,6 +258,12 @@ room_rows() {
             p="$(uv run --no-project python -I -B "$HERE/pick.py" room "$d" "${SETTING[$s]}")" || refuse "${d##*/}: cannot read its result"
             [ -z "$p" ] || { SETTING[$s-room]="$p"; SETLIB[$s-room]=rabitq; break; }
         done
+        [ -z "${SETTING[$s-room]:-}" ] || continue
+        for d in "$HERE/results/$s-aging-$c-r"[1-3]; do # its aging runs on development rows too
+            [ -f "$d/RAN" ] && [ "$(cat "$d/LINE")" = "$(setting_aging_line "$s" "$c")" ] || continue
+            p="$(uv run --no-project python -I -B "$HERE/pick.py" room "$d" "${SETTING[$s]}")" || refuse "${d##*/}: cannot read its result"
+            [ -z "$p" ] || { SETTING[$s-room]="$p"; SETLIB[$s-room]=rabitq; break; }
+        done
     done
 }
 type_word() { if [ "$1" = p ]; then echo performance; else echo efficiency; fi; }

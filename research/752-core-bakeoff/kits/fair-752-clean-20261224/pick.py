@@ -294,23 +294,29 @@ def aging_cost(runs):
     return 2 * sum(bool(r["meets_limits"]) for r in ended) > len(runs), unfinished(used[0]), sqrt(p50 * cpu)
 
 
-def with_aging(library, won, why, settings_of, writes, aged, usual):
+def with_aging(library, won, why, settings_of, writes, write_runs, aged, usual):
     """The winner of a library after the rule on cleanup in the write test (module text). settings_of: name -> params; writes: name -> its write
-    runs' merged result; aged: name -> its aging results; usual: the library's core type."""
+    runs' merged result; write_runs: name -> those runs; aged: name -> its aging results; usual: the library's core type."""
 
     def cleaned(n):
-        return bool(writes[n]) and (writes[n]["maintain"].get("full_cleanups") or 0) > 0
+        """Whether more than half of a setting's write runs cleaned up; None for a library that reports no cleanups."""
+        counts = [r["maintain"].get("full_cleanups") for r in write_runs[n] if r and clean(r)]
+        counts = [c for c in counts if c is not None]
+        return 2 * sum(c > 0 for c in counts) > len(counts) if counts else None
 
-    mine = settings_of[won]
     ended = [n for n in settings_of if writes[n] and clean(writes[n])]
-    if won not in ended or not any(x is not None for x in tolerance(mine)):
+    if won not in ended:
         return won, why
-    twins = [n for n in ended if n != won and but_for_tolerance(settings_of[n]) == but_for_tolerance(mine) and tolerance(settings_of[n]) != tolerance(mine)]
-    rivals = [n for n in twins if not (cleaned(won) and cleaned(n))]
-    if not twins and not cleaned(won):
-        others = [(n, writes[n]) for n in ended if cleaned(n)]
+    # the settings that pick() chooses among: those that meet every limit, or without one those near the highest recall
+    lowest = {n: min(c["recall"] for c in writes[n]["checkpoints"]) for n in ended}
+    good_ones = [n for n in ended if writes[n]["meets_limits"]] or [n for n in ended if lowest[n] >= max(lowest.values()) - RECALL_MARGIN]
+    mine = settings_of[won]
+    twins = [n for n in good_ones if n != won and but_for_tolerance(settings_of[n]) == but_for_tolerance(mine) and tolerance(settings_of[n]) != tolerance(mine)]
+    rivals = [n for n in twins if cleaned(won) is False or cleaned(n) is False]
+    if not twins and cleaned(won) is False:
+        others = [(n, writes[n]) for n in good_ones if cleaned(n)]
         if not others:
-            print(f"{library}: {won} did no cleanup in its write run, and no setting of the library did: nothing to compare with")
+            print(f"{library}: {won} did no cleanup in its write run, and no setting beside it did: nothing to compare with")
             return won, why
         rivals = [pick(others)[0]]
     if not rivals:
@@ -318,16 +324,18 @@ def with_aging(library, won, why, settings_of, writes, aged, usual):
     both = [won, *rivals]
     missing = [f"{n}-aging-{usual}-r1" for n in both if not aged.get(n)]
     if missing:
-        sys.exit(f"pick: {library}: {' and '.join(both)} differ in how much deleted data they tolerate and not all cleaned up in the write test: run OUT=truth-dev-aging, then OUT={', OUT='.join(missing)}")
+        sys.exit(f"pick: {library}: {' and '.join(both)}: the write test alone does not decide, since not all cleaned up in it: run OUT=truth-dev-aging, then OUT={', OUT='.join(missing)}")
     scored = []
     for place, n in enumerate(both):
         meets, lower_bound, cost_aging = aging_cost(aged[n])
         total = sqrt(cost(writes[n]) * cost_aging) if cost_aging else float("inf")
         good = writes[n]["meets_limits"] and meets
-        scored.append(((not good, unfinished(writes[n]) or lower_bound, total, place), n))
-        print(f"{library}: {n}: cleanup in its write run: {'yes' if cleaned(n) else 'no'}; write {cost(writes[n]):.3f}, aging {cost_aging or float('nan'):.3f}, both {total:.3f}" + ("" if good else " (not every limit in both)"))
-    (bad, _, total, _), name = min(scored)
-    return name, f"write and aging test, between {' and '.join(both)}: geometric mean {total:.3f}" + (", NEITHER MEETS EVERY LIMIT IN BOTH" if bad else "")
+        # a run that did not get to the end never wins, then the limits in both, then a finished cleanup
+        scored.append(((cost_aging is None, not good, unfinished(writes[n]) or lower_bound, total, place), n))
+        said = {True: "yes", False: "no", None: "not reported"}[cleaned(n)]
+        print(f"{library}: {n}: cleanup in its write run: {said}; write {cost(writes[n]):.3f}, aging {cost_aging or float('nan'):.3f}, both {total:.3f}" + ("" if good else " (not every limit in both)"))
+    (_, bad, _, total, _), name = min(scored)
+    return name, f"write and aging test, between {' and '.join(both)}: geometric mean {total:.3f}" + (", NONE MEETS EVERY LIMIT IN BOTH" if bad else "")
 
 
 def pick(runs):
@@ -398,18 +406,19 @@ def main(argv):
                     found.setdefault((n, core), []).append(read(results / folder))
             core_table(library, list(mine), found, usual)
             runs = [(n, merged(found[n, usual])) for n in mine]
+            aged = {}
+            for n, core, folder in ages:
+                if n in mine and core == usual:
+                    aged.setdefault(n, []).append(read(results / folder))
             if library == "rabitq":
-                # a doubling in any run of a row on the pick's core type rules the row out
-                worst = [(n, max((r for r in found[n, usual] if r), key=doublings, default=None)) for n in mine]
+                # a doubling in any run of a row on the pick's core type, the aging runs included, rules the row out
+                worst = [(n, max((r for r in [*found[n, usual], *aged.get(n, [])] if r), key=doublings, default=None)) for n in mine]
                 kept = {n for n, _ in without_doublings(worst)}
                 runs = [(n, r) for n, r in runs if n in kept]
             if library != "tiervec":
                 name, why = pick(runs)
-                aged = {}
-                for n, core, folder in ages:
-                    if n in mine and core == usual:
-                        aged.setdefault(n, []).append(read(results / folder))
-                name, why = with_aging(library, name, why, {n: mine[n][0] for n, _ in runs}, dict(runs), aged, usual)
+                first = {n: found[n, usual] for n, _ in runs}
+                name, why = with_aging(library, name, why, {n: mine[n][0] for n, _ in runs}, dict(runs), first, aged, usual)
                 print(f"{library}: {name} ({why})")
                 enter(library, library, *mine[name])
                 continue

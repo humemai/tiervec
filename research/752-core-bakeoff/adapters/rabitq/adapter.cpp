@@ -265,17 +265,18 @@ void graph_build(const bk_index* h, Graph& g, size_t n, At at, const float* cont
 void graph_rebuild(const bk_index* h, Graph& g, const std::vector<std::pair<uint64_t, const float*>>& rows, size_t threads) {
   const size_t n = rows.size(), batch = h->prm.rebuild_batch;
   auto at = [&](size_t i) { return rows[i]; };
-  if (batch == 0 || n <= batch) {
+  // training needs at least a row a centroid; one block trains one centroid a row when there are fewer
+  if (batch == 0 || n <= batch || n < h->prm.num_clusters) {
     graph_build(h, g, n, at, nullptr, threads);
     return;
   }
   std::vector<float> block;
-  auto copy = [&](size_t first, size_t count, size_t step) {
+  auto copy = [&](size_t count, auto row) {  // block = the rows row(0..count)
     block.assign(count * h->pdim, 0.0f);
-    for (size_t i = 0; i < count; ++i) std::memcpy(block.data() + i * h->pdim, rows[first + i * step].second, sizeof(float) * h->dim);
+    for (size_t i = 0; i < count; ++i) std::memcpy(block.data() + i * h->pdim, rows[row(i)].second, sizeof(float) * h->dim);
   };
-  const size_t sample = std::min(n, std::max<size_t>(n / 10, 10000));
-  copy(0, sample, n / sample);
+  const size_t sample = std::min(n, std::max({n / 10, size_t{10000}, h->prm.num_clusters}));
+  copy(sample, [&](size_t i) { return i * n / sample; });  // evenly over the whole list, the latest rows too
   g.ix->train(block.data(), sample, threads);
   std::vector<float>().swap(block);
   const size_t room = n + n / 2 + 16;
@@ -284,7 +285,7 @@ void graph_rebuild(const bk_index* h, Graph& g, const std::vector<std::pair<uint
   a.num_threads = threads;
   for (size_t first = 0; first < n; first += batch) {
     const size_t count = std::min(batch, n - first);
-    copy(first, count, 1);
+    copy(count, [&](size_t i) { return first + i; });
     g.ix->add(block.data(), count, a);
   }
   graph_tables(g, n, room, at);

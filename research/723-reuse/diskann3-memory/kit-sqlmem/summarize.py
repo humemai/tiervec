@@ -4,7 +4,8 @@
 A run of the arm vec1-ivf also has retrain.json (`vec1retrain`). A column is one arm, a row one measure; with several runs of an arm a cell is the median and, in brackets, the least and the largest.
 `call` is the time of the call; `due` is from the moment the operation was due (the limits of #723 are on `due`: recall@10 at least 0.95
 at every checkpoint, search p99 at most 100 ms, slowest operation at most 1 s; also no deleted row returned, every probed new row found,
-the whole stream done, no error of the maintenance). With --smoke the runs are also checked, and the program exits 1 when a check fails."""
+the whole stream done, no error of the maintenance). A run without its figures is listed as incomplete. With --smoke the runs are also checked, and the program exits 1 when a check fails
+or a run is incomplete."""
 import json
 import pathlib
 import statistics
@@ -98,14 +99,17 @@ smoke_ops = None
 if args and args[0] == "--smoke":
     smoke_ops, args = int(args[1]), args[2:]
 
-runs, problems, stopped = {}, [], []  # (rows, ops) -> arm -> list of measures
+runs, problems, stopped, incomplete = {}, [], [], []  # (rows, ops) -> arm -> list of measures
 disks = {}  # (rows, ops, arm) -> the disk of each run that names one
 for d in map(pathlib.Path, args):
     f = d / "result.jsonl"
     results = [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
     opens = [json.loads(x) for x in (d / "open.json").read_text().splitlines()] if (d / "open.json").exists() else []
-    if len(results) != 1 or len(opens) != 1:
-        problems.append(f"{d.name}: {len(results)} results, {len(opens)} open times: left out")
+    # a run of vec1-ivf that failed in its retrain leaves an empty retrain.json
+    unfinished = (d / "retrain.json").exists() and not (d / "retrain.json").read_text().strip()
+    if len(results) != 1 or len(opens) != 1 or unfinished:
+        why = f"{len(results)} results, {len(opens)} open times" + (", no retrain" if unfinished else "")
+        incomplete.append(f"{d.name}: incomplete, left out ({why})")
         continue
     r, o = results[0], opens[0]
     h = json.loads((d / "host.json").read_text()) if (d / "host.json").exists() else {}
@@ -154,6 +158,8 @@ if any(a in VEC1 for arms in runs.values() for a in arms):
         "\nThe vec1 columns keep the vectors once, in vec1's own table (no base table). They are what the other engines are set "
         "against: read them beside either group, with the stored form in mind. A vec1 query uses one thread."
     )
-for p in stopped + problems:
+for p in stopped + incomplete + problems:
     print(p)
+if smoke_ops is not None:
+    problems += incomplete
 sys.exit(1 if problems else 0)

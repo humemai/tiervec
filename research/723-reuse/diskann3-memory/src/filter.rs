@@ -501,13 +501,18 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         }
         Ok(score(&got, &g.truth))
     };
+    // vec1-ivf cannot probe more buckets than it has
+    let max = if name == "vec1-ivf" {
+        ((n as f64).sqrt().round() as usize).max(2)
+    } else {
+        usize::MAX
+    };
+    let mut higher: Vec<usize> = HIGHER.iter().copied().filter(|x| *x < max).collect();
+    if HIGHER.iter().any(|x| *x >= max) {
+        higher.push(max);
+    }
     // the effort without a filter: the least of the grid that reaches the target on the tuning queries
     let base = if e.has_effort() {
-        let max = if name == "vec1-ivf" {
-            ((n as f64).sqrt().round() as usize).max(2)
-        } else {
-            usize::MAX
-        };
         let mut sweep = Vec::new();
         for x in arms::EFFORTS.iter().filter(|x| (**x as usize) <= max) {
             let first = e.methods()[0];
@@ -533,7 +538,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             }
             let mut efforts = vec![base];
             if e.has_effort() && recall_at(&mut e, g, method, base)?.0 < TARGET {
-                for x in HIGHER.iter().filter(|x| **x > base) {
+                for x in higher.iter().filter(|x| **x > base) {
                     if recall_at(&mut e, g, method, *x)?.0 >= TARGET {
                         efforts.push(*x);
                         break;

@@ -39,13 +39,22 @@ fi
 [ "$(cat "$WORK/BUILT" 2> /dev/null)" = "$KIT_SHA" ] || fail "not built at $KIT_SHA: run OUT=build" 4
 export KIT_PIN_EXPECT="$KIT_SHA"
 [ -s "$POOL" ] && [ -s "$QUERIES" ] || fail "pool or queries missing: $POOL $QUERIES" 4
-truth() { "$BIN" filtertruth --pool "$POOL" --queries "$QUERIES" --n "$1" --dir "$2" 2>> "$R/console.txt"; }
-db() { # engine n dir outdir
-    "$BIN" filterdb --engine "$1" --pool "$POOL" --n "$2" --dir "$3" --db "$3/$1.db" 2>> "$R/console.txt" > "$4/db.json"
+# a marker holds the pin and is there only after its step succeeded: a file that a failed step or another kit left does not count
+done_at_pin() { [ "$(cat "$1" 2> /dev/null)" = "$KIT_SHA" ]; }
+truth() { # n dir; a new truth makes every database of the folder stale
+    rm -f "$2"/*.ok &&
+        "$BIN" filtertruth --pool "$POOL" --queries "$QUERIES" --n "$1" --dir "$2" 2>> "$R/console.txt" &&
+        echo "$KIT_SHA" > "$2/truth.ok"
 }
-search() { # engine n dir outdir
-    : > "$4/results.jsonl"
-    "$BIN" filterrun --engine "$1" --db "$3/$1.db" --dir "$3" --queries "$QUERIES" --n "$2" --out "$4/results.jsonl" >> "$R/console.txt" 2>&1
+db() { # engine n dir outdir
+    rm -f "$3/$1.ok" &&
+        "$BIN" filterdb --engine "$1" --pool "$POOL" --n "$2" --dir "$3" --db "$3/$1.db" 2>> "$R/console.txt" > "$4/db.json" &&
+        echo "$KIT_SHA" > "$3/$1.ok"
+}
+search() { # engine n dir outdir; results.jsonl is there only for a run that ended well
+    rm -f "$4/results.jsonl" "$4/results.jsonl.tmp" &&
+        "$BIN" filterrun --engine "$1" --db "$3/$1.db" --dir "$3" --queries "$QUERIES" --n "$2" --out "$4/results.jsonl.tmp" >> "$R/console.txt" 2>&1 &&
+        mv "$4/results.jsonl.tmp" "$4/results.jsonl"
 }
 table() { uv run --no-project python -I "$C/kit-sqlfilter/summarize.py" "$@" > "$R/table.md" || { cat "$R/table.md"; fail table; }; cat "$R/table.md" | tee -a "$R/console.txt"; }
 D="$WORK/data-$N"
@@ -67,19 +76,24 @@ case "$OUT" in
         truth "$N" "$D" || fail truth
         sha256sum "$D/c.bin" "$D/groups.tsv" | tee -a "$R/console.txt" ;;
     summary)
-        dirs=()
-        for d in "$HERE"/results/run-*-r[123]; do [ -s "$d/results.jsonl" ] && dirs+=("$d"); done
-        [ "${#dirs[@]}" -gt 0 ] || fail "no runs under results/" 4
+        dirs=(); incomplete=()
+        for d in "$HERE"/results/run-*-r[123]; do
+            if [ -s "$d/results.jsonl" ]; then dirs+=("$d"); elif [ -d "$d" ]; then incomplete+=("${d##*/}"); fi
+        done
+        [ "${#dirs[@]}" -gt 0 ] || fail "no finished runs under results/" 4
         table "${dirs[@]}"
+        for d in "${incomplete[@]}"; do echo "incomplete, left out: $d" | tee -a "$R/table.md"; done
         cat "$HERE"/results/db-*/db.json | tee -a "$R/table.md" ;;
     db-*)
-        [ -s "$D/groups.tsv" ] || fail "no truth: run OUT=truth" 4
+        done_at_pin "$D/truth.ok" || fail "no truth at this pin: run OUT=truth" 4
         db "${OUT#db-}" "$N" "$D" "$R" || fail "$OUT"
         cat "$R/db.json" | tee -a "$R/console.txt" ;;
     run-*)
         [[ "$OUT" =~ $RUN ]]
         engine="${BASH_REMATCH[1]}"
-        [ -s "$D/$engine.db" ] || fail "no database: run OUT=db-$engine" 4
+        rm -f "$R/results.jsonl"
+        done_at_pin "$D/truth.ok" || fail "no truth at this pin: run OUT=truth" 4
+        done_at_pin "$D/$engine.ok" || fail "no finished database at this pin: run OUT=db-$engine" 4
         [ "${HUMEM_HOST_CPU:-}" = 4 ] || fail "a quota of ${HUMEM_HOST_CPU:-no} cores, the run takes 4" 5
         [ "$allowed" = "${HUMEM_HOST_CPUS:-}" ] || fail "cpus $allowed, given ${HUMEM_HOST_CPUS:-none}" 5
         search "$engine" "$N" "$D" "$R" || fail "$OUT"

@@ -191,6 +191,10 @@ impl Arm for Vec1Arm {
         Ok(())
     }
     fn reopen(&mut self) -> Res<()> {
+        // only a run that copies a database (--template) reopens: the number of buckets is known to the run that trained it alone
+        if self.kind == "vec1-ivf" {
+            return Err("vec1-ivf does not run from a --template copy".into());
+        }
         self.c = open_vec1(&self.db)?;
         Ok(())
     }

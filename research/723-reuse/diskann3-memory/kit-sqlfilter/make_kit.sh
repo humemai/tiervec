@@ -32,7 +32,8 @@ Cases: no filter, and 50, 20, 10 and 1 percent of the rows, each spread at rando
 like one of 5 center rows; 100 queries near them and 100 pointing elsewhere, reported apart). 200 queries otherwise. The row set is read
 with SELECT id FROM items WHERE r < 500 (and so on) on an indexed column, for every query, inside the search time.
 Effort: the least of the grid that reaches recall 0.97 without a filter on 100 other queries; where a case is under 0.97, also the first
-of 64 96 140 240 480 1000 that reaches it (chosen on the case's own queries), if one does. 20 queries warm each case, then one timed pass.
+of 64 96 140 240 480 1000 (vec1 IVF: cut at the number of buckets, which is the last step) that reaches it, chosen on the
+case's own queries, if one does. 20 queries warm each case, then one timed pass.
 
 Labels: build; smoke; truth; db-<exact|tiervec|vec1-flat|vec1-ivf>; run-<engine>-r<1..3>; summary.
 Order: build, smoke, truth, the four db labels, then the runs, then summary. One run of each (r1) answers the question; r2 and r3 give

@@ -91,6 +91,26 @@ A library with no eligible setting still enters the final. Of its runs that were
 
 Each kit makes the exact answers of its own stream (`truth`). All three rounds are reported. No run that counted is run again.
 
+**Changed on 2026-12-24, before any result of the final was read: four runs at a time, 2 cores each.** The final is now the kit [`fair-752-1m-four-20261224`](kits/fair-752-1m-four-20261224/README.txt): the same programs, picked settings, stream, and exact answers, three runs of each library. Each run has a quota of 2 cores on the 8 performance cores that the four runs share, and every adapter gets 2 threads for builds and maintenance. The reason is time: 18 runs one after another take about 20 hours. The tuning runs had 4 cores and 3 threads, so the picks come from more generous conditions, the same for every library. With 2 cores, the work that a library does in the background competes with its own searches, which shows in the slowest searches. `env.txt` says how long the quota held each run back, and `load.tsv` how many cores other programs used beside it.
+
+On the mini the same rule gives three runs at a time on its 6 performance cores: the kits [`fair-752-1m-mini-20261224b`](kits/fair-752-1m-mini-20261224b/README.txt) and [`fair-752-data2-20261224b`](kits/fair-752-data2-20261224b/README.txt). The cores there have two threads each, so a quota of 2 may run on one physical core.
+
+The groups of four change, and no two libraries share more than two of them. The median of the three runs counts. The order was changed once more while the first group ran, before any result: the aging test moved to the 12 efficiency cores (2 cores a run, all six libraries alike) and runs beside the rounds, which leaves the performance cores to this kit. The groups in the README of the kit are therefore not the ones that ran. These are (a line goes on when its run ends, so groups overlap a little):
+
+| Group | Runs |
+|---|---|
+| 1 | `tiervec-r1`, `diskann3-r1`, `faiss-r1`, `vsag-r1` |
+| 2 | `qdrant-r1`, `rabitq-r1`, `tiervec-r2`, `faiss-r2` |
+| 3 | `diskann3-r2`, `vsag-r2`, `qdrant-r2`, `tiervec-r3` |
+| 4 | `rabitq-r2`, `faiss-r3`, `diskann3-r3`, `qdrant-r3` |
+| 5 | `rabitq-r3`, `vsag-r3` |
+
+When the three differ by more than 5% from their median in a figure that decides, runs 4 and 5 follow in new groups. `tiervec-r1` of the first kit had 4 cores and does not count (untimed jobs ran beside its second half): it is reported apart. The order above and the paragraph below are the first kit's.
+
+Three checks that the later kits have are missing in this one, and it is not changed while it runs. They are made by hand before its table is published: no run returned a deleted row (`violations_deleted_returned` is 0 in each line), every label that failed or did not run is named, and the quick check passed before the first run.
+
+The same round on a second machine is the kit [`fair-752-1m-mini-20261224b`](kits/fair-752-1m-mini-20261224b/README.txt). Its programs are built by `fair-752-1m-mini-20261224`, which is on the branch `research/fair-round-mini-752`.
+
 **Other programs.** The final's runs are alone on the host. Before each one the kit measures 60 seconds of the host's busy CPU time less its own, and refuses to start above 0.5 cores. It measures the same during the run, and a run with more than 0.5 cores on average, or more than 2 cores in any minute, does not count and is run again. `env.txt` has the figures and the load average before and after. The tuning runs may share the host, two at a time: they only choose between the settings of one library, and the one CPU figure that decides is a sum of CPU time, not a latency. What ran beside them is in `load.tsv`, and no figure of theirs is compared between libraries.
 
 **What stays unequal**
@@ -101,10 +121,10 @@ Each kit makes the exact answers of its own stream (`truth`). All three rounds a
 | "8-bit codes only" is not one format: the libraries differ in the scale (per vector, per dimension, or global), and RaBitQ also keeps centroids. Qdrant keeps the float32 vectors in its files, though no search reads them. | These are the libraries' designs. The tables show the size on disk and, where known, its full vectors. |
 | The effort grid has steps, so a library can land well above the target and pay for it. One step of effort also costs differently in each library. | The same grid and target for all is the fairest rule we have. |
 | Some knobs are the adapter's and not the library's: FAISS and RaBitQ rebuild after deletes, and vsag groups its removes. | The libraries have no delete, or a slow one. Without these knobs they could not run the stream. |
-| A library may size its pools from the CPUs that it sees (all the performance cores), while the quota gives it 4 cores. | Cores are not pinned one by one. It is the same for all. |
+| A library may size its pools from the CPUs that it sees (all the performance cores), while the quota gives it 2 cores (4 in the tuning runs). | Cores are not pinned one by one. It is the same for all. |
 | DiskANN3's adapter cannot save, so it has no size on disk. | The library's in-memory index has no save that this adapter can call. |
 | FAISS, vsag, and tiervec full-vector bytes are computed from row counts; Qdrant's are read from its files. `write_bytes` counts pages made dirty, not writes of the device. | What can be measured from inside the process. |
-| The claim holds 4 cores; it does not stop another job from starting on the others. | In the final the kit detects it and voids the run. |
+| A run shares the host with the other runs of its group and possibly other jobs (a quota, no core of its own). | The groups change from round to round, the median counts, and `load.tsv` records how many cores other programs used beside each run. The table of groups says which runs were neighbors. |
 
 The DiskANN3 rows of the earlier rounds had degree 32 with the library's default slack, which let a node keep more than 32 links, and a scalar range of 1.5 standard deviations. Both differ here.
 
@@ -121,7 +141,7 @@ The DiskANN3 rows of the earlier rounds had degree 32 with the library's default
 
 1. **One memory-mapped vector file.** The pool file is mapped once. The initial rows are one contiguous run of it, handed to `bk_build` without a copy, and every add and update reads its vector from the same mapping. An adapter that says `borrows_vectors` may keep the pointers (a library that reads vectors from the file). The driver's own share is reported: `mem.driver_before_open` (resident memory before the adapter exists) and `mem.pool_mapping_rss_kib` (what of the shared file is resident at the end). **Nothing is subtracted** from the totals.
 2. **Memory of the process, split.** The sampler reads `/proc/self/status` every 20 ms and keeps the peak of anonymous (`RssAnon`), file-backed (`RssFile`) and total resident memory, separately for the load, for the save and effort sweep, and for the stream; the kernel's `VmHWM` is reset before the adapter opens, and then covers the whole process (the driver's own share included) from that moment. The adapter's own account (`bk_stats`) is stored beside it and never used for scoring.
-3. **Same threads, same CPUs.** `--threads` is the number of build threads given to every `bk_open`; `--cpus` pins the whole process to one CPU set before any adapter thread exists (threads inherit it); both are recorded in the result line (`threads`, `cpus_allowed`). An adapter may not change its threads' affinity. New runs name a whole core type (for example all fast cores) and limit the number of cores with a CPU quota; they do not name single cores. The quota covers the build threads and the driver's own thread (`--threads 3` with a quota of 4 cores). The screening runs up to 2026-12-23 were pinned to two or four chosen cores and finish that way, so that their rows stay comparable. A core number means another kind of core on another machine, and chosen cores stay reserved while a run does not use them.
+3. **Same threads, same CPUs.** `--threads` is the number of build threads given to every `bk_open`; `--cpus` pins the whole process to one CPU set before any adapter thread exists (threads inherit it); both are recorded in the result line (`threads`, `cpus_allowed`). An adapter may not change its threads' affinity. New runs name a whole core type (for example all fast cores) and limit the number of cores with a CPU quota; they do not name single cores. The quota covers the build threads and the driver's own thread (`--threads 3` with a quota of 4 cores). The kits that run three or four at a time are an exception: 2 threads with a quota of 2 cores, so background work and the measured searches compete for the quota. The screening runs up to 2026-12-23 were pinned to two or four chosen cores and finish that way, so that their rows stay comparable. A core number means another kind of core on another machine, and chosen cores stay reserved while a run does not use them.
 4. **The search effort is chosen by the driver**, after the build, the same way for every adapter: the least value of the adapter's `effort_grid` whose recall@10 reaches the target (0.97) on **tuning queries** (the last 1,000 of the query file, never scored; the scored ones are queries 0 to 99). The target is above the limit of 0.95 on purpose, the same margin for every adapter: the choice is made once, after the load, and the data changes afterwards. At 100,000 vectors two libraries that were tuned to 0.95 on 100 queries then scored 0.93 to 0.947, so they failed by chance and not by ability. The sweep and its recalls are in the result line (`sweep`). Options: `--effort <number>` runs a fixed value, `--effort auto` the library's own default (adapters with `effort_auto`).
 5. **The same maintenance contract.** An adapter that needs consolidation says so (`maintain`), and says whether it may run beside searches and writes (`maintain_concurrent`). Then the driver runs `bk_maintain` on a second thread (as the `tvt` arm of #723 does); otherwise it calls it after each write, on the driver thread, and the time counts in that write's latency.
 6. **Size on disk** is the bytes under the path of `bk_save`, after the load and at the end. Where an adapter can tell, the part of it that is full-precision vectors is beside it (`size_after_load_full_vector_bytes`, `size_end_full_vector_bytes`).
@@ -200,6 +220,8 @@ What it does, in plain words:
 ./target/release/bakeoff run --adapter <lib.so> --pool aging-pool.bin --queries <q.bin> --truth truth-aging.bin --n 100000 --ops 810000 \
                      --mix aging --metric cos --threads 3 --cpus 0-3 --work <scratch dir> --out results.jsonl
 ```
+
+The aging runs of the fair round's picked settings are the kit [`fair-752-aging-20261224c`](kits/fair-752-aging-20261224c/README.txt). They run on efficiency cores (the kit's README still says performance cores), so their latencies are compared with each other only, and a repeat uses the same kind. The write mix at 100,000 rows on a second embedding model's vectors is the kit [`fair-752-data2-20261224b`](kits/fair-752-data2-20261224b/README.txt).
 
 `run_check.sh` with `MIXES=aging` does the three steps at 10,000 rows and 40,000 operations (about two and a half minutes per adapter; `AGING_N`, `AGING_OPS` and `AGING_SETTLE_OPS` change the size).
 

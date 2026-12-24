@@ -68,7 +68,10 @@ def main():
     everyone = list(dict.fromkeys(n for s in sets for n in s))
     # each round: the names of --last after all the others; names move within their part only
     parts = [[[(n, r) for n in rnd.sample(part, len(part))] for part in ([n for n in s if n not in last], [n for n in s if n in last])] for r, s in enumerate(sets, 1)]
-    flat = lambda: [a + b for a, b in parts]
+
+    def flat():
+        return [a + b for a, b in parts]
+
     movable = [p for round_ in parts for p in round_ if len(p) > 1]
     best = cost(flat(), lanes, everyone, apart)
     for _ in range(40000 if movable else 0):

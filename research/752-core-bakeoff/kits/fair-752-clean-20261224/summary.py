@@ -467,7 +467,10 @@ def better_than_lead(groups, size, names):
         for (s, *_), cells in groups.items():
             if s == size and n in cells and "tiervec" in cells and cells[n]["runs"] and cells["tiervec"]["runs"]:
                 pairs.append((figures(cells[n]), figures(cells["tiervec"])))
-        score = lambda f: (f["back-to-back search p50"] * f["CPU"]) ** 0.5
+
+        def score(f):
+            return (f["back-to-back search p50"] * f["CPU"]) ** 0.5
+
         if pairs and all(a["meets"] for a, _ in pairs) and prod(score(a) / score(b) for a, b in pairs) < 1:
             out.append(n)
     return out
@@ -508,7 +511,10 @@ def main():
     print(f"Driver and tiervec adapter: `{sys.argv[3]}`. Adapters of the other libraries: `{sys.argv[4]}`.\n")
     print(f"`tie`: within {TIE} of the highest recall of the row. `varies`: still more than 5% apart after 5 runs.\n")
     cores = {"p": "performance cores", "e": "efficiency cores"}
-    order = lambda g: (list(dict.fromkeys(s for _, s in names)).index(g[0][0]), g[0][1] != "write", g[0])
+
+    def order(g):
+        return (list(dict.fromkeys(s for _, s in names)).index(g[0][0]), g[0][1] != "write", g[0])
+
     for (size, test, host, core), cells in sorted(groups.items(), key=order):
         print(f"## {size}, {test} stream, {host}, {cores[core]}\n")
         table(cells, every, ROWS + (AGING_ROWS if test == "aging" else []))

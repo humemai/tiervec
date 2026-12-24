@@ -14,9 +14,18 @@ const SHIFT: u32 = if cfg!(test) { 6 } else { 14 };
 pub(crate) const CHUNK_ROWS: usize = 1 << SHIFT;
 
 /// `retain` copies shared chunks, the ones with the most removed rows first, until at most one row in this many of the rows that the shared
-/// chunks stored (the copied ones counted without their removed rows) is a removed one. So an array stores at most 4/3 of its rows, and when
-/// the removed rows are spread evenly only as many chunks are copied as it takes to stay there, not all of them.
+/// chunks stored (the copied ones counted without their removed rows) is a removed one, whatever that costs. So an array stores at most 4/3
+/// of its rows, and when the removed rows are spread evenly only as many chunks are copied as it takes to stay there, not all of them.
 const DEAD_SHARE: usize = 4;
+
+/// Below that bound `retain` goes on to one removed row in this many, while the call stays within its allowance (`COPY_SHARE`). A copied
+/// chunk is held twice until the old array is dropped, so the removed rows are not all copied out at once but a few chunks a merge.
+const SPARE_DEAD_SHARE: usize = 16;
+
+/// The allowance of a call: this share of the stored rows, and at least two chunks, so that a chunk fits beside the added rows. The rows that
+/// are not shared (those that the caller added before the call) count against it first, so that a merge which already holds many new rows
+/// copies no chunk for the spare rule.
+const COPY_SHARE: usize = 32;
 
 /// `len` rows of `width` elements each
 #[derive(Clone, Debug)]
@@ -132,7 +141,8 @@ impl<T: Copy + Default> Rows<T> {
 
     /// Keeps the rows that `keep` names, in their order; they are numbered again from 0. A chunk that this array alone holds is compacted in
     /// place. A shared chunk stays as it is, its removed rows included, unless too many rows of the shared chunks are removed ones
-    /// (`DEAD_SHARE`) or it is less than half full: then its live rows are copied to a chunk of this array, and it is let go.
+    /// (`DEAD_SHARE`, `SPARE_DEAD_SHARE`) or it is less than half full: then its live rows are copied to a chunk of this array, and it is
+    /// let go.
     pub(crate) fn retain(&mut self, keep: impl Fn(usize) -> bool) {
         let slots: Vec<usize> = (0..self.len)
             .filter(|&r| keep(r))
@@ -152,12 +162,16 @@ impl<T: Copy + Default> Rows<T> {
             .collect();
         let mut copy = vec![false; self.chunks.len()];
         let mut shared = Vec::new();
+        let allowance = (used.iter().map(Vec::len).sum::<usize>() / COPY_SHARE).max(2 * CHUNK_ROWS);
+        let mut spent = 0; // the rows that this array holds beside the one that it was cloned from
         for (c, chunk) in self.chunks.iter_mut().enumerate() {
-            if Arc::get_mut(chunk).is_some() || live[c] == 0 {
+            if Arc::get_mut(chunk).is_some() {
+                spent += used[c].len();
+            } else if live[c] == 0 {
                 continue;
-            }
-            if used[c].len() < CHUNK_ROWS / 2 {
+            } else if used[c].len() < CHUNK_ROWS / 2 {
                 copy[c] = true; // so that the number of chunks stays small over many merges
+                spent += live[c];
             } else {
                 shared.push(c);
             }
@@ -167,9 +181,12 @@ impl<T: Copy + Default> Rows<T> {
         let mut dead: usize = shared.iter().map(|&c| used[c].len() - live[c]).sum();
         shared.sort_by_key(|&c| live[c] * CHUNK_ROWS / used[c].len()); // most removed rows first
         for c in shared {
-            if dead * DEAD_SHARE <= stored {
+            let due = dead * DEAD_SHARE > stored;
+            let spare = dead * SPARE_DEAD_SHARE > stored && spent + live[c] <= allowance;
+            if !due && !spare {
                 break;
             }
+            spent += live[c];
             copy[c] = true;
             dead -= used[c].len() - live[c];
             stored -= used[c].len() - live[c];
@@ -292,13 +309,31 @@ mod tests {
     }
 
     #[test]
-    fn a_few_removed_rows_copy_nothing_and_many_copy_only_as_many_chunks_as_needed() {
+    fn a_merge_copies_no_chunk_for_few_removed_rows_and_as_many_as_needed_for_many() {
         let n = 8 * CHUNK_ROWS;
         let old = of(n);
+        // one row in 20: within the spare share, nothing is copied
+        let mut new = old.clone();
+        new.retain(|r| r % 20 != 0);
+        assert_eq!(new.shared_with(&old), 8);
+        holds(&new, &(0..n).filter(|r| r % 20 != 0).collect::<Vec<_>>());
+        // one row in 10: above it, and the allowance of this array is two chunks
         let mut new = old.clone();
         new.retain(|r| r % 10 != 0);
-        assert_eq!(new.shared_with(&old), 8);
+        assert_eq!(new.shared_with(&old), 6);
         holds(&new, &(0..n).filter(|r| r % 10 != 0).collect::<Vec<_>>());
+        // a larger array: the allowance is one stored row in 32, here 4 chunks, and a copied chunk counts with its live rows
+        let large = of(128 * CHUNK_ROWS);
+        let mut new = large.clone();
+        new.retain(|r| r % 10 != 0);
+        assert_eq!(new.shared_with(&large), 124);
+        // the rows that were added before the call use the allowance up
+        let mut new = old.clone();
+        for x in n..n + 2 * CHUNK_ROWS {
+            new.push(&row(x));
+        }
+        new.retain(|r| r >= n || r % 10 != 0);
+        assert_eq!(new.shared_with(&old), 8);
         // 3 of 10 rows of every chunk: more than a quarter, so some chunks are copied, and not all
         let mut new = old.clone();
         new.retain(|r| r % 10 > 2);

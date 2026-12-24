@@ -26,13 +26,12 @@ sha256sum --quiet -c SHA256SUMS || { echo "the files differ from SHA256SUMS: cop
 set -a; . ./config.env; set +a
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 unset CARGO_TARGET_DIR
-: "${WORK:?}" "${FINAL_WORK:?}"
+: "${WORK:?}"
 R="$HERE/results/$OUT"; mkdir -p "$R"
 refuse() { echo "CLEAN FAIL $1" | tee -a "$R/console.txt" >&2; exit "${2:-4}"; }
 fail() { refuse "$1" "${2:-3}"; }
 mkdir -p "$WORK/tmp"
 case "$(stat -f -c %T "$WORK")" in tmpfs | ramfs) refuse "WORK is in memory ($WORK): its files would count as memory of the runs" ;; esac
-[ "$(realpath "$WORK")" != "$(realpath -m "$FINAL_WORK")" ] || refuse "WORK is the final's work folder: that one is only read"
 export TMPDIR="$WORK/tmp"
 allowed="$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status)"
 cg="/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)"
@@ -41,6 +40,7 @@ LIBRARIES="faiss qdrant diskann3 vsag rabitq"
 TREE="$WORK/driver-$DRIVER_SHA"                      # the driver, the tiervec builds, and the streams of the main runs
 FROZEN="$TREE/frozen/research/752-core-bakeoff"; D="$FROZEN/target/release/bakeoff"
 ADAPTERS="$WORK/adapters-$DRIVER_SHA-$ADAPTERS_SHA"  # the five other adapters
+THIRD="$WORK/third-$ADAPTERS_SHA"                   # FAISS, VSAG, and RaBitQ-Library, fetched and built here at x86-64-v3
 tiervec_so() { echo "$TREE/versions/$1/research/752-core-bakeoff/adapters/tiervec/target/release/libbk_tiervec.so"; } # commit
 library_so() { # library
     case "$1" in
@@ -70,7 +70,7 @@ while IFS=$'\t' read -r name lib params || [ -n "$name" ]; do # name<TAB>library
     [ -z "${SETTING[$name]:-}" ] || refuse "settings.tsv: $name is there twice" 2
     SETTING[$name]="$params"
 done < settings.tsv
-setting_line() { echo "$1 ${SETTING[$1]} driver $DRIVER_SHA adapters $ADAPTERS_SHA"; } # setting
+setting_line() { echo "$1 ${SETTING[$1]} driver $DRIVER_SHA adapters $ADAPTERS_SHA n $TUNE_N ops $TUNE_OPS seed $TUNE_SEED"; } # setting
 pins() { echo "$DRIVER_SHA $ADAPTERS_SHA $(sha256sum < settings.tsv | cut -c1-16)"; }
 picked_is_current() { [ -s "$HERE/results/pick/picked.tsv" ] && [ "$(cat "$HERE/results/pick/PINS" 2> /dev/null)" = "$(pins)" ]; }
 if picked_is_current; then
@@ -148,6 +148,7 @@ timed() { # line name params threads seed mix n ops pool queries truth : a count
       grep -E 'MemTotal|MemAvailable' /proc/meminfo; sha256sum "$D" "$(so_of "$s")"; } > "$R/env.txt"
     echo "$line" > "$R/LINE"; echo "$HOST_LABEL" > "$R/HOST"; : > "$R/result.jsonl"
     watch_load > "$R/load.tsv" 9>&- & mon=$!
+    local said; said=$(stat -c %s "$R/console.txt" 2> /dev/null || echo 0) # this attempt's output starts here
     held() { echo "quota $1: $(grep -E '^(nr_periods|nr_throttled|throttled_usec) ' "$cg/cpu.stat" 2> /dev/null | tr '\n' ' ')" >> "$R/env.txt"; }
     held "before the run"; a="$(snap)"
     LABEL="$OUT" run_one "$@" "$R/result.jsonl" --cpus "$allowed" "${EXTRA[@]}" 9>&- || rc=$?
@@ -155,7 +156,7 @@ timed() { # line name params threads seed mix n ops pool queries truth : a count
     echo "other cores during the run: mean $(other_cores "$a" "$b"), loadavg after $(cat /proc/loadavg)" >> "$R/env.txt"
     echo "driver exit $rc; memory.events: $(tr '\n' ' ' < "$cg/memory.events" 2> /dev/null)" >> "$R/env.txt"
     case "$rc" in 129 | 130 | 137 | 143) fail "$s: killed from outside (a stop, or the claim's memory): not counted, run it again" 4 ;; 2) fail "$s: the driver refused its arguments: not counted" 4 ;; esac
-    if [ "$rc" != 0 ] && grep -qE 'No space left on device|Disk quota exceeded|Input/output error' "$R/console.txt"; then fail "$s: the disk failed, not the library: not counted, run it again" 4; fi
+    if [ "$rc" != 0 ] && tail -c "+$((said + 1))" "$R/console.txt" | grep -E 'No space left on device|Disk quota exceeded|Input/output error' > /dev/null; then fail "$s: the disk failed, not the library: not counted, run it again" 4; fi
     if [ "$rc" != 0 ] || [ "$(wc -l < "$R/result.jsonl")" != 1 ]; then echo "program failed" > "$R/RAN"; fail "$s: no result row (exit $rc)"; fi
     ! deleted_back "$R/result.jsonl" || { echo "a deleted row came back" > "$R/RAN"; fail "$s: a deleted row came back"; }
     echo "result" > "$R/RAN"
@@ -206,22 +207,23 @@ case "$OUT" in
             dir="$ADAPTERS/src/$a/adapters/$l"
             case "$l" in
                 qdrant | diskann3) crate "$dir" ;;
-                faiss) make -B -C "$dir" FAISS_ROOT="${KIT_FAISS_ROOT:-$FINAL_WORK/third/faiss}" >> "$R/build.log" 2>&1 ;;
-                vsag) make -B -C "$dir" VSAG_ROOT="${KIT_VSAG_ROOT:-$FINAL_WORK/third/vsag}" >> "$R/build.log" 2>&1 ;;
-                rabitq) # the library is built from a copy of its sources, on this host (-march=native): nothing is written under FINAL_WORK
-                    if [ ! -f "$WORK/third/rabitq/COPIED" ]; then
-                        from="${KIT_RABITQ_SRC:-$FINAL_WORK/third/rabitq/src}"
-                        [ -f "$from/CMakeLists.txt" ] || refuse "no RaBitQ-Library sources in $from"
-                        rm -rf "${WORK:?}/third/rabitq"; mkdir -p "$WORK/third/rabitq"
-                        cp -a "$from" "$WORK/third/rabitq/src" && : > "$WORK/third/rabitq/COPIED" || fail "copy of the RaBitQ-Library sources"
-                    fi
-                    make -C "$dir" RABITQ_ROOT="$WORK/third/rabitq" BUILD="$ADAPTERS/rabitq-build" >> "$R/build.log" 2>&1 ;;
+                *)  # the library's sources at the commit of the adapter's PIN, built at the level of every candidate (the adapter's scripts set it)
+                    root="${l^^}_ROOT"
+                    (
+                        export "$root=$THIRD/$l"
+                        bash "$dir/fetch.sh" && { [ "$l" = rabitq ] || bash "$dir/build-deps.sh"; } && make -B -C "$dir"
+                    ) >> "$R/build.log" 2>&1 ;;
             esac || { tail -n 30 "$R/build.log"; fail "build of $l"; }
             params='{}'; [ "$l" != faiss ] || params='{"index":"hnswsq","rerank_k":2000}'
             conform "$(library_so "$l")" "$l" "$params"
             : > "$ADAPTERS/$l.BUILT"
         done
-        for s in "${NAMES[@]}"; do echo "$s $(sha256sum < "$(so_of "$s")" | cut -c1-16) $(so_of "$s")"; done | tee -a "$R/console.txt" ;;
+        for s in "${NAMES[@]}"; do echo "$s $(sha256sum < "$(so_of "$s")" | cut -c1-16) $(so_of "$s")"; done | tee -a "$R/console.txt"
+        # every candidate at the same CPU level: what each was compiled for, and what its library chose here at run time
+        rm -f "${R:?}/cpu.txt"
+        built=(); for s in "${NAMES[@]}"; do built+=("$(so_of "$s")"); done
+        bash "$ADAPTERS/src/$a/adapters/check-cpu.sh" "$D" "${built[@]}" > "$R/cpu.txt.tmp" 2>&1 || { cat "$R/cpu.txt.tmp"; fail "a candidate is not built at the common CPU level"; }
+        { grep '^flags ' "$R/build.log" | sort -u || true; cat "$R/cpu.txt.tmp"; } > "$R/cpu.txt"; rm -f "${R:?}/cpu.txt.tmp"; cat "$R/cpu.txt" ;;
     data)
         ! main_runs || refuse "main runs exist: the data does not change under them"
         mkdir -p "$WORK/data"; rm -f "${TREE:?}"/truth-write-* "${TREE:?}"/truth-aging-* "${TREE:?}"/aging-pool-*
@@ -285,10 +287,12 @@ case "$OUT" in
         done | tee "$R/order.txt"
         [ -s "$R/order.txt" ] || refuse "PLAN has no block for host $HOST_LABEL" 2 ;;
     summary)
+        [ -s "$HERE/results/build/cpu.txt" ] || refuse "run OUT=build first: no record of the CPU level"
         picked_is_current || refuse "run OUT=pick first (or copy results/pick of $PICK_HOST here)"
         for size in $SIZES; do for s in "${NAMES[@]}"; do printf '%s\t%s\t%s\n' "$s" "$size" "${LINE[$s]} $(sizes "$size")"; done; done > "$R/names.tsv"
         uv run --no-project python -I -B "$HERE/summary.py" "$HERE" "$R/names.tsv" "$DRIVER_SHA" "$ADAPTERS_SHA" > "$R/table.md.tmp" &&
             mv "$R/table.md.tmp" "$R/table.md" || fail summary
+        { printf '\nBuilt for, and chosen at run time (this host):\n\n```\n'; sed "s|$WORK/||g" "$HERE/results/build/cpu.txt"; printf '```\n'; } >> "$R/table.md"
         cat "$R/table.md" ;;
     *)
         [[ "$OUT" =~ ^([a-z0-9]+)-([0-9]+[km])-(write|aging)-([pe])-r[1-5]$ ]] || refuse "unknown label $OUT" 2

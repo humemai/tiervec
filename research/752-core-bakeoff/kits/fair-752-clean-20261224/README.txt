@@ -38,7 +38,7 @@ Round 1 of everything in a block, then round 2, then round 3; each candidate has
 To come with a new driver (not in this frame): 1,000 scored queries, row and query ranges as driver arguments, effort by bisection, its own write length, and other figures. summary.py reads every field of a result line at its top.
 
 Labels, in order (on each host: build, data, the truth files of its blocks, smoke, order, the runs, summary)
-  build                            4 cpu, 8 GB (expect 5), about 20 min
+  build                            4 cpu, 16 GB (expect 10), 1 to 2 h (FAISS, OpenBLAS, and VSAG from source)
   data                             2 cpu, 4 GB (expect 2), about 10 min; writes 14.7 GB
   truth-dev (EX63)                 4 cpu, 5 GB (expect 2), under 5 min
   <setting>-write (EX63)           one for each line of settings.tsv (30 now): 4 cpu performance, 5 GB (expect 2.5), about 8 min, at most two at once
@@ -56,5 +56,5 @@ The times and the expected memory are estimates from the paced stream lengths (2
 
 versions.tsv is not under SHA256SUMS: a version can be added later (then build, smoke, and its labels). A changed line needs a new name.
 Pins: config.env. Change it only before the first run, then: sha256sum README.txt config.env run_ab.sh data.py order.py pick.py settings.tsv summary.py > SHA256SUMS
-Third-party code is read from the work folder of the fair round on the host (EX63: /bulk/tk/fair-752-work2, the mini: ~/build-scratch/fair-752-mini-work), read only: the FAISS install, the vsag build, and the RaBitQ-Library sources (copied, then built here).
-Work folder: /bulk/tk/fair-752-clean-work (the mini: ~/build-scratch/fair-752-clean-work). Free disk: EX63 120 GB (data 15, aging pools 16, builds 5, saved indexes of ten 1m runs), the mini 40 GB.
+FAISS (with OpenBLAS), VSAG, and RaBitQ-Library are fetched at their pinned commits and built again in the kit's own work folder, at x86-64-v3 as every candidate; nothing is taken from an earlier round. build needs the network, git, cmake or uvx, g++, make, and patch. It then runs adapters/check-cpu.sh on all candidates and refuses when one is not at the common level; results/build/cpu.txt records the compiler flags and what each library chose at run time, and summary appends it.
+Work folder: /bulk/tk/fair-752-clean-work (the mini: ~/build-scratch/fair-752-clean-work). Free disk: EX63 130 GB (data 15, aging pools 16, builds 15, saved indexes of ten 1m runs), the mini 50 GB.

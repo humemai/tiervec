@@ -58,7 +58,8 @@ def missed_target(r):
 EFFORT = ("effort", lambda r: r["setting"])
 LOAD_S = ("load and build (s)", lambda r: r["load_s"])
 CPU = ("CPU s per 1,000 operations", lambda r: r["cpu_s_per_1000_ops"])
-DISK = ("disk at the end (MB)", lambda r: r["size_end"] / 1e6)
+# 0: the adapter cannot save, so nothing was measured
+DISK = ("disk at the end (MB)", lambda r: r["size_end"] / 1e6 if r["size_end"] else None)
 NOT_FOUND = ("new rows not found", lambda r: r["probe_not_found"])
 ASKED = ("of new rows asked", lambda r: r["probe_checked"])
 AFTER_BURST = ("recall@10 after the burst", lambda r: (r.get("aging") or {}).get("recall_after_burst"))
@@ -225,7 +226,7 @@ def table(cells, names, rows, counts_too=True):
                 text += f" ({min(v):.{digits}f} to {max(v):.{digits}f})"
             if n in tied and len(tied) > 1:
                 text += " tie"
-            if kind in ("ms", "rule") and len(v) >= 5 and over(v, kind) is not None:
+            if kind in ("ms", "rule") and counts[n] >= 5 and over(v, kind) is not None:
                 text += " **varies**"
             out.append(text)
         print(f"| {title} | " + " | ".join(out) + " |")

@@ -917,13 +917,13 @@ impl GraphBuilder {
         }
     }
 
-    /// Under cosine the build takes the decoded rows as they are, while a search divides by their length (`sq8mean::unit_scale`, issue
-    /// #752): doing so here too changed the recall of a 100,000-row graph by about 0.001 on one data set and not on another, so graphs are
-    /// built as before.
-    ///
     /// The symmetric SQ8 distance of a row given by its codes and `(base, delta, norm)` and the sum of its codes to row `x`. A value is
     /// `base + delta * code`, so the dot of two rows is `dim * b1 * b2 + b1 * d2 * sum(c2) + b2 * d1 * sum(c1) + d1 * d2 * (c1 . c2)`; the
     /// last factor is the exact int8 dot, the rest is a few operations in `f64`.
+    ///
+    /// Under cosine the build takes the decoded rows as they are, while a search divides by their length (`sq8mean::unit_scale`, issue
+    /// #752): doing so here too changed the recall of a 100,000-row graph by about 0.001 on one data set and not on another, so graphs are
+    /// built as before.
     fn sym(
         &self,
         codes: &[i8],

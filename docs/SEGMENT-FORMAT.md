@@ -172,7 +172,7 @@ With `graph.sq8Centered` ([#779](https://github.com/humemai/tiervec/issues/779);
 - The file has section 17, `SQ8_MEAN`, `dim` f32, marked required, and **minor version 4** (also when it has RaBitQ codes or external vectors, which would give it 3 or 2; those are told apart by their flags and sections). A reader that does not know the section refuses the file (`Error::Unsupported`), so it never decodes the codes as codes of the rows. `SQ8_MEAN` without `SQ8_CODES`, or with another count than `dim`, is `Error::Corrupt`. A file without the flag has no section 17 and is byte for byte what it was.
 - A row decodes as `base + delta * code + m` in fp32, in that order.
 - The third number of `SQ8_PARAMS` (`qnorm`) is the squared norm of `base + delta * code` under L2, which is what the distance to `q - m` reads, and the squared norm of the reconstructed row (with `m`) under cosine and dot.
-- Scores on the codes: L2 is `|q - m|^2 - 2 (q - m).x' + qnorm` with `x' = base + delta * code`; cosine and dot take `q.x' + q.m` as the dot.
+- Scores on the codes: L2 is `|q - m|^2 - 2 (q - m).x' + qnorm` with `x' = base + delta * code`; cosine and dot take `q.x' + q.m` as the dot. Under cosine the library then multiplies that dot by `1 / sqrt(qnorm)` when `0.5 < qnorm < 2` (and by 1 otherwise), so that the row is read at length 1 ([#752](https://github.com/humemai/tiervec/issues/752)); this changes no byte of a file.
 
 ### RaBitQ codes
 

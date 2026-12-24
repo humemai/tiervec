@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 HEAD = [
-    "run", "search lock", "effort", "recall, lowest", "searches/s (offered)", "search p50 / p99 / max, ms", "search p99 quiet, ms",
+    "label", "run", "search lock", "effort", "recall, lowest", "searches/s (offered)", "search p50 / p99 / max, ms", "search p99 quiet, ms",
     "write p50 / p99 / max, ms", "write started late p99 / max, ms", "lock wait search / write, s", "CPU beside, s", "deleted returned",
     "stopped behind", "limits met",
 ]
@@ -19,9 +19,10 @@ def three(rec):
     return " / ".join(ms(rec[f"sched_{k}_us"]) for k in ("p50", "p99", "max"))
 
 
-def row(x):
+def row(label, x):
     late, wait = x["write_behind_beside"], x["lock_wait_s"]
     return [
+        label,
         x["arm"],
         x["search_lock"].split(":")[0],
         f"{x['setting']:g}",
@@ -44,7 +45,7 @@ def main(files):
     print("|" + "---|" * len(HEAD))
     for f in files:
         for line in Path(f).read_text().splitlines():
-            print("| " + " | ".join(row(json.loads(line))) + " |")
+            print("| " + " | ".join(row(Path(f).parent.name, json.loads(line))) + " |")
 
 
 if __name__ == "__main__":

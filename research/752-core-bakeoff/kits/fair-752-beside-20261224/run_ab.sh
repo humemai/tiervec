@@ -108,7 +108,7 @@ case "$OUT" in
         for d in "$HERE"/results/*-beside "$HERE"/results/*-beside-r2; do [ "$(cat "$d/RAN" 2> /dev/null)" != result ] || good+=("$d/result.jsonl"); done
         [ "${#good[@]}" -gt 0 ] || refuse "no counted run to summarize"
         {   printf '## Searching threads beside one writing thread, 100,000 rows, the picked settings of the fair round\n\n'
-            uv run --no-project python -I -B "$HERE/summarize_beside.py" "${good[@]}"
+            uv run --no-project python -I -B "$HERE/summarize_beside.py" "${good[@]}" || exit 1  # set -e is off in a group before ||
             printf '\n| label | run |\n|---|---|\n'
             for l in $LIBRARIES; do for d in "$HERE/results/$l-beside" "$HERE/results/$l-beside-r2"; do
                 [[ "$d" != *-r2 || -d "$d" ]] || continue

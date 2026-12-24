@@ -84,6 +84,14 @@
 //! In own-vector mode the publish still rewrites the `seg` of every
 //! tail row, which copies each vector (about `tail_limit` x the vector size); host-column mode moves a watermark only.
 //!
+//! The host's own writes still pay for checkpoints. With SQLite's default `wal_autocheckpoint` of 1,000 pages, the commit that crosses it
+//! runs one on the writing thread and waits for the disk. A write of a 768-dimension row with the triggers of this adapter is 4 to 7 pages of
+//! log, and the images of seals and merges go to the same log, so more than 1 write in 100 can be such a commit. A host that cares about the
+//! slowest writes sets `PRAGMA wal_autocheckpoint` higher on its writing connection (4,000, about 16 MiB of 4 KiB pages, took the
+//! checkpoints out of the slowest 1% of writes in a test on a laptop): each checkpoint is then rarer and longer. A background thread that
+//! calls [`SqliteIndex::checkpoint_wal`] does not replace that setting, and with the automatic checkpoint off altogether the log can grow
+//! without limit under steady writes, because a `PASSIVE` checkpoint does not restart it.
+//!
 //! A merge removes its inputs the same way (issue #745): the publish takes the input rows out of `<name>_tv_seg` and `<name>_tv_del` and deletes
 //! no image row, because SQLite walks every page of a large image to free it, which held the write lock for most of a second at 1,000,000
 //! vectors. The images of the inputs then are rows that no segment names, like a staged image that nobody published, and old versions of the

@@ -20,7 +20,7 @@ versions=0
 while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in '' | '#'*) continue ;; esac
     IFS=$'\t' read -r name commit params design _ <<< "$line"
-    [[ "$name" =~ ^[a-z0-9]+$ && "$commit" =~ ^[0-9a-f]{40}$ && "$params" == \{*\} && -n "$design" ]] || refuse "versions.tsv: incomplete line: $line"
+    [[ "$name" =~ ^[a-z0-9]+$ && "$commit" =~ ^[0-9a-f]{40}$ && "$params" == \{*\} && "${design:-}" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || refuse "versions.tsv: incomplete line: $line"
     git cat-file -e "$commit:rust" 2> /dev/null || refuse "versions.tsv: $name: commit $commit is not in this clone"
     versions=$((versions + 1))
 done < versions.tsv

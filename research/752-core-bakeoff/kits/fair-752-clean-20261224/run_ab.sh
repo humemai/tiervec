@@ -149,7 +149,7 @@ size_vars() { # size : N, WRITE_OPS, AGING_OPS, SETTLE, TRUTH, AGING_POOL, TRUTH
     local v
     v="N_$1"; N="${!v}"; v="WRITE_OPS_$1"; WRITE_OPS="${!v}"; v="AGING_OPS_$1"; AGING_OPS="${!v}"; v="SETTLE_$1"; SETTLE="${!v}"
     TRUTH="$TRUTHS/truth-write-$N-${WRITE_OPS:-default}-s$SEED-$MAIN_AT.bin"
-    AGING_POOL="$TRUTHS/aging-pool-$N-$AGING_OPS-s$SEED-$FROM-r$NEW_START.bin"
+    AGING_POOL="$TRUTHS/aging-pool-$N-$AGING_OPS-s$SEED-w$SETTLE-$FROM-r$NEW_START.bin"
     TRUTH_AGING="$TRUTHS/truth-aging-$N-$AGING_OPS-s$SEED-w$SETTLE-$MAIN_AT.bin"
 }
 sizes() { # size : what a main run's line records of it
@@ -364,6 +364,12 @@ case "$OUT" in
                 done < "$d/kit/settings.tsv"
             fi
             step "$x"
+            # there is no pick-1m here, so of a library with two build efforts only round 1 of the 1m write test can run: said right after the pick
+            [ "$x" != pick ] || for t in "${timed_ones[@]}"; do
+                [[ "$t" =~ ^(.+)-1m-(write|aging)-[pe]-r([1-5])$ ]] && [ "${BASH_REMATCH[2]}${BASH_REMATCH[3]}" != write1 ] || continue
+                pair="${BASH_REMATCH[1]%b200}"
+                ! grep -q "^${pair}b200"$'\t' "$d/kit/results/pick/picked.tsv" || fail "rehearsal: KIT_REHEARSAL_RUNS has $t, and $pair has two build efforts: only its 1m write r1 can run here" 2
+            done
         done
         cp "$d/kit/results/summary/table.md" "$R/table.md"
         rm -rf "${d:?}/work/run" "${d:?}/work/tmp" "${d:?}"/work/truth-* ;;

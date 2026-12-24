@@ -127,7 +127,7 @@ def measures(r):
 
 def better_somewhere(run, large, ref_run, ref_large):
     """The first main measure in which a version beats another by more than the noise margin, at 100k (settings runs) or 1m (tiervec-1m.tsv), or None."""
-    if min(c["recall"] for c in run["checkpoints"]) > min(c["recall"] for c in ref_run["checkpoints"]) + RECALL_MARGIN:
+    if min(c["recall"] for c in run["checkpoints"]) > min(c["recall"] for c in ref_run["checkpoints"]) + RECALL_MARGIN + 1e-9:
         return "recall at 100k"
     for (name, a, is_ms), (_, b, _) in zip(measures(run), measures(ref_run)):
         if a is None or b is None or (is_ms and max(a, b) < EQUAL_MS and abs(a - b) < EQUAL_DIFF_MS):
@@ -135,7 +135,7 @@ def better_somewhere(run, large, ref_run, ref_large):
         if a * NOISE_ONE_RUN < b:
             return f"{name} at 100k"
     if large and ref_large:
-        if large[0] > ref_large[0] + RECALL_MARGIN:
+        if large[0] > ref_large[0] + RECALL_MARGIN + 1e-9:
             return "recall at 1m"
         for name, i, is_ms in (("back-to-back search p50", 1, True), ("CPU", 2, False), ("own memory", 4, False)):
             a, b = large[i], ref_large[i]
@@ -156,7 +156,7 @@ def by_design(ranked, design, runs, large):
             where = better_somewhere(runs[v], large[v], runs[ref], large[ref])
             ok, why = bool(where), f"new design, better than {ref} in {where}" if where else f"new design, better than {ref} in no main measure"
         out.append((v, ok, failed or why))
-    return out
+    return sorted(out, key=lambda x: not x[1])  # qualified versions first, each group in the order it had
 
 
 def entered(ranked, design, n):

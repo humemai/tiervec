@@ -1,7 +1,7 @@
 """The pick rule of humemai/tiervec#752, the same for every library, and the check of settings.tsv.
 
     uv run --no-project python -I pick.py check settings.tsv
-    uv run --no-project python -I pick.py settings <settings with the tiervec versions> <results> <picked.tsv> <tiervec-aging.tsv> <tiervec-1m.tsv> <versions.tsv> <how many versions enter> [<repeats.tsv>]
+    uv run --no-project python -I pick.py settings <settings with the tiervec versions> <results> <picked.tsv> <tiervec-aging.tsv> <tiervec-1m.tsv> <versions.tsv> <how many versions enter> [<repeats.tsv> [<aging.tsv>]]
     uv run --no-project python -I pick.py between <picked.tsv> <results> <chosen.tsv>
     uv run --no-project python -I pick.py room <result folder> <params>
 
@@ -14,6 +14,12 @@ A setting may have more than one settings run: <setting>-write (the library's us
 its valid runs (those that got to the end without a deleted row or a failed maintenance): median back-to-back search p50 and median CPU. A setting
 meets every limit when more than half of its runs do, one that did not get to the end counted as not. The two best settings of each library are
 printed for each core type that has runs, with a note when they differ between the two; the other core type never changes the pick.
+Cleanup in the write test: the write test is too short for a setting that tolerates more deleted data to clean up at all. Two settings of a library
+that are the same but for that figure (TOLERANCE) are not decided by the write test alone when one of them is the winner and one of the two did no
+cleanup in its write run: the choice between them is made on the geometric mean of the write test and of an aging run of each on development rows
+(<setting>-aging-<p|e>-r<1..3>, aging.tsv: setting, core type, folder; in-stream search p50 and CPU), with the limits applied in both. A winner
+that did no cleanup and has no such twin is compared the same way with the best setting of its library that did clean up. Without aging runs of
+both, pick refuses and names the labels.
 A picked setting whose build effort is below 200 is also written as `<library>b200`, the same setting at 200 (Qdrant without ef_construct: indexing_effort high): it runs round 1 of the 1m write test,
 and `between` chooses one of the two for the rest of 1m by the same rule.
 RaBitQ: a row whose settings run reports capacity_doublings above 0 (its adapter's reserve was outgrown, and the graph copied under the lock) is never
@@ -185,7 +191,11 @@ def doublings(r):
 
 def room_params(params):
     p = json.loads(params)
-    return json.dumps({**p, "reserve_factor": 1.75 if p.get("rebuild_dead_frac", 0.1) <= 0.1 else 2}, separators=(",", ":"))
+    dead = p.get("rebuild_dead_frac", 0.1)
+    reserve = 1.75 if dead <= 0.1 else 2 if dead <= 0.2 else 2.75
+    if "reserve_factor" in p:  # a row that already reserves as much and still doubled gets more
+        reserve = max(reserve, p["reserve_factor"] + 0.5)
+    return json.dumps({**p, "reserve_factor": reserve}, separators=(",", ":"))
 
 
 def without_doublings(runs):
@@ -259,6 +269,67 @@ def core_table(library, names, found, usual):
             print(f"{library}: THE ORDER DIFFERS between the core types, over the {len(common)} settings run on both: {first} and {second}")
 
 
+# how much deleted data a setting lets gather before it cleans up; reserve_factor goes with it
+TOLERANCE = ("rebuild_dead_frac", "remove_batch", "deadFraction", "graph.deadFraction")
+
+
+def tolerance(params):
+    p = json.loads(params)
+    return tuple(p.get(k) for k in TOLERANCE)
+
+
+def but_for_tolerance(params):
+    return json.dumps({k: v for k, v in json.loads(params).items() if k not in (*TOLERANCE, "reserve_factor")}, sort_keys=True)
+
+
+def aging_cost(runs):
+    """(meets every limit, cleanup unfinished, cost) of a setting's aging runs: the geometric mean of the median in-stream search p50 (us, the median
+    of the last six tenths) and the median CPU."""
+    ended = [r for r in runs if r and clean(r)]
+    if not ended:
+        return False, False, None
+    used = [r for r in ended if not unfinished(r)] or ended
+    p50 = median(median(t["sched_p50_us"] for t in r["search_by_tenth"][4:]) for r in used)
+    cpu = median(r["cpu_s_per_1000_ops"] for r in used)
+    return 2 * sum(bool(r["meets_limits"]) for r in ended) > len(runs), unfinished(used[0]), sqrt(p50 * cpu)
+
+
+def with_aging(library, won, why, settings_of, writes, aged, usual):
+    """The winner of a library after the rule on cleanup in the write test (module text). settings_of: name -> params; writes: name -> its write
+    runs' merged result; aged: name -> its aging results; usual: the library's core type."""
+
+    def cleaned(n):
+        return bool(writes[n]) and (writes[n]["maintain"].get("full_cleanups") or 0) > 0
+
+    mine = settings_of[won]
+    ended = [n for n in settings_of if writes[n] and clean(writes[n])]
+    if won not in ended or not any(x is not None for x in tolerance(mine)):
+        return won, why
+    twins = [n for n in ended if n != won and but_for_tolerance(settings_of[n]) == but_for_tolerance(mine) and tolerance(settings_of[n]) != tolerance(mine)]
+    rivals = [n for n in twins if not (cleaned(won) and cleaned(n))]
+    if not twins and not cleaned(won):
+        others = [(n, writes[n]) for n in ended if cleaned(n)]
+        if not others:
+            print(f"{library}: {won} did no cleanup in its write run, and no setting of the library did: nothing to compare with")
+            return won, why
+        rivals = [pick(others)[0]]
+    if not rivals:
+        return won, why
+    both = [won, *rivals]
+    missing = [f"{n}-aging-{usual}-r1" for n in both if not aged.get(n)]
+    if missing:
+        sys.exit(f"pick: {library}: {' and '.join(both)} differ in how much deleted data they tolerate and not all cleaned up in the write test: run OUT=truth-dev-aging, then OUT={', OUT='.join(missing)}")
+    scored = []
+    for place, n in enumerate(both):
+        meets, lower_bound, cost_aging = aging_cost(aged[n])
+        total = sqrt(cost(writes[n]) * cost_aging) if cost_aging else float("inf")
+        good = writes[n]["meets_limits"] and meets
+        scored.append(((not good, unfinished(writes[n]) or lower_bound, total, place), n))
+        print(f"{library}: {n}: cleanup in its write run: {'yes' if cleaned(n) else 'no'}; write {cost(writes[n]):.3f}, aging {cost_aging or float('nan'):.3f}, both {total:.3f}" + ("" if good else " (not every limit in both)"))
+    (bad, _, total, _), name = min(scored)
+    return name, f"write and aging test, between {' and '.join(both)}: geometric mean {total:.3f}" + (", NEITHER MEETS EVERY LIMIT IN BOTH" if bad else "")
+
+
 def pick(runs):
     """runs: (name, result or None) in the order of the file. Returns (name, why)."""
     ended = [(n, r) for n, r in runs if r and clean(r)]
@@ -313,6 +384,7 @@ def main(argv):
                 out.append(f"{name}b200\t{library}\t{higher}{tail}\n")
 
         repeats = [x.split("\t") for x in Path(argv[8]).read_text().splitlines() if x] if len(argv) > 8 else []
+        ages = [x.split("\t") for x in Path(argv[9]).read_text().splitlines() if x] if len(argv) > 9 else []
         for library in dict.fromkeys(lib for _, lib, _, _ in rows):
             mine = {n: (p, v) for n, lib, p, v in rows if lib == library}
             found, usual = {}, None
@@ -333,6 +405,11 @@ def main(argv):
                 runs = [(n, r) for n, r in runs if n in kept]
             if library != "tiervec":
                 name, why = pick(runs)
+                aged = {}
+                for n, core, folder in ages:
+                    if n in mine and core == usual:
+                        aged.setdefault(n, []).append(read(results / folder))
+                name, why = with_aging(library, name, why, {n: mine[n][0] for n, _ in runs}, dict(runs), aged, usual)
                 print(f"{library}: {name} ({why})")
                 enter(library, library, *mine[name])
                 continue

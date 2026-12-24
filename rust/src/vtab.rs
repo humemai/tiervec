@@ -26,7 +26,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, c_int};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use fallible_streaming_iterator::FallibleStreamingIterator;
 use rusqlite::functions::{Context as FnContext, FunctionFlags};
@@ -143,6 +143,63 @@ fn read_conf(conn: &Connection, conf_table: &str) -> Result<Conf> {
     })
 }
 
+/// A database file, a table in it, and a generation of the table's index
+type IndexKey = ((u64, u64, std::path::PathBuf), String, i64);
+
+/// What tells one database file from another: the device and inode, so that two paths to a file meet (on a system without them, the
+/// canonical path). None for a database with no file (in memory, temporary), which no two connections share here.
+fn file_id(conn: &Connection) -> Option<(u64, u64, std::path::PathBuf)> {
+    let path = conn.path().filter(|p| !p.is_empty())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::metadata(path).ok()?;
+        Some((m.dev(), m.ino(), std::path::PathBuf::new()))
+    }
+    #[cfg(not(unix))]
+    {
+        Some((0, 0, std::fs::canonicalize(path).ok()?))
+    }
+}
+
+/// The handle of the index of `table` in the state that the connection reads, one for all connections of the process on that file, so
+/// that they hold one copy of its segments. It is freed with the last connection (or `Upkeep`) that uses it. The `generation` is a
+/// random number that changes whenever the index is made again, so a connection that reads an older snapshot gets the handle of that
+/// state, and a file that was deleted and made again does not get the handle of the old one.
+///
+/// Only searches and [`Upkeep`] use a shared handle. A statement that writes the index opens one of its own: it may change the handle
+/// (`reset_over`), and `Upkeep::stop` must not stop it.
+fn shared_index(
+    conn: &Connection,
+    table: &str,
+    generation: i64,
+) -> std::result::Result<Arc<SqliteIndex>, SqliteError> {
+    static HANDLES: OnceLock<Mutex<HashMap<IndexKey, Weak<SqliteIndex>>>> = OnceLock::new();
+    let open = || SqliteIndex::open(conn, table, index_config()).map(Arc::new);
+    let Some(file) = file_id(conn) else {
+        return open();
+    };
+    let key = (file, table.to_ascii_lowercase(), generation);
+    let handles = || {
+        HANDLES
+            .get_or_init(Mutex::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    };
+    if let Some(ix) = handles().get(&key).and_then(Weak::upgrade) {
+        return Ok(ix);
+    }
+    // opened with no lock held: it reads the database, which may have to wait
+    let new = open()?;
+    let mut all = handles();
+    if let Some(ix) = all.get(&key).and_then(Weak::upgrade) {
+        return Ok(ix);
+    }
+    all.retain(|_, ix| ix.strong_count() > 0);
+    all.insert(key, Arc::downgrade(&new));
+    Ok(new)
+}
+
 fn write_conf(conn: &Connection, conf_table: &str, c: &Conf) -> Result<()> {
     conn.execute(
         &format!("UPDATE {conf_table} SET dist = ?1, mode = ?2, built = ?3, gen = ?4 WHERE k = 1"),
@@ -172,8 +229,9 @@ struct Tab {
     conf_table: String,
     nmeta: usize,
     settings: Shared,
-    /// the open index and the generation of the conf row that it was opened for
-    index: Mutex<Option<(i64, SqliteIndex)>>,
+    /// the handle that searches of this connection use, shared with the other connections of the process (`shared_index`), and the
+    /// generation of the conf row that it was taken for
+    index: Mutex<Option<(i64, Arc<SqliteIndex>)>>,
 }
 
 // SAFETY: SQLite calls the methods of one table from one thread at a time; the pointers of `sqlite3_vtab` are SQLite's own
@@ -534,16 +592,33 @@ impl Tab {
         })
     }
 
-    /// The open index of a built graph table, opened again when the generation moved (another connection made the index again).
-    fn with_index<T>(&self, c: &Conf, f: impl FnOnce(&mut SqliteIndex) -> Result<T>) -> Result<T> {
-        let mut slot = self.index.lock().unwrap_or_else(|e| e.into_inner());
-        if slot.as_ref().is_none_or(|(g, _)| *g != c.generation) {
-            let _scope = InStatement::enter();
-            let ix = SqliteIndex::open(&self.conn, &self.name, index_config()).map_err(lib_err)?;
-            *slot = Some((c.generation, ix));
-        }
-        let (_, ix) = slot.as_mut().expect("opened above");
-        f(ix)
+    /// The shared handle of a built graph table, taken again when the generation moved (the index was made again).
+    fn with_index<T>(&self, c: &Conf, f: impl FnOnce(&SqliteIndex) -> Result<T>) -> Result<T> {
+        let ix = {
+            let mut slot = self.index.lock().unwrap_or_else(|e| e.into_inner());
+            match &*slot {
+                Some((g, ix)) if *g == c.generation => Arc::clone(ix),
+                _ => {
+                    // the old one goes first, so that its segments are not held while the new ones are read
+                    *slot = None;
+                    let _scope = InStatement::enter();
+                    let ix = shared_index(&self.conn, &self.name, c.generation).map_err(lib_err)?;
+                    *slot = Some((c.generation, Arc::clone(&ix)));
+                    ix
+                }
+            }
+        };
+        f(&ix)
+    }
+
+    /// a handle for a statement that writes the index, of its own
+    fn own_index(&self) -> Result<SqliteIndex> {
+        SqliteIndex::open(&self.conn, &self.name, index_config()).map_err(lib_err)
+    }
+
+    /// lets go of the shared handle: the index is about to be another one
+    fn forget_index(&self) {
+        *self.index.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     /// the vectors of a search: the rows nearest the query, as (id, distance), ascending. `rowids` is the set of `rowid IN (...)`
@@ -562,7 +637,15 @@ impl Tab {
             return Ok(Vec::new());
         }
         if c.graph && c.built && !streaming && !self.most_rows(k as usize)? {
-            return self.search_graph(c, query, k as usize, nprobe, filters, rowids);
+            let hits = self.search_graph(c, query, k as usize, nprobe, filters, rowids.as_ref())?;
+            // a walk can end before it has every row it was asked for (a row that no link leads to, or a K above the rows there are): the
+            // scan below then answers, so that a K of every row gives every row
+            let most = rowids
+                .as_ref()
+                .map_or(k as usize, |r| r.len().min(k as usize));
+            if hits.len() >= most {
+                return Ok(hits);
+            }
         }
         // exact: the rows in the order of the distance function, ties by id
         let mut params = vec![Value::Blob(query.to_vec())];
@@ -615,7 +698,7 @@ impl Tab {
         k: usize,
         nprobe: Option<f64>,
         filters: &[Filter],
-        rowids: Option<HashSet<i64>>,
+        rowids: Option<&HashSet<i64>>,
     ) -> Result<Vec<(i64, f64)>> {
         let q: Vec<f32> = query
             .as_chunks::<4>()
@@ -624,7 +707,7 @@ impl Tab {
             .map(|b| f32::from_le_bytes(*b))
             .collect();
         let allowed = if filters.is_empty() {
-            rowids.map(Allowed)
+            rowids.map(|ids| Allowed(ids.clone()))
         } else {
             let mut params = Vec::new();
             let filter_sql = where_sql(filters, &mut params);
@@ -635,7 +718,7 @@ impl Tab {
             let mut ids = st
                 .query_map(rusqlite::params_from_iter(params.iter()), |r| r.get(0))?
                 .collect::<std::result::Result<HashSet<i64>, _>>()?;
-            if let Some(of) = &rowids {
+            if let Some(of) = rowids {
                 ids.retain(|id| of.contains(id));
             }
             Some(Allowed(ids))
@@ -821,11 +904,11 @@ impl Tab {
             self.build(c, &mut next)?;
             return self.write_conf(&next);
         }
-        self.with_index(c, |ix| {
-            let _scope = InStatement::enter();
-            ix.seal(&self.conn).map(|_| ()).map_err(lib_err)
-        })
-        .map_err(|e| self.heal(c, e))
+        let _scope = InStatement::enter();
+        self.own_index()?
+            .seal(&self.conn)
+            .map(|_| ())
+            .map_err(|e| self.heal(c, lib_err(e)))
     }
 
     /// A statement of one row has no statement journal in SQLite, so when `build` or the seal of `maintain` fails after it wrote, the writes
@@ -833,7 +916,7 @@ impl Tab {
     /// emptied in place with the settings of before (every row is then in the exact tail, which a search reads), and the generation changes so
     /// that other connections open it again. A search is then exact, and the next `maintain` or `rebuild` seals again. The error is returned.
     fn heal(&self, c: &Conf, error: Error) -> Error {
-        *self.index.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.forget_index();
         let _scope = InStatement::enter();
         let exists = self
             .conn
@@ -878,13 +961,14 @@ impl Tab {
                 break g;
             }
         };
-        if c.built {
-            self.with_index(c, |ix| {
-                ix.reset_over(&self.conn, next.dist.metric())
-                    .map_err(lib_err)
-            })?;
+        self.forget_index();
+        let ix = if c.built {
+            let mut ix = self.own_index()?;
+            ix.reset_over(&self.conn, next.dist.metric())
+                .map_err(lib_err)?;
+            ix
         } else {
-            let ix = SqliteIndex::create_over(
+            SqliteIndex::create_over(
                 &self.conn,
                 &self.name,
                 &format!("{}_tv_base", self.name),
@@ -893,23 +977,9 @@ impl Tab {
                 next.dist.metric(),
                 index_config(),
             )
-            .map_err(lib_err)?;
-            *self.index.lock().unwrap_or_else(|e| e.into_inner()) = Some((c.generation, ix));
-        }
-        if let Err(e) = self.with_index(c, |ix| ix.seal(&self.conn).map(|_| ()).map_err(lib_err)) {
-            // the statement is rolled back, but the handle in the slot is not: a retry opens the index again
-            *self.index.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            return Err(e);
-        }
-        // the slot is keyed by the generation that is written to the conf row
-        if let Some((g, _)) = self
-            .index
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_mut()
-        {
-            *g = next.generation;
-        }
+            .map_err(lib_err)?
+        };
+        ix.seal(&self.conn).map_err(lib_err)?;
         next.built = true;
         Ok(())
     }
@@ -917,7 +987,7 @@ impl Tab {
     /// at `DROP TABLE`, where SQLite allows the drop of the shadow tables
     fn drop_built(&self, c: &Conf) -> Result<()> {
         if c.built {
-            *self.index.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            self.forget_index();
             let _scope = InStatement::enter();
             SqliteIndex::drop_index(&self.conn, &self.name).map_err(lib_err)?;
         }
@@ -1605,7 +1675,8 @@ unsafe impl VTabCursor for Cur<'_> {
 
 // ---- upkeep ----------------------------------------------------------------------------------------------------------------------------
 
-/// The upkeep of graph tables, for a thread of the host with a connection of its own. A write of the host only adds to the exact
+/// The upkeep of graph tables, for a thread of the host with a connection of its own. It works on the handle that the searches of the
+/// process use, so it holds no copy of its own. A write of the host only adds to the exact
 /// tail of a graph table; [`Upkeep::maintain`] seals the tail and merges segments, and holds the write lock only for the short
 /// transactions of [`SqliteIndex::maintain`]. It keeps the open index of each table between calls, so keep one `Upkeep` for the
 /// life of the database. One `Upkeep` is for one database file.
@@ -1698,8 +1769,7 @@ impl Upkeep {
             .map(|(_, ix)| Arc::clone(ix));
         let result = match kept {
             Some(ix) => ix.maintain(conn),
-            None => SqliteIndex::open(conn, table, index_config()).and_then(|ix| {
-                let ix = Arc::new(ix);
+            None => shared_index(conn, table, c.generation).and_then(|ix| {
                 {
                     let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
                     // under the lock, so that a stop cannot fall between

@@ -81,11 +81,18 @@ upkeep.stop(true);
 - It gives the database a second writer. A host whose transaction reads and then writes must begin it with `BEGIN IMMEDIATE`, or the write can fail with `SQLITE_BUSY_SNAPSHOT` after a publish.
 - `stop` ends a running round with `SqliteError::Stopped` (or with the counts of what it had published). The adapter's documentation says how long that can take. It does not stop a `rebuild`, which runs in a statement of the writer (`sqlite3_interrupt` does not stop its build either).
 - A table that was dropped or rebuilt while a round ran gives no error.
+- `rebuild` holds the write lock for the whole build. At 100,000 uniform random rows on a 16-thread laptop with other work on it (load about 12), one rebuild took 23 s at 384 dimensions and 35 to 39 s at 768. That is a rough figure, not a benchmark.
 - To build a large index without holding the write lock for the build, run `rebuild` with `{index:"graph"}` while the table is empty, fill it, and let `maintain` seal.
 
 ## Memory
 
-Each connection keeps its own copy of the segments that it has read, and so does an `Upkeep`. There is no memory limit to set on the table. Connections that searched hold the codes and links of the whole index each.
+The connections of a process on one database file share one handle for each graph table, and so one copy of the segments that it has read; `Upkeep` uses the same one. Two paths to a file meet (device and inode). Two in-memory databases share nothing, and a file that was deleted and made again, or an index that was rebuilt, gets a new handle. The handle is freed with the last connection and `Upkeep` that uses it (`rust/tests/vtab_shared.rs` counts the bytes). There is no memory limit to set on the table.
+
+- A connection with its own uncommitted rows, or with an old snapshot, gets the answers of its own state from the shared handle. The handle keeps what the last search read of the tail and of the hidden rows, so searches that alternate between two states patch it each time, which costs in proportion to the change log.
+- A segment that two states list differently is held as long as a search or the kept state of the handle holds it.
+- After a `rebuild`, a connection that does not search again keeps the handle of the old index until it does or closes.
+- A statement that writes the index (`rebuild`, the `maintain` command) opens a handle of its own for its duration, and may read segments into it.
+- Connections that share a handle must be able to read the same columns (an authorizer that hides some of them from one of them is not supported).
 
 ## Deliberate differences
 
@@ -101,7 +108,7 @@ Each connection keeps its own copy of the segments that it has read, and so does
 9. A filter with more values than SQLite has variables (32766 by default) fails with the message of SQLite, as in `vec1`, on an exact and on a graph table.
 10. A graph `rebuild` or `maintain` that fails after it wrote, in a host transaction that catches the error and commits: SQLite has no statement journal for a one-row statement and a savepoint cannot be opened inside a running statement, so the module heals the index itself. The settings and the rows stay, the index is emptied in place (every row is in the exact tail, so a search is exact), and the next `maintain` or `rebuild` seals again. The segments of before are not kept. A seal that is refused inside a statement is an error, never a success.
 
-11. A search of a graph index that asks for more than 4,096 rows and at least half of the table is answered by the exact scan, which is cheaper than a walk for so many.
+11. A search of a graph index that asks for more than 4,096 rows and at least half of the table is answered by the exact scan, which is cheaper than a walk for so many. A walk that ends with fewer rows than were asked for is followed by the exact scan too, so a K of every row gives every row.
 12. `rowid IN (...)` in a search restricts the search (above). In `vec1` it drops rows from the K nearest of all.
 
 ## The conformance suite

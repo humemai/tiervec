@@ -3969,12 +3969,14 @@ impl SqliteIndex {
                 .collect::<std::result::Result<_, _>>()?
         };
         let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
-        cache.retain(|id, (uid, _)| ids.contains(&(*id, *uid)));
+        // a segment that another snapshot of this handle still holds stays: connections that share the handle may read different states,
+        // and one with an old snapshot must not make the others read their images again
+        cache.retain(|id, (uid, s)| ids.contains(&(*id, *uid)) || Arc::strong_count(s) > 1);
         let mut out = Vec::with_capacity(ids.len());
         for (id, uid) in ids {
             let segment = match cache.get(&id) {
-                Some((_, s)) => Arc::clone(s),
-                None => {
+                Some((u, s)) if *u == uid => Arc::clone(s),
+                _ => {
                     if stop() {
                         return Ok(None);
                     }

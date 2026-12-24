@@ -5,13 +5,14 @@
 //!
 //! `cut` takes deleted rows out of the layer 0 lists, so that a walk no longer passes through them.
 //!
-//! What it does not do: no row is put on an upper layer, no id may be live already, the slot of a deleted row is not used again, the
+//! Cosine only. `grow` does not know which rows are deleted: cut again after it. Cutting a full list can take the last link to a row
+//! away, and nothing repairs that. What it does not do: no row is put on an upper layer, no id may be in the segment already, the slot of a deleted row is not used again, the
 //! upper layers are not repaired, 1-bit records are dropped, and the result cannot be saved.
 
 use crate::error::Error;
 use crate::graph::{self, Scratch, SearchParams};
 use crate::rows::Rows;
-use crate::segment::{Segment, Sq8};
+use crate::segment::{Metric, Segment, Sq8};
 use crate::sq8mean::quantize_about;
 use crate::view::normalize;
 
@@ -24,7 +25,7 @@ fn distance(seg: &Segment, a: &[f32], b: &[f32]) -> f32 {
 /// The neighbor rule of the build (`GraphBuilder::select`, without the second pass of `alpha` above 1): from the nearest on, a candidate
 /// is taken when no row taken before is nearer to it than the row itself is. `fill` then fills the list with the nearest of the others.
 fn select(seg: &Segment, near: &[(f32, u32)], max: usize, fill: bool) -> Vec<u32> {
-    let alpha = seg.info.alpha as f32;
+    let alpha = seg.info.alpha;
     let mut taken: Vec<(u32, Vec<f32>)> = Vec::with_capacity(max);
     for &(d, row) in near {
         if taken.len() >= max {
@@ -127,6 +128,22 @@ impl Segment {
             ));
         };
         let (n, m) = (self.info.n, self.info.m as usize);
+        if self.info.metric != Metric::Cosine || ef == 0 {
+            return Err(Error::Argument(
+                "grow takes a cosine segment and a beam of at least 1".into(),
+            ));
+        }
+        let mut seen = std::collections::HashSet::with_capacity(added.len());
+        for &(id, _, v) in added {
+            if v.len() != self.info.dim || !v.iter().all(|x| x.is_finite()) {
+                return Err(Error::Argument(format!(
+                    "row {id}: not a finite vector of this dimension"
+                )));
+            }
+            if self.row_of(id).is_some() || !seen.insert(id) {
+                return Err(Error::Argument(format!("id {id} is there already")));
+            }
+        }
         let width = 1 + 2 * m;
         let mut links = match &self.grown {
             Some(g) => g.clone(),
@@ -219,7 +236,8 @@ impl Segment {
             let mut near: Vec<(f32, u32)> = hits
                 .iter()
                 .filter_map(|h| out.row_of(h.id))
-                .filter(|&r| r as u32 != row)
+                // a segment with few rows is scanned, which also finds the rows not linked yet
+                .filter(|&r| (r as u32) < row)
                 .map(|r| (distance(&out, v, &out.row_vector(r)), r as u32))
                 .collect();
             near.sort_by(|a, b| a.0.total_cmp(&b.0));

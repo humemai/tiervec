@@ -1402,10 +1402,7 @@ fn replacement_entry(
             return (x, level);
         }
     }
-    let lower = seg
-        .edges0
-        .get(seg.off0[left_out] as usize..seg.off0[left_out + 1] as usize)
-        .unwrap_or_default();
+    let lower = seg.links0(left_out);
     (nearest(lower).unwrap_or(usize::from(left_out == 0)), 0)
 }
 

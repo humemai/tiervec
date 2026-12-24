@@ -804,6 +804,7 @@ impl Segment {
             + self.vectors.heap_bytes()
             + self.level.len()
             + 4 * (self.off0.len() + self.edges0.len())
+            + self.grown.as_ref().map_or(0, Rows::held_bytes)
             + 4 * (self.up_idx.len() + self.up_off.len() + self.up_edges.len())
             + sq8
             + self.rabitq.as_ref().map_or(0, |r| {

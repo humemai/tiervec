@@ -215,6 +215,7 @@ impl Search<'_> {
             // the neighbor list of the row that is expanded next
             if ask
                 && !open
+                && self.seg.grown.is_none()
                 && let Some(next) = sorted.peek()
             {
                 prefetch::range(&self.seg.edges0, self.seg.off0[next as usize] as usize, 32);

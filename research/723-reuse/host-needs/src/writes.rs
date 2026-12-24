@@ -303,6 +303,8 @@ pub fn writes_cmd(a: &Args) -> Res<()> {
         write_due.push(p.latency_us(t.elapsed().as_micros() as u64));
     }
     let seconds = p.elapsed().as_secs_f64();
+    // a merge that runs on past this ran partly without host writes
+    let end_us = lock::now_us();
     stop.store(true, Relaxed);
     for t in threads {
         let _ = t.join();
@@ -390,7 +392,7 @@ pub fn writes_cmd(a: &Args) -> Res<()> {
     }
     line(
         &out,
-        json!({"t": "stream", "arm": s.kind.name(), "n": s.n, "ops": ops, "seconds": seconds, "rate": ops as f64 / seconds,
+        json!({"t": "stream", "arm": s.kind.name(), "n": s.n, "ops": ops, "seconds": seconds, "end_at_s": end_us as f64 / 1e6, "rate": ops as f64 / seconds,
             "wal_max_mb": wal_max, "lock_wait": summary(waits), "write_call": summary(write_call), "write_due": summary(write_due),
             "search_call": summary(search_call), "recall_end": recall(&got, &truth),
             "seals": n.seals.load(Relaxed), "merges": n.merges.load(Relaxed), "settles": n.settles.load(Relaxed),

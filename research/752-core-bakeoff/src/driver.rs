@@ -833,8 +833,10 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     }
     let stream_s = pace.elapsed().as_secs_f64();
     // rows the adapter still holds that are no longer live, before and after what it owes; null when it does not say
+    let c0 = driver_clock.s();
     let dead_at_stream_end = as_json(&idx.stats()?)["dead_rows"].clone();
-    // read right before the drain starts its own reading, so that maintenance that runs beside bk_stats is counted
+    untimed_cpu += (driver_clock.s() - c0).max(0.0);
+    // read right before the drain starts its own reading: maintenance that runs beside bk_stats is counted, the driver's own call is not
     let stream_cpu = cpu_s() - cpu0;
     // the work that the adapter still owes counts too
     let drain = maint.drain(max_drain);

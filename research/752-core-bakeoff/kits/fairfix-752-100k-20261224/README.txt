@@ -1,0 +1,21 @@
+fairfix-752-100k-20261224 (humemai/tiervec#752): three places where our adapter handicapped a library, old against repaired, at 100,000 vectors, 768 dimensions: the write stream (60,000 operations) with seed 2.
+The settings are those of fair-752-1m-four-20261224/picked.tsv. Nothing is tuned. One driver (FROZEN_SHA) for every arm; arms.tsv names the commit of each adapter.
+  faiss-new   the library's arrays and the adapter's maps are reserved from capacity_hint, at the load and in the rebuild; the rebuild uses 2 threads
+  rabitq-new  the background rebuild uses 2 threads
+  qdrant-tq   TurboQuant with 8 bits in place of int8 scalar codes, no rescore. In memory 768 bytes and one f32 scale a vector (772 for cosine)
+              against 768 bytes and one f32 offset (FAISS 8-bit: 768 bytes). The crate does not export the types: the config goes through Deserialize.
+Each new arm also holds the other adapter changes of its commit (none beside the lines above).
+
+Third-party code is read from the work folder of fair-752-1m-20261224 (EX63: /bulk/tk/fair-752-work2), read only: the FAISS install, and the
+RaBitQ-Library sources, which are copied and built here. On a host without it, set KIT_FAISS_ROOT and KIT_RABITQ_SRC. KIT_ overrides are written to env.txt.
+
+Claims. build: 4 cpu, 8 GB. truth, smoke: 2 cpu, 5 GB. Timed runs: 2 cpu, 5 GB, core_type as the label says (-p- performance, -e- efficiency). summary: 1 cpu, 1 GB.
+Order: build, truth, smoke, then the groups below, four at a time, then summary. In a group the old and the new arm of a library run at the same time.
+Labels are <arm>-write-<p or e>-rN, the same core type for every label of a host:
+  group 1: faiss-old-r1 faiss-new-r1 rabitq-old-r1 rabitq-new-r1
+  group 2: qdrant-old-r1 qdrant-tq-r1 faiss-new-r2 faiss-old-r2
+  group 3: rabitq-new-r2 rabitq-old-r2 qdrant-tq-r2 qdrant-old-r2
+  group 4: faiss-old-r3 faiss-new-r3 rabitq-old-r3 rabitq-new-r3
+  group 5: qdrant-tq-r3 qdrant-old-r3
+
+SHA256SUMS holds README.txt, config.env, run_ab.sh, summary.py, and arms.tsv. They change only before the first run.

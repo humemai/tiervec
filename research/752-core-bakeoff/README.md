@@ -453,14 +453,14 @@ Not fitting: Lucene accepts only `float[]` (one copy of every vector at the boun
 
 ## The FAISS adapter (`adapters/faiss`)
 
-FAISS 1.16.1 (MIT) with OpenBLAS, both built from pinned commits by `build-deps.sh` (no root). One adapter holds seven index kinds, chosen by `params.index`. The five IVF kinds delete in the library (`remove_ids`). The two graph kinds have no delete in FAISS: the adapter marks the row dead, excludes it in every search, and builds the graph again from the live rows when `rebuild_dead_frac` of them (default 10 percent) are dead. The rebuild runs on the maintenance thread beside searches and writes, and the swap exchanges pointers, so no search waits for it. A rebuild needs about twice the memory. The code kinds keep a float32 copy of each row in the adapter for the exact rescore (`rerank_k` candidates), because FAISS's own refine index cannot remove rows.
+FAISS 1.16.1 (MIT) with OpenBLAS, both built from pinned commits by `build-deps.sh` (no root). One adapter holds eight index kinds, chosen by `params.index`. The five IVF kinds delete in the library (`remove_ids`). The three graph kinds have no delete in FAISS: the adapter marks the row dead, excludes it in every search, and builds the graph again from the live rows when `rebuild_dead_frac` of them (default 10 percent) are dead. The rebuild runs on the maintenance thread beside searches and writes, and the swap exchanges pointers, so no search waits for it. A rebuild needs about twice the memory. The code kinds keep a float32 copy of each row in the adapter for the exact rescore (`rerank_k` candidates), because FAISS's own refine index cannot remove rows.
 
 ```
 bash adapters/faiss/fetch.sh && bash adapters/faiss/build-deps.sh && make -C adapters/faiss
 make -C adapters/faiss stress     # the graph rebuild under writes and searches, with ThreadSanitizer and AddressSanitizer
 ```
 
-The code kinds rank poorly on the tiny vectors of the conformance test (2,000 rows of 32 dimensions): give them `--params '{"index":"ivfpqfs","rerank_k":2000}'` there. All seven kinds pass 14 of 14.
+The code kinds rank poorly on the tiny vectors of the conformance test (2,000 rows of 32 dimensions): give them `--params '{"index":"ivfpqfs","rerank_k":2000}'` there. All seven kinds but `hnswrabitq` passed 14 of 14 when they were added; `hnswrabitq` (2026-12-24, 18 tests) passes 15 of 18 at M 16 and `ef_construction` 40 (some added rows are not reachable at 32 dimensions) and 18 of 18 with M 32, `ef_construction` 200, and `keep_max_size_level0`.
 
 ### Settings to run at 1,000,000 vectors
 

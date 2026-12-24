@@ -93,6 +93,8 @@ def stored_form(adapter, p):
         exact = 32 if p.get("rerank_k", 100) > 0 else None
         if index == "hnswsq":
             return codes(8, exact)
+        if index == "hnswrabitq":
+            return codes(p.get("nb_bits", 8), exact)
         if index == "ivfpqfs":
             return codes(4, exact, "PQ ")
         if index in ("ivfrabitq", "ivfrabitqfs"):
@@ -117,6 +119,8 @@ def stored_form(adapter, p):
         return codes(8, 32 if p.get("rescore", True) else None)
     if adapter == "vsag":
         base, rerank = p.get("base", "sq8"), p.get("rerank", "fp16")
+        if base == "rabitq8":  # its own 1 + 7 bits, no exact copy
+            return codes(8, None)
         if base in widths:
             return f"{widths[base]}-bit floats only"
         return codes(int(base.removeprefix("sq").split("_")[0]), None if rerank == "none" else widths[rerank])

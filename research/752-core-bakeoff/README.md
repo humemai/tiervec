@@ -1,6 +1,6 @@
 # The common test driver of the core bake-off (tiervec#752)
 
-The bake-off compares vector index **libraries** (cores), not databases, at 1,000,000 vectors under the update stream of #723. This folder is the one program that runs every candidate: one driver, one stream, one scorer. A candidate is a shared library (an adapter) behind a small C interface, loaded with `dlopen`.
+The bake-off compares vector index **libraries** (cores), not databases, at 100,000 and 1,000,000 vectors under the update stream of #723. This folder is the one program that runs every candidate: one driver, one stream, one scorer. A candidate is a shared library (an adapter) behind a small C interface, loaded with `dlopen`.
 
 | Part | Where |
 | --- | --- |
@@ -27,6 +27,8 @@ The bake-off compares vector index **libraries** (cores), not databases, at 1,00
 | The two kits of the fair round (tuning at 100,000, final at 1,000,000); [its rules](#the-fair-round-the-rules-written-before-its-runs) | [`kits/`](kits) |
 
 ## The fair round: the rules, written before its runs
+
+**Superseded on 2026-12-24.** The comparison started again from the beginning, with new rules: see [the roadmap](../../docs/ROADMAP.md#how-the-libraries-are-tested). The speed and CPU figures of these rounds, and some of their recall and memory figures, are superseded too. The text stays as their record.
 
 The earlier 1,000,000-row runs cannot decide between libraries: tiervec could spread its 4 cores over 8 fast cores while the others sat on 4 chosen ones, other jobs ran beside them in varying amounts, each was run once, the libraries did not get the same number of settings, and some stopped at the highest effort below the target without the table saying so. The fair round is two kits.
 

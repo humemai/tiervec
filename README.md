@@ -107,6 +107,10 @@ The pages below are published at <https://docs.humem.ai/tiervec/>. The default v
 - [SUPPORT.md](SUPPORT.md): who maintains tiervec and where to ask for help.
 - [SECURITY.md](SECURITY.md): how to report a security problem privately.
 
+## Citation
+
+To cite tiervec, use the "Cite this repository" button on GitHub, which reads [CITATION.cff](CITATION.cff). Name the version or the commit that you used.
+
 ## License
 
 Apache-2.0, see [LICENSE](LICENSE). Papers and libraries this work builds on are listed in [THIRD_PARTY.md](THIRD_PARTY.md).

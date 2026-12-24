@@ -91,6 +91,26 @@ A library with no eligible setting still enters the final. Of its runs that were
 
 Each kit makes the exact answers of its own stream (`truth`). All three rounds are reported. No run that counted is run again.
 
+**Changed on 2026-12-24, before any result of the final was read: four runs at a time, 2 cores each.** The final is now the kit [`fair-752-1m-four-20261224`](kits/fair-752-1m-four-20261224/README.txt): the same programs, picked settings, stream, and exact answers, three runs of each library. Each run has a quota of 2 cores on the 8 performance cores that the four runs share, and every adapter gets 2 threads for builds and maintenance. The reason is time: 18 runs one after another take about 20 hours. The tuning runs had 4 cores and 3 threads, so the picks come from more generous conditions, the same for every library. With 2 cores, the work that a library does in the background competes with its own searches, which shows in the slowest searches. `env.txt` says how long the quota held each run back, and `load.tsv` how many cores other programs used beside it.
+
+On the mini the same rule gives three runs at a time on its 6 performance cores: the kits [`fair-752-1m-mini-20261224b`](kits/fair-752-1m-mini-20261224b/README.txt) and [`fair-752-data2-20261224b`](kits/fair-752-data2-20261224b/README.txt). The cores there have two threads each, so a quota of 2 may run on one physical core.
+
+The groups of four change, and no two libraries share more than two of them. The median of the three runs counts. The order was changed once more while the first group ran, before any result: the aging test moved to the 12 efficiency cores (2 cores a run, all six libraries alike) and runs beside the rounds, which leaves the performance cores to this kit. The groups in the README of the kit are therefore not the ones that ran. These are (a line goes on when its run ends, so groups overlap a little):
+
+| Group | Runs |
+|---|---|
+| 1 | `tiervec-r1`, `diskann3-r1`, `faiss-r1`, `vsag-r1` |
+| 2 | `qdrant-r1`, `rabitq-r1`, `tiervec-r2`, `faiss-r2` |
+| 3 | `diskann3-r2`, `vsag-r2`, `qdrant-r2`, `tiervec-r3` |
+| 4 | `rabitq-r2`, `faiss-r3`, `diskann3-r3`, `qdrant-r3` |
+| 5 | `rabitq-r3`, `vsag-r3` |
+
+When the three differ by more than 5% from their median in a figure that decides, runs 4 and 5 follow in new groups. `tiervec-r1` of the first kit had 4 cores and does not count (untimed jobs ran beside its second half): it is reported apart. The order above and the paragraph below are the first kit's.
+
+Three checks that the later kits have are missing in this one, and it is not changed while it runs. They are made by hand before its table is published: no run returned a deleted row (`violations_deleted_returned` is 0 in each line), every label that failed or did not run is named, and the quick check passed before the first run.
+
+The same round on a second machine is the kit [`fair-752-1m-mini-20261224b`](kits/fair-752-1m-mini-20261224b/README.txt). Its programs are built by `fair-752-1m-mini-20261224`, which is on the branch `research/fair-round-mini-752`.
+
 **Other programs.** The final's runs are alone on the host. Before each one the kit measures 60 seconds of the host's busy CPU time less its own, and refuses to start above 0.5 cores. It measures the same during the run, and a run with more than 0.5 cores on average, or more than 2 cores in any minute, does not count and is run again. `env.txt` has the figures and the load average before and after. The tuning runs may share the host, two at a time: they only choose between the settings of one library, and the one CPU figure that decides is a sum of CPU time, not a latency. What ran beside them is in `load.tsv`, and no figure of theirs is compared between libraries.
 
 **What stays unequal**
@@ -101,28 +121,50 @@ Each kit makes the exact answers of its own stream (`truth`). All three rounds a
 | "8-bit codes only" is not one format: the libraries differ in the scale (per vector, per dimension, or global), and RaBitQ also keeps centroids. Qdrant keeps the float32 vectors in its files, though no search reads them. | These are the libraries' designs. The tables show the size on disk and, where known, its full vectors. |
 | The effort grid has steps, so a library can land well above the target and pay for it. One step of effort also costs differently in each library. | The same grid and target for all is the fairest rule we have. |
 | Some knobs are the adapter's and not the library's: FAISS and RaBitQ rebuild after deletes, and vsag groups its removes. | The libraries have no delete, or a slow one. Without these knobs they could not run the stream. |
-| A library may size its pools from the CPUs that it sees (all the performance cores), while the quota gives it 4 cores. | Cores are not pinned one by one. It is the same for all. |
+| A library may size its pools from the CPUs that it sees (all the performance cores), while the quota gives it 2 cores (4 in the tuning runs). | Cores are not pinned one by one. It is the same for all. |
 | DiskANN3's adapter cannot save, so it has no size on disk. | The library's in-memory index has no save that this adapter can call. |
 | FAISS, vsag, and tiervec full-vector bytes are computed from row counts; Qdrant's are read from its files. `write_bytes` counts pages made dirty, not writes of the device. | What can be measured from inside the process. |
-| The claim holds 4 cores; it does not stop another job from starting on the others. | In the final the kit detects it and voids the run. |
+| A run shares the host with the other runs of its group and possibly other jobs (a quota, no core of its own). | The groups change from round to round, the median counts, and `load.tsv` records how many cores other programs used beside each run. The table of groups says which runs were neighbors. |
 
 The DiskANN3 rows of the earlier rounds had degree 32 with the library's default slack, which let a node keep more than 32 links, and a scalar range of 1.5 standard deviations. Both differ here.
 
 ## What the driver does
 
+The result line has `result_version` 2 since 2026-12-24. The figures of earlier lines and of the kits pinned to an earlier driver are not comparable with it where the table below says so.
+
+### What the figures count
+
+| Figure | What it counts |
+| --- | --- |
+| `cpu_s_per_1000_ops` | CPU of the process over the stream, less the driver's untimed work (probes, checkpoints), plus the maintenance still owed after the last operation (`bk_maintain` is called until it has no work). The parts are under `cpu`; the drain's time and CPU are `maintain.drain`. Beside a maintenance thread only the driver thread's CPU can be taken out of a probe, so an adapter whose search uses worker threads keeps their share; checkpoints hold maintenance back and are taken out whole when no call is running. An adapter whose library works on threads of its own says `background_work`: only the driver thread is then taken out, and the drain waits until the process is idle. `cpu_s_per_1000_ops_with_untimed_without_drain` is the figure of version 1. |
+| `maintain.cpu_s`, `busy_ms`, `longest_call_ms` | the `bk_maintain` calls that did work. `full_cleanups`, `full_cleanup_ms`, `full_cleanup_cpu_ms` are what the adapter says in `bk_stats` under those names (cumulative since `bk_open`), less what it said after the load, so they count the stream and the drain; null when it says nothing. `maintain.cpu_s` is the process without the driver thread during those calls, an upper bound when search or background threads run beside them. |
+| `mem.library_peak_*` | the peak less what the driver held before the adapter opened: anonymous memory, file pages of the adapter's own, and the largest sum of the two at one time. The pool rows are read in before that reading (`pool_populated`), so they are in the driver's share and not in the adapter's. `mem.peak_*` still subtract nothing. |
+| `mem.library_end_anon_kib`, `mem.library_end_anon_trimmed_kib` | anonymous memory above the driver's share after the last operation and the drain, as it is and after `malloc_trim(0)`. glibc keeps freed memory resident, and some libraries trim by themselves while others do not. The driver trims twice for every library alike: before the adapter opens and before this final reading, never between checkpoints, so no library runs on a heap the driver trimmed mid-run. Checkpoint readings and peaks are untrimmed. An allocator other than glibc's (a JVM heap, jemalloc) is not reached. |
+| `vectors_caller_must_keep_bytes_*` | for an adapter that borrows vectors: live rows times 4 bytes times the dimension. An application has to keep them in memory and on disk, beside `library_peak_*` and `size_*`. |
+| `late_probe_*` | every probed row is searched for again `--late-probe-writes` writes later, unless it was updated or deleted by then (`late_probe_row_gone`); `late_probe_never_due` counts the rows whose time did not come. |
+| checkpoint `idle_p50_us`, `idle_p99_us` | the first 100 scored queries, searched three times; all scored queries are searched for the recall. Maintenance starts no new call while a checkpoint is scored. |
+
+**The driver's reads are not the library's time.** A row of the mapped pool that is not in memory costs a major page fault of milliseconds when it is first read. The vector of an add or update (and the query of a search) is read before the call's timer starts: copied into the driver's own buffer, or, for an adapter that borrows vectors (it keeps the pointer), only read in. The latency from the due time still includes that wait; it is shown apart as `driver_read` in each class (`p50_us`, `p99_us`, `max_us`, `major_faults`), and its CPU is taken out of `cpu_s_per_1000_ops` (`cpu.driver_reads_s`). What a borrowing adapter (RaBitQ) reads from the pool by itself, in a search or a rebuild, stays in the library's time. Beside it each class holds `calls_over_2ms`, `call_major_faults`, `call_runq_wait_sum_us` and `call_runq_wait_max_us` (of the calling thread only, so an adapter's worker threads are not in them), and how many of the calls over 2 ms had a major fault or waited over 1 ms for a CPU.
+
+**The write stream is long enough to clean up.** At least a quarter of the stored rows of an index that never cleans up are dead at its end (updates and deletes over loaded, added, and updated rows), at every size: about 0.94 n operations. With the earlier 0.6 n it was 18.7 percent, and a library that rebuilds at 20 percent never did. `gen` and `run` refuse a shorter `write` stream (`--min-dead-share 0` allows it). The aging stream renews the collection several times and needs no such rule.
+
+**The stream's own searches** read the queries that are neither scored nor tuned on (by default rows 1,000 to 3,999), so no checkpoint asks a query the index has answered before. The operations of the stream are unchanged.
+
+**The truth file says what it is for.** `gen` writes a header (version, n, ops, seed, mix, metric, dimension, the pool rows, the scored, tuning, and stream query ranges, and a mark of the pool and query files), and `run` and `beside` refuse a file whose header differs from what their own arguments give. So `gen` takes the same `--first-row`, `--scored-queries`, and the other range arguments as `run`. A file of the earlier form is refused. `aging-pool` takes `--first-row` too, as the first row of its source; the `run` of its derived file starts at row 0.
+
 `bakeoff run` replays the stream of #723 (or the `aging` workload, below) against one adapter and writes one JSON line in the shape of the #723 result line (same keys where they mean the same: `arm`, `ops_done`, `achieved_ops_s`, `search`, `add`, `update`, `delete`, `checkpoints`, `violations_deleted_returned`, `probe_not_found`, `size_after_load`, `load_s`). What is the same as in #723, because the code is the same:
 
-- the seeded stream (`Workload`: 50 percent adds, 30 updates, 20 deletes of the writes; mixes `read` and `write`), the initial rows (ids 1 to n over the first n rows of the pool file), and the exact answers (`gen`, cosine or L2) at the load and after each tenth of the stream: ten checkpoints, scored on queries 0 to 99;
+- the seeded stream (`Workload`: 50 percent adds, 30 updates, 20 deletes of the writes; mixes `read` and `write`), the initial rows (ids 1 to n over the first n rows of the pool file), and the exact answers (`gen`, cosine or L2) at the load and after each tenth of the stream: ten checkpoints, scored on 1,000 queries (the results of 2026-12 and before: 100);
 - the pacing: 200 operations per second by default, each operation is due at `i / rate` seconds, its latency counts from that due time (a late operation counts its wait), untimed work (probes, checkpoints) moves the schedule, and a run that is more than 30 seconds behind is stopped;
 - the limits: recall@10 at least 0.95 at every checkpoint, search p99 at most 100 ms, slowest operation at most 1 s, no stop (`meets_limits` in the result line);
-- an update is `bk_update` if the adapter has one, else `bk_remove` plus `bk_add`; every 20th write is probed untimed (a new row must be found at once); a search must never return an id that was deleted.
+- an update is `bk_update` if the adapter has one, else `bk_remove` plus `bk_add`; every 20th write is probed untimed (a new row must be found at once, and is probed again later); a search must never return an id that was deleted.
 
 ### Fairness rules, built in
 
 1. **One memory-mapped vector file.** The pool file is mapped once. The initial rows are one contiguous run of it, handed to `bk_build` without a copy, and every add and update reads its vector from the same mapping. An adapter that says `borrows_vectors` may keep the pointers (a library that reads vectors from the file). The driver's own share is reported: `mem.driver_before_open` (resident memory before the adapter exists) and `mem.pool_mapping_rss_kib` (what of the shared file is resident at the end). **Nothing is subtracted** from the totals.
 2. **Memory of the process, split.** The sampler reads `/proc/self/status` every 20 ms and keeps the peak of anonymous (`RssAnon`), file-backed (`RssFile`) and total resident memory, separately for the load, for the save and effort sweep, and for the stream; the kernel's `VmHWM` is reset before the adapter opens, and then covers the whole process (the driver's own share included) from that moment. The adapter's own account (`bk_stats`) is stored beside it and never used for scoring.
-3. **Same threads, same CPUs.** `--threads` is the number of build threads given to every `bk_open`; `--cpus` pins the whole process to one CPU set before any adapter thread exists (threads inherit it); both are recorded in the result line (`threads`, `cpus_allowed`). An adapter may not change its threads' affinity. New runs name a whole core type (for example all fast cores) and limit the number of cores with a CPU quota; they do not name single cores. The quota covers the build threads and the driver's own thread (`--threads 3` with a quota of 4 cores). The screening runs up to 2026-12-23 were pinned to two or four chosen cores and finish that way, so that their rows stay comparable. A core number means another kind of core on another machine, and chosen cores stay reserved while a run does not use them.
-4. **The search effort is chosen by the driver**, after the build, the same way for every adapter: the least value of the adapter's `effort_grid` whose recall@10 reaches the target (0.97) on **tuning queries** (the last 1,000 of the query file, never scored; the scored ones are queries 0 to 99). The target is above the limit of 0.95 on purpose, the same margin for every adapter: the choice is made once, after the load, and the data changes afterwards. At 100,000 vectors two libraries that were tuned to 0.95 on 100 queries then scored 0.93 to 0.947, so they failed by chance and not by ability. The sweep and its recalls are in the result line (`sweep`). Options: `--effort <number>` runs a fixed value, `--effort auto` the library's own default (adapters with `effort_auto`).
+3. **Same threads, same CPUs.** `--threads` is the number of build threads given to every `bk_open`; `--cpus` pins the whole process to one CPU set before any adapter thread exists (threads inherit it); both are recorded in the result line (`threads`, `cpus_allowed`). An adapter may not change its threads' affinity. New runs name a whole core type (for example all fast cores) and limit the number of cores with a CPU quota; they do not name single cores. The quota covers the build threads and the driver's own thread (`--threads 3` with a quota of 4 cores). The kits that run three or four at a time are an exception: 2 threads with a quota of 2 cores, so background work and the measured searches compete for the quota. The screening runs up to 2026-12-23 were pinned to two or four chosen cores and finish that way, so that their rows stay comparable. A core number means another kind of core on another machine, and chosen cores stay reserved while a run does not use them.
+4. **The search effort is chosen by the driver**, after the build, the same way for every adapter: the least value of the adapter's `effort_grid` whose recall@10 reaches the target (0.97) on **tuning queries** (by default the last 1,000 of the query file, never scored; the scored ones are queries 0 to 999). The target is above the limit of 0.95 on purpose, the same margin for every adapter: the choice is made once, after the load, and the data changes afterwards. At 100,000 vectors two libraries that were tuned to 0.95 on 100 queries then scored 0.93 to 0.947, so they failed by chance and not by ability. Between the first grid value that reaches the target and the value before it the driver then bisects the integers, down to a step of 2 percent of the effort (or 1), and takes the least effort tried that reaches the target (without a reachable target: the least near the best, as point 8 says). The recall it reached is `effort_tune_recall`, and every value tried, with `bisect` true for the ones between grid values, is in `sweep`. Options: `--effort <number>` runs a fixed value, `--effort auto` the library's own default (adapters with `effort_auto`).
 5. **The same maintenance contract.** An adapter that needs consolidation says so (`maintain`), and says whether it may run beside searches and writes (`maintain_concurrent`). Then the driver runs `bk_maintain` on a second thread (as the `tvt` arm of #723 does); otherwise it calls it after each write, on the driver thread, and the time counts in that write's latency.
 6. **Size on disk** is the bytes under the path of `bk_save`, after the load and at the end. Where an adapter can tell, the part of it that is full-precision vectors is beside it (`size_after_load_full_vector_bytes`, `size_end_full_vector_bytes`).
 7. **Bytes written** are `write_bytes` and `cancelled_write_bytes` of `/proc/self/io`, for the load, for the save and effort sweep, for the stream, and for the last save (`disk_io`). The driver writes no file inside these windows.
@@ -150,27 +192,28 @@ bash adapters/scann/fetch.sh && make -C adapters/scann           # adapters/scan
 bash adapters/rabitq/fetch.sh && make -C adapters/rabitq         # adapters/rabitq/build/libbk_rabitq.so
 
 # tiervec's core: a cdylib over ../../rust
-cargo build --release --manifest-path adapters/tiervec/Cargo.toml # adapters/tiervec/target/release/libbk_tiervec.so
+(cd adapters/tiervec && cargo build --release --locked) # adapters/tiervec/target/release/libbk_tiervec.so
 
 # vsag and NGT: fetch at the pinned commit, build the library (uvx cmake if cmake is missing), build the adapter
 bash adapters/vsag/fetch.sh && bash adapters/vsag/build-deps.sh && make -C adapters/vsag   # adapters/vsag/build/libbk_vsag.so
 bash adapters/ngt/fetch.sh && bash adapters/ngt/build-deps.sh && make -C adapters/ngt      # adapters/ngt/build/libbk_ngt.so
 
 # DiskANN3: cargo fetches the pinned commit (adapters/diskann3/PIN); no other tool is needed
-cargo build --release --manifest-path adapters/diskann3/Cargo.toml # adapters/diskann3/target/release/libbk_diskann3.so
+(cd adapters/diskann3 && cargo build --release --locked) # adapters/diskann3/target/release/libbk_diskann3.so
 
 # Qdrant's index (qdrant-edge 0.10.0) and Lance 15.0.0: cargo fetches the pinned crates (PIN holds the version and checksum)
-cargo build --release --manifest-path adapters/qdrant/Cargo.toml  # adapters/qdrant/target/release/libbk_qdrant.so
+(cd adapters/qdrant && cargo build --release --locked)  # adapters/qdrant/target/release/libbk_qdrant.so
 cargo build --release --manifest-path adapters/lance/Cargo.toml   # adapters/lance/target/release/libbk_lance.so
 
+bash adapters/check-cpu.sh target/release/bakeoff <lib.so>...   # tiervec, diskann3, qdrant, faiss, vsag, rabitq only: refuses one not built for x86-64-v3
 ./target/release/bakeoff caps         --adapter <lib.so>
 ./target/release/bakeoff conformance  --adapter <lib.so> --work <scratch dir>
-./target/release/bakeoff gen          --pool <pool.bin> --queries <q.bin> --n 1000000 --ops 600000 --mix write --metric cos --out truth.bin
-./target/release/bakeoff run          --adapter <lib.so> --pool <pool.bin> --queries <q.bin> --truth truth.bin --n 1000000 --ops 600000 \
+./target/release/bakeoff gen          --pool <pool.bin> --queries <q.bin> --n 1000000 --mix write --metric cos --out truth.bin
+./target/release/bakeoff run          --adapter <lib.so> --pool <pool.bin> --queries <q.bin> --truth truth.bin --n 1000000 \
                      --mix write --metric cos --threads 3 --cpus 0-3 --work <scratch dir> --out results.jsonl
 ```
 
-`run` options: `--rate 200`, `--seed 1`, `--target 0.97` (the recall at which the effort is chosen; the limit that is judged stays 0.95), `--effort-grid 10,20,40` (instead of the adapter's own grid), `--params '{"M":16}'` (the adapter's own settings, see its capabilities and source), `--effort tune|auto|<n>`, `--label <name>` (the `arm` of the result line, for several settings of one library), `--rep`, `--tune-queries 1000`, `--max-lag-s 30`, `--no-save`. The pool file is a big-ann style file (u32 n, u32 d, then n times d float32): the 768-d Wikipedia Cohere prefix of tiervec#338. It must hold the rows to load plus the fresh rows of the stream (about 1.43 million rows for 1,000,000 and 600,000 operations).
+`run` options: `--rate 200`, `--seed 1`, `--target 0.97` (the recall at which the effort is chosen; the limit that is judged stays 0.95), `--effort-grid 10,20,40` (instead of the adapter's own grid), `--params '{"M":16}'` (the adapter's own settings, see its capabilities and source), `--effort tune|auto|<n>`, `--label <name>` (the `arm` of the result line, for several settings of one library), `--rep`, `--tune-queries 1000`, `--first-tune-query` (default 5,000 less the tuning queries), `--scored-queries 1000`, `--first-scored-query 0`, `--first-row 0` (the pool row the run starts at), `--min-dead-share` (0.25 for `write`), `--late-probe-writes 5000`, `--max-drain-s 1800`, `--max-lag-s 30`, `--no-save`. Without `--ops` the `write` stream takes the fewest operations that reach the dead share. The pool file is a big-ann style file (u32 n, u32 d, then n times d float32): the 768-d Wikipedia Cohere prefix of tiervec#338. It must hold, from `--first-row` on, the rows to load plus the fresh rows of the stream (about 1.67 n at the default length of the `write` stream: 1.67 million rows for 1,000,000, so a file of 10,000,000 rows cannot carry n = 10,000,000).
 
 `run_check.sh` runs `gen` and then `run` for each adapter and mix at 100,000 vectors and 20,000 operations. Its numbers show that the program works.
 
@@ -186,20 +229,22 @@ What it does, in plain words:
 - **Mix.** 80 percent writes and 20 percent searches of the operations (an add and its delete are two operations). With 100,000 rows and 810,000 operations that is about three renewals of the collection (the number of deletes divided by `n` is in the result line as `aging.renewals`), at 300 operations per second 45 minutes.
 - **New rows arrive in blocks, and the blocks drift.** The order of the Wikipedia Cohere pool file is clustered only at the scale of an article (tens of rows); over thousands of rows it is as mixed as a random order, and the data at the end looks like the data at the start (see "Is the pool file clustered?" below). So `aging-pool` writes a derived pool file: k-means (cosine) with about one cluster per 4,000 rows, the clusters sorted along the first principal axis of their centres so that one block follows a similar block, the rows of a block in file order. The load is the first 100,000 rows of that order, the added rows follow, so the data at the end differs from the data at the start. The updated vectors are in the same file, after the rows. The stream itself is only ids and row numbers, so the driver and the exact answers read vectors the way they do for the other mixes, and a library that borrows vectors from the file can keep the pointers of the updated ones too.
 - **One burst.** After half of the operations, the oldest 10 percent of the rows (10,000) are deleted back to back, not paced. The writes that follow refill the collection to 100,000 without deletes. The burst deletes are left out of the slowest-operation limit and of the delete latency record; their total time and their p50, p99 and maximum are reported in `aging.burst`. The schedule goes on from the time the burst took.
-- **Checkpoints.** The ten along the stream as for the other mixes, one directly after the burst, and one a minute later (18,000 operations at 300 per second; `--settle-ops` at `gen` sets it, and the truth file records it). 500 queries are scored at each checkpoint (the other mixes: 100), because the exact answers over 100,000 rows are cheap (about 10 seconds a checkpoint) and 100 queries gave chance failures.
+- **Checkpoints.** The ten along the stream as for the other mixes, one directly after the burst, and one a minute later (18,000 operations at 300 per second; `--settle-ops` at `gen` sets it, and the truth file records it). 1,000 queries are scored at each checkpoint, as for the other mixes.
 - **The limits are the same:** recall@10 at least 0.95 at every checkpoint, search p99 at most 100 ms, slowest operation at most 1 s, no deleted row returned, a new row found at once. The lowest recall includes the checkpoint after the burst.
 - **What is added to the result line,** under `aging`: the aging verdict (below), recall at the start (the load) and at the end (the tenth checkpoint), the lowest recall and where it was, the recall after the burst and a minute later, the slope of the recall over the renewals (least squares over the load and the ten tenths, recall per renewal; negative means the recall falls with age; **a secondary figure: it mixes age with the difficulty of the data**, because the later blocks of rows may be easier or harder for the queries), the burst, and `growth`: anonymous memory at the start, at the last checkpoint and after maintenance has stopped (named separately, so that nobody compares unlike states), size on disk after the load and at the end with their ratios, and the peak memory of the load and of the stream. The collection has the same number of rows at the start and at the end, so memory or size that grows is age. Every checkpoint also carries its current memory and the adapter's own stats. `summarize.py` prints a second table for these lines.
-- **The verdict: aged against fresh.** After the last operation the driver builds one fresh index through the same adapter over exactly the live rows, searches it and the aged index alternately (two rounds) at the same effort with the same 500 queries, and reports `aging.fresh_recall`, `aging.aged_minus_fresh` (negative: the aged index is worse than a fresh one on the same rows, which is what age does) and the mean search time of each (`aging.fresh_control`). That difference does not depend on how hard the data is. It is one fresh build, not one per checkpoint; it is outside every limit and its memory is not in `peak_stream`.
+- **The verdict: aged against fresh.** After the last operation the driver builds one fresh index through the same adapter over exactly the live rows, searches it and the aged index alternately (two rounds) at the same effort with the same scored queries, and reports `aging.fresh_recall`, `aging.aged_minus_fresh` (negative: the aged index is worse than a fresh one on the same rows, which is what age does) and the mean search time of each (`aging.fresh_control`). That difference does not depend on how hard the data is. It is one fresh build, not one per checkpoint; it is outside every limit and its memory is not in `peak_stream`.
 - **Probes.** Every 20th write is probed (the new row must be found by its own vector). A probe that fails is searched once more, untimed, at the highest effort of the adapter's grid, and the result line counts both (`probe_not_found`, `probe_not_found_but_found_at_top_effort`). In the 100,000-row checks hnswlib missed 5 of 5,671 probes in each of two runs, and none of the 5 was found at its highest effort (1000): the rows are lost to the graph (unreachable), not merely hard to reach. tiervec missed none.
 - The default rate is 300 operations per second (200 for the other mixes). `capacity_hint` is 1.5 n (the other mixes: n plus the operations), room for a library that frees slots late.
 
 ```
-# the derived pool file (once, about a minute), then the exact answers (13 checkpoints of 500 queries, a few minutes), then the run
+# the derived pool file (once, about a minute), then the exact answers (13 checkpoints of 1,000 queries, a few minutes), then the run
 ./target/release/bakeoff aging-pool --pool <pool.bin> --out aging-pool.bin --n 100000 --ops 810000
 ./target/release/bakeoff gen --pool aging-pool.bin --queries <q.bin> --n 100000 --ops 810000 --mix aging --metric cos --out truth-aging.bin
 ./target/release/bakeoff run --adapter <lib.so> --pool aging-pool.bin --queries <q.bin> --truth truth-aging.bin --n 100000 --ops 810000 \
                      --mix aging --metric cos --threads 3 --cpus 0-3 --work <scratch dir> --out results.jsonl
 ```
+
+The aging runs of the fair round's picked settings are the kit [`fair-752-aging-20261224c`](kits/fair-752-aging-20261224c/README.txt). They run on efficiency cores (the kit's README still says performance cores), so their latencies are compared with each other only, and a repeat uses the same kind. The write mix at 100,000 rows on a second embedding model's vectors is the kit [`fair-752-data2-20261224b`](kits/fair-752-data2-20261224b/README.txt).
 
 `run_check.sh` with `MIXES=aging` does the three steps at 10,000 rows and 40,000 operations (about two and a half minutes per adapter; `AGING_N`, `AGING_OPS` and `AGING_SETTLE_OPS` change the size).
 
@@ -222,7 +267,7 @@ Plain file order would give an arrival of tiny blocks with no change of topic ov
 
 ```bash
 ./target/release/bakeoff beside --adapter <lib.so> --pool <pool.bin> --queries <queries.bin> --truth <truth.bin> \
-  --n 100000 --ops 20000 --mix write --metric cos --work <scratch dir> --out results.jsonl
+  --n 100000 --ops 20000 --mix write --min-dead-share 0 --metric cos --work <scratch dir> --out results.jsonl
 ```
 
 Each of the ten checkpoint blocks has three phases on the same index:
@@ -257,7 +302,7 @@ A memory belongs to somebody, so a search asks for the nearest rows of one user.
 ./target/release/bakeoff gen --layout topic --pool <pool.bin> --queries <queries.bin> --n 100000 --ops 20000 --mix write --metric cos \
   --out truth-topic.bin
 ./target/release/bakeoff filtered --layout topic --adapter <lib.so> --pool <pool.bin> --queries <queries.bin> --truth truth-topic.bin \
-  --n 100000 --ops 20000 --mix write --metric cos --work <scratch dir> --out results.jsonl
+  --n 100000 --ops 20000 --mix write --min-dead-share 0 --metric cos --work <scratch dir> --out results.jsonl
 ```
 
 **Users.** By share of all ids of the stream: ten users of 0.1 percent, five of 1 percent, two of 10 percent, and one of 50 percent. The rest belongs to nobody who is asked for. The searches take the four sizes in turn. A row keeps its owner through updates.
@@ -332,7 +377,7 @@ It drives `diskann_inmem::Index<_, u64>` (the library's own in-memory provider, 
 | Setting | `params` | Why | Source |
 | --- | --- | --- | --- |
 | float32 graph | `{"repr":"full","R":64,"L_build":100,"alpha":1.2,"capacity":1300000}` | the library's own default form; `L_build` and `alpha` are the values of its streaming example, `R` 64 is a degree for 768 dimensions | `diskann-benchmark/example/inmem2-stream.json` in the pinned commit |
-| scalar 8 bit, float16 rerank | `{"repr":"scalar","bits":8,"rerank":"f16","capacity":1300000}` | its scalar quantizer (trained once on the first `train_rows` rows, default 100,000), candidates ranked with a float16 copy in RAM | `diskann-inmem/src/repr/quantized/mod.rs` (`Rerank`), `integration/index/factory.rs` (`create_scalar`) |
+| scalar 8 bit, float16 rerank | `{"repr":"scalar","bits":8,"rerank":"f16","capacity":1300000}` | its scalar quantizer (trained once on `train_rows` rows spread evenly over the build rows, default 25,000: with 100,000 the adapter's own copy of them set the peak memory of a 100,000-row load, 448 MB anonymous against 152 MB at the end; 25,000 gives 223 MB and the same recall within 0.002, laptop 2026-12-24 (measured for scalar 8 bit; the same sample gives the start point of every repr and trains spherical and product)), candidates ranked with a float16 copy in RAM | `diskann-inmem/src/repr/quantized/mod.rs` (`Rerank`), `integration/index/factory.rs` (`create_scalar`) |
 | spherical 4 bit, float16 rerank | `{"repr":"spherical","bits":4,"rerank":"f16","capacity":1300000}` | random Hadamard rotation, no data-dependent codebook, so nothing goes stale under updates | `integration/index/factory.rs` (`create_spherical`) |
 
 `repr` also takes `product` (`pq_chunks`, k-means trained once; a codebook can go stale under updates) and `scalar`/`spherical` with `"rerank":"none"` (ranked by code distance). The live rows at the end of 600,000 operations are about 1.18 million, so a capacity of 1,300,000 leaves room for slots that wait for an epoch advance; the adapter returns `BK_E_FULL` when the slots are used up. Memory is about the capacity times the row size (100,000-row check, anonymous memory per slot: float32 3.5 kB, scalar 8 bit plus float16 2.8 kB, spherical 4 bit plus float16 2.4 kB), so roughly 4.5, 3.7 and 3.1 GB at 1,300,000 slots, plus the driver's mapped pool.
@@ -557,7 +602,7 @@ Not fitting: no update call; no incremental or budgeted cleanup; the vectors are
 
 | Part | Choice |
 | --- | --- |
-| Index | `hgraph`, built by `Build` (graph type `nsw`, `alpha` default), `max_degree` 32 (the out-degree of the base layer; the layers above get half), `ef_construction` 200 |
+| Index | `hgraph`, graph type `nsw` (default; `graph_type` `odescent` selectable), `alpha` default, allocation blocks of 2 MiB, built as below, `max_degree` 32 (the out-degree of the base layer; the layers above get half), `ef_construction` 200 |
 | Codes (`base`) | `sq8` (default) or `sq4`, trained per dimension on the rows of the build |
 | Exact copy (`rerank`) | `fp16` (default), `fp32`, or `none`. With a copy the graph is built on it, without one on the codes |
 | Delete | `FORCE_REMOVE` with `support_force_remove` and `use_reverse_edges`: the neighbours are pruned again, the last row moves into the hole, and the storage shrinks. One id per call by default; `remove_batch` N groups them (below) |
@@ -567,10 +612,14 @@ Not fitting: no update call; no incremental or budgeted cleanup; the vectors are
 
 Seen in the source and in the checks:
 
-- A `FORCE_REMOVE` call ends with a shrink to the exact row count, so the next add resizes: new neighbour locks and visited lists for every row, about 13 ms at 1,000,000 rows. `{"remove_batch":N}` with N above 1 pays this once per N deletes. A delete then only marks the row (`MARK_REMOVE`: searches walk through it and never return it), and every N-th delete removes the N marked rows in one call, which holds the exclusive lock for N times the work.
+- vsag allocates codes and graph in whole zero-filled blocks, of 128 MiB by default (`include/vsag/options.h`), and a force remove frees the last block as soon as the rows end below it. At 100,000 rows the two half-empty blocks were most of the memory, and near a block's end a batch of removes and the next add freed and allocated 128 MiB again. The adapter sets 2 MiB with `vsag::Options::set_block_size_limit`.
+- With `nsw` and more than 65,536 rows, `bk_build` gives `Build` a random 65,536 of them (vsag trains the codes on at most that many rows of its first batch) and `Add`s the rest, 16,384 at a time, so that under cosine no normalized copy of all rows is held. With `odescent` it is one `Build`.
+- Measured at 100,000 rows of the real data (`sq8` without a copy, `ef_construction` 200, `remove_batch` 16, write mix, 20,000 operations, one run each on a loaded laptop, so the times are hints): the build before these two changes held 277 MB by vsag's own count, peaked at 963 MiB of anonymous memory in the load and 367 MiB in the stream, and had its slowest add at 32 ms; after them 111 MB, 418, 182, and 4.5 and 22 ms (two runs), and recall at effort 80 was 0.961 and 0.962 against 0.958.
+- Aging at 30,000 rows (243,000 operations, one run, `sq8` without a copy): recall@10 at a fixed effort went from 0.973 to between 0.956 and 0.966, and ended 1.7 points below a fresh build of the same rows. With `fp32` codes the same stream ended 1.1 points below its fresh build, so most of the loss is the graph, not codes trained at the start.
+- A `FORCE_REMOVE` call ends with a shrink to the exact row count, so the next add resizes: new neighbour locks and visited lists for every row, about 13 ms at 1,000,000 rows (a resize also recounts vsag's memory, which walks every reverse edge). `{"remove_batch":N}` with N above 1 pays this once per N deletes. A delete then only marks the row (`MARK_REMOVE`: searches walk through it and never return it), and every N-th delete removes the N marked rows in one call, which holds the exclusive lock for N times the work.
 - vsag accepts a marked label in `FORCE_REMOVE` and accepts it again in `Add`, but the second row takes the label over, and a later `FORCE_REMOVE` of the label would take the new row. So an id that is added while its old row waits (every update) gets a fresh internal label that searches translate back; ids must be below 2^62 then. vsag does not save its marks, so `bk_save` first removes the pending rows and writes the fresh labels to `labels.txt`. The stats count `remove_batches`, `removes_pending` and `relabelled_adds`; `bytes_held` is vsag's own count and leaves out the adapter's label maps.
 - At 100,000 rows of the real data (write mix, 20,000 operations, `sq8` with `fp16`, one run each on a loaded laptop, so the times are hints), `remove_batch` 16 took the update p50 from 3.95 to 1.60 ms (an add alone: 1.57 ms), and the search p99 rose from 4.3 to 18.6 ms because a batch holds the lock. The search p99 was 62 ms at 64, and 194 ms at 256, which misses the limits. For 1,000,000 rows the choice is 16 (not yet run at that size): `{"base":"sq8","rerank":"fp16","remove_batch":16}`, or `"rerank":"none"` for codes only.
-- Use `sq8` and `sq4`, not `sq8_uniform` and `sq4_uniform`: without an exact copy and with cosine, the uniform forms reached a recall of 0.388 and 0.013 at 20,000 vectors (below).
+- `sq8_uniform` and `sq4_uniform` reached a recall of 0.388 and 0.013 without an exact copy under vsag's own cosine metric at 20,000 vectors. The adapter now ranks cosine as L2 on unit rows; there `sq8_uniform` reached 0.955 at 100,000 rows where `sq8` reached 0.970 (`sq4_uniform` not measured again).
 - `bakeoff conformance` passes 14 of 14 for `sq8` with `fp16`, `sq8` without a copy, and `sq4` with `fp16`. `sq4` without a copy passes 10: its recall on the 32-dimensional test rows is 0.73 to 0.79, below the 0.95 that the test asks.
 
 ## The NGT adapter (`adapters/ngt`)
@@ -657,12 +706,12 @@ One run of each at 100,000 vectors (20,000 operations; `aging` at 10,000 rows an
 
 [`qdrant-edge`](https://crates.io/crates/qdrant-edge) 0.10.0 (Apache-2.0) is the segment, HNSW, quantization and optimizer code of the Qdrant server as an in-process library over a directory. The server's network layer and background workers are not in it: optimization runs when the caller calls `EdgeShard::optimize`, which is `bk_maintain`. The header of [`adapters/qdrant/src/lib.rs`](adapters/qdrant/src/lib.rs) says how it stores writes.
 
-- **Index**: HNSW, `m` 16 (32 links per row on the base layer: the library doubles `m` there), `ef_construct` 200, int8 scalar codes (`quantile` 0.99) pinned in memory, float32 originals in mapped files. `indexing_algorithm` is `hnsw`; the library's `auto` may build large segments with PiPNN, which does not take `ef_construct`.
-- **Writes**: an upsert goes into the appendable segment, which has no graph and is searched exactly, so it is visible at once. `bk_update` is an upsert.
+- **Index**: HNSW graph, `m` 16 (32 links per row on the base layer: the library doubles `m` there), TurboQuant 8-bit codes (`tq8`) pinned in memory, float32 originals in mapped files that no search reads. The builder (`indexing_algorithm` `auto`: PiPNN for segments of 30,000 rows and more, HNSW below) and the indexing effort (`medium`) are the library's defaults; `indexing_algorithm` `hnsw`, `indexing_effort` `low` to `xhigh`, and `ef_construct` (read by HNSW only) are params. The graph links are loaded to the heap (`memory: pinned`) and not mapped, so that they count as the index's own memory. int8 scalar codes are `quantization` `sq8`; the runs of this folder made before 2026-12-24 used them, with the HNSW builder.
+- **Writes**: an upsert goes into the appendable segment, which has no graph and is scanned, so it is visible at once: by its own `tq8` codes (the library's default), or in float32 with `sq8`. `bk_update` is an upsert.
 - **Delete**: the point is marked in every segment and searches skip it. The graph keeps the node. A segment is rebuilt (`vacuum`) when more than 0.2 of its points, and at least 1,000, are deleted.
-- **Maintenance**: `optimize` (index, merge, vacuum) until it has no plan, then `flush`, which removes the replaced files. It runs beside writes (proxy segments). The call takes no time budget, so `budget_us` is not honored.
+- **Maintenance**: `optimize` (index, merge, vacuum) until it has no plan. It runs beside writes (proxy segments), except that its last step holds the update lock while it syncs the new segment, so writes wait for that. The replaced segments are released by a `flush`; the crate has only a synchronous one, which writes can wait for, so the adapter calls it only after an optimize that did work and at most once in 5 s (the server's flush interval). The call takes no time budget, so `budget_us` is not honored.
 - **Not the server**: the write-ahead log is off (`wal`), as the other adapters have none. A bulk load is one upload and then one `optimize`, the documented bulk pattern.
-- **Effort**: `hnsw_ef`. With `rescore` (the default) the whole beam is rescored with the float32 vectors; `{"rescore":false}` ranks by codes only and leaves the originals out of memory.
+- **Effort**: `hnsw_ef`. By default candidates are ranked by the codes only, as the library does for 8-bit codes, and the originals stay out of memory; `{"rescore":true}` rescores the whole beam with the float32 vectors.
 
 ## The Lance adapter (`adapters/lance`)
 
@@ -679,8 +728,9 @@ One run of each at 100,000 vectors (20,000 operations; `aging` at 10,000 rows an
 
 | `params` | What |
 | --- | --- |
-| `{}` | 8-bit codes with a recheck against float32 (both libraries) |
-| `{"rescore":false}` | 8-bit codes only (both libraries) |
+| `{}` | Qdrant: 8-bit codes only; Lance: 8-bit codes with a recheck against float32 |
+| `{"rescore":true}` | 8-bit codes with a recheck against float32 (Qdrant) |
+| `{"rescore":false}` | 8-bit codes only (Lance) |
 
 ### Check at 100,000 vectors (not a claim about either library)
 
@@ -699,7 +749,7 @@ One run of each, cosine, `--cpus 0-3`, 3 threads, on the laptop while it ran oth
 
 - Lance's working directory grew during the streams with most writes: 401 MB after the load and 1,817 MB at the end of `write`, 40 MB and 1,710 MB in `aging` (32 and 42 maintenance commits lost against the writes). `bk_save` cleans all of it up, so the size the driver reports does not show it.
 - Deleted ids came back in none of the runs, and no probe for a new row missed.
-- Qdrant with codes only stays below the 0.95 recall target: its `int8` codes use the values 0 to 127 with one scale for all dimensions. Without quantile clipping (`quantile` 1.0) the lowest recall was 0.880 against 0.876 with 0.99, one run each.
+- In this check, made with `int8` codes (then the adapter's default, as was the recheck), Qdrant with codes only stays below the 0.95 recall target: its `int8` codes use the values 0 to 127 with one scale for all dimensions. Without quantile clipping (`quantile` 1.0) the lowest recall was 0.880 against 0.876 with 0.99, one run each.
 - Lance did not keep up with the stream in any of these runs: every write is a commit of its own, and compaction and index optimization run beside the writes. How often to run them (`optimize_every`, `max_deltas`) I set after a few short runs on the same loaded laptop, so they may not be the best values.
 
 ## The candidates of #752

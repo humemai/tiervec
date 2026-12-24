@@ -1,11 +1,17 @@
 // vsag (HGraph) behind the C interface of bakeoff.h (humemai/tiervec#752). C++ adapter over vsag's C++ API at the release in PIN (Apache-2.0); the source is
 // fetched by fetch.sh and built by build-deps.sh, never copied here. The C API of vsag is not used: at this release it has no remove.
 //
-// params: {"base":"sq8"|"sq4"|"sq8_uniform"|"sq4_uniform"|"fp16"|"fp32", "rerank":"fp16"|"fp32"|"none", "max_degree":32, "ef_construction":200, "remove_batch":1}.
+// params: {"base":"sq8"|"sq4"|"sq8_uniform"|"sq4_uniform"|"fp16"|"fp32", "rerank":"fp16"|"fp32"|"none", "max_degree":32, "ef_construction":200, "remove_batch":1, "graph_type":"nsw"|"odescent"}.
 //   base       the codes the graph walk reads (sq8 and sq4 are trained per dimension, once, in bk_build)
 //   rerank     the exact copy that the final candidates are scored with again ("use_reorder"); "none": the codes are all that is stored
 //   max_degree out-degree of the base layer (the layers above get max_degree / 2), the same meaning as R of DiskANN3 and 2*M of hnswlib and FAISS
 //   remove_batch  deletes per FORCE_REMOVE call, 1..100000 (below)
+//   graph_type   how bk_build makes the graph: "nsw" (vsag's default, rows inserted one by one) or "odescent"; later adds are nsw inserts either way
+// Memory: vsag allocates codes and graph in whole zero-filled blocks, by default of 128 MiB (include/vsag/options.h). A force remove frees the last
+// block as soon as the rows end below it, and the next add allocates it again. The adapter sets 2 MiB (vsag::Options::set_block_size_limit, a
+// documented option): less unused memory at small sizes and no 128 MiB allocation inside a call.
+// Build: with nsw and more than 65,536 rows, bk_build gives vsag a random 65,536 of them first (its Build, which trains the codes on at most that
+// many rows of the first batch) and Adds the rest in chunks, so that under cosine no second copy of all rows is held. odescent needs one Build.
 // The graph is built on the exact copy when there is one, else on the codes (vsag's default, build_by_base false).
 // Deletes: FORCE_REMOVE, one id per call, with "support_force_remove" and "use_reverse_edges" set: the neighbours of the row are pruned again, the last
 // row moves into the hole, and every call shrinks the storage (whole blocks are returned). Nothing is marked, so nothing can come back after a load.
@@ -36,6 +42,8 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <numeric>
+#include <random>
 #include <shared_mutex>
 #include <string>
 #include <unordered_map>
@@ -47,7 +55,13 @@
 
 #include <vsag/vsag.h>
 
+#include "simd/simd_status.h"  // private headers of the pinned source: which kernels the dispatch takes
+namespace vsag {
+SimdStatus setup_simd();
+}
+
 #include "../../include/bakeoff.h"
+#include "../common/cpu.h"
 #include "../common/tags.h"
 
 #ifndef VSAG_TAG
@@ -66,9 +80,13 @@ thread_local const void* tls_owner = nullptr;  // the handle it belongs to, null
 struct Params {
   std::string base = "sq8", rerank = "fp16";
   size_t max_degree = 32, ef_construction = 200, remove_batch = 1;
+  std::string graph_type = "nsw";
 };
 
 constexpr int64_t kFreshLabel = 1LL << 62;
+constexpr uint64_t kBlockBytes = 2ULL << 20;  // vsag's allocation block (above)
+constexpr uint64_t kTrainRows = 65536;        // vsag trains codes on at most this many rows (MAX_TRAIN_COUNT, src/common.h)
+constexpr uint64_t kAddRows = 16384;          // rows of each later Add of a chunked build
 
 // ---- a parser for a flat JSON object (numbers, strings, booleans, null; nested values skipped); the value is kept as text
 struct Json {
@@ -184,6 +202,7 @@ bool parse_params(const char* json, Params* prm) {
   if (num(kv, "remove_batch", 1, 100000, &v, &bad)) prm->remove_batch = (size_t)v;
   pick("base", &prm->base, {"sq8", "sq4", "sq8_uniform", "sq4_uniform", "fp16", "fp32"});
   pick("rerank", &prm->rerank, {"fp16", "fp32", "none"});
+  pick("graph_type", &prm->graph_type, {"nsw", "odescent"});
   return !bad && prm->max_degree <= prm->ef_construction;
 }
 
@@ -251,6 +270,7 @@ std::string create_json(const bk_index* h) {
                   ",\"index_param\":{\"base_quantization_type\":\"" + p.base + "\",\"max_degree\":" + std::to_string(p.max_degree) +
                   ",\"ef_construction\":" + std::to_string(p.ef_construction) + ",\"build_thread_count\":" + std::to_string(h->threads) +
                   ",\"use_reverse_edges\":true,\"support_force_remove\":true";
+  if (p.graph_type != "nsw") s += ",\"graph_type\":\"" + p.graph_type + "\"";
   if (p.rerank != "none") s += ",\"use_reorder\":true,\"precise_quantization_type\":\"" + p.rerank + "\"";
   return s + "}}";
 }
@@ -303,17 +323,68 @@ vsag::DatasetPtr rows(const bk_index* h, int64_t n, const int64_t* ids, const fl
 }
 
 // the rows as the index takes them: under cosine a copy of unit length (the caller has checked that each has a length)
+// `n` rows of `dim` to unit length, from `in` to `out` (which may be the same memory)
+void normalize(const float* in, float* out, uint64_t n, uint32_t dim) {
+  for (uint64_t i = 0; i < n; ++i, in += dim, out += dim) {
+    double s = 0;
+    for (uint32_t j = 0; j < dim; ++j) s += (double)in[j] * in[j];
+    const double scale = 1.0 / std::sqrt(s);  // in double: of a tiny row it does not fit a float
+    for (uint32_t j = 0; j < dim; ++j) out[j] = (float)(in[j] * scale);
+  }
+}
+
 const float* unit(const bk_index* h, const float* v, uint64_t n, std::vector<float>& buf) {
   if (!h->cosine) return v;
   buf.resize(n * h->dim);
-  for (uint64_t i = 0; i < n; ++i) {
-    const float* in = v + i * h->dim;
-    double s = 0;
-    for (uint32_t j = 0; j < h->dim; ++j) s += (double)in[j] * in[j];
-    const double scale = 1.0 / std::sqrt(s);  // in double: of a tiny row it does not fit a float
-    for (uint32_t j = 0; j < h->dim; ++j) buf[i * h->dim + j] = (float)(in[j] * scale);
-  }
+  normalize(v, buf.data(), n, h->dim);
   return buf.data();
+}
+
+// Build of n checked rows: in one call, or (nsw, more than kTrainRows rows) a random kTrainRows of them and then the rest in Adds of kAddRows
+int build_rows(bk_index* h, uint64_t n, const std::vector<int64_t>& labels, const float* vectors) {
+  const bool parts = h->prm.graph_type == "nsw" && n > kTrainRows;
+  std::vector<uint64_t> order;  // the rows as they are handed over: the random first part, then the others as they came
+  if (parts) {
+    std::vector<uint64_t> all(n);
+    std::iota(all.begin(), all.end(), 0);
+    std::mt19937_64 rng(n);
+    for (uint64_t i = 0; i < kTrainRows; ++i) std::swap(all[i], all[i + rng() % (n - i)]);
+    std::vector<bool> first(n, false);
+    for (uint64_t i = 0; i < kTrainRows; ++i) first[all[i]] = true;
+    order.assign(all.begin(), all.begin() + kTrainRows);
+    for (uint64_t i = 0; i < n; ++i)
+      if (!first[i]) order.push_back(i);
+  }
+  std::vector<float> part_rows, normalized;  // one of the two is filled: the parts, or all rows under cosine
+  std::vector<int64_t> ids;
+  for (uint64_t at = 0; at < n;) {
+    const uint64_t m = !parts ? n : at == 0 ? kTrainRows : std::min(kAddRows, n - at);
+    const float* v = vectors;
+    const int64_t* l = labels.data();
+    if (parts) {
+      if (at == kTrainRows) std::vector<float>().swap(part_rows);  // the later parts are smaller: give the first one's memory back
+      part_rows.resize(m * h->dim);
+      ids.resize(m);
+      for (uint64_t i = 0; i < m; ++i) {
+        const float* from = vectors + order[at + i] * h->dim;
+        if (h->cosine)
+          normalize(from, &part_rows[i * h->dim], 1, h->dim);
+        else
+          std::memcpy(&part_rows[i * h->dim], from, h->dim * sizeof(float));
+        ids[i] = labels[order[at + i]];
+      }
+      v = part_rows.data();
+      l = ids.data();
+    } else {
+      v = unit(h, vectors, n, normalized);
+    }
+    auto part = rows(h, (int64_t)m, l, v);
+    auto r = at == 0 ? h->index->Build(part) : h->index->Add(part);
+    if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag build: " + r.error().message);
+    if (!r.value().empty()) return fail(h, BK_E_INTERNAL, "vsag build rejected " + std::to_string(r.value().size()) + " rows");
+    at += m;
+  }
+  return BK_OK;
 }
 
 int make(uint32_t dim, int metric, const char* params, uint32_t threads, bk_index** out, const char* load_path) {
@@ -322,7 +393,7 @@ int make(uint32_t dim, int metric, const char* params, uint32_t threads, bk_inde
   if (dim == 0 || dim > 65536) return fail(nullptr, BK_E_ARG, "dim must be 1..65536");
   if (metric != BK_METRIC_L2 && metric != BK_METRIC_COSINE) return fail(nullptr, BK_E_ARG, "unknown metric");
   if (threads == 0) return fail(nullptr, BK_E_ARG, "threads must be >= 1");
-  static const bool initialized = [] { vsag::Options::Instance().logger()->SetLevel(vsag::Logger::kERR); vsag::init(); return true; }();
+  static const bool initialized = [] { vsag::Options::Instance().logger()->SetLevel(vsag::Logger::kERR); vsag::Options::Instance().set_block_size_limit(kBlockBytes); vsag::init(); return true; }();
   (void)initialized;
   auto h = std::make_unique<bk_index>();
   h->dim = dim; h->metric = metric; h->cosine = metric == BK_METRIC_COSINE; h->threads = threads;
@@ -337,7 +408,9 @@ int make(uint32_t dim, int metric, const char* params, uint32_t threads, bk_inde
     if (!(meta >> tag >> sdim >> smetric >> base >> rerank >> md >> ef) || tag != "bk-vsag-2") return fail(nullptr, BK_E_IO, "no saved vsag index at this path");
     if (sdim != dim || smetric != metric) return fail(nullptr, BK_E_ARG, "the saved index has another dimension or metric");
     if (!(meta >> fresh_labels)) fresh_labels = 0;
+    const std::string graph_type = h->prm.graph_type;
     h->prm = Params{base, rerank, md, ef, h->prm.remove_batch};  // the batch size is the caller's, not the saved index's
+    h->prm.graph_type = graph_type;
     std::string why;
     if (!new_index(h.get(), &why)) return fail(nullptr, BK_E_IO, why);
     std::ifstream in(std::string(load_path) + "/index.vsag", std::ios::binary);
@@ -368,8 +441,16 @@ extern "C" {
 
 uint32_t bk_abi_version(void) { return BK_ABI_VERSION; }
 
+static std::string library_simd() {
+  const vsag::SimdStatus s = vsag::setup_simd();
+  std::string out;
+  if (s.dist_support_avx2 && s.runtime_has_avx2) out += "\"avx2\"";
+  if (s.dist_support_avx512f && s.runtime_has_avx512f) out += out.empty() ? "\"avx512\"" : ",\"avx512\"";
+  return "[" + out + "]";
+}
+
 const char* bk_capabilities(void) {
-  return "{\"name\":\"vsag\",\"version\":\"" VSAG_TAG "\",\"commit\":\"" VSAG_COMMIT "\",\"license\":\"Apache-2.0\",\"language\":\"c++\","
+  static const std::string caps = std::string("{" BK_CPU_FEATURES_JSON ",\"library_simd\":") + library_simd() + ",\"name\":\"vsag\",\"version\":\"" VSAG_TAG "\",\"commit\":\"" VSAG_COMMIT "\",\"license\":\"Apache-2.0\",\"language\":\"c++\","
          "\"metrics\":[\"l2\",\"cosine\"],\"code_widths\":[4,8,16,32],\"code_note\":\"HGraph; scalar codes trained per dimension\","
          "\"rerank\":\"a float16 (or float32) copy in ram, or none: by params\",\"vectors\":\"ram\",\"borrows_vectors\":false,"
          "\"native_update\":false,\"native_delete\":true,"
@@ -379,6 +460,7 @@ const char* bk_capabilities(void) {
          "\"search_beside_write\":true,"
          "\"filters\":true,\"add_before_build\":false,\"maintain\":false,\"maintain_concurrent\":false,\"persist\":true,"
          "\"effort_name\":\"ef_search\",\"effort_grid\":[10,20,30,40,60,80,100,120,160,200,240,320,400,480,640,800,1000],\"effort_auto\":false,\"abi\":1}";
+  return caps.c_str();
 }
 
 int bk_open(uint32_t dim, int metric, const char* params_json, uint32_t threads, bk_index** out) {
@@ -419,10 +501,7 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors)
     if (!finite_vec(v, h->dim)) return fail(h, BK_E_ARG, "a vector has a non-finite component");
     if (h->cosine && !has_length(v, h->dim)) return fail(h, BK_E_ARG, "a zero vector under cosine");
   }
-  std::vector<float> normalized;  // Build takes all rows at once, so under cosine this is a second copy of them until it returns
-  auto r = h->index->Build(rows(h, (int64_t)n, labels.data(), unit(h, vectors, n, normalized)));
-  if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag build: " + r.error().message);
-  if (!r.value().empty()) return fail(h, BK_E_INTERNAL, "vsag build rejected " + std::to_string(r.value().size()) + " rows");
+  if (int rc = build_rows(h, n, labels, vectors); rc != BK_OK) return rc;
   h->built = true;
   h->tag_rows[0] += n;
   return BK_OK;
@@ -579,7 +658,7 @@ int bk_stats(bk_index* h, char* buf, size_t cap, size_t* needed) {
   std::string s = "{\"saved_full_vector_bytes\":" + std::to_string(full) + ",\"code_bits\":" + std::to_string(bits) + ",\"base\":\"" + h->prm.base + "\",\"rerank\":\"" + h->prm.rerank +
                   "\",\"elements\":" + std::to_string(h->built ? h->index->GetNumElements() : 0) +
                   ",\"max_degree\":" + std::to_string(h->prm.max_degree) + ",\"ef_construction\":" + std::to_string(h->prm.ef_construction) +
-                  ",\"force_removes\":" + std::to_string(h->force_removes) + ",\"remove_batch\":" + std::to_string(h->prm.remove_batch) +
+                  ",\"force_removes\":" + std::to_string(h->force_removes) + ",\"remove_batch\":" + std::to_string(h->prm.remove_batch) + ",\"graph_type\":\"" + h->prm.graph_type + "\",\"block_bytes\":" + std::to_string(kBlockBytes) +
                   ",\"remove_batches\":" + std::to_string(h->remove_batches) + ",\"removes_pending\":" + std::to_string(h->pending.size()) +
                   ",\"relabelled_adds\":" + std::to_string(h->relabelled_adds) +
                   ",\"bytes_held\":" + std::to_string(h->built ? h->index->GetMemoryUsage() : 0) +

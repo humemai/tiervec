@@ -7,15 +7,16 @@
 //! not committed. The segment bytes are those of `docs/SEGMENT-FORMAT.md`, the same image that `Segment::write` writes as a file, so the
 //! core (the graph build, the search, the merge of the hit lists) is the one that every other host uses.
 //!
-//! Per index `<name>`, five tables (the design of #499):
+//! Per index `<name>`, six tables (the design of #499):
 //!
 //! | table | holds |
 //! |---|---|
-//! | `<name>_tv_manifest` | one row: the fingerprint of the definition, `version` (changes at each publish), `next_seg`, a random `instance` (a plan of an index that was dropped and made again is refused), a random `stamp` that every change of what a search reads replaces (see "What a search keeps"), and in host-column mode the host table and column and the `watermark` |
+//! | `<name>_tv_manifest` | one row: the fingerprint of the definition, `version` (changes at each publish), `next_seg`, a random `instance` (a plan of an index that was dropped and made again is refused), a random `stamp` that every publish of a seal or a merge replaces (see "What a search keeps"), and in host-column mode the host table and column and the `watermark` |
 //! | `<name>_tv_seg` | one row per immutable segment: its id, a random `uid` (an id repeats after a rollback, a `uid` does not), and its row count |
 //! | `<name>_tv_img` | the image of each segment, in parts: `(seg, part, bytes)`, `part` counting from 0. The image is the concatenation of the parts in order, each at most `PART_BYTES` and at most half of the connection's `SQLITE_LIMIT_LENGTH` (1 GB by default), so any image size fits on a stock SQLite. A segment and its parts are written and deleted in one transaction |
-//! | `<name>_tv_del` | `(seg, id, ver)`: a copy of `id` in segment `seg` that a later delete or update hides (`seg = 0`: in every segment, host-column mode; `seg = -1`: a host row whose vector read as NULL when the mark was written, a hint: a masked read is NULL too, so a search confirms the marked rows against the column before it leaves them out; `seg = -4`, host-column mode: not a mark, the random token in `ver` of one tail row, see "What a search keeps") |
-//! | `<name>_tv_vec` | own-vector mode only: `(id, v, seg, ver)`: the live vector of each id, `ver` random at each write (a counter would repeat after a rollback), `seg` 0 while it is in the tail (searched exactly), else the segment that holds it. Indexed on `(seg, id, ver)` (an index made before issue #825: on `seg`) |
+//! | `<name>_tv_del` | `(seg, id, ver)`: a copy of `id` in segment `seg` that a later delete or update hides (`seg = 0`: in every segment, host-column mode; `seg = -1`: a host row whose vector read as NULL when the mark was written, a hint: a masked read is NULL too, so a search confirms the marked rows against the column before it leaves them out) |
+//! | `<name>_tv_vec` | own-vector mode only: `(id, v, seg, ver)`: the live vector of each id, `ver` random at each write (a counter would repeat after a rollback), `seg` 0 while it is in the tail (searched exactly), else the segment that holds it. Indexed on `(seg, id, ver)` |
+//! | `<name>_tv_log` | the change log: `(seq, id, token)`, one entry for each change of a row, `token` random, so that a `seq` that a rollback gives out again is told apart (see "What a search keeps") |
 //!
 //! # Host-column mode (issue #577, store-once)
 //!
@@ -27,28 +28,36 @@
 //! The manifest holds a watermark: the segments hold rows with an id at most the watermark. The tail is the host rows above it, and the host rows
 //! that were changed since (they are in `<name>_tv_del` with `seg = 0`), searched exactly from the host. Triggers on the host table (made by
 //! `create_over`, dropped by `drop_index`) record every update and delete in `<name>_tv_del` (`seg = 0` hides the id in every segment, `ver`
-//! is random at each write), and an insert below the watermark. `create_over` refuses a name that the host already uses for a trigger, and `drop_index` drops a trigger of one of those names only when its stored SQL equals the text that `create_over` generates for the manifest's host table, column and key, and refuses (dropping nothing) when a trigger of such a name is anything else. Nothing else is written per row. A seal publishes a segment and a higher
+//! is random at each write), an insert below the watermark, and append each change to `<name>_tv_log`. `create_over` refuses a name that the host already uses for a trigger, and `drop_index` drops a trigger of one of those names only when its stored SQL equals the text that `create_over` generates for the manifest's host table, column and key, and refuses (dropping nothing) when a trigger of such a name is anything else. Nothing else is written per row (the mark and the log entry). A seal publishes a segment and a higher
 //! watermark in one short step, and turns the `seg = 0` marks it absorbed into marks on the older segments.
 //!
 //! # What a search keeps
 //!
-//! A handle keeps what the last search read: the tail rows, at most twice `tail_limit` of them, and the rows of each segment that a mark hides, with
-//! the tag of the snapshot they were read in (the manifest's `instance` and `stamp` and the schema cookie). A search reads the tag first, in its own
-//! snapshot, and takes what was kept only when the tag is equal. The `stamp` is replaced by a random number in the transaction of every change that a
-//! search could see: a write to the host table (the triggers), `add` and `delete`, a seal and a merge. A rollback, also to a savepoint, takes the new stamp
-//! back with the change, and the old one cannot come back with other contents. So a search sees the changes of its own open transaction, nothing of a rolled
-//! back one, the commits of other connections and processes, and an older snapshot sees its own state; with another tag than the kept one it reads again.
-//! The connections that share a handle must read the same columns (see below). An index made before the stamp keeps nothing.
+//! A handle keeps what the last search read: the tail rows, at most twice `tail_limit` of them, and the rows of each segment that a mark hides.
+//! It takes all of it as it is when the tag of the snapshot is equal: the manifest's `instance` and `stamp`, the schema cookie, and
+//! the last entry of the change log. A search reads the tag first, in its own snapshot.
 //!
-//! Another tag does not mean that the tail is read again (issue #825). Every tail row has a random token that every change of the row
-//! replaces, in the same transaction: an own-vector index has it in `ver` of the row; over a host column it is the row `seg = -4` of
-//! `<name>_tv_del`, which the triggers write at each insert and update and remove at a delete (`create_over` writes one for each row that the
-//! table already has, and a seal removes those of the rows that left the tail). A search reads the `(id, token)` pairs of its snapshot and the
-//! vectors of the ids whose token is not the kept one, and patches the kept list, in which a changed row takes a new slot, so an older
-//! snapshot goes on reading the old one. Equal id and token mean equal contents, whatever the order of the snapshots. An index
-//! over a host column whose triggers write no token (made before issue #825) reads every tail vector, as it did. A host must not write past
-//! the triggers: a vector written with `sqlite3_blob_write` is seen when the row is next written or a seal finds the other bytes, and a row
-//! inserted with the triggers turned off can be missing from the answers.
+//! **The change log.** Every change of a row appends `(seq, id, token)` to `<name>_tv_log` in the same transaction: over a host column the
+//! triggers do it, else `add` and `delete`. A search that has another tag reads the entries from the last one that it had, `seq >= ?`, reads
+//! the vectors of the ids named there, patches the kept tail (a changed row takes a new slot, so an older snapshot goes on reading the old
+//! one), and hides the same ids in the segments. When the first entry read is not that very `(seq, token)` (a rollback, also to a savepoint,
+//! an older snapshot, or a publish that cut the entry), or the manifest `stamp` is another one (a publish of a seal or a merge), it reads the
+//! whole log instead: the last token of each id, which it compares with the kept one, so that still only the rows that differ are read.
+//! The tokens are random, so a `seq` that comes back after a rollback does not pass for the old entry. So a search sees the changes of its
+//! own open transaction, nothing of a rolled back one, the commits of other connections and processes, and an older snapshot sees its own
+//! state. The connections that share a handle must read the same columns (see below).
+//!
+//! The log names every row of the tail, and one rule says which entries are needed: the last one of each id that is a tail row (own
+//! vectors: a row with `seg = 0`; host column: an id with a `seg = 0` mark, or a host row above the watermark). A seal removes the rest, and
+//! so does [`SqliteIndex::settle`], for the changes that fill no tail and so bring no seal: the same few rows over and over, deletes, rows
+//! added and soon deleted. A settle that removes the entry of an id that left the tail also replaces the `stamp`, because a reader whose last
+//! entry is still there would not learn of it. [`SqliteIndex::settle_due`], which `maintain` asks, is true when the log holds more than
+//! twice `tail_limit` entries and more than twice what the handle's last settle left in it (a host row whose vector reads NULL stays in the
+//! log, and must not keep a settle due).
+//!
+//! A host must not write past the triggers: a vector written with `sqlite3_blob_write` is seen when the row is next written or a seal finds
+//! the other bytes, and a row inserted with the triggers turned off can be missing from the answers. A database made before the change log
+//! is refused by `open`: make the database again, or drop the index (its triggers on a host table first, by hand) and create it again.
 //!
 //! # Columns that a connection must read
 //!
@@ -59,8 +68,10 @@
 //! | call | columns that must be readable |
 //! |---|---|
 //! | `open` (and so every search-only connection) | `<name>_tv_manifest.instance`, checked; and the manifest columns `fingerprint`, `dim`, `metric`, `host_table`, `host_col`, `host_id` |
-//! | `search` | `<name>_tv_seg` (`id`, `uid`), `<name>_tv_img` (`seg`, `part`, `bytes`), `<name>_tv_del` (`seg`, `id`), the tail: `<name>_tv_vec` (`id`, `v`, `seg`, `ver`) or, over a host column, the manifest `watermark`, `<name>_tv_del.ver` and the host table's id and vector columns |
+//! | `search` | `<name>_tv_seg` (`id`, `uid`), `<name>_tv_img` (`seg`, `part`, `bytes`), `<name>_tv_del` (`seg`, `id`), the tail: `<name>_tv_vec` (`id`, `v`, `seg`) or, over a host column, the manifest `watermark` and the host table's id and vector columns; a connection that may not read `<name>_tv_log` keeps nothing and reads the whole tail at every search |
 //! | a host `INSERT` or `UPDATE` (index over a host column) | the host vector column: the triggers `<name>_tv_nul` and `<name>_tv_upd` test it for NULL to keep the `seg = -1` hint, so a writing connection that denies its read fails the write |
+//! | `settle`, and the publish of a seal | what says which entries of the change log are needed: `<name>_tv_log` (`seq`, `id`) and `<name>_tv_vec` (`id`, `seg`) or, over a host column, `<name>_tv_del` (`seg`, `id`) and the key column of the host table (checked: the call is refused) |
+//! | the publish of a seal over a host column | also the host vector column and the key column (checked: the call is refused; a vector that really is NULL is not a hidden column) |
 //! | `prepare_merge`, `publish_merge` | `<name>_tv_del.seg` and, in own-vector mode, `<name>_tv_vec.seg`, or over a host column the key column of the host table (all checked, at the plan and again at the publish); over a host column, the host vector column (a live row that reads as NULL with no mark refuses the plan) |
 //!
 //! The tail is the rows with `seg = 0` (own-vector mode). A seal is two steps so that the graph is built with no write lock held: [`SqliteIndex::prepare_seal`]
@@ -77,12 +88,29 @@
 //! publish then checks that the staged rows are all there (their count and total length), moves `version`, inserts the `<name>_tv_seg`
 //! row and moves the rows: its transaction holds no image bytes. Staged rows that no publish names (a kill, a refused or dropped plan) are
 //! deleted by the next staging, four parts a transaction, when their id is below the ids that the staging has just taken and no plan of the same
-//! handle holds them (a seal on one thread leaves the staged image of a merge on another; they share one handle). The staging also checkpoints
+//! handle holds them, or by the cleanup of a later merge, when their id is below that of the newest segment that it merged (a seal on one thread leaves the staged image of a merge on another; they share one handle). The staging also checkpoints
 //! the WAL (`PASSIVE`, [`SqliteIndex::checkpoint_wal`]) after every 32 MiB of image and at its end, and turns the automatic checkpoint off for its own
 //! length and for the length of a publish that owns its transaction, so the WAL never holds much of an image and no publish or host commit pays for
 //! an image's WAL pages. `maintain` does all of this. The format is the one of released versions (the parts of an image are only smaller).
-//! In own-vector mode the publish still rewrites the `seg` of every
-//! tail row, which copies each vector (about `tail_limit` x the vector size); host-column mode moves a watermark only.
+//! In own-vector mode the publish still rewrites the `seg` of every tail row, which copies each vector (about `tail_limit` x the vector
+//! size).
+//!
+//! A writer that waits for SQLite's lock does not queue for it: it polls, with pauses of up to 100 ms under SQLite's own busy handler. So
+//! the staging and the cleanup of old images, which are many short transactions, leave the lock free between two of them for about as long
+//! as the last one held it (at least 1 ms, at most 100 ms), and a waiting writer finds it free at about every second poll. A staging and a
+//! cleanup take about twice as long for it, or longer where their transactions are shorter than 1 ms. The pace is one per handle: the
+//! maintenance threads of a handle take turns at these transactions, so that one does not fill the other's pauses, and the publishes
+//! count as the last transaction without pausing themselves. Another handle, in this process or another, has its own pace.
+//!
+//! In host-column mode no vector is written, but the publish of a seal has to know that the planned rows still hold what the plan read. On an
+//! idle connection it reads them all before it takes the write lock, in a read transaction, and keeps the last entry of the change log that
+//! it saw; under the lock it looks again only at the ids of the later entries. A publish inside the host's transaction, and one that no
+//! longer finds that entry or the manifest `stamp` (another publish or a settle came), reads every planned row under the lock. A write
+//! past the triggers (below) that lands between the check and the lock is treated as one that lands after the publish. What is
+//! left under the lock grows with the changes that the seal takes in: a mark for each older copy of an updated or deleted row, and the cut
+//! of the change log. With a tail of 5,000 rows of 768 dimensions (4,000 new, 1,000 updated, 4,000 deleted) the lock was held for 24 ms
+//! on a laptop, and 46 to 53 ms before this check moved out; with 5,000 new rows alone 14 ms, and with a tail of 1,000 rows 11 ms. A
+//! smaller `tail_limit` shortens it, down to the few milliseconds of the disk flush that the first write after a checkpoint pays.
 //!
 //! The host's own writes still pay for checkpoints. With SQLite's default `wal_autocheckpoint` of 1,000 pages, the commit that crosses it
 //! runs one on the writing thread and waits for the disk. A write of a 768-dimension row with the triggers of this adapter is 4 to 7 pages of
@@ -97,13 +125,37 @@
 //! vectors. The images of the inputs then are rows that no segment names, like a staged image that nobody published, and old versions of the
 //! library never read them. `publish_merge` deletes them, four parts a transaction, after its own transaction has committed and only when the
 //! connection is idle (so every host gets it, not only `maintain`); the write lock is free between two transactions. Inside the host's
-//! transaction nothing is deleted (a rollback brings the segments back), and a crash between the publish and the cleanup leaves rows that the next
-//! staging deletes by its id rule. A plan holds its new segments, not their images: the parts of an image are made from the segment one at a
+//! transaction nothing is deleted (a rollback brings the segments back), and what a crash or a stop between the publish and the cleanup leaves,
+//! the next staging deletes, or the cleanup of a later merge of a newer segment: both remove only images that no segment names and that no plan
+//! of the handle holds. A plan holds its new segments, not their images: the parts of an image are made from the segment one at a
 //! time as they are written (issue #773). The merge hands the segment to the handle: the publish of a staged plan (a seal's too) keeps it with
 //! its `uid` where `segments` finds it, so the first search after the publish reads no image from the database. It is held apart from the cache,
 //! which a search on an older snapshot trims, it is taken only for the same `(id, uid)` (a rolled back publish leaves an entry that nothing
 //! matches), and the next publish of the same kind replaces what no search has taken. Other handles and processes read the image from the
 //! database as before.
+//!
+//! # Stopping the maintenance
+//!
+//! A build can take seconds. A host that wants to close, or to have the processor back, calls [`SqliteIndex::stop_maintenance`]`(true)` from
+//! any thread: `prepare_seal`, `prepare_merge`, `stage_seal`, `stage_merge`, `seal`, `merge`, `merge_now`, `settle`, and `maintain` then
+//! return [`SqliteError::Stopped`], at their start or at the next check of a running call. Nothing that the stopped step did is visible: a
+//! build is dropped, a settle is rolled back, and the parts that a staging had written are deleted by the next staging or merge cleanup.
+//! What `maintain` had published before stays, and it then returns its counts, not `Stopped`. A stop that comes when the work of a call is
+//! done (only a checkpoint of the WAL is left) changes nothing but that the checkpoint is left out. `publish`, `publish_merge`, `add`,
+//! `delete`, and `search` are not affected, except that `publish_merge` leaves the rest of its cleanup of old images to a later one.
+//! Clearing the flag is all it takes to go on.
+//!
+//! A staging or a cleanup also pauses between its write transactions, up to 100 ms at a time, and looks at the flag before and after a
+//! pause, so a stop can take that much longer to return.
+//!
+//! A check comes after every 32 inserts of a build, every few hundred rows of a read or of the effort measurement, and before each part of a
+//! staged image. Some steps run as one piece between two checks: a single SQL statement (`sqlite3_interrupt` ends a long read; a checkpoint of
+//! the WAL waits for the disk), the load of a segment image that the handle has not read yet, the copy of a graph, and the assembly of a new
+//! segment. At 100,000 rows of 768 dimensions on a laptop a stop during a build returned within 40 ms, and a stop that fell into one of those
+//! steps took up to about 160 ms.
+//!
+//! A host that closes sets the flag, joins its maintenance threads, and then closes its connections. Do not `fork` while a call on a handle
+//! runs on another thread: the child gets the handle's locks as they are, and a call on it there can wait forever.
 //!
 //! # The marks stay few (issue #742)
 //!
@@ -113,35 +165,37 @@
 //! (`settle_gone`). The row is read in the publish, under the write lock, so a key that is inserted again keeps its mark (its insert wrote one,
 //! and the tail reads the new row), and a plan that was built earlier hides its own copy of a row that is gone by the same rules as before
 //! (`gone` of a seal, `newly` of a merge). A workload of deletes only fills no tail and so seals nothing: [`SqliteIndex::settle`] is a publish
-//! that only turns these marks into marks on the segments (no `version`, no `stamp`: nothing a search returns changes), and `maintain` calls
-//! it when [`SqliteIndex::settle_due`] says `tail_limit` of them have piled up. Rows whose host vector reads NULL keep a `seg = 0` mark, as
+//! that turns these marks into marks on the segments and cuts the change log (no `version`: nothing a search returns changes), and
+//! `maintain` calls it when [`SqliteIndex::settle_due`] says `tail_limit` of them have piled up. Rows whose host vector reads NULL keep a `seg = 0` mark, as
 //! before, until the row changes or goes.
 //!
 //! The marks with `seg > 0` change only in a publish, a merge or a settle, and each of them writes a new random token (the row `seg = -2` of
 //! `<name>_tv_del`, in `ver`; a rollback takes it back with the marks). The handle keeps the hidden rows of the marks with `seg > 0`, keyed by the
-//! `instance`, the token and the `(id, uid)` of the segments (the last also catches a publish of a release that knows no token), and a search that
-//! has to read its snapshot again reads the marks with `seg = 0` once and looks up in the segments only those that the last search had not (when one
-//! of them is gone, after a rollback, it starts again from the kept bits). An index over its own vectors writes its marks at every `add` and
-//! `delete`, so it reads them as before. The two do not stop each other: a seal publishes while a merge builds (`publish_merge` carries over what the
-//! seal hid), so a host runs the seal on one connection and thread and the merge on another, each publish a short write; [`SqliteIndex::maintain`]
-//! does both on the calling thread, one after the other.
+//! `instance`, the token and the `(id, uid)` of the segments (the last also catches a publish of a release that knows no token), and a search
+//! after a change adds to the kept bits the ids of the new entries of the change log (see "What a search keeps"), with no listing of the marks
+//! with `seg = 0`. An index over its own vectors writes its marks at every `add` and `delete`, so it reads them all at every such search. The
+//! two do not stop each other: a seal publishes while a merge builds (`publish_merge` carries over what the seal hid), so a host runs the seal
+//! on one connection and thread and the merge on another, each publish a short write; [`SqliteIndex::maintain`] does both on the calling
+//! thread, one after the other.
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::panic::{RefUnwindSafe, UnwindSafe};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use rusqlite::limits::Limit;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::build::{GraphBuilder, Pace, graph_form_in_place};
+use crate::build::{Built, GraphBuilder, Pace, graph_form_in_place};
 use crate::config::BuildPrecision;
 use crate::config::Config;
 use crate::config::MergeMode;
 use crate::config::Quant;
 use crate::context::Freshness;
-use crate::effort::{Carried, NEVER, measured_segment, measured_segment_on_codes};
+use crate::effort::{Carried, measured_segment, measured_segment_on_codes};
 use crate::error::Error;
 use crate::flat::FlatIndex;
 use crate::graph::{Hidden, Hit, Scratch, SearchParams};
@@ -280,6 +334,9 @@ pub enum SqliteError {
     /// A call failed or was refused and the savepoint that it opened could not be rolled back (a host authorizer denied it, for
     /// instance). The host's transaction then holds the partial changes of the call: roll the transaction back, do not commit it.
     Cleanup(String),
+    /// [`SqliteIndex::stop_maintenance`] is set on the handle: the call gave up, and nothing of its work is visible. `maintain` returns this
+    /// only when it had published nothing; after a publish it returns its counts.
+    Stopped,
 }
 
 impl fmt::Display for SqliteError {
@@ -288,6 +345,7 @@ impl fmt::Display for SqliteError {
             SqliteError::Tiervec(e) => write!(f, "{e}"),
             SqliteError::Sqlite(e) => write!(f, "sqlite: {e}"),
             SqliteError::Cleanup(m) => write!(f, "{m}"),
+            SqliteError::Stopped => write!(f, "stopped: stop_maintenance is set on this handle"),
         }
     }
 }
@@ -297,7 +355,7 @@ impl std::error::Error for SqliteError {
         match self {
             SqliteError::Tiervec(e) => Some(e),
             SqliteError::Sqlite(e) => Some(e),
-            SqliteError::Cleanup(_) => None,
+            SqliteError::Cleanup(_) | SqliteError::Stopped => None,
         }
     }
 }
@@ -316,12 +374,42 @@ impl From<rusqlite::Error> for SqliteError {
 
 type Result<T> = std::result::Result<T, SqliteError>;
 
+/// Gives the memory that a build freed back to the system when the build ends, however it ends: done, stopped, or failed. A call that
+/// found nothing to build turns it off.
+struct GiveBack(bool);
+
+impl Drop for GiveBack {
+    fn drop(&mut self) {
+        if self.0 {
+            crate::trim::give_back_freed();
+        }
+    }
+}
+
+/// what a test hears at each place where a maintenance call looks at the stop flag (see `on_maintenance_check`)
+type CheckHook = Box<dyn Fn(&'static str) + Send + Sync + UnwindSafe + RefUnwindSafe>;
+
+/// a build or a measurement that the stop flag ended says `Error::Closed`: the caller of the adapter gets `Stopped`
+fn stoppable<T>(built: std::result::Result<T, Error>) -> Result<T> {
+    built.map_err(|e| match e {
+        Error::Closed => SqliteError::Stopped,
+        e => e.into(),
+    })
+}
+
 /// the most bytes in one part of a segment image (a lower `SQLITE_LIMIT_LENGTH` makes the parts smaller)
 const PART_BYTES: usize = 256 << 20;
 
 /// the most bytes in one part of a staged image, and so in one write transaction of the staging (issue #735): a writer of the host waits for
 /// at most one such transaction, never for the whole image
 const STAGE_BYTES: usize = 1 << 20;
+
+/// the least and the most time that the maintenance leaves the write lock free between two of its write transactions (see `SqliteIndex::paced`)
+const MIN_PAUSE: Duration = Duration::from_millis(1);
+const MAX_PAUSE: Duration = Duration::from_millis(100);
+
+/// the paced transactions of a handle in the order they ran, for the tests: the thread, the start, and the time the pace counts it as held
+type PaceLog = Arc<Mutex<Vec<(std::thread::ThreadId, Instant, Duration)>>>;
 
 /// the bytes of a staged image after which the staging checkpoints the WAL (`PASSIVE`, on the staging's own connection): the WAL then
 /// never holds much more than this of the image, and the checkpoint that a commit of the host runs later has little to flush (issue #745).
@@ -594,7 +682,7 @@ impl Drop for Abandon<'_> {
 }
 
 /// A named step of a publish, where the tests kill the process (issue #499, slice 2): with the feature `kill-points` and the environment
-/// variable `TIERVEC_KILL_AT` equal to the name, the process ends there with SIGKILL, with the transaction open. Without the feature the
+/// variable `TIERVEC_KILL_AT` equal to the name, the process ends there with the transaction open: with SIGKILL on Unix, elsewhere by an exit with the code 86. Without the feature the
 /// macro expands to nothing, so no build of a host has it.
 #[cfg(feature = "kill-points")]
 macro_rules! kill_point {
@@ -606,7 +694,7 @@ macro_rules! kill_point {
                 libc::raise(libc::SIGKILL);
             }
             #[cfg(not(unix))]
-            std::process::abort();
+            std::process::exit(86);
         }
     };
 }
@@ -726,6 +814,16 @@ impl SealPlan {
     pub fn rows(&self) -> usize {
         self.rows.len()
     }
+}
+
+/// What the publish of a seal over a host column has checked before it takes the write lock: every planned row against the host, as of one
+/// entry of the change log. Under the lock only the ids of the later entries, and the suspects, are looked at again.
+struct Checked {
+    stamp: i64,
+    /// `(seq, token)` of the last entry of the log in the snapshot of the check
+    head: (i64, i64),
+    /// planned rows that differ from the plan or are gone, and host rows below the new watermark that the plan did not read
+    suspects: Vec<i64>,
 }
 
 /// The host table of an index over a host column, as names that are safe to put in a statement: the table is qualified with its schema
@@ -851,26 +949,46 @@ fn hash_of(bytes: &[u8]) -> u64 {
 }
 
 /// The tail that a handle keeps between searches, so that a search after a write reads the vectors of the rows that changed and no others
-/// (issue #825). `rows` is `None` when the triggers of the host table write no tokens (an index made before them).
+/// (issue #825).
 struct KeptTail {
     instance: i64,
     schema: i64,
-    rows: Option<TailRows>,
+    /// the manifest `stamp` of the snapshot: after a publish the whole log is read, not the entries after `at`
+    stamp: i64,
+    /// the last log entry that `rows` has
+    at: Option<LogPos>,
+    rows: TailRows,
 }
+
+/// an entry of the change log, `(seq, token)`: where a reader of the log stopped
+type LogPos = (i64, i64);
+
+/// what a search read of the change log
+struct LogRead {
+    /// the whole log was read, not the entries after the position that the reader held
+    whole: bool,
+    /// the ids of the entries read, each with the token of its last one, in id order
+    changed: Listed,
+    /// the last entry of the log
+    head: Option<LogPos>,
+}
+
+/// the last read of the log in a snapshot, with the position that it was asked for: the tail and the hidden rows mostly ask for the same one
+type LogMemo = Option<(Option<LogPos>, Arc<LogRead>)>;
 
 /// The tail rows in the list that the in-memory tier uses, which the snapshots of the handle share: a row that changes takes a new slot, and
 /// a search that holds an older snapshot goes on reading the old one.
 struct TailRows {
     writer: TailWriter,
-    /// every id of the tail with the token that its row had when it was read, in id order; `None`: no token, so the next search reads it
-    /// again. An id whose vector reads as NULL has an entry here and no row in `writer`
+    /// every id that the log names with the token of its last entry, in id order. An id that has no row in the tail (deleted, or a vector
+    /// that reads as NULL) has an entry here and no row in `writer`
     tokens: Listed,
     /// the version of the list: the snapshot taken after a change sees the rows as of it
     ver: u64,
 }
 
-/// the tail ids of a snapshot, each with its token, in id order
-type Listed = Vec<(i64, Option<i64>)>;
+/// ids of the change log, each with the token of its last entry, in id order
+type Listed = Vec<(i64, i64)>;
 
 /// the vectors that a search read for the ids of the tail that changed: where the stored vector of each id starts in the array of floats,
 /// `None` for one that reads as NULL
@@ -884,45 +1002,51 @@ impl TailRows {
         (self.writer.live() > 0).then(|| (self.writer.snapshot(), self.ver))
     }
 
-    /// The ids of `listed` whose kept row does not have their token, and the kept ids that `listed` no longer names. Both lists are in id
-    /// order, so one pass over the two finds them.
-    fn differ(&self, listed: &Listed) -> (Vec<i64>, Vec<i64>) {
+    /// The ids of `listed` whose kept token is another one, and, when `listed` is the whole log, the kept ids that it no longer names. Both
+    /// lists are in id order, so one pass over the two finds them.
+    fn differ(&self, listed: &[(i64, i64)], whole: bool) -> (Vec<(i64, i64)>, Vec<i64>) {
         let (mut new, mut gone) = (Vec::new(), Vec::new());
         let mut at = 0;
         for &(id, token) in listed {
-            while at < self.tokens.len() && self.tokens[at].0 < id {
-                gone.push(self.tokens[at].0);
-                at += 1;
+            if whole {
+                while at < self.tokens.len() && self.tokens[at].0 < id {
+                    gone.push(self.tokens[at].0);
+                    at += 1;
+                }
+            } else {
+                at += self.tokens[at..].partition_point(|k| k.0 < id);
             }
             let kept = self.tokens.get(at).filter(|k| k.0 == id);
-            if token.is_none() || kept.is_none_or(|k| k.1 != token) {
-                new.push(id);
+            if kept.is_none_or(|k| k.1 != token) {
+                new.push((id, token));
             }
             at += usize::from(kept.is_some());
         }
-        gone.extend(self.tokens[at..].iter().map(|k| k.0));
+        if whole {
+            gone.extend(self.tokens[at..].iter().map(|k| k.0));
+        }
         (new, gone)
     }
 
-    /// Makes the list the one of `listed`: the ids that are gone are taken out, and each id with another token takes what `fetched` read of
-    /// it (the offset of its stored vector in `arena`, `None` for a vector that reads as NULL). False, and nothing changed, when an id that
-    /// needs its vector was not fetched.
+    /// Brings the list to the state of `read`: the ids that are gone are taken out, and each id with another token takes what `fetched`
+    /// read of it (the offset of its stored vector in `arena`, `None` for one that has no row). False, and nothing changed, when an id
+    /// that needs its vector was not fetched.
     fn apply(
         &mut self,
-        listed: &Listed,
+        read: &LogRead,
         fetched: &HashMap<i64, Option<usize>>,
         arena: &[f32],
         dim: usize,
     ) -> bool {
-        let (new, gone) = self.differ(listed);
-        if new.iter().any(|id| !fetched.contains_key(id)) {
+        let (new, gone) = self.differ(&read.changed, read.whole);
+        if new.iter().any(|n| !fetched.contains_key(&n.0)) {
             return false;
         }
         self.ver += 1;
-        for id in gone {
+        for &id in &gone {
             self.writer.remove(id, self.ver);
         }
-        for id in new {
+        for &(id, _) in &new {
             match fetched[&id] {
                 Some(at) => {
                     let row = &arena[at..at + dim];
@@ -935,13 +1059,43 @@ impl TailRows {
                 }
             }
         }
-        self.tokens.clone_from(listed);
+        if read.whole {
+            self.tokens.clone_from(&read.changed);
+        } else {
+            for &(id, token) in &new {
+                match self.tokens.binary_search_by_key(&id, |k| k.0) {
+                    Ok(at) => self.tokens[at].1 = token,
+                    Err(at) => self.tokens.insert(at, (id, token)),
+                }
+            }
+        }
         // the retired slots are bounded: beyond a quarter of the live rows the list is made again from those
         let live = self.writer.live();
         if self.writer.slots() - live > (live / 4).max(64) {
             self.writer = self.writer.compacted();
         }
         true
+    }
+}
+
+impl LogRead {
+    /// `entries` are `(seq, id, token)` in `seq` order, `before` the position that they follow
+    fn of(whole: bool, entries: &[(i64, i64, i64)], before: Option<LogPos>) -> LogRead {
+        let mut changed: Listed = entries.iter().map(|e| (e.1, e.2)).collect();
+        // the sort is stable: of the entries of one id the last one stays
+        changed.sort_by_key(|c| c.0);
+        changed.dedup_by(|later, first| {
+            let same = later.0 == first.0;
+            if same {
+                first.1 = later.1;
+            }
+            same
+        });
+        LogRead {
+            whole,
+            changed,
+            head: entries.last().map(|e| (e.0, e.2)).or(before),
+        }
     }
 }
 
@@ -956,6 +1110,7 @@ pub struct SqliteIndex {
     t_img: String,
     t_del: String,
     t_vec: String,
+    t_log: String,
     dim: usize,
     metric: Metric,
     cfg: Config,
@@ -965,22 +1120,21 @@ pub struct SqliteIndex {
     host: Option<Host>,
     /// the `instance` of the manifest when this handle was made: a merge refuses a database whose index was dropped and made again since
     instance: i64,
-    /// the manifest has the column `stamp` and the triggers bump it: a search may keep what it read (see `Tag`). False for an index that
-    /// was made before the stamp: it reads the tail again at every search
-    stamped: bool,
     cache: Mutex<HashMap<i64, (i64, Arc<Segment>)>>,
     /// see [`SqliteIndex::set_insert_limit`]
     insert_limit: f64,
-    /// what the last search of a stamped index read, with the tag of the snapshot it read it in (see `search`)
+    /// what the last search read, with the tag of the snapshot it read it in (see `search`)
     kept: Mutex<Option<(Tag, Arc<Snapshot>)>>,
     /// how many searches read a snapshot instead of taking the kept one (for the tests)
     snapshot_reads: AtomicU64,
+    /// how many log entries the last settle of this handle left (see `settle_due`); a hint, no state of the database
+    log_floor: AtomicU64,
     /// see `KeptTail`
     kept_tail: Mutex<Option<KeptTail>>,
     /// how many vectors of tail rows the searches of this handle have read from the database (for the tests)
     tail_vectors_read: AtomicU64,
     /// host-column mode: the hidden rows of each segment that the marks with `seg > 0` give, with the key they were read under (see
-    /// `MarksKey`); what the marks with `seg = 0` add to them is in `kept_changed`
+    /// `MarksKey`); what changed since is added to them in `kept_changed`
     kept_marks: Mutex<Option<(MarksKey, Arc<MarkBits>)>>,
     /// see `KeptChanged`
     kept_changed: Mutex<Option<KeptChanged>>,
@@ -990,30 +1144,43 @@ pub struct SqliteIndex {
     live_stages: LiveStages,
     /// held while a staging takes its ids and enters them in `live_stages`, so that a later staging, whose ids are higher, sees them there
     stage_order: Mutex<()>,
+    /// held by one paced write transaction of the maintenance through its look at the stop flag and the transaction itself, not through
+    /// its pause, so that the transactions of this handle go one at a time (see `paced`). Lock order: `write_turn`, then `stage_order`,
+    /// then `live_stages`; never take it while holding one of those. `not_before` is taken last or alone, for a moment. Only the
+    /// maintenance takes it: a search and a write of the host never wait for it.
+    write_turn: Mutex<()>,
+    /// when the next paced write transaction may start. It only moves later (`note_write`); a publish moves it without a turn
+    not_before: Mutex<Option<Instant>>,
+    /// see `record_pace`
+    pace_log: OnceLock<PaceLog>,
     /// segments that the last publishes handed over (see `Handed`)
     handed: Mutex<Handed>,
     /// how many segment images this handle has read from the database (a test of the handover reads it)
     image_reads: AtomicU64,
     /// the longest statement of a cleanup of images, in nanoseconds (a test and the measurement read it)
     cleanup_longest_ns: AtomicU64,
+    /// see [`SqliteIndex::stop_maintenance`]
+    stopping: AtomicBool,
+    /// see `on_maintenance_check`
+    check_hook: OnceLock<CheckHook>,
 }
+
+// a host shares a handle between threads and may call it inside `catch_unwind`: a new field must not take that away
+const _: () = {
+    const fn holds<T: Send + Sync + UnwindSafe + RefUnwindSafe>() {}
+    holds::<SqliteIndex>();
+};
 
 /// the hidden rows of each segment (by segment id) that the marks with `seg > 0` give, as bit sets
 type MarkBits = HashMap<i64, Vec<u64>>;
 
-/// The hidden rows with the marks `seg = 0` applied, as the last search left them, so that the next one looks up in the segments only the
-/// ids that were marked since. A mark can also go (a rollback): the bits are then made again from those of `key`.
+/// The hidden rows with what changed since the last publish applied, as the last search left them, so that the next one looks up in the
+/// segments only the ids of the log entries after `at`. When that entry is gone (a rollback) the bits are made again from those of `key`.
 struct KeptChanged {
     key: MarksKey,
-    /// the ids of the marks that are in `bits`, in id order
-    ids: Vec<i64>,
+    /// the last log entry that is in `bits`
+    at: Option<LogPos>,
     bits: MarkBits,
-}
-
-/// whether every id of `old` is in `new`, both in id order
-fn all_in(old: &[i64], new: &[i64]) -> bool {
-    let mut new = new.iter();
-    old.iter().all(|o| new.any(|n| n == o))
 }
 
 /// What names the marks with `seg > 0` of a snapshot (host-column mode, where only a publish writes them): the `instance`, the random
@@ -1034,23 +1201,19 @@ const KEPT_TAILS: usize = 2;
 /// of a vector that read as NULL). A release that does not know the row never reads it: its queries name `seg = 0`, `seg = -1` or a segment
 const MARKS_TOKEN: i64 = -2;
 
-/// The `seg` of the rows of `<name>_tv_del` that hold, in `ver`, the random token of one row of the tail of an index over a host column
-/// (issue #825): every row above the watermark and every changed row has one, written by the triggers with each insert and update of the
-/// row. A seal drops those of the rows that left the tail. A release that does not know these rows never reads or deletes them.
-const TAIL_TOKENS: i64 = -4;
-
 /// What names the state of the index in a snapshot: its `instance` (a drop and create makes another), the schema cookie of the database,
-/// and its `stamp`, a random number
-/// that every change of the host table, every `add` and `delete`, and every publish of a seal or a merge replaces, in the transaction that
-/// makes the change. A rollback (also to a savepoint) takes the new stamp back with the change, so two snapshots with the same tag hold the same
-/// tail, the same marks and the same segments, whatever connection or process made them, and a counter that repeated after a rollback
-/// could not tell them apart (as `ver` of the tail rows in own-vector mode).
+/// its `stamp`, a random number that every publish of a seal or a merge replaces, and the last entry of the change log, to which every
+/// change of a row appends in its own transaction. A rollback (also to a savepoint) takes the entry and the stamp back with the change, and
+/// both are random, so two snapshots with the same tag hold the same tail, the same hidden rows and the same segments, whatever connection or
+/// process made them.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Tag {
     instance: i64,
     stamp: i64,
     /// the schema cookie: a change of the host table that no write notes (a dropped table, a dropped column) moves it
     schema: i64,
+    /// the last entry of the change log
+    head: Option<LogPos>,
 }
 
 /// the name of a table or a column, quoted, when it is letters, digits and underscores and does not start with a digit
@@ -1069,27 +1232,20 @@ fn table_names_one(name: &str) -> Result<String> {
 
 /// the tables of an index, qualified with `main` (the host's tables are `main` tables, and a TEMP table of the same name must neither be
 /// dropped by a create nor answer a read); a trigger body takes the names unqualified (`local`), which SQLite resolves in the trigger's schema
-fn table_names(name: &str) -> Result<[String; 5]> {
+fn table_names(name: &str) -> Result<[String; 6]> {
     table_names_one(name)?;
-    Ok(["manifest", "seg", "img", "del", "vec"].map(|t| format!("\"main\".\"{name}_tv_{t}\"")))
+    Ok(["manifest", "seg", "img", "del", "vec", "log"]
+        .map(|t| format!("\"main\".\"{name}_tv_{t}\"")))
 }
 
 /// The `CREATE TRIGGER` text of one trigger of an index over a host column, as SQLite stores it in `sqlite_master.sql` (no schema in front
 /// of the name). `create_over` runs it (with `"main".` in front of the name) and `drop_index` compares the stored text with it: a trigger
 /// is the index's own when the two are equal.
-fn trigger_sql(
-    name: &str,
-    suffix: &str,
-    table: &str,
-    column: &str,
-    key: &str,
-    stamped: bool,
-    tokens: bool,
-) -> Result<String> {
+fn trigger_sql(name: &str, suffix: &str, table: &str, column: &str, key: &str) -> Result<String> {
     let [quoted_table, quoted_column, quoted_key] = [table, column, key].map(table_names_one);
     let (quoted_table, quoted_column, quoted_key) = (quoted_table?, quoted_column?, quoted_key?);
-    let [t_manifest, _, _, t_del, _] = table_names(name)?;
-    let (m_local, d_local) = (local(&t_manifest), local(&t_del));
+    let [t_manifest, _, _, t_del, _, t_log] = table_names(name)?;
+    let (m_local, d_local, l_local) = (local(&t_manifest), local(&t_del), local(&t_log));
     let unnote = |id: &str| format!("DELETE FROM {d_local} WHERE seg = -1 AND id = {id};");
     let note = |id: &str| {
         format!(
@@ -1103,34 +1259,13 @@ fn trigger_sql(
         )
     };
     let (new_id, old_id) = (format!("new.{quoted_key}"), format!("old.{quoted_key}"));
-    // the token of a row, which a search compares with the one of the vector that it kept (`TAIL_TOKENS`); an index made before the
-    // tokens has the triggers without them
-    let token = |id: &str| {
-        if tokens {
-            format!(
-                " INSERT INTO {d_local} (seg, id, ver) VALUES ({TAIL_TOKENS}, {id}, random()) ON CONFLICT (seg, id) DO UPDATE SET ver = excluded.ver;"
-            )
-        } else {
-            String::new()
-        }
-    };
-    let untoken = |id: &str, moved: &str| {
-        if tokens {
-            format!(" DELETE FROM {d_local} WHERE seg = {TAIL_TOKENS} AND id = {id}{moved};")
-        } else {
-            String::new()
-        }
-    };
-    let (token_new, untoken_old) = (token(&new_id), untoken(&old_id, ""));
-    let untoken_moved = untoken(&old_id, &format!(" AND {old_id} IS NOT {new_id}"));
+    // an entry of the change log, which every reader of a kept tail goes by
+    let log = |id: &str| format!("INSERT INTO {l_local} (id, token) VALUES ({id}, random());");
+    let (log_new, log_old) = (log(&new_id), log(&old_id));
+    let log_moved = format!(
+        "INSERT INTO {l_local} (id, token) SELECT {old_id}, random() WHERE {old_id} IS NOT {new_id};"
+    );
     let (unnote_old, unnote_new, note_new) = (unnote(&old_id), unnote(&new_id), note(&new_id));
-    // every change of the host table gets a new `stamp` in the manifest, in the same transaction (see `Tag`); an index made before the
-    // stamp has the triggers without it
-    let bump = if stamped {
-        format!(" UPDATE {m_local} SET stamp = random() WHERE k = 1;")
-    } else {
-        String::new()
-    };
     let sql = match suffix {
         "ins" => format!(
             "CREATE TRIGGER \"{name}_tv_ins\" AFTER INSERT ON {quoted_table}
@@ -1139,16 +1274,16 @@ fn trigger_sql(
         ),
         "upd" => format!(
             "CREATE TRIGGER \"{name}_tv_upd\" AFTER UPDATE ON {quoted_table}
-                   WHEN old.{quoted_key} IS NOT new.{quoted_key} OR old.{quoted_column} IS NOT new.{quoted_column} BEGIN {} {} {unnote_old} {unnote_new} {note_new}{untoken_moved}{token_new}{bump} END;",
+                   WHEN old.{quoted_key} IS NOT new.{quoted_key} OR old.{quoted_column} IS NOT new.{quoted_column} BEGIN {} {} {unnote_old} {unnote_new} {note_new} {log_moved} {log_new} END;",
             mark(&old_id),
             mark(&new_id)
         ),
         "del" => format!(
-            "CREATE TRIGGER \"{name}_tv_del\" AFTER DELETE ON {quoted_table} BEGIN {} {unnote_old}{untoken_old}{bump} END;",
+            "CREATE TRIGGER \"{name}_tv_del\" AFTER DELETE ON {quoted_table} BEGIN {} {unnote_old} {log_old} END;",
             mark(&old_id)
         ),
         _ => format!(
-            "CREATE TRIGGER \"{name}_tv_nul\" AFTER INSERT ON {quoted_table} BEGIN {unnote_new} {note_new}{token_new}{bump} END;"
+            "CREATE TRIGGER \"{name}_tv_nul\" AFTER INSERT ON {quoted_table} BEGIN {unnote_new} {note_new} {log_new} END;"
         ),
     };
     // SQLite stores the statement without its closing `;`
@@ -1197,13 +1332,18 @@ fn require_readable(conn: &Connection, table: &str, column: &str, needed_for: &s
         Err(e) => return Err(e.into()),
     };
     if masked {
-        let table = local(table).trim_matches('"');
-        return Err(Error::Argument(format!(
-            "the column `{table}.{column}` is hidden from this connection (an SQLite authorizer masks or denies its read), and {needed_for}: allow reads of `{table}.{column}` on this connection, or run the call on a connection that may read it"
-        ))
-        .into());
+        return Err(hidden_column(table, column, needed_for));
     }
     Ok(())
+}
+
+/// the refusal of a call on a connection that may not read `table.column`
+fn hidden_column(table: &str, column: &str, needed_for: &str) -> SqliteError {
+    let table = local(table).trim_matches('"');
+    Error::Argument(format!(
+        "the column `{table}.{column}` is hidden from this connection (an SQLite authorizer masks or denies its read), and {needed_for}: allow reads of `{table}.{column}` on this connection, or run the call on a connection that may read it"
+    ))
+    .into()
 }
 
 impl SqliteIndex {
@@ -1214,7 +1354,7 @@ impl SqliteIndex {
         cfg: Config,
         host: Option<Host>,
     ) -> Result<SqliteIndex> {
-        let [t_manifest, t_seg, t_img, t_del, t_vec] = table_names(name)?;
+        let [t_manifest, t_seg, t_img, t_del, t_vec, t_log] = table_names(name)?;
         let order = SumOrder::jvm_default();
         Ok(SqliteIndex {
             t_manifest,
@@ -1222,6 +1362,7 @@ impl SqliteIndex {
             t_img,
             t_del,
             t_vec,
+            t_log,
             dim,
             metric,
             cfg,
@@ -1229,10 +1370,10 @@ impl SqliteIndex {
             order,
             host,
             instance: 0,
-            stamped: true,
             cache: Mutex::new(HashMap::new()),
             kept: Mutex::new(None),
             snapshot_reads: AtomicU64::new(0),
+            log_floor: AtomicU64::new(0),
             kept_tail: Mutex::new(None),
             tail_vectors_read: AtomicU64::new(0),
             kept_marks: Mutex::new(None),
@@ -1240,11 +1381,159 @@ impl SqliteIndex {
             marks_read: AtomicU64::new(0),
             live_stages: LiveStages::default(),
             stage_order: Mutex::new(()),
+            write_turn: Mutex::new(()),
+            not_before: Mutex::new(None),
+            pace_log: OnceLock::new(),
             handed: Mutex::new(Handed::default()),
             image_reads: AtomicU64::new(0),
             cleanup_longest_ns: AtomicU64::new(0),
+            stopping: AtomicBool::new(false),
+            check_hook: OnceLock::new(),
             insert_limit: DEFAULT_INSERT_LIMIT,
         })
+    }
+
+    /// Stops the maintenance of this handle from any thread, or lets it go on again (`false`). While it is set, `prepare_seal`,
+    /// `prepare_merge`, `stage_seal`, `stage_merge`, `seal`, `merge`, `merge_now`, `settle`, and `maintain` return
+    /// [`SqliteError::Stopped`], at their start or at the next check of a call that is running. `publish`, `publish_merge`, `add`,
+    /// `delete`, and `search` go on as before. See "Stopping the maintenance" in the module documentation.
+    pub fn stop_maintenance(&self, stop: bool) {
+        self.stopping.store(stop, Ordering::Relaxed);
+    }
+
+    /// `hook` is called with the name of the phase at each check of the stop flag, on the thread that checks: a test stops a call at a
+    /// phase from it, and a measurement finds the longest time between two checks. The checks of `stage` and `cleanup` come with the
+    /// handle's turn to write held, so the hook must not run maintenance on this handle from them. It is set once.
+    #[doc(hidden)]
+    pub fn on_maintenance_check(
+        &self,
+        hook: impl Fn(&'static str) + Send + Sync + UnwindSafe + RefUnwindSafe + 'static,
+    ) {
+        let _ = self.check_hook.set(Box::new(hook));
+    }
+
+    /// records the paced write transactions of this handle from now on (the tests of the pace read it). It is set once.
+    #[doc(hidden)]
+    pub fn record_pace(&self) -> PaceLog {
+        Arc::clone(self.pace_log.get_or_init(PaceLog::default))
+    }
+
+    /// One write transaction of a staging or a cleanup (the parts of a staged image, the ids it takes, the deletes of old images). A
+    /// waiting writer of SQLite does not queue: it polls, so transactions with no pause between them can keep it out for as long as
+    /// the whole step runs. Before this one the lock has been free for about as long as the last one of this handle held it, at least
+    /// `MIN_PAUSE` and at most `MAX_PAUSE`, so that a poll finds it free about every second time, whatever the writer's busy handler
+    /// is; the time spent on other work in between counts as free. `write_turn` is held for the transaction, so that two maintenance
+    /// threads of the handle do not fill each other's gaps, and not for the pause: the threads that wait sleep to the same time and then
+    /// have the same chance at the turn, and one that finds the time moved sleeps again. No mutex, transaction, or statement is held in
+    /// a pause. The stop flag is looked at before a pause, and `stopped` is asked once, in the turn, before the transaction. Another
+    /// handle, in this process or another, has its own pace.
+    fn paced<T>(
+        &self,
+        stopped: &dyn Fn() -> bool,
+        transaction: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let pause = || {
+            let next = *self.not_before.lock().unwrap_or_else(|p| p.into_inner());
+            next.map_or(Duration::ZERO, |t| {
+                t.saturating_duration_since(Instant::now())
+            })
+        };
+        let _turn = loop {
+            let left = pause();
+            if !left.is_zero() {
+                // the flag alone before a pause: `stopped` is asked once for a transaction
+                if self.stopping.load(Ordering::Relaxed) {
+                    return Err(SqliteError::Stopped);
+                }
+                std::thread::sleep(left);
+                continue;
+            }
+            let turn = self.write_turn.lock().unwrap_or_else(|p| p.into_inner());
+            // another thread may have written while this one waited for the turn
+            if pause().is_zero() {
+                break turn;
+            }
+        };
+        if stopped() {
+            return Err(SqliteError::Stopped);
+        }
+        let start = Instant::now();
+        let out = transaction();
+        let held = start.elapsed();
+        self.note_write(held);
+        if let Some(log) = self.pace_log.get() {
+            log.lock().unwrap_or_else(|p| p.into_inner()).push((
+                std::thread::current().id(),
+                start,
+                held,
+            ));
+        }
+        out
+    }
+
+    /// a write transaction of the maintenance has just ended after `held` (with the wait for the lock, so at most too long): the next
+    /// paced one waits as long, between `MIN_PAUSE` and `MAX_PAUSE`, or longer if an earlier transaction is owed more
+    fn note_write(&self, held: Duration) {
+        let next = Instant::now() + held.clamp(MIN_PAUSE, MAX_PAUSE);
+        let mut not_before = self.not_before.lock().unwrap_or_else(|p| p.into_inner());
+        *not_before = (*not_before).max(Some(next));
+    }
+
+    /// Runs a publish, which does not pause, and notes its time when it owns its transaction, so that the next paced transaction (the
+    /// first delete of the cleanup) leaves a gap after it.
+    fn noted<T>(&self, conn: &Connection, publish: impl FnOnce() -> T) -> T {
+        let owns = conn.is_autocommit();
+        let start = Instant::now();
+        let out = publish();
+        if owns {
+            self.note_write(start.elapsed());
+        }
+        out
+    }
+
+    /// whether the call that asks has to give up (`at` names the phase, for the tests)
+    fn stopped(&self, at: &'static str) -> bool {
+        if let Some(hook) = self.check_hook.get() {
+            hook(at);
+        }
+        self.stopping.load(Ordering::Relaxed)
+    }
+
+    fn check_stop(&self, at: &'static str) -> Result<()> {
+        if self.stopped(at) {
+            return Err(SqliteError::Stopped);
+        }
+        Ok(())
+    }
+
+    /// the tick of a graph build, called after every 32 inserts of each build thread
+    fn build_tick(&self) -> std::result::Result<(), Error> {
+        if self.stopped("build") {
+            return Err(Error::Closed);
+        }
+        Ok(())
+    }
+
+    /// a stop flag for work that goes on for a while after it has seen the flag: once true it stays true, so that a flag that is set and
+    /// cleared during a call cannot leave a result that was cut short
+    fn latched(&self, at: &'static str) -> impl Fn() -> bool + Sync + '_ {
+        let seen = AtomicBool::new(false);
+        move || {
+            if self.stopped(at) {
+                seen.store(true, Ordering::Relaxed);
+            }
+            seen.load(Ordering::Relaxed)
+        }
+    }
+
+    /// the graph of a finished build, unless the stop flag came: the repairs at the end of a build are then cut short and the graph is dropped
+    fn finish(&self, builder: GraphBuilder) -> Result<Built> {
+        let stop = self.latched("finish");
+        let built = builder.finish_until(&stop);
+        if stop() {
+            return Err(SqliteError::Stopped);
+        }
+        Ok(built)
     }
 
     /// With `Config::merge_mode` `Insert`: a merge that would take the rows hidden and inserted since the last build from all rows above
@@ -1436,7 +1725,8 @@ impl SqliteIndex {
                  CREATE TABLE {i} (seg INTEGER NOT NULL, part INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (seg, part));
                  CREATE TABLE {d} (seg INTEGER NOT NULL, id INTEGER NOT NULL, ver INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (seg, id)) WITHOUT ROWID;
                  CREATE TABLE {v} (id INTEGER PRIMARY KEY, v BLOB NOT NULL, seg INTEGER NOT NULL, ver INTEGER NOT NULL);
-                 CREATE INDEX {vi} ON {vl} (seg, id, ver);",
+                 CREATE INDEX {vi} ON {vl} (seg, id, ver);
+                 CREATE TABLE {l} (seq INTEGER PRIMARY KEY, id INTEGER NOT NULL, token INTEGER NOT NULL);",
                 m = ix.t_manifest,
                 s = ix.t_seg,
                 i = ix.t_img,
@@ -1444,6 +1734,7 @@ impl SqliteIndex {
                 v = ix.t_vec,
                 vl = local(&ix.t_vec),
                 vi = vec_seg_index,
+                l = ix.t_log,
             ))?;
             conn.execute(
                 &format!(
@@ -1617,12 +1908,12 @@ impl SqliteIndex {
                 ),
                 [i64::MIN],
             )?;
-            // every row that the table already has is a tail row, and gets the token that the triggers give a row from now on; so does a row
-            // that reads as NULL, because the read can be a masked one
+            // every row that the table already has is a tail row, and the log names every tail row; a row that reads as NULL too, because the
+            // read can be a masked one
             conn.execute(
                 &format!(
-                    "INSERT INTO {} (seg, id, ver) SELECT {TAIL_TOKENS}, {quoted_key}, random() FROM \"main\".{quoted_table}",
-                    ix.t_del
+                    "INSERT INTO {} (id, token) SELECT {quoted_key}, random() FROM \"main\".{quoted_table} ORDER BY {quoted_key}",
+                    ix.t_log
                 ),
                 [],
             )?;
@@ -1635,7 +1926,7 @@ impl SqliteIndex {
                 [],
             )?;
             for suffix in TRIGGER_SUFFIXES {
-                let sql = trigger_sql(name, suffix, table, column, &key, true, true)?;
+                let sql = trigger_sql(name, suffix, table, column, &key)?;
                 // the stored text drops the schema: the same text is what `drop_index` compares with
                 conn.execute_batch(&sql.replacen(
                     "CREATE TRIGGER ",
@@ -1713,6 +2004,18 @@ impl SqliteIndex {
             ))
             .into());
         }
+        // a database made before the change log: its triggers write none, so a search would miss changes. Nothing is migrated
+        let logged: bool = conn.query_row(
+            "SELECT count(*) > 0 FROM pragma_table_info(?1, 'main')",
+            [format!("{name}_tv_log")],
+            |r| r.get(0),
+        )?;
+        if !columns.is_empty() && !logged {
+            return Err(Error::Mismatch(format!(
+                "the index `{name}` was made by an older layout of the tables, without the change log `{name}_tv_log`: make the database again, or drop the index with SqliteIndex::drop_index and create it again. Over a host column first drop its triggers `{name}_tv_ins`, `{name}_tv_upd`, `{name}_tv_del`, and `{name}_tv_nul` by hand: drop_index drops only the triggers that this build makes. An index over its own vectors keeps them in `{name}_tv_vec` (id, v): export them first, drop_index deletes that table"
+            ))
+            .into());
+        }
         // the instance is what a later merge compares: a masked read would fail with a type error that does not say why
         require_readable(
             conn,
@@ -1777,7 +2080,6 @@ impl SqliteIndex {
         };
         let mut ix = SqliteIndex::handle(name, dim, metric, cfg, host)?;
         ix.instance = instance;
-        ix.stamped = columns.contains("stamp");
         Ok(ix)
     }
 
@@ -1825,8 +2127,6 @@ impl SqliteIndex {
                 if names.is_empty() || names.iter().any(Option::is_none) {
                     conflict("the column names of the manifest cannot be read")?;
                 }
-                // an index made before the stamp has the triggers without the bump of it
-                let stamped = names.iter().flatten().any(|n| n == "stamp");
                 // a manifest of the layout before host columns has no such columns: it is an own-vector index
                 let has_host_columns = names
                     .iter()
@@ -1885,14 +2185,10 @@ impl SqliteIndex {
                 if let Some((t, c, k)) = host {
                     for suffix in TRIGGER_SUFFIXES {
                         let trigger = format!("{made_as}_tv_{suffix}");
-                        let want = trigger_sql(&made_as, suffix, &t, &c, &k, stamped, true)?;
-                        // an index made before the tokens of the tail rows
-                        let older = trigger_sql(&made_as, suffix, &t, &c, &k, stamped, false)?;
+                        let want = trigger_sql(&made_as, suffix, &t, &c, &k)?;
                         match trigger_row(conn, &trigger)? {
                             None => {}
-                            Some((_, Some(sql))) if sql == want || sql == older => {
-                                ours.push(trigger)
-                            }
+                            Some((_, Some(sql))) if sql == want => ours.push(trigger),
                             Some((on, sql)) => {
                                 let why = if sql.is_some() {
                                     "is not the text this index created (a renamed table or column, or another trigger)"
@@ -2041,6 +2337,7 @@ impl SqliteIndex {
                     |r| r.get(0),
                 )
                 .optional()?;
+            self.log_change(conn, id)?;
             conn.execute(
                 &format!(
                     "INSERT INTO {} (id, v, seg, ver) VALUES (?1, ?2, 0, random())
@@ -2052,7 +2349,7 @@ impl SqliteIndex {
             if let Some(seg) = old.filter(|&s| s > 0) {
                 self.hide(conn, seg, id)?;
             }
-            self.touch(conn)
+            Ok(())
         })
     }
 
@@ -2074,36 +2371,36 @@ impl SqliteIndex {
                     if seg > 0 {
                         self.hide(conn, seg, id)?;
                     }
-                    self.touch(conn)?;
+                    self.log_change(conn, id)?;
                     Ok(true)
                 }
             }
         })
     }
 
-    /// Gives the manifest a new stamp, in the caller's transaction (see `Tag`); a no-op for an index that has none. EVERY path that writes
-    /// something a search reads (the tail, the marks, the segments, the images) must call this or put `stamp_clause()` in its manifest update,
-    /// or a search takes a stale kept snapshot. `rust/tests/sqlite_search_cache.rs` runs every public write entry against a cold handle.
-    fn touch(&self, conn: &Connection) -> Result<()> {
-        if self.stamped {
-            conn.execute(
-                &format!(
-                    "UPDATE {} SET stamp = random() WHERE k = 1",
-                    self.t_manifest
-                ),
-                [],
-            )?;
+    /// Appends a change of row `id` to the change log, in the caller's transaction (see `Tag`). EVERY path that changes a row of the tail
+    /// or hides one must call this (or be a trigger that does), and every publish of segments must set `stamp = random()` in its manifest update, or a
+    /// search takes a stale kept snapshot. `rust/tests/sqlite_search_cache.rs` runs every public write entry against a cold handle.
+    fn log_change(&self, conn: &Connection, id: i64) -> Result<()> {
+        // the log has a rowid, and the host's `last_insert_rowid` is not ours to move
+        let host_rowid = conn.last_insert_rowid();
+        let written = conn
+            .prepare_cached(&format!(
+                "INSERT INTO {} (id, token) VALUES (?1, random())",
+                self.t_log
+            ))?
+            .execute([id])?;
+        // SAFETY: the handle is open and owned by `conn` for the whole call
+        unsafe { rusqlite::ffi::sqlite3_set_last_insert_rowid(conn.handle(), host_rowid) };
+        // a host trigger can turn the insert into a no-op: a kept tail would then keep the old row
+        if written != 1 {
+            return Err(Error::Argument(format!(
+                "the change of id {id} was not logged (a trigger of the host on `{}` ignored it): the change is refused",
+                self.t_log
+            ))
+            .into());
         }
         Ok(())
-    }
-
-    /// the clause that a publish adds to its update of the manifest: a new stamp
-    fn stamp_clause(&self) -> &'static str {
-        if self.stamped {
-            ", stamp = random()"
-        } else {
-            ""
-        }
     }
 
     /// the vectors of an index over a host column are written to the host table, not through the index
@@ -2118,23 +2415,19 @@ impl SqliteIndex {
     }
 
     fn hide(&self, conn: &Connection, seg: i64, id: i64) -> Result<()> {
-        conn.execute(
-            &format!(
-                "INSERT OR IGNORE INTO {} (seg, id) VALUES (?1, ?2)",
-                self.t_del
-            ),
-            [seg, id],
-        )?;
+        conn.prepare_cached(&format!(
+            "INSERT OR IGNORE INTO {} (seg, id) VALUES (?1, ?2)",
+            self.t_del
+        ))?
+        .execute([seg, id])?;
         // a host trigger can turn the insert into a no-op (`RAISE(IGNORE)`): the mark is read back, and a copy that stays visible is an
         // error, so the savepoint of the call rolls back
-        let present: bool = conn.query_row(
-            &format!(
+        let present: bool = conn
+            .prepare_cached(&format!(
                 "SELECT EXISTS (SELECT 1 FROM {} WHERE seg = ?1 AND id = ?2)",
                 self.t_del
-            ),
-            [seg, id],
-            |r| r.get(0),
-        )?;
+            ))?
+            .query_row([seg, id], |r| r.get(0))?;
         if !present {
             return Err(Error::Argument(format!(
                 "the mark that hides id {id} in segment {seg} was not stored (a trigger of the host on `{}` ignored it): the change is refused",
@@ -2173,6 +2466,9 @@ impl SqliteIndex {
     ) -> Result<Option<SealPlan>> {
         // the snapshot is read and released first: the graph is built with no read lock held, so a writer is not kept waiting (rollback-journal
         // mode); the publish check refuses a plan that a later write made stale
+        self.check_stop("start")?;
+        // declared first, so that it runs after everything that the build holds is dropped
+        let mut give_back = GiveBack(true);
         let cache_before = cache_used(conn);
         let read = reading(conn, || {
             self.check_instance(conn)?;
@@ -2191,6 +2487,7 @@ impl SqliteIndex {
             codes,
         }) = read
         else {
+            give_back.0 = false;
             return Ok(None);
         };
         let graph = self.cfg.graph;
@@ -2201,11 +2498,12 @@ impl SqliteIndex {
         // the in-memory tier builds from the same rows. The builder takes the array of the rows and keeps it: the rows are held once
         let tick = |_: &Pace, _: usize| {
             during_build();
-            Ok(())
+            self.build_tick()
         };
+        self.check_stop("build")?;
         let threads = self.cfg.build_threads as usize;
         let on_codes = codes.is_some();
-        match codes {
+        stoppable(match codes {
             Some(h) => {
                 builder.set_mean(h.means);
                 builder.add_many_codes(
@@ -2217,17 +2515,19 @@ impl SqliteIndex {
                     threads,
                     &mut Pace::new(),
                     &tick,
-                )?
+                )
             }
-            None => builder.add_many_owned(&ids, stored, threads, &mut Pace::new(), &tick)?,
-        }
+            None => builder.add_many_owned(&ids, stored, threads, &mut Pace::new(), &tick),
+        })?;
+        self.check_stop("build")?;
+        let stop = self.latched("effort");
         let vers: Vec<i64> = rows.iter().map(|r| r.1).collect();
         // the builder keeps the rows in the order in which they were added, which is the order of `rows`
         let segment = if on_codes && self.external() {
             // the exact scoring of the effort measurement reads the rows again here, after the read transaction (issue #747)
             let mut reread = self.reread(conn, &ids)?;
-            measured_segment_on_codes(
-                builder.finish(),
+            stoppable(measured_segment_on_codes(
+                self.finish(builder)?,
                 self.dim,
                 self.metric,
                 graph,
@@ -2238,10 +2538,11 @@ impl SqliteIndex {
                 // a seal has no inputs to take an effort from
                 0,
                 None,
-            )?
+                &stop,
+            ))?
         } else {
-            measured_segment(
-                builder.finish(),
+            stoppable(measured_segment(
+                self.finish(builder)?,
                 self.dim,
                 self.metric,
                 graph,
@@ -2250,10 +2551,9 @@ impl SqliteIndex {
                 self.order,
                 threads,
                 None,
-                NEVER,
-            )?
+                &stop,
+            ))?
         };
-        crate::trim::give_back_freed();
         let new_watermark = rows
             .iter()
             .map(|r| r.0)
@@ -2292,11 +2592,13 @@ impl SqliteIndex {
             }) => format!(
                 // the rows after the watermark, and the rows at or before it that carry a mark: two probes of an index each, not a scan of the
                 // host table that looks at every row to see whether a mark hides it (the scan read the whole table through the page cache
-                // for a tail of a few rows, issue #734)
+                // for a tail of a few rows, issue #734). The second arm names `d.id`, not the equal `h.{k}`: its rows then come in the
+                // order of the marks' key, and SQLite does not sort them, with their vectors, in a temporary file. CROSS JOIN keeps the marks the
+                // outer loop whatever the statistics of ANALYZE say
                 "SELECT h.{k}, COALESCE(d.ver, 0), h.{c} FROM {t} h LEFT JOIN {d} d ON d.seg = 0 AND d.id = h.{k}
                  WHERE h.{c} IS NOT NULL AND h.{k} > ?1
                  UNION ALL
-                 SELECT h.{k}, d.ver, h.{c} FROM {d} d JOIN {t} h ON h.{k} = d.id
+                 SELECT d.id, d.ver, h.{c} FROM {d} d CROSS JOIN {t} h ON h.{k} = d.id
                  WHERE d.seg = 0 AND d.id <= ?1 AND h.{c} IS NOT NULL
                  ORDER BY 1",
                 d = self.t_del
@@ -2351,6 +2653,7 @@ impl SqliteIndex {
             while let Some(r) = it.next()? {
                 if stepped.is_multiple_of(SCAN_CHECK_ROWS) {
                     scan_step(conn, &mut cache_base);
+                    self.check_stop("read")?;
                 }
                 stepped += 1;
                 one.clear();
@@ -2380,6 +2683,7 @@ impl SqliteIndex {
             while let Some(r) = it.next()? {
                 if stepped.is_multiple_of(SCAN_CHECK_ROWS) {
                     scan_step(conn, &mut cache_base);
+                    self.check_stop("read")?;
                 }
                 rows.push((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?));
                 stepped += 1;
@@ -2429,10 +2733,11 @@ impl SqliteIndex {
             )
             .into());
         }
-        self.warm_segments(conn)?;
+        self.warm_segments(conn, &mut || false)?;
+        let checked = self.check_ahead(conn, plan)?;
         let _no_checkpoint = NoAutoCheckpoint::new(conn)?;
         let mut made: Option<(i64, i64)> = None;
-        let published = atomically_unless(conn, || {
+        let published = self.noted(conn, || atomically_unless(conn, || {
             self.check_instance(conn)?;
             // the instance: a plan of an index that was dropped and made again under the same name has the same version and tables
             if self.manifest_version(conn)? != (plan.version, plan.instance) {
@@ -2447,10 +2752,14 @@ impl SqliteIndex {
                     [],
                     |r| r.get(0),
                 )?;
-                if watermark != plan.watermark || !self.hosted_rows_planned(conn, plan)? {
+                if watermark != plan.watermark {
                     return Ok(false);
                 }
-                gone = self.refresh_changed(conn, plan)?;
+                self.require_publish_columns(conn)?;
+                gone = match self.refresh_changed(conn, plan, checked.as_ref())? {
+                    Some(gone) => gone,
+                    None => return Ok(false),
+                };
             }
             let seg: i64 = match &plan.staged {
                 Some(staged) => {
@@ -2465,9 +2774,8 @@ impl SqliteIndex {
                 }
                 None => conn.query_row(
                     &format!(
-                        "UPDATE {} SET next_seg = next_seg + 1, version = version + 1{} WHERE k = 1 RETURNING next_seg - 1",
-                        self.t_manifest,
-                        self.stamp_clause()
+                        "UPDATE {} SET next_seg = next_seg + 1, version = version + 1, stamp = random() WHERE k = 1 RETURNING next_seg - 1",
+                        self.t_manifest
                     ),
                     [],
                     |r| r.get(0),
@@ -2507,7 +2815,7 @@ impl SqliteIndex {
                     &format!("UPDATE {} SET watermark = ?1 WHERE k = 1", self.t_manifest),
                     [plan.new_watermark],
                 )?;
-                self.drop_tokens(conn, plan.new_watermark)?;
+                self.cut_log(conn)?;
                 kill_point!("seal.end");
                 return Ok(moved == 1);
             }
@@ -2521,9 +2829,10 @@ impl SqliteIndex {
                     self.hide(conn, seg, id)?;
                 }
             }
+            self.cut_log(conn)?;
             kill_point!("seal.end");
             Ok(true)
-        })?;
+        }))?;
         // a publish that wrote the image itself leaves the segment to be read from the database
         if published
             && plan.staged.is_some()
@@ -2534,9 +2843,11 @@ impl SqliteIndex {
         Ok(published)
     }
 
-    /// Host-column mode: the new watermark covers every host row between the old one and itself only when the plan read them all. A row
-    /// that was inserted into that range after the plan read the table would be lost to the tail, so the publish is refused (prepare again).
-    fn hosted_rows_planned(&self, conn: &Connection, plan: &SealPlan) -> Result<bool> {
+    /// Host-column mode: the publish of a seal compares the planned rows with the host's, so a connection that masks the key or the vector
+    /// column is refused: every planned row would read as gone and be hidden. The vector column may hold NULL, so its first row does not say
+    /// whether it is masked. It is readable when some row has a value, and also when no row does and every row is noted as NULL
+    /// (`seg = -1`, which the triggers keep).
+    fn require_publish_columns(&self, conn: &Connection) -> Result<()> {
         let Some(Host {
             table: t,
             col: c,
@@ -2544,25 +2855,40 @@ impl SqliteIndex {
             ..
         }) = &self.host
         else {
-            return Ok(true);
+            return Ok(());
         };
-        let planned: HashSet<i64> = plan.rows.iter().map(|r| r.0).collect();
-        let mut st = conn.prepare(&format!(
-            "SELECT {k} FROM {t} WHERE {c} IS NOT NULL AND {k} > ?1 AND {k} <= ?2"
-        ))?;
-        let mut it = st.query([plan.watermark, plan.new_watermark])?;
-        while let Some(r) = it.next()? {
-            if !planned.contains(&r.get::<_, i64>(0)?) {
-                return Ok(false);
+        let why = "a publish that cannot read it would hide the planned rows from search";
+        require_readable(conn, t, k, why)?;
+        let exists = |filter: String| {
+            conn.query_row(
+                &format!("SELECT EXISTS (SELECT 1 FROM {t} AS tv_host WHERE {filter})"),
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+        };
+        let hidden = match exists(format!("tv_host.{c} IS NOT NULL")) {
+            Ok(true) => false,
+            Ok(false) => exists(format!(
+                "NOT EXISTS (SELECT 1 FROM {} AS tv_mark WHERE tv_mark.seg = -1 AND tv_mark.id = tv_host.{k})",
+                self.t_del
+            ))?,
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::AuthorizationForStatementDenied =>
+            {
+                true
             }
+            Err(e) => return Err(e.into()),
+        };
+        if hidden {
+            return Err(hidden_column(t, c.trim_matches('"'), why));
         }
-        Ok(true)
+        Ok(())
     }
 
-    /// Host-column mode, at a publish: a row that the plan read and that now holds other bytes (a write that a rollback undid and another
-    /// write replaced leaves no mark, and the manifest `version` does not move) gets a fresh mark, so the segment does not absorb it and the
-    /// tail keeps it. The check reads the planned rows of the host once more, inside the publish; a row that is gone has its mark already.
-    fn refresh_changed(&self, conn: &Connection, plan: &SealPlan) -> Result<Vec<i64>> {
+    /// Host-column mode: the new watermark covers every host row between the old one and itself only when the plan read them all. A row
+    /// that was inserted into that range after the plan read the table would be lost to the tail, so the publish is refused (prepare
+    /// again). These are the rows of the range that the plan did not read.
+    fn unplanned_rows(&self, conn: &Connection, plan: &SealPlan) -> Result<Vec<i64>> {
         let Some(Host {
             table: t,
             col: c,
@@ -2572,50 +2898,265 @@ impl SqliteIndex {
         else {
             return Ok(Vec::new());
         };
+        let planned: HashSet<i64> = plan.rows.iter().map(|r| r.0).collect();
+        let mut st = conn.prepare(&format!(
+            "SELECT {k} FROM {t} WHERE {c} IS NOT NULL AND {k} > ?1 AND {k} <= ?2"
+        ))?;
+        let mut it = st.query([plan.watermark, plan.new_watermark])?;
+        let mut found = Vec::new();
+        while let Some(r) = it.next()? {
+            let id = r.get::<_, i64>(0)?;
+            if !planned.contains(&id) {
+                found.push(id);
+            }
+        }
+        Ok(found)
+    }
+
+    /// The planned rows of `rows` (positions in the plan) that the host now holds with other bytes, and those that it no longer holds.
+    fn compare_planned(
+        &self,
+        conn: &Connection,
+        plan: &SealPlan,
+        rows: impl Iterator<Item = usize>,
+    ) -> Result<(Vec<i64>, Vec<i64>)> {
+        let (mut changed, mut gone) = (Vec::new(), Vec::new());
+        let Some(Host {
+            table: t,
+            col: c,
+            id: k,
+            ..
+        }) = &self.host
+        else {
+            return Ok((changed, gone));
+        };
         let mut read = conn.prepare(&format!("SELECT {c} FROM {t} WHERE {k} = ?1"))?;
-        let mut gone = Vec::new();
-        for (&(id, _), &hash) in plan.rows.iter().zip(&plan.hashes) {
-            let now: Option<Option<Vec<u8>>> = read.query_row([id], |r| r.get(0)).optional()?;
-            match now.flatten() {
-                Some(b) if hash_of(&b) != hash => self.mark(conn, id)?,
-                Some(_) => {}
+        for at in rows {
+            let id = plan.rows[at].0;
+            let same: Option<Option<bool>> = read
+                .query_row([id], |r| {
+                    Ok(r.get_ref(0)?
+                        .as_blob_or_null()?
+                        .map(|b| hash_of(b) == plan.hashes[at]))
+                })
+                .optional()?;
+            match same.flatten() {
+                Some(false) => changed.push(id),
+                Some(true) => {}
                 None => gone.push(id),
             }
         }
-        Ok(gone)
+        Ok((changed, gone))
+    }
+
+    /// Reads the whole plan against the host in a read transaction of its own, so that the publish has little left to read while it holds
+    /// the write lock: a tail of 5,000 rows is 15 MB of host vectors at 768 dimensions. None when there is nothing to check ahead, and the
+    /// publish then does what it has to under the lock: inside the host's transaction, a plan that is stale by its `version` or
+    /// `watermark` (refused under the lock before a row is read), an empty change log, or a column that an authorizer masks or denies.
+    /// Every other error is the publish's own: an interrupt ends it, and a failed rollback must not be passed over.
+    fn check_ahead(&self, conn: &Connection, plan: &SealPlan) -> Result<Option<Checked>> {
+        if self.host.is_none() || !conn.is_autocommit() {
+            return Ok(None);
+        }
+        let checked = reading(conn, || {
+            self.check_instance(conn)?;
+            // a masked column reads as NULL
+            let (version, watermark, stamp): (Option<i64>, Option<i64>, Option<i64>) = conn
+                .query_row(
+                    &format!(
+                        "SELECT version, watermark, stamp FROM {} WHERE k = 1",
+                        self.t_manifest
+                    ),
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?;
+            let (Some(stamp), true) = (
+                stamp,
+                version == Some(plan.version) && watermark == Some(plan.watermark),
+            ) else {
+                return Ok(None);
+            };
+            let head: Option<(Option<i64>, Option<i64>)> = conn
+                .query_row(
+                    &format!(
+                        "SELECT seq, token FROM {} ORDER BY seq DESC LIMIT 1",
+                        self.t_log
+                    ),
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((Some(seq), Some(token))) = head else {
+                return Ok(None);
+            };
+            self.require_publish_columns(conn)?;
+            let mut suspects = self.unplanned_rows(conn, plan)?;
+            let (changed, gone) = self.compare_planned(conn, plan, 0..plan.rows.len())?;
+            suspects.extend(changed);
+            suspects.extend(gone);
+            // the publish marks the older copy of an updated row: the images are read here, not under the write lock
+            if plan.rows.iter().any(|r| r.0 <= plan.watermark) {
+                self.segments(conn, &mut || false)?;
+            }
+            Ok(Some(Checked {
+                stamp,
+                head: (seq, token),
+                suspects,
+            }))
+        });
+        match checked {
+            Err(SqliteError::Sqlite(e))
+                if e.sqlite_error_code()
+                    == Some(rusqlite::ErrorCode::AuthorizationForStatementDenied) =>
+            {
+                Ok(None)
+            }
+            other => other,
+        }
+    }
+
+    /// The ids that may differ from what `check_ahead` saw: its suspects and the ids of the log entries after its last one. None when the
+    /// log no longer goes on from that entry (another publish or a settle came, or the entry was cut): then everything is read again.
+    fn changed_since(&self, conn: &Connection, checked: &Checked) -> Result<Option<BTreeSet<i64>>> {
+        let stamp: Option<i64> = conn.query_row(
+            &format!("SELECT stamp FROM {} WHERE k = 1", self.t_manifest),
+            [],
+            |r| r.get(0),
+        )?;
+        let token: Option<Option<i64>> = conn
+            .query_row(
+                &format!("SELECT token FROM {} WHERE seq = ?1", self.t_log),
+                [checked.head.0],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if stamp != Some(checked.stamp) || token.flatten() != Some(checked.head.1) {
+            return Ok(None);
+        }
+        let mut ids: BTreeSet<i64> = checked.suspects.iter().copied().collect();
+        let mut st = conn.prepare(&format!("SELECT id FROM {} WHERE seq > ?1", self.t_log))?;
+        let mut it = st.query([checked.head.0])?;
+        while let Some(r) = it.next()? {
+            ids.insert(r.get(0)?);
+        }
+        Ok(Some(ids))
+    }
+
+    /// Host-column mode, at a publish, under the write lock: a row that the plan read and that now holds other bytes (a write that a rollback
+    /// undid and another write replaced leaves no mark, and the manifest `version` does not move) gets a fresh mark, so the segment does
+    /// not absorb it and the tail keeps it. Returns the planned rows that are gone (they have their marks already), or None when the
+    /// publish has to be refused because the range of the new watermark holds a row that the plan did not read.
+    fn refresh_changed(
+        &self,
+        conn: &Connection,
+        plan: &SealPlan,
+        checked: Option<&Checked>,
+    ) -> Result<Option<Vec<i64>>> {
+        let since = match checked {
+            Some(c) => self.changed_since(conn, c)?,
+            None => None,
+        };
+        let (changed, gone) = match since {
+            // the rows of the plan are in the order of the ids
+            Some(ids) => {
+                let mut again = Vec::new();
+                for id in ids {
+                    match plan.rows.binary_search_by_key(&id, |r| r.0) {
+                        Ok(at) => again.push(at),
+                        Err(_) if id > plan.watermark && id <= plan.new_watermark => {
+                            if self.holds_vector(conn, id)? {
+                                return Ok(None);
+                            }
+                        }
+                        Err(_) => {}
+                    }
+                }
+                self.compare_planned(conn, plan, again.into_iter())?
+            }
+            None => {
+                if !self.unplanned_rows(conn, plan)?.is_empty() {
+                    return Ok(None);
+                }
+                self.compare_planned(conn, plan, 0..plan.rows.len())?
+            }
+        };
+        for id in changed {
+            self.mark(conn, id)?;
+        }
+        Ok(Some(gone))
+    }
+
+    /// whether the host has a row `id` with a vector
+    fn holds_vector(&self, conn: &Connection, id: i64) -> Result<bool> {
+        let Some(Host {
+            table: t,
+            col: c,
+            id: k,
+            ..
+        }) = &self.host
+        else {
+            return Ok(false);
+        };
+        Ok(conn
+            .prepare_cached(&format!(
+                "SELECT EXISTS (SELECT 1 FROM {t} WHERE {k} = ?1 AND {c} IS NOT NULL)"
+            ))?
+            .query_row([id], |r| r.get(0))?)
     }
 
     /// a fresh `seg = 0` mark of a host row: the row is searched from the host and hidden in every segment
     fn mark(&self, conn: &Connection, id: i64) -> Result<()> {
-        conn.execute(
-            &format!(
-                "INSERT INTO {} (seg, id, ver) VALUES (0, ?1, random()) ON CONFLICT (seg, id) DO UPDATE SET ver = excluded.ver",
-                self.t_del
-            ),
-            [id],
-        )?;
-        // the mark puts the row in the tail, and a tail row has a token. It is a new one: a change that passed the triggers left the old one
-        conn.execute(
-            &format!(
-                "INSERT INTO {} (seg, id, ver) VALUES ({TAIL_TOKENS}, ?1, random()) ON CONFLICT (seg, id) DO UPDATE SET ver = excluded.ver",
-                self.t_del
-            ),
-            [id],
-        )?;
-        Ok(())
+        conn.prepare_cached(&format!(
+            "INSERT INTO {} (seg, id, ver) VALUES (0, ?1, random()) ON CONFLICT (seg, id) DO UPDATE SET ver = excluded.ver",
+            self.t_del
+        ))?
+        .execute([id])?;
+        // the mark puts the row in the tail, and the log names every tail row
+        self.log_change(conn, id)
     }
 
-    /// Host-column mode, at a publish, after the marks and with the new watermark: the tokens of the rows that are no longer in the tail go
-    fn drop_tokens(&self, conn: &Connection, watermark: i64) -> Result<()> {
-        conn.execute(
-            &format!(
-                "DELETE FROM {d} AS tv_token WHERE tv_token.seg = {TAIL_TOKENS} AND tv_token.id <= ?1
-                   AND NOT EXISTS (SELECT 1 FROM {d} AS tv_mark WHERE tv_mark.seg = 0 AND tv_mark.id = tv_token.id)",
-                d = self.t_del
-            ),
-            [watermark],
+    /// Keeps of the change log the entries that are needed, as the rows stand now: the last one of each id that is a tail row (own vectors: a
+    /// row with `seg = 0`; host column: an id with a `seg = 0` mark, or a host row above the watermark, whose vector is not looked at, as a
+    /// connection can have it masked). The caller has checked that the host's key is readable (`gone_marks`); the columns of the index are
+    /// checked here, because a masked one would remove entries that other connections need. Returns how many superseded entries and how
+    /// many ids that are no tail row it removed: a caller that removed some of the latter replaces the `stamp`.
+    fn cut_log(&self, conn: &Connection) -> Result<(usize, usize)> {
+        let log = &self.t_log;
+        let rows = match self.host {
+            Some(_) => [(&self.t_del, "seg"), (&self.t_del, "id")],
+            None => [(&self.t_vec, "seg"), (&self.t_vec, "id")],
+        };
+        for (table, column) in [(log, "seq"), (log, "id")].into_iter().chain(rows) {
+            require_readable(
+                conn,
+                table,
+                column,
+                "a call that cannot read it would remove entries of the change log that searches need",
+            )?;
+        }
+        let superseded = conn.execute(
+            &format!("DELETE FROM {log} WHERE seq NOT IN (SELECT max(seq) FROM {log} GROUP BY id)"),
+            [],
         )?;
-        Ok(())
+        let tail_row = match &self.host {
+            Some(Host {
+                table: t, id: k, ..
+            }) => format!(
+                "EXISTS (SELECT 1 FROM {d} AS tv_mark WHERE tv_mark.seg = 0 AND tv_mark.id = tv_log.id)
+                 OR (tv_log.id > (SELECT watermark FROM {m} WHERE k = 1) AND EXISTS (SELECT 1 FROM {t} AS tv_host WHERE tv_host.{k} = tv_log.id))",
+                d = self.t_del,
+                m = self.t_manifest
+            ),
+            None => format!(
+                "EXISTS (SELECT 1 FROM {} AS tv_vec WHERE tv_vec.id = tv_log.id AND tv_vec.seg = 0)",
+                self.t_vec
+            ),
+        };
+        let left = conn.execute(
+            &format!("DELETE FROM {log} AS tv_log WHERE NOT ({tail_row})"),
+            [],
+        )?;
+        Ok((superseded, left))
     }
 
     /// Host-column mode, at a publish: the marks of `<name>_tv_del` with `seg = 0` whose row the plan read as it still is (same `ver`) are
@@ -2651,16 +3192,17 @@ impl SqliteIndex {
                     }
                 }
             }
-            self.settle_gone(conn, &old_segments, &gone)?;
+            self.settle_gone(conn, &old_segments, &gone, &mut || false)?;
         }
+        let mut remove = conn.prepare(&format!(
+            "DELETE FROM {} WHERE seg = 0 AND id = ?1",
+            self.t_del
+        ))?;
         for (id, ver) in marks {
             let absorbed = planned.get(&id) == Some(&ver);
             let unheld = !planned.contains_key(&id) && id > plan.watermark;
             if absorbed || unheld {
-                conn.execute(
-                    &format!("DELETE FROM {} WHERE seg = 0 AND id = ?1", self.t_del),
-                    [id],
-                )?;
+                remove.execute([id])?;
             }
         }
         Ok(())
@@ -2698,12 +3240,21 @@ impl SqliteIndex {
     /// inserted again, its row exists and the mark stays (the tail reads it, and the insert wrote its own mark); if it is gone, no later
     /// state of the plan can bring a copy back. A copy in the segment that this call publishes is hidden by the caller (`gone` of a seal,
     /// `newly` of a merge).
-    fn settle_gone(&self, conn: &Connection, segments: &Loaded, gone: &[i64]) -> Result<()> {
+    fn settle_gone(
+        &self,
+        conn: &Connection,
+        segments: &Loaded,
+        gone: &[i64],
+        stop: &mut dyn FnMut() -> bool,
+    ) -> Result<()> {
         let mut drop = conn.prepare(&format!(
             "DELETE FROM {} WHERE seg = 0 AND id = ?1",
             self.t_del
         ))?;
-        for &id in gone {
+        for (k, &id) in gone.iter().enumerate() {
+            if k.is_multiple_of(64) && stop() {
+                return Err(SqliteError::Stopped);
+            }
             for (s, segment) in segments {
                 if segment.row_of(id).is_some() {
                     self.hide(conn, *s, id)?;
@@ -2717,12 +3268,12 @@ impl SqliteIndex {
     /// Reads the segments into the handle before a publish or a settle takes the write lock, when there are marks to settle: the settle asks
     /// each segment whether it holds the id, and a handle that has not searched yet would read every image while all writers wait. The
     /// transaction reads the segments that it sees again (a segment that arrived in between is read there).
-    fn warm_segments(&self, conn: &Connection) -> Result<()> {
+    fn warm_segments(&self, conn: &Connection, stop: &mut dyn FnMut() -> bool) -> Result<()> {
         if self.host.is_some() && conn.is_autocommit() {
             reading(conn, || {
                 self.check_instance(conn)?;
-                if !self.gone_marks(conn)?.is_empty() {
-                    self.segments(conn, &mut || false)?;
+                if !self.gone_marks(conn)?.is_empty() && self.segments(conn, stop)?.is_none() {
+                    return Err(SqliteError::Stopped);
                 }
                 Ok(())
             })?;
@@ -2730,14 +3281,28 @@ impl SqliteIndex {
         Ok(())
     }
 
-    /// Whether `tail_limit` marks of deleted host rows have piled up, so that a [`SqliteIndex::settle`] is due (what `maintain` asks). A host
-    /// that runs its own seal and merge steps asks it where it asks whether the tail is full.
+    /// Whether a [`SqliteIndex::settle`] is due (what `maintain` asks): the change log holds more than twice `tail_limit` entries and
+    /// more than twice what this handle's last settle left in it, or `tail_limit` marks of deleted host rows have piled up. A host that
+    /// runs its own seal and merge steps asks it where it asks whether the tail is full.
     pub fn settle_due(&self, conn: &Connection) -> Result<bool> {
-        if self.host.is_none() {
-            return Ok(false);
+        // both are counted up to their limit, so a poll of an index with little to do stays cheap
+        let left = self.log_floor.load(Ordering::Relaxed);
+        let cap = (self.kept_rows() as u64).max(left.saturating_mul(2));
+        let entries: i64 = conn.query_row(
+            &format!(
+                "SELECT count(*) FROM (SELECT 1 FROM {} LIMIT ?1)",
+                self.t_log
+            ),
+            [cap.saturating_add(1).min(i64::MAX as u64) as i64],
+            |r| r.get(0),
+        )?;
+        // a seal or another handle's settle has made the log shorter than what was left
+        self.log_floor.fetch_min(entries as u64, Ordering::Relaxed);
+        let long = entries as u64 > cap;
+        if long || self.host.is_none() {
+            return Ok(long);
         }
-        // the marks are counted first (a range of the primary key, at most `tail_limit` of them): the host rows are looked up only when enough
-        // marks are there, so a poll of an index with little to do stays cheap
+        // the host rows are looked up only when enough marks are there
         let limit = self.cfg.tail_limit as usize;
         let marks: i64 = conn.query_row(
             &format!(
@@ -2750,35 +3315,67 @@ impl SqliteIndex {
         Ok(marks as usize >= limit && self.gone_marks(conn)?.len() >= limit)
     }
 
-    /// Host-column mode: turns the `seg = 0` marks of host rows that are gone into marks on the segments that hold a copy, in one short
-    /// publish that seals nothing (a workload of deletes only fills no tail, so no seal is due, and the marks would stay until a merge took
-    /// the segment that holds the copy). `maintain` calls it when `tail_limit` of them have piled up. It changes no row that a search
-    /// returns, so it replaces no `stamp` and moves no `version` (a plan of a seal or a merge that is being built stays valid), and gives
-    /// the marks a new token. True when it changed anything. An index over its own vectors has no such marks: false.
+    /// Cuts the change log to the entries that are needed and, over a host column, turns the `seg = 0` marks of host rows that are gone
+    /// into marks on the segments that hold a copy, in one short publish that seals nothing (updates of the same few rows, or a workload of
+    /// deletes only, fill no tail, so no seal is due). `maintain` calls it when [`SqliteIndex::settle_due`] says so. It changes no row that
+    /// a search returns and moves no `version`, so a plan of a seal or a merge that is being built stays valid. It gives changed marks a new
+    /// token, and replaces the `stamp` when an id left the log, so that every reader reads the whole log once. True when it changed anything.
     pub fn settle(&self, conn: &Connection) -> Result<bool> {
-        if self.host.is_none() {
-            return Ok(false);
-        }
-        self.warm_segments(conn)?;
+        self.check_stop("start")?;
+        let mut stop = || self.stopped("settle");
+        self.warm_segments(conn, &mut stop)?;
         let _no_checkpoint = NoAutoCheckpoint::new(conn)?;
-        atomically_unless(conn, || {
+        self.noted(conn, || atomically_unless(conn, || {
             self.check_instance(conn)?;
+            self.check_stop("settle")?;
             let gone = self.gone_marks(conn)?;
-            if gone.is_empty() {
-                return Ok(false);
+            if !gone.is_empty() {
+                let Some(segments) = self.segments(conn, &mut stop)? else {
+                    return Err(SqliteError::Stopped);
+                };
+                self.settle_gone(conn, &segments, &gone, &mut stop)?;
+                self.new_marks_token(conn)?;
             }
-            let segments = self.segments(conn, &mut || false)?.unwrap_or_default();
-            self.settle_gone(conn, &segments, &gone)?;
-            self.new_marks_token(conn)?;
-            kill_point!("settle.end");
-            Ok(true)
-        })
+            self.check_stop("settle")?;
+            let (superseded, left) = self.cut_log(conn)?;
+            self.check_stop("settle")?;
+            if left > 0 {
+                let stamped = conn.execute(
+                    &format!(
+                        "UPDATE {} SET stamp = random() WHERE k = 1",
+                        self.t_manifest
+                    ),
+                    [],
+                )?;
+                if stamped != 1 {
+                    return Err(Error::Argument(format!(
+                        "the new stamp was not stored (a trigger of the host on `{}` ignored it): the change is refused",
+                        self.t_manifest
+                    ))
+                    .into());
+                }
+            }
+            // a hint for `settle_due` only: after a rollback it is at most too low, and a settle comes early
+            let entries: i64 =
+                conn.query_row(&format!("SELECT count(*) FROM {}", self.t_log), [], |r| {
+                    r.get(0)
+                })?;
+            self.log_floor.store(entries as u64, Ordering::Relaxed);
+            let changed = !gone.is_empty() || superseded + left > 0;
+            if changed {
+                kill_point!("settle.end");
+            }
+            Ok(changed)
+        }))
     }
 
     /// Seals the tail into a segment (`prepare_seal` and `publish`, on this connection). False when the tail is empty.
     pub fn seal(&self, conn: &Connection) -> Result<bool> {
         match self.prepare_seal(conn)? {
-            Some(plan) => self.publish(conn, &plan),
+            Some(plan) => {
+                self.check_stop("publish")?;
+                self.publish(conn, &plan)
+            }
             None => Ok(false),
         }
     }
@@ -2828,7 +3425,11 @@ impl SqliteIndex {
         let mut put = |bytes: &[u8]| -> Result<()> {
             let k = parts;
             if staging.is_some() {
-                if st.execute(params![seg, k, bytes, self.instance])? != 1 {
+                let stop = || self.stopped("stage");
+                let written = self.paced(&stop, || {
+                    Ok(st.execute(params![seg, k, bytes, self.instance])?)
+                })?;
+                if written != 1 {
                     return Err(Error::Argument(
                         "this handle belongs to an index that was dropped and made again: open the index again".into(),
                     )
@@ -2875,9 +3476,8 @@ impl SqliteIndex {
         // a statement that a host trigger turned into a no-op changed no row: the publish is refused
         Ok(conn.execute(
             &format!(
-                "UPDATE {} SET version = version + 1{} WHERE k = 1",
-                self.t_manifest,
-                self.stamp_clause()
+                "UPDATE {} SET version = version + 1, stamp = random() WHERE k = 1",
+                self.t_manifest
             ),
             [],
         )? == 1)
@@ -2914,7 +3514,7 @@ impl SqliteIndex {
     /// Takes `n` ids for a staging, enters them in `live_stages`, and deletes the images that nothing can still be waiting for. Returns the first id
     /// and what keeps the ids entered.
     fn begin_stage(&self, conn: &Connection, n: i64) -> Result<(i64, Arc<LiveStage>)> {
-        let (first, held, live) = {
+        let (first, held, live) = self.paced(&|| false, || {
             let _order = self.stage_order.lock().unwrap_or_else(|p| p.into_inner());
             let first = self.reserve_ids(conn, n)?;
             let live: Vec<i64> = self
@@ -2924,31 +3524,51 @@ impl SqliteIndex {
                 .iter()
                 .copied()
                 .collect();
-            (
+            Ok((
                 first,
                 LiveStage::new(&self.live_stages, first..first + n),
                 live,
-            )
-        };
-        self.drop_unnamed_images(conn, first, &live)?;
+            ))
+        })?;
+        let stop = || self.stopped("stage");
+        self.delete_unnamed_images(conn, first, &live, &[], &stop)?;
         Ok((first, held))
     }
 
-    /// Deletes staged images that no segment names and that no publish can still be waiting for: the ones under an id below `below`, the ids just
-    /// taken (a plan that was killed, refused or dropped). `live` are the ids that other plans of this handle hold: they stay. A staging of
-    /// another handle that is still in progress under an older id loses its rows and its publish is refused (`staged_intact`), so the caller
-    /// plans again. Four parts a statement, each a transaction of its own.
-    fn drop_unnamed_images(&self, conn: &Connection, below: i64, live: &[i64]) -> Result<()> {
-        let live: Vec<String> = live.iter().map(i64::to_string).collect();
+    /// Deletes images that no segment names and that no publish can still be waiting for: the ones under an id below `below` that no plan
+    /// of this handle holds (a plan that was killed, refused, or dropped, and the inputs of a merge whose cleanup did not finish), and the
+    /// images of `merged`, the inputs that a publish has just taken out, whoever holds their ids. A staging of another handle that is still
+    /// in progress under an older id loses its rows and its publish is refused (`staged_intact`), so the caller plans again. Four parts a
+    /// statement, each a transaction of its own; `Stopped` when `stop` says so before one. They are paced (`paced`).
+    fn delete_unnamed_images(
+        &self,
+        conn: &Connection,
+        below: i64,
+        live: &[i64],
+        merged: &[i64],
+        stop: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        let list = |ids: &[i64]| ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
         let sql = format!(
-            "DELETE FROM {i} WHERE rowid IN (SELECT rowid FROM {i} WHERE seg NOT IN (SELECT id FROM {s}) AND seg NOT IN ({live}) AND seg < ?1 LIMIT 4) AND (SELECT instance FROM {m} WHERE k = 1) = ?2",
-            live = live.join(","),
+            "DELETE FROM {i} WHERE rowid IN (SELECT rowid FROM {i} WHERE seg NOT IN (SELECT id FROM {s}) AND (seg IN ({merged}) OR (seg NOT IN ({live}) AND seg < ?1)) LIMIT 4) AND (SELECT instance FROM {m} WHERE k = 1) = ?2",
+            merged = list(merged),
+            live = list(live),
             i = self.t_img,
             s = self.t_seg,
             m = self.t_manifest
         );
-        while conn.execute(&sql, params![below, self.instance])? > 0 {}
-        Ok(())
+        loop {
+            let n = self.paced(stop, || {
+                let start = Instant::now();
+                let n = conn.execute(&sql, params![below, self.instance])?;
+                self.cleanup_longest_ns
+                    .fetch_max(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                Ok(n)
+            })?;
+            if n == 0 {
+                return Ok(());
+            }
+        }
     }
 
     /// Writes the image of `plan` to the database now, before `publish`, in transactions of at most `STAGE_BYTES` each, so that the publish
@@ -2964,6 +3584,7 @@ impl SqliteIndex {
                 Error::Argument("this plan was not built by this index handle".into()).into(),
             );
         }
+        self.check_stop("start")?;
         if plan.staged.is_some() {
             return Ok(true);
         }
@@ -2983,7 +3604,10 @@ impl SqliteIndex {
             _live: live,
         });
         drop(guard);
-        self.checkpoint_wal(conn)?;
+        // the image is staged: a stop from here on leaves the checkpoint out and nothing else
+        if !self.stopped("checkpoint") {
+            self.checkpoint_wal(conn)?;
+        }
         Ok(true)
     }
 
@@ -2994,6 +3618,7 @@ impl SqliteIndex {
                 Error::Argument("this plan was not built by this index handle".into()).into(),
             );
         }
+        self.check_stop("start")?;
         if plan.outputs.is_empty() || plan.outputs.iter().all(|o| o.staged.is_some()) {
             return Ok(!plan.outputs.is_empty());
         }
@@ -3028,7 +3653,9 @@ impl SqliteIndex {
         }
         kill_point!("stage.done");
         drop(guard);
-        self.checkpoint_wal(conn)?;
+        if !self.stopped("checkpoint") {
+            self.checkpoint_wal(conn)?;
+        }
         Ok(true)
     }
 
@@ -3080,37 +3707,29 @@ impl SqliteIndex {
         );
     }
 
-    /// Deletes the image rows of the segments `ids`, which a merge has taken out of `<name>_tv_seg`: four parts a statement, each a
-    /// transaction of its own, so that a writer of the host gets the lock between them (issue #745). Only rows that no segment names are
-    /// deleted, so a segment that is back (a rolled back publish) keeps its image. Call it on an idle connection. The cleanup is best
-    /// effort and ends quietly on any error (a lock held by another writer, a full disk, an I/O error): the merge has committed and must
-    /// not be reported as failed. No error is hidden by this and no image is left for good: the next staging runs `drop_unnamed_images`,
-    /// which deletes the same rows (every image that no segment names below its ids) and returns its errors (`begin_stage` uses `?`),
-    /// and nothing grows before a staging.
-    fn drop_images(&self, conn: &Connection, ids: &[i64]) {
-        if ids.is_empty() {
-            return;
-        }
-        let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
-        let sql = format!(
-            "DELETE FROM {i} WHERE rowid IN (SELECT rowid FROM {i} WHERE seg IN ({list}) AND seg NOT IN (SELECT id FROM {s}) LIMIT 4) AND (SELECT instance FROM {m} WHERE k = 1) = ?1",
-            i = self.t_img,
-            s = self.t_seg,
-            m = self.t_manifest
-        );
+    /// The cleanup after a merge: deletes the image rows of the segments `merged`, which the publish has taken out of `<name>_tv_seg`, and
+    /// whatever else under a lower id than the newest of them no segment names and no plan of this handle holds (what an earlier cleanup
+    /// left), in statements of four parts, each a
+    /// transaction of its own, so that a writer of the host gets the lock between them (issue #745). A segment that is back (a rolled back
+    /// publish) keeps its image. Call it on an idle connection. The cleanup is best effort and ends quietly on any error (a lock held by
+    /// another writer, a full disk, an I/O error) and on a stop: the merge has committed and must not be reported as failed. No image is
+    /// left for good: the next staging, or the cleanup of a later merge of a newer segment, deletes it, and a staging returns its errors.
+    fn clean_after_merge(&self, conn: &Connection, merged: &[i64]) {
+        // a test comes here between the commit of the publish and the cleanup; nothing stops here
+        let _ = self.stopped("cleanup-start");
+        // only ids below the newest input are swept: what another handle is staging now was taken after that segment was published
+        let below = merged.iter().copied().max().unwrap_or(0);
+        let live: Vec<i64> = self
+            .live_stages
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .copied()
+            .collect();
         let _guard = NoAutoCheckpoint::new(conn).ok().flatten();
-        loop {
-            let start = std::time::Instant::now();
-            let n = match conn.execute(&sql, params![self.instance]) {
-                Ok(n) => n,
-                Err(_) => break,
-            };
-            self.cleanup_longest_ns
-                .fetch_max(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
-            if n == 0 {
-                break;
-            }
-        }
+        // a host that stops the maintenance does not wait for the cleanup either
+        let stop = || self.stopped("cleanup");
+        let _ = self.delete_unnamed_images(conn, below, &live, merged, &stop);
     }
 
     /// sets the bytes of staged image after which the staging checkpoints the WAL (a test lowers it; the default is 32 MiB). It is
@@ -3320,16 +3939,24 @@ impl SqliteIndex {
         Ok(())
     }
 
-    /// The hidden rows of every segment, as `hidden_bits` gives them, for a search of a stamped index over a host column. The marks with
-    /// `seg > 0` change only in a publish, so their bits are kept in the handle under `marks_key` and read again only when the key is
-    /// another one; the marks with `seg = 0` (what changed since the last seal) are read every time, and those that are new since the
-    /// last search are applied to the bits that it left (see `KeptChanged`).
-    fn hidden_all(&self, conn: &Connection, segments: &Loaded) -> Result<Vec<(Vec<u64>, usize)>> {
-        let Some(key) = self.marks_key(conn)? else {
-            return segments
+    /// The hidden rows of every segment, as `hidden_bits` gives them, for a search of an index over a host column. The marks with `seg > 0`
+    /// change only in a publish, so their bits are kept in the handle under `marks_key` and read again only when the key is another one.
+    /// What changed since is the ids of the change log: those of the entries after the last search's are applied to the bits that it left
+    /// (see `KeptChanged`), and no mark with `seg = 0` is listed.
+    fn hidden_all(
+        &self,
+        conn: &Connection,
+        segments: &Loaded,
+        memo: &mut LogMemo,
+    ) -> Result<Vec<(Vec<u64>, usize)>> {
+        let each = || {
+            segments
                 .iter()
                 .map(|(id, segment)| self.hidden_bits(conn, *id, segment))
-                .collect();
+                .collect()
+        };
+        let Some(key) = self.marks_key(conn)? else {
+            return each();
         };
         let kept = {
             let k = self.kept_marks.lock().unwrap_or_else(|p| p.into_inner());
@@ -3362,39 +3989,28 @@ impl SqliteIndex {
                 bits
             }
         };
-        let mut changed: Vec<i64> = {
-            let mut st = conn.prepare(&format!("SELECT id FROM {} WHERE seg = 0", self.t_del))?;
-            st.query_map([], |r| r.get(0))?
-                .collect::<std::result::Result<_, _>>()?
-        };
-        // the order of the key, which the query gives; a plan of SQLite that gives another one is sorted
-        if !changed.is_sorted() {
-            changed.sort_unstable();
-        }
-        self.marks_read
-            .fetch_add(changed.len() as u64, Ordering::Relaxed);
         // taken out and put back, so that no search waits for the work of another: one that finds nothing kept starts from `base`
         let slot = || self.kept_changed.lock().unwrap_or_else(|p| p.into_inner());
-        let taken = slot().take();
-        let mut kept = taken
-            .filter(|k| k.key == key && all_in(&k.ids, &changed))
-            .unwrap_or_else(|| KeptChanged {
-                key,
-                ids: Vec::new(),
-                bits: (*base).clone(),
-            });
-        let mut applied = kept.ids.iter().peekable();
-        for &c in &changed {
-            if applied.next_if_eq(&&c).is_some() {
-                continue;
-            }
+        let taken = slot().take().filter(|k| k.key == key);
+        let from = taken.as_ref().and_then(|k| k.at);
+        let Some(log) = self.read_log(conn, from, memo)? else {
+            return each();
+        };
+        let mut kept = taken.filter(|_| !log.whole).unwrap_or_else(|| KeptChanged {
+            key,
+            at: None,
+            bits: (*base).clone(),
+        });
+        self.marks_read
+            .fetch_add(log.changed.len() as u64, Ordering::Relaxed);
+        for &(changed, _) in &log.changed {
             for (id, segment) in segments {
-                if let Some(row) = segment.row_of(c) {
+                if let Some(row) = segment.row_of(changed) {
                     kept.bits.get_mut(id).unwrap()[row >> 6] |= 1 << (row & 63);
                 }
             }
         }
-        kept.ids = changed;
+        kept.at = log.head;
         let hidden = (segments.iter())
             .map(|(id, _)| {
                 let bits = kept.bits[id].clone();
@@ -3485,9 +4101,8 @@ impl SqliteIndex {
         self.snapshot_reads.load(Ordering::Relaxed)
     }
 
-    /// how many rows of `<name>_tv_del` the snapshots of this handle have read (the marks with `seg > 0` of a segment, the marks with
-    /// `seg = 0` once for the hidden rows): a test of the cost of a search after a change
-    /// reads it
+    /// how many marks of `<name>_tv_del` and ids of the change log the snapshots of this handle have read for the hidden rows: a test of
+    /// the cost of a search after a change reads it
     #[doc(hidden)]
     pub fn marks_read(&self) -> u64 {
         self.marks_read.load(Ordering::Relaxed)
@@ -3500,63 +4115,48 @@ impl SqliteIndex {
         self.tail_vectors_read.load(Ordering::Relaxed)
     }
 
-    /// Whether every change of a tail row gives it a new token: an index over its own vectors has had one in `ver` of the row all along;
-    /// over a host column the triggers have to write it, and those of an index made before the tokens do not. A connection that may not read
-    /// the triggers reads every vector, as it did before.
-    fn tail_has_tokens(&self, conn: &Connection) -> Result<bool> {
-        if self.host.is_none() {
-            return Ok(true);
+    /// What the change log of the connection's snapshot holds after the entry `from`, or the whole of it when that entry is not there.
+    /// `None`: the connection may not read the log (an authorizer denies or masks it).
+    fn read_log(
+        &self,
+        conn: &Connection,
+        from: Option<LogPos>,
+        memo: &mut LogMemo,
+    ) -> Result<Option<Arc<LogRead>>> {
+        if let Some((at, read)) = memo
+            && *at == from
+        {
+            return Ok(Some(Arc::clone(read)));
         }
-        let manifest = local(&self.t_manifest).trim_matches('"');
-        let Some(name) = manifest.strip_suffix("_tv_manifest") else {
-            return Ok(false);
+        let entries = |first: Option<i64>| -> rusqlite::Result<Vec<(i64, i64, i64)>> {
+            // the whole log is read with no condition: a masked `seq` is NULL, which no condition finds, and the log would look empty
+            let from = first.map_or("", |_| "WHERE seq >= ?1");
+            conn.prepare_cached(&format!(
+                "SELECT seq, id, token FROM {} {from} ORDER BY seq",
+                self.t_log
+            ))?
+            .query_map(rusqlite::params_from_iter(first), |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect()
         };
-        let [nul, upd, del] = ["nul", "upd", "del"].map(|s| format!("{name}_tv_{s}"));
-        // names are letters, digits and underscores, so `-4` in the text of a trigger is the token statement
-        let written = conn.query_row(
-            &format!(
-                "SELECT count(*) FROM main.sqlite_master WHERE type = 'trigger' AND name COLLATE NOCASE IN (?1, ?2, ?3)
-                   AND instr(sql, '{TAIL_TOKENS}') > 0"
-            ),
-            [nul, upd, del],
-            |r| r.get::<_, i64>(0),
-        );
-        match written {
-            Ok(n) => Ok(n == 3),
-            Err(rusqlite::Error::SqliteFailure(e, _))
-                if e.code == rusqlite::ErrorCode::AuthorizationForStatementDenied =>
-            {
-                Ok(false)
-            }
-            Err(e) => Err(e.into()),
-        }
-    }
-
-    /// The ids of the tail with their tokens, without the vectors: in own-vector mode the rows with `seg = 0`, over a host column the
-    /// tokens of the rows above the watermark and of the marked ones. `None` when the connection may not read the tokens: it reads every
-    /// vector, as it did before.
-    fn tail_tokens(&self, conn: &Connection) -> Result<Option<Listed>> {
-        let sql = match &self.host {
-            Some(_) => format!(
-                "SELECT tv_token.id, tv_token.ver FROM {d} AS tv_token WHERE tv_token.seg = {TAIL_TOKENS}
-                   AND (tv_token.id > (SELECT watermark FROM {m} WHERE k = 1)
-                        OR EXISTS (SELECT 1 FROM {d} AS tv_mark WHERE tv_mark.seg = 0 AND tv_mark.id = tv_token.id))",
-                d = self.t_del,
-                m = self.t_manifest
-            ),
-            None => format!("SELECT id, ver FROM {} WHERE seg = 0", self.t_vec),
-        };
-        let listed = conn.prepare(&sql).and_then(|mut st| {
-            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<std::result::Result<Listed, _>>()
-        });
-        match listed {
-            Ok(mut listed) => {
-                if !listed.is_sorted_by_key(|l| l.0) {
-                    listed.sort_unstable_by_key(|l| l.0);
+        let read = || -> rusqlite::Result<LogRead> {
+            if let Some((seq, token)) = from {
+                let tail = entries(Some(seq))?;
+                // the very entry that the reader stopped at: all before it is what the reader has seen
+                if tail.first().is_some_and(|e| e.0 == seq && e.2 == token) {
+                    return Ok(LogRead::of(false, &tail[1..], from));
                 }
-                Ok(Some(listed))
             }
+            Ok(LogRead::of(true, &entries(None)?, None))
+        };
+        match read() {
+            Ok(read) => {
+                let read = Arc::new(read);
+                *memo = Some((from, Arc::clone(&read)));
+                Ok(Some(read))
+            }
+            Err(rusqlite::Error::InvalidColumnType(..)) => Ok(None),
             Err(rusqlite::Error::SqliteFailure(e, _))
                 if e.code == rusqlite::ErrorCode::AuthorizationForStatementDenied =>
             {
@@ -3566,21 +4166,20 @@ impl SqliteIndex {
         }
     }
 
-    /// The tail of the connection's snapshot, every vector read from the database. `listed` are its ids and tokens, for a list that is kept.
+    /// The tail of the connection's snapshot, every vector read from the database. `listed` is the whole change log, for a list that is
+    /// kept. The second value is whether the log names every row that was read.
     fn read_whole_tail(
         &self,
         conn: &Connection,
         params: &SearchParams<'_>,
         scratch: &mut Scratch,
-        listed: Option<&Listed>,
-    ) -> Result<TailRows> {
+        listed: &[(i64, i64)],
+    ) -> Result<(TailRows, bool)> {
         let (id, v, from) = self.tail_part();
         let mut st = conn.prepare(&format!("SELECT {id}, {v} {from}"))?;
         let mut it = st.query([])?;
         let mut writer = TailWriter::new(self.dim, self.metric, Quant::None, self.kernel);
-        let listed: &[(i64, Option<i64>)] = listed.map_or(&[], |l| l);
-        // an id that the scan leaves out has no vector: it keeps its token, and is not read again until that changes
-        let mut tokens = listed.to_vec();
+        let mut logged = true;
         let mut v = vec![0.0f32; self.dim];
         while let Some(r) = it.next()? {
             if scratch.poll_before(params.context, 1) {
@@ -3591,84 +4190,79 @@ impl SqliteIndex {
             vector_into(blob, self.host_precision(), &mut v)?;
             normalize(&self.kernel, self.metric, &mut v);
             writer.put(id, &v, 1);
-            if listed.binary_search_by_key(&id, |l| l.0).is_err() {
-                tokens.push((id, None));
-            }
+            logged &= listed.binary_search_by_key(&id, |l| l.0).is_ok();
             self.tail_vectors_read.fetch_add(1, Ordering::Relaxed);
         }
-        tokens.sort_unstable_by_key(|t| t.0);
-        Ok(TailRows {
+        let rows = TailRows {
             writer,
-            tokens,
+            tokens: listed.to_vec(),
             ver: 1,
-        })
+        };
+        Ok((rows, logged))
     }
 
     /// What a search scans of the tail of the connection's snapshot. With a `tag`, the handle keeps the rows and reads the vectors of those
-    /// whose token is new (issue #825); the lock of what is kept is never held across a read of the database, and a list of more than
-    /// `tail_limit` rows times [`KEPT_TAILS`] is not kept.
+    /// that the change log names since (issue #825); the lock of what is kept is never held across a read of the database, and a list of
+    /// more than `tail_limit` rows times [`KEPT_TAILS`] is not kept.
     fn tail_view(
         &self,
         conn: &Connection,
         params: &SearchParams<'_>,
         scratch: &mut Scratch,
         tag: Option<Tag>,
+        memo: &mut LogMemo,
     ) -> Result<Option<TailView>> {
         let Some(tag) = tag else {
-            return Ok(self.read_whole_tail(conn, params, scratch, None)?.view());
+            let (rows, _) = self.read_whole_tail(conn, params, scratch, &[])?;
+            return Ok(rows.view());
         };
         let here = |k: &&mut KeptTail| k.instance == tag.instance && k.schema == tag.schema;
         let lock = || self.kept_tail.lock().unwrap_or_else(|p| p.into_inner());
-        let capable = lock().as_mut().filter(here).map(|k| k.rows.is_some());
-        let capable = match capable {
-            Some(capable) => capable,
-            None => {
-                let capable = self.tail_has_tokens(conn)?;
-                if !capable {
-                    *lock() = Some(KeptTail {
-                        instance: tag.instance,
-                        schema: tag.schema,
-                        rows: None,
-                    });
-                }
-                capable
-            }
-        };
-        if !capable {
-            return Ok(self.read_whole_tail(conn, params, scratch, None)?.view());
-        }
-        let Some(listed) = self.tail_tokens(conn)? else {
-            return Ok(self.read_whole_tail(conn, params, scratch, None)?.view());
-        };
-        // the limit is on the rows with a vector: `listed` also names those without one, which cost an id and a token each
-        let limit = self.kept_rows();
-        let need: Option<Vec<i64>> = lock()
+        // where the kept list stands in the log; after a publish it is compared with the whole log
+        let from = lock()
             .as_mut()
             .filter(here)
-            .and_then(|k| k.rows.as_ref())
-            .map(|rows| rows.differ(&listed).0);
-        // point reads for a few rows; one scan when most of the list has to be read anyway
-        if let Some(need) = need.filter(|n| n.len() * 2 <= listed.len()) {
-            let (fetched, arena) = self.read_tail_rows(conn, params, scratch, &need)?;
-            let mut kept = lock();
-            if let Some(rows) = kept.as_mut().filter(here).and_then(|k| k.rows.as_mut())
-                && rows.apply(&listed, &fetched, &arena, self.dim)
-            {
-                let view = rows.view();
-                if rows.writer.live() > limit {
-                    *kept = None;
+            .map(|k| k.at.filter(|_| k.stamp == tag.stamp));
+        let limit = self.kept_rows();
+        if let Some(from) = from
+            && let Some(log) = self.read_log(conn, from, memo)?
+        {
+            // entries after a position are applied to the list that stands there only: another search may have moved it meanwhile
+            let stands = |k: &&mut KeptTail| log.whole || (k.stamp == tag.stamp && k.at == from);
+            let need = lock().as_mut().filter(here).filter(stands).map(|k| {
+                (
+                    k.rows.differ(&log.changed, log.whole).0,
+                    k.rows.tokens.len(),
+                )
+            });
+            // point reads, or one scan when more rows changed than are kept
+            if let Some((need, _)) = need.filter(|(need, kept)| need.len() <= *kept) {
+                let (fetched, arena) = self.read_tail_rows(conn, params, scratch, &need)?;
+                let mut kept = lock();
+                if let Some(k) = kept.as_mut().filter(here).filter(stands)
+                    && k.rows.apply(&log, &fetched, &arena, self.dim)
+                {
+                    (k.stamp, k.at) = (tag.stamp, log.head);
+                    let view = k.rows.view();
+                    if k.rows.writer.live() > limit {
+                        *kept = None;
+                    }
+                    return Ok(view);
                 }
-                return Ok(view);
             }
         }
-        let rows = self.read_whole_tail(conn, params, scratch, Some(&listed))?;
+        let log = self.read_log(conn, None, memo)?;
+        let listed = log.as_ref().map_or(&[][..], |l| &l.changed);
+        let (rows, logged) = self.read_whole_tail(conn, params, scratch, listed)?;
         let view = rows.view();
-        // a row with no token (written while the triggers were gone) is not in the next listing, which would take it out of a kept list
-        let keep = rows.writer.live() <= limit && rows.tokens.iter().all(|t| t.1.is_some());
-        *lock() = keep.then_some(KeptTail {
+        // a row that the log does not name (written while the triggers were gone) would be taken out of a kept list by the next whole log
+        let keep = logged && rows.writer.live() <= limit;
+        *lock() = log.filter(|_| keep).map(|log| KeptTail {
             instance: tag.instance,
             schema: tag.schema,
-            rows: Some(rows),
+            stamp: tag.stamp,
+            at: log.head,
+            rows,
         });
         Ok(view)
     }
@@ -3679,7 +4273,7 @@ impl SqliteIndex {
         conn: &Connection,
         params: &SearchParams<'_>,
         scratch: &mut Scratch,
-        ids: &[i64],
+        ids: &[(i64, i64)],
     ) -> Result<Fetched> {
         let mut fetched = HashMap::with_capacity(ids.len());
         let mut arena = Vec::with_capacity(ids.len() * self.dim);
@@ -3697,7 +4291,7 @@ impl SqliteIndex {
         };
         let mut st = conn.prepare(&sql)?;
         let mut v = vec![0.0f32; self.dim];
-        for &id in ids {
+        for &(id, _) in ids {
             if scratch.poll_before(params.context, 1) {
                 return Err(cancelled(Vec::new(), params).into());
             }
@@ -3721,6 +4315,13 @@ impl SqliteIndex {
         let schema: i64 = conn
             .prepare_cached("PRAGMA main.schema_version")?
             .query_row([], |r| r.get(0))?;
+        let head = conn
+            .prepare_cached(&format!(
+                "SELECT seq, token FROM {} ORDER BY seq DESC LIMIT 1",
+                self.t_log
+            ))?
+            .query_row([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
         Ok(conn.query_row(
             &format!(
                 "SELECT instance, stamp FROM {} WHERE k = 1",
@@ -3732,6 +4333,7 @@ impl SqliteIndex {
                     instance: r.get(0)?,
                     stamp: r.get(1)?,
                     schema,
+                    head,
                 })
             },
         )?)
@@ -3755,7 +4357,7 @@ impl SqliteIndex {
         params: &SearchParams<'_>,
         scratch: &mut Scratch,
     ) -> Result<Arc<Snapshot>> {
-        if !self.stamped || params.freshness != Freshness::Fresh {
+        if params.freshness != Freshness::Fresh {
             self.snapshot_reads.fetch_add(1, Ordering::Relaxed);
             return Ok(Arc::new(self.read_snapshot(conn, params, scratch, None)?));
         }
@@ -3789,6 +4391,7 @@ impl SqliteIndex {
         profile::mark_begin();
         let mut tail: Option<TailView> = None;
         let mut tail_rows = 0;
+        let mut memo = LogMemo::None;
         // the tail first, as the view of a tier does
         // codes only over a host column: a search that finds no tail row reads nothing of the host column (the probe names no column), unless a
         // `seg = -1` mark exists. The mark is a hint, not a fact: the backfill and the insert trigger run under the caller's authorizer, and a
@@ -3839,7 +4442,7 @@ impl SqliteIndex {
             }
         );
         if params.freshness == Freshness::Fresh && tail_possible {
-            tail = prof!(2, self.tail_view(conn, params, scratch, tag))?;
+            tail = prof!(2, self.tail_view(conn, params, scratch, tag, &mut memo))?;
             tail_rows = tail.as_ref().map_or(0, |(t, _)| t.rows());
         } else if params.freshness == Freshness::Fresh && tag.is_some() {
             // no tail row: what was kept of one is let go of
@@ -3850,11 +4453,11 @@ impl SqliteIndex {
             return Err(cancelled(Vec::new(), params).into());
         };
         let mut hidden = Vec::with_capacity(segments.len());
-        if self.host.is_some() && self.stamped {
+        if self.host.is_some() {
             if scratch.poll_now(params.context) {
                 return Err(cancelled(Vec::new(), params).into());
             }
-            hidden = prof!(4, self.hidden_all(conn, &segments))?;
+            hidden = prof!(4, self.hidden_all(conn, &segments, &mut memo))?;
         } else {
             for (id, segment) in &segments {
                 if scratch.poll_now(params.context) {
@@ -4154,7 +4757,7 @@ pub struct Maintained {
     pub sealed: usize,
     /// merges published
     pub merged: usize,
-    /// settles published (host-column mode: the marks of deleted rows turned into marks on the segments, see [`SqliteIndex::settle`])
+    /// settles published (the change log cut, and the marks of deleted host rows turned into marks on the segments, see [`SqliteIndex::settle`])
     pub settled: usize,
 }
 
@@ -4207,6 +4810,8 @@ impl SqliteIndex {
             )
             .into());
         }
+        self.check_stop("start")?;
+        let mut give_back = GiveBack(true);
         let cache_before = cache_used(conn);
         let read = reading(conn, || {
             self.check_instance(conn)?;
@@ -4219,6 +4824,7 @@ impl SqliteIndex {
         let scanned = read.as_ref().map_or(0, |m| m.rows.len() * self.dim * 4);
         release_after_scan(conn, cache_before, scanned);
         let Some(read) = read else {
+            give_back.0 = false;
             return Ok(None);
         };
         let MergeRead {
@@ -4231,7 +4837,6 @@ impl SqliteIndex {
         } = read;
         if let Some(base) = insert {
             let (out, stats) = self.build_insert(conn, base, &rows, stored, inherited)?;
-            crate::trim::give_back_freed();
             return Ok(Some(MergePlan {
                 source: self.t_vec.clone(),
                 instance: self.instance,
@@ -4245,12 +4850,15 @@ impl SqliteIndex {
         let graph = self.cfg.graph;
         // the graph reads the 8-bit codes when the index has them (issue #747); the image keeps the parameters of the index
         let built_with = self.build_graph();
+        let tick = |_: &Pace, _: usize| self.build_tick();
+        let stop = self.latched("effort");
         let mut outputs = Vec::new();
         // balanced pieces: the fewest segments that the cap allows, of nearly equal size, in the order of the ids
         let pieces = rows.len().div_ceil(cap);
         // the pieces are cut from the end of the array, so that the rows are held once: the last piece is split off, and the first one is
         // what is left. The outputs are put back in the order of the ids
         for piece in (0..pieces).rev() {
+            self.check_stop("build")?;
             let (from, to) = piece_range(rows.len(), pieces, piece);
             let part = &rows[from..to];
             let ids: Vec<i64> = part.iter().map(|r| r.0).collect();
@@ -4276,8 +4884,13 @@ impl SqliteIndex {
                     builder = GraphBuilder::new(self.dim, self.metric, self.kernel, &on_fp32)?;
                     // the rows go in by id, as in a seal, with the stored form passed as a raw row, so a merge of the rows of a seal gives
                     // the graph of that seal; the builder keeps the array
-                    builder
-                        .add_many_owned(&ids, vectors, threads, &mut Pace::new(), &|_, _| Ok(()))?;
+                    stoppable(builder.add_many_owned(
+                        &ids,
+                        vectors,
+                        threads,
+                        &mut Pace::new(),
+                        &tick,
+                    ))?;
                 }
                 MergeRows::Codes(rows_codes) => {
                     let mean = rows_codes.mean(piece, self.dim);
@@ -4288,7 +4901,7 @@ impl SqliteIndex {
                     };
                     builder = GraphBuilder::new(self.dim, self.metric, self.kernel, &built_with)?;
                     builder.set_mean(mean);
-                    builder.add_many_codes(
+                    stoppable(builder.add_many_codes(
                         &ids,
                         h.codes,
                         h.base,
@@ -4296,8 +4909,8 @@ impl SqliteIndex {
                         h.norm,
                         threads,
                         &mut Pace::new(),
-                        &|_, _| Ok(()),
-                    )?;
+                        &tick,
+                    ))?;
                 }
                 MergeRows::Half(rows_half) => {
                     let mean = rows_half.mean(piece, self.dim);
@@ -4321,7 +4934,7 @@ impl SqliteIndex {
                     build.build_precision = Some(BuildPrecision::Fp16);
                     builder = GraphBuilder::new(self.dim, self.metric, self.kernel, &build)?;
                     builder.set_mean(mean);
-                    builder.add_many_half(
+                    stoppable(builder.add_many_half(
                         &ids,
                         h.half,
                         h.codes,
@@ -4330,16 +4943,17 @@ impl SqliteIndex {
                         h.norm,
                         threads,
                         &mut Pace::new(),
-                        &|_, _| Ok(()),
-                    )?;
+                        &tick,
+                    ))?;
                 }
             }
+            self.check_stop("build")?;
             let vers: Vec<i64> = part.iter().map(|r| r.1).collect();
             let segment = if matches!(stored, MergeRows::Codes(..)) && self.external() {
                 // the exact scoring of the effort measurement reads the rows again here, after the read transaction (issue #747)
                 let mut reread = self.reread(conn, &ids)?;
-                measured_segment_on_codes(
-                    builder.finish(),
+                stoppable(measured_segment_on_codes(
+                    self.finish(builder)?,
                     self.dim,
                     self.metric,
                     graph,
@@ -4349,10 +4963,11 @@ impl SqliteIndex {
                     Some(&mut reread),
                     inherited,
                     None,
-                )?
+                    &stop,
+                ))?
             } else {
-                measured_segment(
-                    builder.finish(),
+                stoppable(measured_segment(
+                    self.finish(builder)?,
                     self.dim,
                     self.metric,
                     graph,
@@ -4361,8 +4976,8 @@ impl SqliteIndex {
                     self.order,
                     threads,
                     None,
-                    NEVER,
-                )?
+                    &stop,
+                ))?
             };
             outputs.push(MergeOut {
                 rows: part.to_vec(),
@@ -4371,7 +4986,6 @@ impl SqliteIndex {
             });
         }
         outputs.reverse();
-        crate::trim::give_back_freed();
         Ok(Some(MergePlan {
             source: self.t_vec.clone(),
             instance: self.instance,
@@ -4404,6 +5018,9 @@ impl SqliteIndex {
         let build = self.build_graph();
         let threads = self.cfg.build_threads as usize;
         let on_codes = matches!(stored, MergeRows::Codes(..));
+        let tick = |_: &Pace, _: usize| self.build_tick();
+        let stop = self.latched("effort");
+        self.check_stop("build")?;
         let copy = if on_codes {
             GraphBuilder::from_segment_codes
         } else {
@@ -4412,6 +5029,7 @@ impl SqliteIndex {
         let mut builder = copy(self.dim, self.metric, self.kernel, &build, &segment)?;
         // the hidden rows leave before the inserts: an added row may be the newer vector of the same id
         builder.delete_rows(&hidden);
+        self.check_stop("build")?;
         let dropped = hidden.iter().map(|b| b.count_ones() as usize).sum();
         let stats = InsertStats {
             kept: segment.ids.len() - dropped,
@@ -4421,7 +5039,7 @@ impl SqliteIndex {
         };
         let carried = Some(Carried::over(segment.info(), dropped, added.len()));
         drop(segment);
-        match stored {
+        stoppable(match stored {
             MergeRows::Codes(h) => builder.add_many_codes(
                 &added,
                 h.codes,
@@ -4430,19 +5048,20 @@ impl SqliteIndex {
                 h.norm,
                 threads,
                 &mut Pace::new(),
-                &|_, _| Ok(()),
-            )?,
+                &tick,
+            ),
             MergeRows::F32(vectors) => builder.add_many(
                 added.len(),
                 &|i| (added[i], &vectors[i * self.dim..(i + 1) * self.dim]),
                 false,
                 threads,
                 &mut Pace::new(),
-                &|_, _| Ok(()),
-            )?,
+                &tick,
+            ),
             MergeRows::Half(_) => unreachable!("an insert merge is not planned on fp16 rows"),
-        }
-        let built = builder.finish();
+        })?;
+        self.check_stop("build")?;
+        let built = self.finish(builder)?;
         // `rows` is in the order of the ids and holds every row of the graph (`plan_insert`)
         let ver_of = |id: &i64| rows[rows.partition_point(|r| r.0 < *id)].1;
         let vers: Vec<i64> = built.ids.iter().map(ver_of).collect();
@@ -4450,7 +5069,7 @@ impl SqliteIndex {
         let segment = if on_codes && self.external() {
             let ids = built.ids.clone();
             let mut reread = self.reread(conn, &ids)?;
-            measured_segment_on_codes(
+            stoppable(measured_segment_on_codes(
                 built,
                 self.dim,
                 self.metric,
@@ -4461,9 +5080,10 @@ impl SqliteIndex {
                 Some(&mut reread),
                 inherited,
                 carried,
-            )?
+                &stop,
+            ))?
         } else {
-            measured_segment(
+            stoppable(measured_segment(
                 built,
                 self.dim,
                 self.metric,
@@ -4473,8 +5093,8 @@ impl SqliteIndex {
                 self.order,
                 threads,
                 carried,
-                NEVER,
-            )?
+                &stop,
+            ))?
         };
         let out = MergeOut {
             rows: rows.to_vec(),
@@ -4514,9 +5134,12 @@ impl SqliteIndex {
 
     fn read_merge(&self, conn: &Connection, force: bool) -> Result<Option<MergeRead>> {
         self.require_merge_columns(conn)?;
-        let segments = self.segments(conn, &mut || false)?.unwrap_or_default();
+        let Some(segments) = self.segments(conn, &mut || self.stopped("load"))? else {
+            return Err(SqliteError::Stopped);
+        };
         let mut hidden = Vec::with_capacity(segments.len());
         for (id, segment) in &segments {
+            self.check_stop("load")?;
             hidden.push(self.hidden_bits(conn, *id, segment)?);
         }
         let shapes: Vec<Shape> = segments
@@ -4575,6 +5198,7 @@ impl SqliteIndex {
             }
         }
         rows.sort_by_key(|r| r.0);
+        self.check_stop("read")?;
         let insert = self.plan_insert(conn, &segments, &shapes, &idx, &hidden, &rows)?;
         // an insert merge reads the rows of the other inputs only
         let others: Vec<(i64, i64)>;
@@ -4756,6 +5380,7 @@ impl SqliteIndex {
         for (n, &(id, _)) in rows.iter().enumerate() {
             if n.is_multiple_of(SCAN_CHECK_ROWS) {
                 scan_step(conn, &mut cache_base);
+                self.check_stop("read")?;
             }
             let at = stored.len();
             if read_vector_into(read, id, &mut stored, self.dim, prec)? != Some(true) {
@@ -4790,6 +5415,7 @@ impl SqliteIndex {
             for (k, &(id, _)) in rows[from..to].iter().enumerate() {
                 if (from + k).is_multiple_of(SCAN_CHECK_ROWS) {
                     scan_step(conn, &mut cache_base);
+                    self.check_stop("read")?;
                 }
                 row.clear();
                 if read_vector_into(read, id, &mut row, self.dim, prec)? != Some(true) {
@@ -4824,6 +5450,7 @@ impl SqliteIndex {
         for (k, &(id, _)) in rows.iter().enumerate() {
             if k.is_multiple_of(SCAN_CHECK_ROWS) {
                 scan_step(conn, &mut cache_base);
+                self.check_stop("read")?;
             }
             row.clear();
             if read_vector_into(read, id, &mut row, self.dim, prec)? != Some(true) {
@@ -4878,6 +5505,7 @@ impl SqliteIndex {
         for (k, &(id, _)) in rows.iter().enumerate() {
             if k.is_multiple_of(SCAN_CHECK_ROWS) {
                 scan_step(conn, &mut cache_base);
+                self.check_stop("read")?;
             }
             row.clear();
             if read_vector_into(read, id, &mut row, dim, prec)? != Some(true) {
@@ -4930,9 +5558,11 @@ impl SqliteIndex {
     /// the `Err` as such a mismatch. It also fails, naming the column, when an SQLite authorizer hides a column that the merge depends on
     /// (see `# Columns that a connection must read`).
     ///
-    /// Cleanup: after the commit, on an idle connection, the images of the inputs are deleted in small transactions (inside the host's
-    /// transaction nothing is deleted). That cleanup never changes the result: an error in it is not returned, and the next staging
-    /// deletes what is left and reports its own errors.
+    /// Cleanup: after the commit, on an idle connection, the images of the inputs, and older ones that an earlier cleanup left, are deleted
+    /// in small transactions (inside the host's transaction nothing is deleted). That cleanup never changes the result: an error in it is
+    /// not returned, and a later merge cleanup or the next staging deletes what is left; a staging reports its own errors. The cleanup
+    /// leaves the write lock free between its transactions, about as long as it holds it, so this call takes about twice as long for it,
+    /// also on a connection that nobody else writes beside; [`SqliteIndex::stop_maintenance`] ends it and leaves the rest to a later one.
     pub fn publish_merge(&self, conn: &Connection, plan: &MergePlan) -> Result<bool> {
         if plan.source != self.t_vec {
             return Err(Error::Argument(format!(
@@ -4950,7 +5580,7 @@ impl SqliteIndex {
         let no_checkpoint = NoAutoCheckpoint::new(conn)?;
         // `(id, uid, segment)` of the outputs that carry their segment: handed to the handle when the publish has succeeded
         let mut handoff: Vec<(i64, i64, Arc<Segment>)> = Vec::new();
-        let published = atomically_unless(conn, || {
+        let published = self.noted(conn, || atomically_unless(conn, || {
             self.check_instance(conn)?;
             self.require_merge_columns(conn)?;
             for &(id, uid) in &plan.inputs {
@@ -5006,9 +5636,8 @@ impl SqliteIndex {
                 None if plan.outputs.iter().any(|o| o.staged.is_some()) => return Ok(false),
                 None => conn.query_row(
                     &format!(
-                        "UPDATE {} SET next_seg = next_seg + ?1, version = version + 1{} WHERE k = 1 RETURNING next_seg - ?1",
-                        self.t_manifest,
-                        self.stamp_clause()
+                        "UPDATE {} SET next_seg = next_seg + ?1, version = version + 1, stamp = random() WHERE k = 1 RETURNING next_seg - ?1",
+                        self.t_manifest
                     ),
                     [made.max(1)],
                     |r| r.get(0),
@@ -5029,7 +5658,7 @@ impl SqliteIndex {
                 return Ok(false);
             }
             // the images of the inputs stay: no segment names them now, so they are rows like a staged image that nobody published, and
-            // `drop_images` deletes them in small transactions after the commit (issue #745). Freeing the pages of a large image here held the
+            // `clean_after_merge` deletes them in small transactions after the commit (issue #745). Freeing the pages of a large image here held the
             // write lock for as long as SQLite takes to walk them
             conn.execute(
                 &format!("DELETE FROM {} WHERE seg IN ({list})", self.t_del),
@@ -5122,13 +5751,13 @@ impl SqliteIndex {
                     .filter(|(s, _)| !plan.inputs.iter().any(|i| i.0 == *s))
                     .map(|(s, g)| (*s, Arc::clone(g)))
                     .collect();
-                self.settle_gone(conn, &remaining, &self.gone_marks(conn)?)?;
+                self.settle_gone(conn, &remaining, &self.gone_marks(conn)?, &mut || false)?;
                 self.new_marks_token(conn)?;
                 kill_point!("merge.marks_settled");
             }
             kill_point!("merge.end");
             Ok(true)
-        })?;
+        }))?;
         drop(no_checkpoint);
         if !published {
             return Ok(false);
@@ -5138,10 +5767,10 @@ impl SqliteIndex {
         }
         kill_point!("merge.published");
         // on an idle connection the inputs' images are deleted now, in small transactions; inside the host's transaction nothing is
-        // deleted (a rollback would bring the segments back), and the next staging does it
+        // deleted (a rollback would bring the segments back), and a later merge cleanup or staging does it
         if conn.is_autocommit() {
             let ids: Vec<i64> = plan.inputs.iter().map(|i| i.0).collect();
-            self.drop_images(conn, &ids);
+            self.clean_after_merge(conn, &ids);
         }
         Ok(true)
     }
@@ -5150,7 +5779,10 @@ impl SqliteIndex {
     /// due or the plan was stale. Call it outside a transaction.
     pub fn merge(&self, conn: &Connection) -> Result<bool> {
         match self.prepare_merge(conn, false)? {
-            Some(plan) => self.publish_merge(conn, &plan),
+            Some(plan) => {
+                self.check_stop("publish")?;
+                self.publish_merge(conn, &plan)
+            }
             None => Ok(false),
         }
     }
@@ -5159,7 +5791,10 @@ impl SqliteIndex {
     /// file tier).
     pub fn merge_now(&self, conn: &Connection) -> Result<bool> {
         match self.prepare_merge(conn, true)? {
-            Some(plan) => self.publish_merge(conn, &plan),
+            Some(plan) => {
+                self.check_stop("publish")?;
+                self.publish_merge(conn, &plan)
+            }
             None => Ok(false),
         }
     }
@@ -5175,12 +5810,23 @@ impl SqliteIndex {
             )
             .into());
         }
+        self.check_stop("start")?;
         let mut done = Maintained::default();
+        match self.maintain_steps(conn, &mut done) {
+            // what was published before the stop stays: the caller gets its counts
+            Err(SqliteError::Stopped) if done.sealed + done.merged + done.settled > 0 => Ok(done),
+            other => other.map(|()| done),
+        }
+    }
+
+    /// the steps of `maintain`, counted in `done` as they publish
+    fn maintain_steps(&self, conn: &Connection, done: &mut Maintained) -> Result<()> {
         // each publish is staged first (the image is written in small transactions) and the WAL is checkpointed outside the publish
         if self.tail_rows(conn)? >= self.cfg.tail_limit as usize
             && let Some(mut plan) = self.prepare_seal(conn)?
         {
             self.stage_seal(conn, &mut plan)?;
+            self.check_stop("publish")?;
             if self.publish(conn, &plan)? {
                 done.sealed += 1;
             }
@@ -5191,20 +5837,22 @@ impl SqliteIndex {
                 break;
             };
             self.stage_merge(conn, &mut plan)?;
+            self.check_stop("publish")?;
             if !self.publish_merge(conn, &plan)? {
                 break;
             }
             done.merged += 1;
         }
-        // a workload of deletes only fills no tail and seals nothing: the marks of the deleted rows are settled when `tail_limit` of them
-        // have piled up, as the tail is sealed when it holds that many rows
+        // updates of the same rows, or deletes only, fill no tail and seal nothing: the change log is cut when it is long, and the marks of the
+        // deleted rows are settled when `tail_limit` of them have piled up
+        self.check_stop("settle")?;
         if self.settle_due(conn)? && self.settle(conn)? {
             done.settled += 1;
         }
-        if done.sealed + done.merged + done.settled > 0 {
+        if done.sealed + done.merged + done.settled > 0 && !self.stopped("maintained") {
             self.checkpoint_wal(conn)?;
         }
-        Ok(done)
+        Ok(())
     }
 }
 

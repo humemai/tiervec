@@ -28,6 +28,21 @@ mod sq8mean_tests;
 /// the highest layer of a row
 const MAX_LEVEL: usize = 15;
 
+/// the layer 0 beam of an insert that starts from the row's old neighbors (`Warm`) is this many fifths of `efConstruction`: 120 at the
+/// default of 200
+const WARM_FIFTHS: usize = 3;
+/// the fewest old neighbors that must be in the graph for the smaller beam; with fewer the insert takes the whole `efConstruction`
+const WARM_MIN: usize = 4;
+
+/// What a merge by insertion knows of the rows that it adds: the neighbors that each had in the graph of its own segment, as ordinals of this
+/// builder. The layer 0 walk of such a row starts from them too, with a smaller beam: they lie near the row already.
+struct Warm {
+    /// the ordinal of the first row that has a list
+    from: usize,
+    off: Vec<usize>,
+    rows: Vec<u32>,
+}
+
 /// What a build returns: the arrays of a segment, rows in the order in which they were added.
 pub(crate) struct Built {
     pub(crate) ids: Vec<i64>,
@@ -282,6 +297,8 @@ struct Work {
     /// the rows of one list that a walk scores, and their distances (scored four at a time, accepted in list order; issue #722)
     pick: Vec<u32>,
     dd: Vec<f32>,
+    /// the old neighbors that the walk of a row starts from (`Warm`)
+    seeds: Vec<u32>,
 }
 
 impl Work {
@@ -301,6 +318,7 @@ impl Work {
             nb: Vec::new(),
             pick: Vec::new(),
             dd: Vec::new(),
+            seeds: Vec::new(),
         }
     }
 
@@ -385,6 +403,8 @@ pub(crate) struct GraphBuilder {
     /// the number of rows added, the counter of the level hash
     seq: u64,
     work: Work,
+    /// the old neighbors of the rows that a merge adds (`set_warm`); `None` for every other build
+    warm: Option<Warm>,
     /// per row, whether it is deleted (`GraphIndex.delete`: a deleted row still leads the walks, and is no hit, until `finish` repairs the lists)
     dead: Vec<bool>,
     n_dead: usize,
@@ -569,6 +589,7 @@ impl GraphBuilder {
             entry: Mutex::new(None),
             seq: 0,
             work: Work::new(),
+            warm: None,
             dead: Vec::new(),
             n_dead: 0,
             removed: false,
@@ -1431,6 +1452,33 @@ impl GraphBuilder {
         )
     }
 
+    /// The old neighbors of the rows that the next `add_many` adds: the list of its i-th row is `rows[off[i]..off[i + 1]]`, as ordinals that
+    /// the builder will have (the first added row gets the ordinal that the builder has rows now). A row not yet in the graph is skipped.
+    pub(crate) fn set_warm(&mut self, off: Vec<usize>, rows: Vec<u32>) {
+        self.warm = Some(Warm {
+            from: self.ids.len(),
+            off,
+            rows,
+        });
+    }
+
+    /// the old neighbors of row `o` that are in the graph, into `out`
+    fn seeds_of(&self, o: u32, out: &mut Vec<u32>) {
+        out.clear();
+        let Some(w) = &self.warm else {
+            return;
+        };
+        let Some(i) = (o as usize).checked_sub(w.from) else {
+            return;
+        };
+        let (Some(&a), Some(&b)) = (w.off.get(i), w.off.get(i + 1)) else {
+            return;
+        };
+        out.extend(w.rows[a..b].iter().copied().filter(|&x| {
+            x != o && !self.dead[x as usize] && self.live[x as usize].load(Ordering::Acquire)
+        }));
+    }
+
     /// the inserts of rows that `prepare_row` has registered, with up to `threads` threads
     fn insert_prepared(
         &mut self,
@@ -1549,7 +1597,17 @@ impl GraphBuilder {
             first_cand0 = Vec::new();
             for l in (0..=top).rev() {
                 let d0 = self.dist_probe(&q, cur);
-                self.beam(work, &q, cur, d0, self.p.ef_construction as usize, l);
+                let mut ef = self.p.ef_construction as usize;
+                let mut seeds = std::mem::take(&mut work.seeds);
+                seeds.clear();
+                if l == 0 {
+                    self.seeds_of(o, &mut seeds);
+                    if seeds.len() >= WARM_MIN {
+                        ef = ef * WARM_FIFTHS / 5;
+                    }
+                }
+                self.beam_from(work, &q, cur, d0, &seeds, ef, l);
+                work.seeds = seeds;
                 work.cn.clear();
                 work.cd.clear();
                 for i in 0..work.out_n.len() {
@@ -1683,6 +1741,21 @@ impl GraphBuilder {
 
     /// the beam search of one layer; the best `ef` rows, ascending, in `work.out_n` and `work.out_d`
     fn beam(&self, work: &mut Work, q: &Probe, entry: u32, entry_d: f32, ef: usize, layer: usize) {
+        self.beam_from(work, q, entry, entry_d, &[], ef, layer);
+    }
+
+    /// `beam` that starts from `seeds` (live rows that are in the graph) as well as from `entry`
+    #[allow(clippy::too_many_arguments)]
+    fn beam_from(
+        &self,
+        work: &mut Work,
+        q: &Probe,
+        entry: u32,
+        entry_d: f32,
+        seeds: &[u32],
+        ef: usize,
+        layer: usize,
+    ) {
         work.new_generation();
         work.cand.clear();
         work.res.clear();
@@ -1691,6 +1764,20 @@ impl GraphBuilder {
         let mut nb = std::mem::take(&mut work.nb);
         if !self.dead[entry as usize] {
             work.res.push(-entry_d, entry);
+        }
+        if !seeds.is_empty() {
+            let mut pick = std::mem::take(&mut work.pick);
+            pick.clear();
+            pick.extend(seeds.iter().copied().filter(|&x| work.visit(x)));
+            self.dist_probe_rows(q, &pick, &mut work.dd);
+            for (&x, &d) in pick.iter().zip(&work.dd) {
+                work.cand.push(d, x);
+                work.res.push(-d, x);
+                if work.res.len() > ef {
+                    work.res.pop();
+                }
+            }
+            work.pick = pick;
         }
         while let Some((cdist, cn)) = work.cand.top() {
             work.cand.pop();

@@ -2292,11 +2292,13 @@ impl SqliteIndex {
             }) => format!(
                 // the rows after the watermark, and the rows at or before it that carry a mark: two probes of an index each, not a scan of the
                 // host table that looks at every row to see whether a mark hides it (the scan read the whole table through the page cache
-                // for a tail of a few rows, issue #734)
+                // for a tail of a few rows, issue #734). The second arm names `d.id`, not the equal `h.{k}`: its rows then come in the
+                // order of the marks' key, and SQLite does not sort them, with their vectors, in a temporary file. CROSS JOIN keeps the marks the
+                // outer loop whatever the statistics of ANALYZE say
                 "SELECT h.{k}, COALESCE(d.ver, 0), h.{c} FROM {t} h LEFT JOIN {d} d ON d.seg = 0 AND d.id = h.{k}
                  WHERE h.{c} IS NOT NULL AND h.{k} > ?1
                  UNION ALL
-                 SELECT h.{k}, d.ver, h.{c} FROM {d} d JOIN {t} h ON h.{k} = d.id
+                 SELECT d.id, d.ver, h.{c} FROM {d} d CROSS JOIN {t} h ON h.{k} = d.id
                  WHERE d.seg = 0 AND d.id <= ?1 AND h.{c} IS NOT NULL
                  ORDER BY 1",
                 d = self.t_del

@@ -78,7 +78,8 @@ fn fast_busy(n: i32) -> bool {
 pub fn open_db(p: &Path) -> Res<Connection> {
     let mut c = Connection::open(p)?;
     c.execute_batch(&format!(
-        "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-{}; PRAGMA mmap_size={};",
+        "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint={}; PRAGMA cache_size=-{}; PRAGMA mmap_size={};",
+        diskann3_memory_proto::WAL_PAGES,
         cache_mib() * 1024,
         mmap_mib() << 20
     ))?;

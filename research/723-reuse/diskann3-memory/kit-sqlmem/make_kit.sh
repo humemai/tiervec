@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Writes a kit folder for one pushed commit:  bash make_kit.sh <commit, 40 hex> <output dir> [kit name]
 set -euo pipefail
-SHA="${1:?commit}"; DEST="${2:?output dir}"; NAME="${3:-sqlmem-723-20261224d}"
+SHA="${1:?commit}"; DEST="${2:?output dir}"; NAME="${3:-sqlmem-723-20261224e}"
 K="$(cd "$(dirname "$0")" && pwd)"
 [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "give the full commit" >&2; exit 2; }
 [ ! -e "$DEST" ] || { echo "$DEST exists: a change is a new kit" >&2; exit 2; }
@@ -11,7 +11,7 @@ cat > "$DEST/config.env" <<EOT
 # Pins of the kit $NAME (humemai/tiervec#723). In SHA256SUMS: a change is a new kit.
 KIT_SHA=$SHA
 REPO="\${KIT_REPO:-https://github.com/humemai/tiervec.git}"
-WORK="\${KIT_WORK:-/bulk/tk/sqlmem-723d-work}"
+WORK="\${KIT_WORK:-/bulk/tk/sqlmem-723e-work}"
 POOL="\${KIT_POOL:-/bulk/tk/mmdb-data/vectors/wiki-cohere-768/wikipedia_base_prefix10M.bin}"
 QUERIES="\${KIT_QUERIES:-/bulk/tk/mmdb-data/vectors/wiki-cohere-768/wikipedia_query.bin}"
 METRIC=cos
@@ -32,11 +32,12 @@ Two groups. Only arms of one group are compared.
   codes only (a sealed row is never read from the host): tv-seg, tv-one
 
 The same for all arms: the stream and its exact answers (made by this kit, label truth-<size>-write), a quota of 4 cores, 3 build threads,
-WAL with synchronous NORMAL, the SQLite page cache of settings.tsv for the searching connection, one grid of efforts and one rule that picks
+WAL with synchronous NORMAL and wal_autocheckpoint 4000 (kit d: SQLite's default of 1000), the SQLite page cache of settings.tsv for the
+searching connection, one grid of efforts and one rule that picks
 from it (the least effort with recall@10 of at least 0.97 on the 100 tuning queries; if none, the least within 0.002 of the best).
 Unequal: DiskANN3 applies on one background thread, tiervec seals and merges on two; DiskANN3 keeps its index in a snapshot file beside
 the database, tiervec inside it; graph shapes differ (DiskANN3: alpha 1.2, up to 41 links; tiervec: alpha 1.0, 32 links in layer 0).
-The kit does not measure what else runs on the host: env.txt has the load average. Run the timed labels alone.
+host.json of a run has the cores that other programs used and the share of the time that all tasks waited for a disk.
 
 Arms: dkm = DiskANN3, applied in the background; tv-seg and tv-one = tiervec with its default segments and with one graph; -rc = with the
 exact recheck. (Labels have at most 30 characters.)

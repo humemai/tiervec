@@ -203,6 +203,10 @@ fn row_vector(o: &Options, c: &Connection, id: i64) -> Res<Option<Vec<f32>>> {
     b.map(|b| vector(o, &b)).transpose()
 }
 
+/// `wal_autocheckpoint` of every connection of every arm. With SQLite's default of 1,000 pages about one commit in a hundred copies the log
+/// into the database and waits for the disk, so the p99 of a write shows the checkpoint and not the index.
+pub const WAL_PAGES: u32 = 4000;
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS dk_log(seq INTEGER PRIMARY KEY, id INTEGER, tag INTEGER NOT NULL);
 CREATE TRIGGER IF NOT EXISTS dk_log_insert AFTER INSERT ON base BEGIN
@@ -219,7 +223,10 @@ impl Index {
         let t = Instant::now();
         let c = Connection::open(db)?;
         c.busy_timeout(Duration::from_secs(60))?;
-        c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
+        c.execute_batch(&format!(
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint={};",
+            WAL_PAGES
+        ))?;
         c.execute_batch("BEGIN IMMEDIATE")?;
         // a missing trigger means that writes may have gone unlogged: the snapshot cannot be trusted
         let triggers: i64 = c.query_row(

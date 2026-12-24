@@ -1,4 +1,4 @@
-"""One markdown table per size from run folders (result.jsonl and open.json) of this kit:
+"""One markdown table per size from run folders (result.jsonl, open.json, and host.json) of this kit:
     uv run --no-project python -I summarize.py [--smoke OPS] DIR [DIR ...]
 
 A column is one arm, a row one measure; with several runs of an arm a cell is the median and, in brackets, the least and the largest.
@@ -21,7 +21,7 @@ ARMS = [  # arm of the program, column, group
 ]
 
 
-def measures(r, o):
+def measures(r, o, h):
     """name -> (value, decimals); a value that is None has no meaning for the arm"""
     tv = r["kind"].startswith("tv-")
     bg = r["bg"]
@@ -48,6 +48,7 @@ def measures(r, o):
         for p in ("p50", "p99"):
             m[f"{op} {p} ms, call"] = (r[op][f"{p}_us"] / 1000, 2)
     m.update({
+        "slowest write ms, call": (max(r[k]["max_us"] for k in ("add", "update", "delete")) / 1000, 0),
         "slowest operation ms, due": (slow / 1000, 0),
         "load s": (r["load_s"], 0),
         "peak MiB at load": (r["vmhwm_load_kib"] / 1024, 0),
@@ -61,6 +62,8 @@ def measures(r, o):
         "host rows read per search for the recheck": (bg["rows_per_search"], 1),
         "deleted rows returned": (r["violations_deleted_returned"], 0),
         "new rows not found": (r["probe_not_found"], 0),
+        "cores that other programs used": (h.get("other_cores"), 1),
+        "share of the time that all tasks waited for a disk, %": (h["disk_stall"] * 100 if h else None, 1),
     })
     return m
 
@@ -90,7 +93,8 @@ for d in map(pathlib.Path, args):
         problems.append(f"{d.name}: {len(results)} results, {len(opens)} open times: left out")
         continue
     r, o = results[0], opens[0]
-    runs.setdefault((r["n"], r["ops"]), {}).setdefault(r["kind"], []).append(measures(r, o))
+    h = json.loads((d / "host.json").read_text()) if (d / "host.json").exists() else {}
+    runs.setdefault((r["n"], r["ops"]), {}).setdefault(r["kind"], []).append(measures(r, o, h))
     if smoke_ops is not None:
         checks = {
             "every operation done": r["ops_done"] == smoke_ops and r["aborted_at_op"] == 0,

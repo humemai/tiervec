@@ -9,7 +9,7 @@
 #                           it leaves; with a quota of 4 cores (timed). size 100k 1m, i 1 2 3,
 #                           arm dkm tv-seg tv-one tv-seg-rc tv-one-rc
 #   summary                 one table per size of every run of this kit
-# Results: results/$OUT/{result.jsonl, open.json, console.txt, env.txt}.
+# Results: results/$OUT/{result.jsonl, open.json, host.json, console.txt, env.txt}. host.json: what else used the host during a timed run.
 # Exit: 0 ran (the table says whether the limits are met), 2 usage or SHA256SUMS, 3 the program failed, 4 precondition, 5 cpus.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; cd "$HERE"
@@ -65,6 +65,15 @@ run() { # n ops truth arm outdir; the database stays in $w until the open time i
         --queries "$QUERIES" --truth "$3" --work "$w" --out "$5/result.jsonl" >> "$R/console.txt" 2>&1 &&
         "${with[@]}" "$BIN" opentime --arm "$kind" --metric "$METRIC" --db "$w/$kind-write-$1-r1.db" 2>> "$R/console.txt" >> "$5/open.json"
 }
+# busy CPU time of the host, CPU time of this job's own control group, microseconds in which every task that ran waited for a disk
+cg="/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)"
+snap() {
+    echo "$(date +%s.%N) $(awk '/^cpu /{print $2+$3+$4+$7+$8+$9}' /proc/stat) $(awk '$1=="usage_usec"{print $2}' "$cg/cpu.stat") $(sed -n 's/^full.*total=//p' /proc/pressure/io)"
+}
+host_json() { # snapshot before, snapshot after
+    awk -v a="$1" -v b="$2" -v hz="$(getconf CLK_TCK)" 'BEGIN{split(a,x," "); split(b,y," "); t=y[1]-x[1]; if(t<=0)t=1; o=((y[2]-x[2])/hz-(y[3]-x[3])/1e6)/t
+        printf "{\"seconds\":%.0f,\"other_cores\":%.2f,\"disk_stall\":%.4f}\n", t, o<0?0:o, (y[4]-x[4])/1e6/t}'
+}
 case "$OUT" in
     truth-*)
         size="${OUT#truth-}"; size="${size%-write}"; t="$WORK/$(truth_name "$size")"
@@ -98,7 +107,9 @@ case "$OUT" in
         [ "$allowed" = "${HUMEM_HOST_CPUS:-}" ] || fail "cpus $allowed, given ${HUMEM_HOST_CPUS:-none}" 5
         export DK_CACHE_MIB; DK_CACHE_MIB="$(field "$size" 4)"
         w="$WORK/run/$OUT"; rm -rf "$w"; mkdir -p "$w"; : > "$R/result.jsonl"; : > "$R/open.json"
+        before="$(snap)"
         run "$(field "$size" 2)" "$(field "$size" 3)" "$t" "$arm" "$R" || { rm -rf "$w"; fail "$OUT"; }
+        host_json "$before" "$(snap)" > "$R/host.json"
         ls -l "$w" >> "$R/console.txt"; rm -rf "$w"
         [ "$(wc -l < "$R/result.jsonl")" = 1 ] || fail "no result row"
         uv run --no-project python -I "$C/kit-sqlmem/summarize.py" "$R" | tee -a "$R/console.txt" ;;

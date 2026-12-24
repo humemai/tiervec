@@ -7,7 +7,7 @@
 //! triggers of the adapter note them. Maintenance runs on two threads, each with its own connection, as the module comment of
 //! `rust/src/sqlite.rs` says a host does: one seals and settles, one merges.
 //! The connections have the database settings of the arm `dkm`: the writer as its writer, the maintenance ones as its index's own
-//! connection (WAL, synchronous NORMAL, SQLite's default page cache).
+//! connection (WAL, synchronous NORMAL, `WAL_PAGES`, SQLite's default page cache).
 use crate::Res;
 use crate::arms::{self, Arm, bytes_of, open_db, tx};
 use crate::data::{Bin, K};
@@ -62,7 +62,10 @@ fn has_avx2_fma() -> bool {
 fn maintenance_conn(db: &Path) -> Res<Connection> {
     let c = Connection::open(db)?;
     c.busy_timeout(Duration::from_secs(60))?;
-    c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
+    c.execute_batch(&format!(
+        "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint={};",
+        diskann3_memory_proto::WAL_PAGES
+    ))?;
     Ok(c)
 }
 

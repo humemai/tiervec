@@ -25,7 +25,7 @@
 // with few rows needs a large efSearch.
 // Training. IVF centroids, PQ codebooks and SQ8 ranges are trained inside bk_build on `train_n` rows (default 64 * nlist, spread over the
 // build rows), so `add_before_build` is false. Cosine: the adapter normalizes and uses L2 on unit vectors (distance / 2 = 1 - cosine).
-// Threads: bk_build uses `threads` OpenMP threads; every other call uses one (OMP_NUM_THREADS of the process is not read).
+// Threads: bk_build and the graph rebuild in bk_maintain use `threads` OpenMP threads; every other call uses one (OMP_NUM_THREADS of the process is not read).
 // No "search_beside_write": the FAISS wiki ("Threads and asynchronous calls") says "Faiss CPU indices are thread-safe for concurrent searches,
 // and other operations that do not change the index. A multithreaded use of functions that change the index needs to implement mutual
 // exclusion", so `bakeoff beside` holds its lock around the calls.
@@ -57,6 +57,9 @@
 #include <vector>
 
 #include <omp.h>
+
+#include <faiss/IndexFlatCodes.h>
+#include <faiss/impl/maybe_owned_vector.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -352,6 +355,25 @@ size_t divisor_at_most(size_t d, size_t m) {
 
 void set_omp(int n) { omp_set_num_threads(n < 1 ? 1 : n); }
 
+// Room in the HNSW arrays for the rows that the application expects at most ("capacity_hint"), so that adds do not move them: FAISS's own
+// levels, offsets, neighbors, and flat codes (MaybeOwnedVector: its public owned_data is reserved and c_ptr set again, nothing is added). Reserved
+// pages that are never written take no memory. Not reachable, because FAISS makes them anew in every add call: its per-node locks (one for every row
+// of the graph) and its visited tables. The IVF kinds are not covered.
+template <class T>
+static void reserve_owned(faiss::MaybeOwnedVector<T>& v, size_t n) {
+  if (!v.is_owned) return;
+  v.owned_data.reserve(n);
+  v.c_ptr = v.owned_data.data();
+}
+static void reserve_graph(faiss::IndexHNSW& ix, size_t rows) {
+  faiss::HNSW& g = ix.hnsw;
+  reserve_owned(g.levels, rows);
+  reserve_owned(g.offsets, rows + 1);
+  // a node has cum_nneighbor_per_level[1] links on the lowest level and, on average, little more than one above it
+  reserve_owned(g.neighbors, rows * (size_t)(g.cum_nneighbor_per_level.at(1) + 2));
+  if (auto* flat = dynamic_cast<faiss::IndexFlatCodes*>(ix.storage)) reserve_owned(flat->codes, rows * flat->code_size);
+}
+
 // builds the FAISS index for `n` rows (n only sizes nlist and the training sample)
 void make_index(bk_index* h, size_t n) {
   const Params& p = h->prm;
@@ -506,7 +528,8 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors)
     if (!finite_vec(vectors + i * d, d)) return fail(h, BK_E_ARG, "vector has a NaN or infinite component");
   }
   std::unordered_map<uint64_t, Live> live;
-  live.reserve(n + n / 8);
+  const size_t cap = std::max<size_t>(n, h->prm.capacity);
+  live.reserve(is_hnsw(h) ? std::max<size_t>(n + n / 8, cap) : n + n / 8);
   for (uint64_t i = 0; i < n; ++i) if (!live.emplace(ids[i], Live{{NOSLOT, NOSLOT}}).second) return fail(h, BK_E_ARG, "duplicate id in build");
   if (h->cosine) for (uint64_t i = 0; i < n; ++i) {
     double s = 0;
@@ -538,6 +561,9 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors)
     h->index->train((idx_t)pad_n, sample.data());
   }
   if (is_hnsw(h)) {
+    reserve_graph(*h->hnsw, cap);
+    h->int2ext.reserve(cap);
+    h->dead.reserve(cap);
     h->int2ext.assign(ids, ids + n);
     h->dead.assign(n, 0);
   }
@@ -803,7 +829,8 @@ int bk_maintain(bk_index* h, uint64_t budget_us, uint32_t* did_work) {
   GUARD_BEGIN
   *did_work = 0;
   if (!is_hnsw(h) || !h->built) return BK_OK;
-  set_omp(1);
+  // the maintenance thread's own setting: OpenMP keeps the number of threads per calling thread, and every other call sets one before it works
+  set_omp((int)h->threads);
   auto t0 = std::chrono::steady_clock::now();
   auto over = [&] { return (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count() >= budget_us; };
   if (!h->rb_active) {
@@ -824,7 +851,8 @@ int bk_maintain(bk_index* h, uint64_t budget_us, uint32_t* did_work) {
     h->rb_index->hnsw.efConstruction = (int)h->prm.ef_construction;
     h->rb_index->use_visited_hashset = true;
     h->rb_next = 0;
-    const size_t room = total + total / 8;  // so that recording rows does not move the arrays under the lock
+    const size_t room = std::max<size_t>(total + total / 8, h->prm.capacity);  // so that recording rows does not move the arrays under the lock
+    reserve_graph(*h->rb_index, room);
     h->rb_ext.reserve(room); h->rb_src.reserve(room); h->rb_dead.reserve(room);
     h->rb_active = true;
     *did_work = 1;

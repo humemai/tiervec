@@ -12,7 +12,7 @@
 // Deletes. `remove` only marks: the row keeps its codes, links and slot, the search walks through it and never returns it, and a later add
 // does not reuse the slot. The adapter adds no filter. Space comes back only by building the graph again from the live rows, which bk_maintain
 // does once `rebuild_dead_frac` (default 0.1, the rule of the FAISS HNSW adapter) of the stored rows are marked: on the maintenance thread,
-// single-threaded, beside the searches and writes, which the old graph keeps serving; the writes made meanwhile are replayed into the new graph
+// with the threads of the build, beside the searches and writes, which the old graph keeps serving; the writes made meanwhile are replayed into the new graph
 // before the swap. The library keeps no raw vector to rebuild from, so the adapter keeps the pointers of the vectors in the driver's mapped
 // file (`borrows_vectors`), as an application would read them back from its own store. A rebuild also needs a temporary contiguous float32 copy
 // of the live rows (the library's add takes one block) and the old and new graph at once. Because the rebuild is one `add` call, it also
@@ -455,7 +455,8 @@ int bk_maintain(bk_index* h, uint64_t, uint32_t* did_work) {
   Graph fresh, old;  // declared before the locks below: the old graph is freed after they are released
   try {
     fresh.ix = new_index(h);
-    graph_build(h, fresh, rows.size(), [&](size_t i) { return rows[i]; }, nullptr, 1);
+    // with the threads of the build: `fresh` is this thread's own, and the library takes the number with the call, so no other call gets more
+    graph_build(h, fresh, rows.size(), [&](size_t i) { return rows[i]; }, nullptr, h->threads);
     // catch up outside the lock while there is much to do, then finish under it
     for (int round = 0;; ++round) {
       std::vector<LogOp> ops;

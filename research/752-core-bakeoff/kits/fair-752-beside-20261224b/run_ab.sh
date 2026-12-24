@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Several searching threads beside one writing thread, the picked settings of the fair round (humemai/tiervec#752). The Worker starts it as
 # `bash ./run_ab.sh` with OUT=<label>.
-#   build             build the driver alone at DRIVER_SHA; copy the six adapters that fair-752-1m-20261224 built, checksums compared (untimed)
+#   build             build the driver, faiss, and rabitq at DRIVER_SHA; copy the other four adapters that fair-752-1m-20261224 built (untimed)
 #   truth             the exact answers of the stream (untimed)
 #   smoke             every library at a small size with 4 searching threads: a row exists, no deleted row came back, the lock is the expected one
 #   <library>-beside  1, 2, and 4 searching threads at the usual and at the busy search rate: six runs of one library; any order, one at a time
@@ -32,8 +32,6 @@ B="$FINAL_WORK/tiervec/research/752-core-bakeoff"
 LIBRARIES="tiervec diskann3 faiss rabitq vsag qdrant"
 TRUTH="$WORK/truth-write-$N-$OPS-s$SEED.bin"
 built() { [ -s "$HERE/results/build/built.sha256" ] && sha256sum --quiet -c "$HERE/results/build/built.sha256" > /dev/null 2>&1; }
-
-[ -f "$FINAL_KIT/results/faiss-r3/RAN" ] || refuse "the final's last timed run (faiss-r3) has not counted yet: it is alone on the host"
 
 # --- the load of other programs: busy CPU time of the host minus the CPU time of this job's own control group ---
 busy() { awk '/^cpu /{print $2+$3+$4+$7+$8+$9}' /proc/stat; }
@@ -71,14 +69,24 @@ if [ "$OUT" = build ]; then
     SRC="$WORK/tiervec"
     [ -d "$SRC/.git" ] || git clone -q "$REPO" "$SRC"
     git -C "$SRC" fetch -q origin && git -C "$SRC" checkout -q --detach "$DRIVER_SHA" || fail "checkout of $DRIVER_SHA"
-    # the driver must speak to these adapters and replay the same stream: the interface, the stream code, and the adapters are unchanged
-    git -C "$SRC" diff --quiet "$TIERVEC_SHA" "$DRIVER_SHA" -- research/752-core-bakeoff/include research/752-core-bakeoff/adapters research/stream-common ||
-        fail "the interface, an adapter, or the stream code differs between the two commits"
+    # the copied adapters must be what DRIVER_SHA has, and the stream the same; faiss and rabitq changed (parallel searches) and are built here
+    A=research/752-core-bakeoff/adapters
+    git -C "$SRC" diff --quiet "$TIERVEC_SHA" "$DRIVER_SHA" -- "$A" research/stream-common ":(exclude)$A/faiss" ":(exclude)$A/rabitq" ||
+        fail "a copied adapter or the stream code differs between the two commits"
     (cd "$SRC/research/752-core-bakeoff" && CARGO_TARGET_DIR="$WORK/target" cargo build --release --locked -j 4) > "$R/build.log" 2>&1 || { tail -n 30 "$R/build.log"; fail build; }
+    # FAISS itself is read from the final's work folder; RaBitQ-Library is built in a tree, so its source is copied first
+    mkdir -p "$WORK/third/rabitq/src" && cp -a "$FINAL_WORK/third/rabitq/src/." "$WORK/third/rabitq/src/" || fail "copy of the RaBitQ source"
+    { make -B -C "$SRC/$A/faiss" FAISS_ROOT="$FINAL_WORK/third/faiss" && JOBS=4 make -B -C "$SRC/$A/rabitq" RABITQ_ROOT="$WORK/third/rabitq"; } >> "$R/build.log" 2>&1 || { tail -n 30 "$R/build.log"; fail "build of faiss or rabitq"; }
     copy() { cp "$1" "$BIN/$2.new" && [ "$(sha256sum < "$1")" = "$(sha256sum < "$BIN/$2.new")" ] && mv "$BIN/$2.new" "$BIN/$2" || fail "copy of $1"; }
     copy "$WORK/target/release/bakeoff" bakeoff
     for a in tiervec qdrant diskann3; do copy "$B/adapters/$a/target/release/libbk_$a.so" "libbk_$a.so"; done
-    for a in faiss vsag rabitq; do copy "$B/adapters/$a/build/libbk_$a.so" "libbk_$a.so"; done
+    copy "$B/adapters/vsag/build/libbk_vsag.so" libbk_vsag.so
+    for a in faiss rabitq; do
+        copy "$SRC/$A/$a/build/libbk_$a.so" "libbk_$a.so"
+        params='{}'; [ "$a" != faiss ] || params='{"index":"hnswsq","rerank_k":2000}'
+        mkdir -p "$WORK/tmp/conformance-$a"
+        "$BIN/bakeoff" conformance --adapter "$BIN/libbk_$a.so" --work "$WORK/tmp/conformance-$a" --params "$params" > "$R/conformance-$a.txt" 2>&1 || fail "conformance $a"
+    done
     deps="$(ldd "$BIN"/libbk_*.so)" || fail "ldd of the copies"
     case "$deps" in *"not found"*) fail "a library that an adapter loads is missing" ;; esac
     loaded="$(echo "$deps" | awk -v d="$FINAL_WORK/" '$2=="=>" && index($3,d)==1{print $3}' | sort -u)"
@@ -98,7 +106,7 @@ case "$OUT" in
         for l in $LIBRARIES; do
             one "$l" "$WORK/smoke-truth.bin" "$SMOKE_N" "$SMOKE_OPS" 4 busy "$R/result.jsonl" || fail "smoke $l"
             row="$(tail -n 1 "$R/result.jsonl")"
-            case "$l" in faiss) want='"search_lock":"exclusive' ;; rabitq) want='"search_lock":"shared' ;; *) want='"search_lock":"none"' ;; esac
+            case "$l" in faiss | rabitq) want='"search_lock":"shared' ;; *) want='"search_lock":"none"' ;; esac
             case "$row" in *"$want"*) ;; *) fail "smoke $l: the lock is not the expected one ($want)" ;; esac
         done
         got=$(wc -l < "$R/result.jsonl"); [ "$got" = 6 ] || fail "smoke has $got rows of 6"

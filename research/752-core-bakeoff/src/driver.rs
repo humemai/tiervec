@@ -248,7 +248,7 @@ fn saved_full_vector_bytes(stats: &Value) -> Value {
 }
 
 /// `--effort-grid 10,20,40`: ascending efforts above 0, in place of the adapter's grid, so that a round can give every library the same one.
-fn parse_grid(s: &str) -> Result<Vec<f64>, String> {
+pub(crate) fn parse_grid(s: &str) -> Result<Vec<f64>, String> {
     let g: Vec<f64> = s
         .split(',')
         .map(|x| x.trim().parse::<f64>())

@@ -15,6 +15,10 @@
 //! Two things to keep in mind when reading the figures. For an adapter that runs without the lock the writer's own probe searches (every
 //! 20th write, about 9 a second at the default rates) run beside the measured searches. And a `quiet` or `beside` phase searches about
 //! half of the block's searches of the stream: as many as fit into the time of the writes that run in it.
+//!
+//! `--search-threads N` (default 1) gives the searches to N threads, as several agents that search one memory would. Each runs the block's
+//! list on its own schedule at `--search-rate`, starting at its own place in the list, and the schedules start together: N searches are due
+//! at the same moment, and N times as many are offered. Their samples are read as one set.
 use crate::Args;
 use crate::driver::{self, MaintThread, Pool, as_json, recall_on, scored_ids};
 use crate::ffi::{Adapter, Caps, Index};
@@ -22,6 +26,7 @@ use crate::memstat::{self, Sampler};
 use bakeoff_stream::Res;
 use bakeoff_stream::data::{Bin, K, NCK, Op, Workload, check_ops, exact, read_queries, read_truth};
 use bakeoff_stream::pace::Pacer;
+use bakeoff_stream::proc::cpu_s;
 use bakeoff_stream::score::{Lat, meets_limits, pct};
 use serde_json::{Value, json};
 use std::fs;
@@ -30,26 +35,53 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed, Ord
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
+/// Adapters (by the "name" of their capabilities) that do not claim "search_beside_write" but whose searches may run beside each other.
+/// rabitqlib: RaBitQ-Library says "Concurrent searches are safe; the graph search only reads the index" (src/index/hnsw_index.cpp,
+/// `HnswIndex::search`), and the adapter's `bk_search` holds its lock shared and keeps everything else in locals. FAISS is not listed:
+/// its wiki allows concurrent searches, but the adapter prepares every query in one buffer of the handle (`h->scratch` in `search_rows`,
+/// before the lock).
+const PARALLEL_SEARCHES: [&str; 1] = ["rabitqlib"];
+
+/// What a search holds: the reader's side of the lock, or all of it when the adapter may not take two searches at once.
+#[allow(dead_code)] // held, never read
+pub(crate) enum Held<'a> {
+    Shared(RwLockReadGuard<'a, ()>),
+    Alone(RwLockWriteGuard<'a, ()>),
+}
+
 /// What the driver holds around the calls of one handle when the adapter may not be called from two threads at once: a reader-writer
 /// lock, searches as readers and writes as writers, as a database would do it. An adapter that claims "search_beside_write" gets no lock,
 /// unless its maintenance must not run beside a call: then the lock keeps the searches out of it.
 pub(crate) struct Gate {
     lock: RwLock<()>,
     pub gated: bool,
+    /// searches take the writer's side too: more than one searching thread, and an adapter that may take only one call at a time
+    pub exclusive: bool,
     /// when a probe held the lock (from, to): that time is not part of the measure
     probes: Mutex<Vec<(Instant, Instant)>>,
 }
 impl Gate {
     pub fn new(caps: &Caps) -> Gate {
+        Gate::for_searchers(caps, 1)
+    }
+    pub fn for_searchers(caps: &Caps, searchers: usize) -> Gate {
         Gate {
+            exclusive: searchers > 1
+                && !caps.search_beside_write
+                && !PARALLEL_SEARCHES.contains(&caps.name.as_str()),
             lock: RwLock::new(()),
             gated: !caps.search_beside_write || (caps.maintain && !caps.maintain_concurrent),
             probes: Mutex::new(Vec::new()),
         }
     }
-    pub fn search(&self) -> Option<RwLockReadGuard<'_, ()>> {
-        self.gated
-            .then(|| self.lock.read().unwrap_or_else(|e| e.into_inner()))
+    pub fn search(&self) -> Option<Held<'_>> {
+        self.gated.then(|| {
+            if self.exclusive {
+                Held::Alone(self.lock.write().unwrap_or_else(|e| e.into_inner()))
+            } else {
+                Held::Shared(self.lock.read().unwrap_or_else(|e| e.into_inner()))
+            }
+        })
     }
     pub fn write(&self) -> Option<RwLockWriteGuard<'_, ()>> {
         self.gated
@@ -70,12 +102,13 @@ impl Gate {
     fn held(&self) -> std::sync::MutexGuard<'_, Vec<(Instant, Instant)>> {
         self.probes.lock().unwrap_or_else(|e| e.into_inner())
     }
-    /// How much of a search's wait for the lock, from `from` to `to`, was a probe holding it. One searcher, so its waits do not go
-    /// back in time: a probe that ended before `from` is forgotten.
+    /// How much of a search's wait for the lock, from `from` to `to`, was a probe holding it. One writer records the probes, so they
+    /// are in the order of their ends.
     fn probed(&self, from: Instant, to: Instant) -> Duration {
-        let mut held = self.held();
-        held.retain(|p| p.1 > from);
-        held.iter()
+        let held = self.held();
+        let first = held.partition_point(|p| p.1 <= from);
+        held[first..]
+            .iter()
             .map(|p| p.1.min(to).saturating_duration_since(p.0.max(from)))
             .sum()
     }
@@ -172,6 +205,16 @@ struct Ran {
     violations: u64,
 }
 impl Ran {
+    /// The searching threads of one phase as one: all their samples, the last end, the longest time.
+    fn merge(each: Vec<Ran>) -> Ran {
+        each.into_iter().fold(Ran::default(), |mut all, r| {
+            all.samples.extend(r.samples);
+            all.ended = all.ended.max(r.ended);
+            all.seconds = all.seconds.max(r.seconds);
+            all.violations += r.violations;
+            all
+        })
+    }
     /// The samples that were due before the other side had ended, and the rest.
     fn split(&self, other_ended: Option<Instant>) -> (Vec<Sample>, Vec<Sample>) {
         self.samples
@@ -232,6 +275,48 @@ fn search_phase(c: &Ctx, queries: &[(usize, usize)], rate: f64) -> Res<Ran> {
     ran.ended = Some(Instant::now());
     ran.seconds = begun.elapsed().saturating_sub(pace.shift()).as_secs_f64();
     Ok(ran)
+}
+
+/// `threads` searching threads, thread t starting at t/threads of the list. A failed one stops the others and the writer.
+fn search_all(
+    c: &Ctx,
+    queries: &[(usize, usize)],
+    rate: f64,
+    threads: usize,
+) -> Result<Ran, String> {
+    std::thread::scope(|s| {
+        let running: Vec<_> = (0..threads)
+            .map(|t| {
+                let mut own = queries.to_vec();
+                own.rotate_left(t * queries.len() / threads);
+                s.spawn(move || {
+                    let r = search_phase(c, &own, rate).map_err(|e| e.to_string());
+                    if r.is_err() {
+                        c.stop.store(true, SeqCst);
+                    }
+                    r
+                })
+            })
+            .collect();
+        let each = running
+            .into_iter()
+            .map(|h| {
+                h.join()
+                    .map_err(|_| "a searching thread panicked".to_string())?
+            })
+            .collect::<Result<Vec<Ran>, String>>()?;
+        Ok(Ran::merge(each))
+    })
+}
+
+/// p50, p99 and max of how long after its due time the call of a write started
+fn behind(us: &[u64], sch: &[u64]) -> Value {
+    tail(
+        &sch.iter()
+            .zip(us)
+            .map(|(s, u)| s.saturating_sub(*u))
+            .collect::<Vec<_>>(),
+    )
 }
 
 #[derive(Default)]
@@ -417,6 +502,12 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
     let max_lag_s: f64 = a.num("max-lag-s", Some(30.0));
     let threads: u32 = a.num("threads", Some(3));
     let tune_n: usize = a.num("tune-queries", Some(1000));
+    // the keys of several searching threads also with one, so that a series of 1, 2 and 4 has the same columns
+    let extra_keys = a.num::<u8>("extra-keys", Some(0)) == 1;
+    let search_threads: usize = a.num("search-threads", Some(1));
+    if !(1..=64).contains(&search_threads) {
+        return Err("beside: --search-threads is 1 to 64".into());
+    }
     let (metric, metric_name) =
         driver::metric_code(&a.get("metric").unwrap_or_else(|| "cos".into()))?;
     if !caps.metrics.iter().any(|m| m == metric_name) {
@@ -441,6 +532,10 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
             v.parse()
                 .map_err(|_| "--effort is tune, auto, or a number")?,
         ),
+    };
+    let grid = match a.get("effort-grid") {
+        Some(s) => driver::parse_grid(&s)?,
+        None => caps.effort_grid.clone(),
     };
     let cpus_req = a.get("cpus");
     if let Some(c) = &cpus_req {
@@ -486,14 +581,8 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
     idx.build(&ids0, pool.rows_from(0, n))?;
     let load_s = t0.elapsed().as_secs_f64();
     sampler.set_phase(1);
-    let (effort, target_met, sweep) = driver::tune_effort(
-        &idx,
-        &tune,
-        &tune_truth,
-        fixed_effort,
-        target,
-        &idx.caps().effort_grid,
-    )?;
+    let (effort, target_met, sweep) =
+        driver::tune_effort(&idx, &tune, &tune_truth, fixed_effort, target, &grid)?;
     let score = |c: usize, live: usize| -> Res<Value> {
         let (r, mut lat) = recall_on(&idx, &qs[..NCK], &truth[c], effort, 3)?;
         Ok(
@@ -502,7 +591,7 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
     };
     let mut ck = vec![score(0, w.len())?];
 
-    let gate = Gate::new(caps);
+    let gate = Gate::for_searchers(caps, search_threads);
     let inline_maint = caps.maintain && !caps.maintain_concurrent;
     let stop = Arc::new(AtomicBool::new(false));
     let maint_busy_us = Arc::new(AtomicU64::new(0));
@@ -553,6 +642,8 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
     let (mut s_started, mut w_started) = (0usize, 0usize);
     // calls done and seconds spent without the probes: searches quiet, searches beside, writes beside, writes alone
     let mut spent = [[0.0f64; 2]; 4];
+    // CPU seconds of the whole process in the phases of each kind: quiet, beside, alone
+    let mut cpu = [0.0f64; 3];
     sampler.set_phase(2);
     let started = Instant::now();
     for c in 1..=10usize {
@@ -586,15 +677,10 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
         let mut phases = Vec::new();
         for phase in order {
             let mut entry = json!({"phase": phase.name()});
+            let cpu0 = cpu_s();
             match phase {
                 Phase::Quiet => {
-                    let ran = std::thread::scope(|s| {
-                        s.spawn(|| {
-                            search_phase(&ctx, &queries, search_rate).map_err(|e| e.to_string())
-                        })
-                        .join()
-                        .map_err(|_| "the searching thread panicked".to_string())?
-                    })?;
+                    let ran = search_all(&ctx, &queries, search_rate, search_threads)?;
                     viol += ran.violations;
                     ran.samples.iter().for_each(|x| x.push(&mut quiet));
                     entry["search"] = tail(&ran.samples.iter().map(|x| x.sch).collect::<Vec<_>>());
@@ -603,14 +689,8 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
                 }
                 Phase::Beside => {
                     let (searched, wrote) = std::thread::scope(|s| {
-                        let searcher = s.spawn(|| {
-                            let r = search_phase(&ctx, &queries, search_rate)
-                                .map_err(|e| e.to_string());
-                            if r.is_err() {
-                                ctx.stop.store(true, SeqCst);
-                            }
-                            r
-                        });
+                        let searchers =
+                            s.spawn(|| search_all(&ctx, &queries, search_rate, search_threads));
                         let wrote = write_phase(
                             &ctx,
                             with,
@@ -621,7 +701,7 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
                         if wrote.is_err() {
                             ctx.stop.store(true, SeqCst);
                         }
-                        let searched = searcher
+                        let searched = searchers
                             .join()
                             .map_err(|_| "the searching thread panicked".to_string())??;
                         Ok::<_, String>((searched, wrote.map_err(|e| e.to_string())?))
@@ -663,6 +743,11 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
                     spent[3][1] += ran.seconds;
                 }
             }
+            cpu[match phase {
+                Phase::Quiet => 0,
+                Phase::Beside => 1,
+                Phase::Alone => 2,
+            }] += cpu_s() - cpu0;
             phases.push(entry);
             if ctx.stop.load(SeqCst) {
                 aborted = ctx.aborted_at.load(SeqCst) as usize;
@@ -714,7 +799,7 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
     });
     let writes_done = w_beside.all.sch.len() + w_tail.all.sch.len() + w_alone.all.sch.len();
     let per_s = |k: usize| spent[k][0] / spent[k][1].max(1e-9);
-    let line = json!({
+    let mut line = json!({
         "arm": label, "kind": "beside", "adapter": caps.raw, "params": pj, "metric": metric_name,
         "search_beside_write": caps.search_beside_write,
         "lock": if ctx.gate.gated { "driver reader-writer lock" } else { "none" },
@@ -734,6 +819,29 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
         "loadavg_start": load1.trim(), "loadavg_end": fs::read_to_string("/proc/loadavg").unwrap_or_default().trim(),
         "cpus_requested": cpus_req, "sweep": sweep, "checkpoints": ck, "pin": driver::PIN,
     });
+    // without --extra-keys, the keys of a run with one searching thread are what they were before there could be more
+    if search_threads > 1 || extra_keys {
+        let wait_s = |l: &Lat| l.wait.iter().sum::<u64>() as f64 / 1e6;
+        let search_lock = match (ctx.gate.gated, ctx.gate.exclusive) {
+            (false, _) => "none",
+            (true, false) => "shared: searches run beside each other, never beside a write",
+            (true, true) => "exclusive: one call at a time",
+        };
+        let more = json!({
+            "search_threads": search_threads, "search_rate_total": search_rate * search_threads as f64,
+            "search_lock": search_lock, "effort_grid": grid,
+            "write_behind_beside": behind(&w_beside.all.us, &w_beside.all.sch),
+            "write_behind_alone": behind(&w_alone.all.us, &w_alone.all.sch),
+            "lock_wait_s": {
+                "search_quiet": wait_s(&quiet), "search_beside": wait_s(&beside),
+                "write_beside": wait_s(&w_beside.all), "write_alone": wait_s(&w_alone.all),
+            },
+            "cpu_s": {"quiet": cpu[0], "beside": cpu[1], "alone": cpu[2]},
+        });
+        if let (Value::Object(line), Value::Object(more)) = (&mut line, more) {
+            line.extend(more);
+        }
+    }
     let mut f = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -761,9 +869,66 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
         ms(&w_beside.all, 0.99),
         probes.not_found,
     );
+    if search_threads > 1 {
+        println!(
+            "{label}: {search_threads} searching threads, {:.1} searches/s quiet, {:.1} beside writes",
+            per_s(0),
+            per_s(1)
+        );
+    }
     drop(sampler);
     if let Some(e) = maint_failed {
         return Err(format!("bk_maintain failed during the stream: {e}").into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn caps(name: &str, claims: bool) -> Caps {
+        Caps {
+            raw: Value::Null,
+            name: name.into(),
+            metrics: vec!["l2".into()],
+            native_update: false,
+            maintain: false,
+            maintain_concurrent: false,
+            persist: false,
+            borrows_vectors: false,
+            add_before_build: true,
+            search_beside_write: claims,
+            effort_auto: false,
+            effort_grid: vec![1.0],
+        }
+    }
+
+    #[test]
+    fn searches_share_the_lock_only_where_the_library_allows_it() {
+        // one searcher: as before, whatever the adapter
+        assert!(!Gate::new(&caps("faiss", false)).exclusive);
+        let faiss = Gate::for_searchers(&caps("faiss", false), 4);
+        assert!(faiss.gated && faiss.exclusive);
+        let first = faiss.search();
+        assert!(faiss.lock.try_read().is_err());
+        drop(first);
+        let rabitq = Gate::for_searchers(&caps("rabitqlib", false), 4);
+        assert!(rabitq.gated && !rabitq.exclusive);
+        let (_a, _b) = (rabitq.search(), rabitq.search());
+        assert!(rabitq.lock.try_write().is_err());
+        let claims = Gate::for_searchers(&caps("tiervec", true), 4);
+        assert!(!claims.gated && !claims.exclusive && claims.search().is_none());
+    }
+
+    #[test]
+    fn every_searcher_is_told_of_a_probe_it_waited_for() {
+        let gate = Gate::new(&caps("faiss", false));
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        gate.held().extend([(at(10), at(20)), (at(40), at(50))]);
+        // a later wait, then an earlier one of another thread: the first probe is still known
+        assert_eq!(gate.probed(at(45), at(60)), Duration::from_millis(5));
+        assert_eq!(gate.probed(at(15), at(45)), Duration::from_millis(10));
+    }
 }

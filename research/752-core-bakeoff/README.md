@@ -247,6 +247,18 @@ A `beside` sample counts when it was due while the other thread was still at wor
 | FAISS | no | wiki: functions that change the index "need to implement mutual exclusion" |
 | all other adapters | no | not looked at; the default |
 
+**Several searching threads (`--search-threads N`).** Several agents may search one memory at once. Each of the N threads runs the block's list on its own schedule at `--search-rate`, so N times as many searches are offered, and the schedules start together: N searches are due at the same moment. The samples of all threads are read as one set, and `achieved_ops_s` counts the searches of all of them per second. It can only reach the offered rate, so it shows where a library falls behind, not its largest throughput. Where the driver holds its lock, searches run beside each other only if the adapter can take that:
+
+| Adapter | Searches beside each other | Lock | Why |
+| --- | --- | --- | --- |
+| tiervec, DiskANN3, vsag | yes | none | they claim `search_beside_write` (table above) |
+| Qdrant | yes, at most `--threads` at once | none | every search runs on the shard's own pool, which the adapter sizes with `threads` |
+| RaBitQ-Library | yes | the driver's, shared | `hnsw_index.cpp`: "Concurrent searches are safe; the graph search only reads the index" |
+| FAISS | no | the driver's, exclusive | the library allows it, but the adapter prepares every query in one buffer of the handle |
+| all other adapters | no | the driver's, exclusive | not looked at; the default |
+
+With N above 1, or with `--extra-keys 1`, the line also has `search_threads`, `search_rate_total`, `search_lock`, `effort_grid`, `lock_wait_s` (seconds that the counted calls waited for the lock), `write_behind_beside` and `write_behind_alone` (how long after its due time the call of a write started), and `cpu_s` (CPU seconds of the process in the phases of each kind). Without the flag, the line of a run with 1 thread has the same keys as before. `--effort-grid` works as in `run`.
+
 **What the line holds.** `search_quiet` and `search_beside` (latency records as in `run`), `write_alone` and `write_beside` (all writes, and each kind), `ratio` (p50, p99, and max from the due time: beside over quiet for searches, beside over alone for writes), `overlap` with `search_beside_tail` and `write_beside_tail`, the phases of every block, `lock`, `violations_deleted_returned` (an id whose delete had returned before the search started, an id that no write had started, or a repeat), and `probe_not_found` (every 20th write is searched for as soon as it returns). `meets_limits` uses recall, the search p99 beside writes, and the slowest operation. A broken adapter that fails only beside writes is in [`tests/broken_adapter.c`](tests/broken_adapter.c); `cargo test` checks that `conformance` and `beside` catch it (it needs a C compiler).
 
 ## Search with a filter (`filtered`)

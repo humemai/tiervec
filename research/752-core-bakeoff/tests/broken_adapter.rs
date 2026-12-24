@@ -112,9 +112,9 @@ fn beside_counts_what_a_broken_adapter_returns_and_loses() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let run = |fault: &str| -> serde_json::Value {
+    let run_with = |fault: &str, searchers: &str| -> serde_json::Value {
         let params = format!("{{\"fault\":\"{fault}\"}}");
-        let result = p(&format!("{fault}.jsonl"));
+        let result = p(&format!("{fault}-{searchers}.jsonl"));
         let out = bakeoff(
             &[
                 &[
@@ -139,6 +139,10 @@ fn beside_counts_what_a_broken_adapter_returns_and_loses() {
                     "10",
                     "--effort",
                     "1",
+                    "--search-threads",
+                    searchers.trim_end_matches('k'),
+                    "--extra-keys",
+                    if searchers == "1k" { "1" } else { "0" },
                 ],
                 &stream[..],
             ]
@@ -151,6 +155,7 @@ fn beside_counts_what_a_broken_adapter_returns_and_loses() {
         );
         serde_json::from_str(&std::fs::read_to_string(result).unwrap()).unwrap()
     };
+    let run = |fault: &str| run_with(fault, "1");
     let sound = run("none");
     assert_eq!(sound["violations_deleted_returned"], 0);
     assert_eq!(sound["probe_not_found"], 0);
@@ -163,6 +168,38 @@ fn beside_counts_what_a_broken_adapter_returns_and_loses() {
         n(&sound["search_beside"]) + n(&sound["search_beside_tail"]),
         n(&sound["search_quiet"])
     );
+    // several searching threads: each runs the whole list, and the run records what one thread has no use for
+    let four = run_with("none", "4");
+    assert_eq!(four["search_threads"], 4);
+    assert_eq!(four["search_lock"], "none");
+    assert_eq!(n(&four["search_quiet"]), 4 * n(&sound["search_quiet"]));
+    assert_eq!(
+        n(&four["search_beside"]) + n(&four["search_beside_tail"]),
+        n(&four["search_quiet"])
+    );
+    assert_eq!(four["writes_done"], sound["writes_done"]);
+    assert_eq!(four["violations_deleted_returned"], 0);
+    assert_eq!(four["recall_min"], 1.0);
+    for key in [
+        "write_behind_beside",
+        "write_behind_alone",
+        "lock_wait_s",
+        "cpu_s",
+    ] {
+        assert!(four[key].is_object(), "{key}");
+        assert!(sound[key].is_null(), "{key}");
+    }
+    assert!(sound["search_threads"].is_null() && sound["search_lock"].is_null());
+    assert!(
+        run_with("deleted", "4")["violations_deleted_returned"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    // one thread, with the same columns asked for
+    let keys = run_with("none", "1k");
+    assert!(keys["cpu_s"].is_object() && keys["write_behind_beside"].is_object());
+    assert_eq!(keys["search_threads"], 1);
     // writes that take longer than their schedule: the searches end first, and the writes go on by themselves
     let slow = run("slow_writes");
     let share = |v: &serde_json::Value, side: &str| v["overlap"][side].as_f64().unwrap();

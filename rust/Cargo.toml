@@ -28,7 +28,9 @@ memmap2 = "0.9.12"
 sha2 = "0.11.3"
 # the SQLite adapter (src/sqlite.rs, issue #499): the host's own connection, so the feature links the SQLite that the host links; the
 # feature `sqlite-bundled` compiles one, for the tests and for a host that has none
-rusqlite = { version = "0.44.0", optional = true }
+# A range, because a host links one SQLite and picks the release of rusqlite for all of it. Cargo.lock has the newest; the job "sqlite" of rust.yml
+# also compiles with the oldest.
+rusqlite = { version = ">=0.43.0, <0.45", optional = true }
 
 [features]
 default = []

@@ -9,7 +9,7 @@ use crate::memstat::{self, DiskIo, Now, Sampler, ThreadClock};
 use crate::truth::{self, Ranges};
 use bakeoff_stream::Res;
 use bakeoff_stream::aging::{Aging, AgingSpec, slope};
-use bakeoff_stream::data::{Bin, K, Op, Workload, exact, read_queries};
+use bakeoff_stream::data::{Bin, K, Op, Workload, exact, exact_streamed, read_queries};
 use bakeoff_stream::pace::Pacer;
 use bakeoff_stream::proc::{cpu_s, status};
 use bakeoff_stream::score::{
@@ -250,19 +250,33 @@ fn fresh_control(
     pool: &Pool,
     live: &HashMap<u32, usize>,
     (qs, truth, effort): (&[Vec<f32>], &[Vec<u32>], f64),
-    aged: &Index,
+    // the aged index, and the file for the live rows (`--live-rows-dir`)
+    (aged, file): (&Index, Option<&Path>),
 ) -> Res<Value> {
     let mut rows: Vec<(u32, usize)> = live.iter().map(|(a, b)| (*a, *b)).collect();
     rows.sort();
     let ids: Vec<u64> = rows.iter().map(|r| r.0 as u64).collect();
     // an adapter that borrows vectors may keep pointers: these must outlive the fresh index, and they do (dropped after it)
-    let flat: Vec<f32> = rows
-        .iter()
-        .flat_map(|r| pool.row(r.1).iter().copied())
-        .collect();
+    // with `--live-rows-dir` they are one mapped file that runs of the same stream share, instead of a copy in each driver's memory; its
+    // pages are read in before the build, so that the build does not wait for the disk
+    let (mut copy, mut mapped) = (Vec::<f32>::new(), None::<Mmap>);
+    match file {
+        None => {
+            copy = rows
+                .iter()
+                .flat_map(|r| pool.row(r.1).iter().copied())
+                .collect();
+        }
+        Some(f) => mapped = Some(live_rows_file(f, pool, &rows)?),
+    }
+    let flat: &[f32] = match &mapped {
+        // SAFETY: the file is written in full before it is named, and nothing changes it; it is a whole number of f32 (little endian)
+        Some(m) => unsafe { std::slice::from_raw_parts(m.as_ptr() as *const f32, m.len() / 4) },
+        None => &copy,
+    };
     let fresh = adapter.open(dim, metric, params, threads)?;
     let t0 = Instant::now();
-    fresh.build(&ids, &flat)?;
+    fresh.build(&ids, flat)?;
     let build_s = t0.elapsed().as_secs_f64();
     if adapter.caps.maintain {
         while fresh.maintain(20_000)? {}
@@ -288,9 +302,32 @@ fn fresh_control(
         "note": "one fresh index over the live rows at the end of the stream; outside every limit; its memory is not in peak_stream; aged and fresh are searched alternately, two rounds",
         "process_anon_kib_with_both_open": anon,
     });
+    // the adapter may have kept pointers into the rows: the index goes first
     drop(fresh);
-    drop(flat);
+    drop(mapped);
+    drop(copy);
     Ok(out)
+}
+
+/// The vectors of `rows` in their order, as one file of raw f32, mapped and read in. A run that finds the file whole uses it.
+fn live_rows_file(path: &Path, pool: &Pool, rows: &[(u32, usize)]) -> Res<Mmap> {
+    let bytes = (rows.len() * pool.d * 4) as u64;
+    if fs::metadata(path).map_or(true, |m| m.len() != bytes) {
+        let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+        let mut out = std::io::BufWriter::with_capacity(1 << 22, fs::File::create(&tmp)?);
+        for r in rows {
+            for x in pool.row(r.1) {
+                out.write_all(&x.to_le_bytes())?;
+            }
+        }
+        out.flush()?;
+        drop(out);
+        fs::rename(&tmp, path)?;
+    }
+    // SAFETY: the file is not modified while the program runs
+    let map = unsafe { Mmap::map(&fs::File::open(path)?)? };
+    let _ = map.advise(memmap2::Advice::PopulateRead);
+    Ok(map)
 }
 
 pub(crate) fn as_json(s: &str) -> Value {
@@ -495,7 +532,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         match stream.aging() {
             Some(spec) => (
                 qs,
-                Stream::Age(Box::new(Aging::new(spec, Aging::layout(spec).ordered))),
+                Stream::Age(Box::new(Aging::new(spec, stream.upd_base(spec)))),
                 spec.checkpoints(),
             ),
             None => {
@@ -522,7 +559,11 @@ pub fn run_cmd(a: &Args) -> Res<()> {
 
     // the tuning queries are separate from the scored ones; the effort is chosen on them, the same way for every adapter, and they are
     // never scored
-    let tune_truth = exact(&bin, &tune, w.map(), metric == 0);
+    // `--exact-threads N`: the rows stay in the file (the page cache, which runs share) instead of a copy in the driver's memory
+    let tune_truth = match a.num("exact-threads", Some(0usize)) {
+        0 => exact(&bin, &tune, w.map(), metric == 0),
+        t => exact_streamed(&bin, &tune, w.map(), metric == 0, t),
+    };
 
     let work = Path::new(&a.req("work")).to_path_buf();
     fs::create_dir_all(&work)?;
@@ -638,6 +679,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let (mut next_ck, mut dels, mut burst_us, mut burst_s) =
         (0usize, 0usize, Vec::<u64>::new(), 0f64);
     let burst_len = AgingSpec {
+        reuse_after: 0,
         n,
         ops,
         settle_ops: 1,
@@ -655,6 +697,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         // the burst of the aging stream is not paced: its deletes run back to back and the schedule goes on from the time it took
         let in_burst = aging
             && AgingSpec {
+                reuse_after: 0,
                 n,
                 ops,
                 settle_ops: 1,
@@ -1003,7 +1046,13 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             .and_then(|c| c["mem"]["rss_anon_kib"].as_u64())
             .unwrap_or(0);
         let mut bu = burst_us.clone();
+        let (returned, shortest) = match &w {
+            Stream::Age(a) => (a.returned, a.shortest_return),
+            Stream::Std(_) => (0, None),
+        };
         line["aging"] = json!({
+            "new_rows_source": if stream.reuse_after == 0 { "fresh" } else { "reused" },
+            "reuse_after_ops": stream.reuse_after, "rows_returned": returned, "shortest_delete_to_return_ops": shortest,
             "renewals": dels as f64 / n as f64,
             "recall_start": recall_of("load"), "recall_end": recall_of("tenth"),
             "recall_after_burst": recall_of("burst"), "recall_settled": recall_of("settled"),
@@ -1033,7 +1082,18 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             &pool,
             w.map(),
             (&scored, truth.last().ok_or("no checkpoint")?, effort),
-            &idx,
+            (
+                &idx,
+                a.get("live-rows-dir")
+                    .map(|d| {
+                        Path::new(&d).join(format!(
+                            "live-{}-{n}-{ops}-{seed}-{}.f32",
+                            head["pool"].as_str().unwrap_or("pool"),
+                            stream.reuse_after
+                        ))
+                    })
+                    .as_deref(),
+            ),
         )?;
         line["aging"]["fresh_recall"] = ctl["fresh_recall"].clone();
         line["aging"]["aged_minus_fresh"] = ctl["aged_minus_fresh"].clone();

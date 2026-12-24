@@ -248,6 +248,27 @@ The aging runs of the fair round's picked settings are the kit [`fair-752-aging-
 
 `run_check.sh` with `MIXES=aging` does the three steps at 10,000 rows and 40,000 operations (about two and a half minutes per adapter; `AGING_N`, `AGING_OPS` and `AGING_SETTLE_OPS` change the size).
 
+### New rows from deleted rows (`--reuse-after`)
+
+A long stream over a large collection needs more new vectors than the source file may hold. `--reuse-after OPS` (given to `aging-pool` and `gen`; `run` reads it from the truth file; off by default) lets a new row take the vector of a row that was deleted earlier.
+
+- **Only the source of the new rows differs.** The operations, their order, the ids, and the number of rows replaced are those of the same seed without the option.
+- **The distance.** A deleted row comes back only after at least `OPS` operations, the longest deleted first. Use `n/10`: 100,000 at 1,000,000 rows and 1,000,000 at 10,000,000. By then the collection has deleted about 3.8 percent of its rows after it, so a returning vector does not arrive right behind its own delete. `n/10` also fits the 10,000,000-row file: its 600,000 rows beyond the load cover the fresh rows taken until the first one returns.
+- **A new id, and never two live copies.** A returning vector gets an id that was never used, and it comes back only after its row was deleted.
+- **Until a row is old enough**, a new row is a fresh pool row, as without the option. An update moves its row towards the next fresh row until the first return, and towards the row that returned last after it, without using that row up.
+- **Exact answers** are computed for the reused stream itself. The pool file is its own: it starts with the same rows as the file without the option, and its updated vectors differ. `gen` and `run` refuse the other file.
+- **What the result line says**, under `aging`: `new_rows_source` (`fresh` or `reused`), `reuse_after_ops`, `rows_returned`, and `shortest_delete_to_return_ops`.
+
+The new rows of a reused stream are old ones, so they do not drift away from the load as fresh ones do. Whether that changes a result is checked by running the same stream both ways at 1,000,000 rows.
+
+### A collection that does not fit twice (`--exact-threads`, `--live-rows-dir`)
+
+Both are off by default.
+
+- `--exact-threads N` (`gen` and `run`): the exact answers are computed from the pool file in blocks, on `N` threads, without a copy of all rows in memory. The answers are the same as without it. Runs on one host share the file through the page cache.
+- `--live-rows-dir DIR` (`run`): the fresh index at the end of an aging run is built from one mapped file of the live rows in `DIR`, instead of a copy in memory. Runs of the same stream share the file. The kit removes it.
+- **Timing of an insert.** No library is charged for a cold page of the pool file, and no extra warming is needed: the driver reads the pool rows into memory before the library opens (`--populate`), and it reads or copies the vector of each call before it starts the timer. A library that keeps pointers into the file reads rows later inside its own calls; those pages are the vectors it asks its caller to keep, and major page faults during calls are counted in the result line.
+
 ### Is the pool file clustered?
 
 A check of the first 200,000 rows of `wikipedia_base_prefix1M.bin`, by [`check_pool_order.py`](check_pool_order.py): the mean cosine between row `i` and row `i + 1` is 0.84, against 0.69 for two random rows; at a distance of 100 rows it is 0.70, at 1,000 rows 0.69 (no better than random). Ten windows of 10,000 rows spread over the whole file have mean vectors with cosine 0.998 to 0.999 to the first window. The file is clustered by article, in runs of tens of rows, and does not drift. Does the derived order drift? `check_pool_order.py` part 2, on the 100,000-row aging pool (50,000 rows of the load; 1,000 sampled rows each; the best cosine of a row to those 50,000 rows):

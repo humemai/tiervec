@@ -52,6 +52,7 @@ fn aging_spec(a: &Args) -> AgingSpec {
         ops: a.num("ops", None),
         settle_ops: a.num("settle-ops", Some(18_000)),
         seed: a.num("seed", Some(1)),
+        reuse_after: a.num("reuse-after", Some(0)),
     }
 }
 
@@ -101,6 +102,7 @@ fn gen_cmd(a: &Args) -> Res<()> {
         &queries,
         name,
         &a.req("out"),
+        a.num("exact-threads", Some(0)),
     )
 }
 

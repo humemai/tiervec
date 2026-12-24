@@ -8,6 +8,9 @@
 //! * Halfway through, the oldest `n/10` rows are deleted back to back (the burst, operations `ops/2 + 1` to `ops/2 + n/10`); the adds that follow
 //!   refill the collection to `n` without deletes.
 //! * The exact answers of this stream are written by the bake-off driver (research/752-core-bakeoff/src/truth.rs).
+//! * Optionally (`reuse_after` > 0) a new row is not a fresh pool row but the vector of a row deleted at least that many operations
+//!   earlier, the longest deleted first, under a new id. The operations and their order are the same as without it; only the vectors that new
+//!   rows bring differ. While no deleted row is that old, a fresh row is used.
 //! * The rows arrive in the order of the derived pool file made by `build_pool`: similar vectors in blocks, the blocks in a drifting order.
 //!   The updated vectors are in the same file, after the rows. The stream itself is only ids and pool row numbers, so the driver and the exact
 //!   answers read vectors the same way as for the other mixes.
@@ -37,6 +40,8 @@ pub struct AgingSpec {
     /// the length of the last wait, in operations, between the burst and its last checkpoint (a minute at the default 300 operations per second)
     pub settle_ops: usize,
     pub seed: u64,
+    /// 0: every new row is a fresh pool row. Otherwise the fewest operations between a delete and the return of the deleted row's vector
+    pub reuse_after: usize,
 }
 
 impl AgingSpec {
@@ -125,6 +130,12 @@ pub struct Aging {
     sc: usize,
     pending_delete: bool,
     pub blends: Vec<Blend>,
+    /// with `reuse_after`: (operation of the delete, pool row) of the deleted rows that have not returned, oldest first
+    gone: VecDeque<(usize, usize)>,
+    last_returned: Option<usize>,
+    /// deleted rows that have returned, and the fewest operations between a delete and the return
+    pub returned: usize,
+    pub shortest_return: Option<usize>,
 }
 
 impl Aging {
@@ -145,6 +156,10 @@ impl Aging {
             sc: 0,
             pending_delete: false,
             blends: vec![],
+            gone: VecDeque::new(),
+            last_returned: None,
+            returned: 0,
+            shortest_return: None,
         };
         for _ in 0..spec.n {
             let (id, pi) = (w.next_id, w.cursor);
@@ -180,7 +195,10 @@ impl Aging {
     }
     fn delete_oldest(&mut self) -> Op {
         let id = self.fifo.pop_front().expect("a live row to expire");
-        self.map.remove(&id);
+        let pi = self.map.remove(&id).expect("a live row has a vector");
+        if self.spec.reuse_after > 0 {
+            self.gone.push_back((self.i, pi));
+        }
         let p = self.pos.remove(&id).unwrap();
         let last = self.live.pop().unwrap();
         if last != id {
@@ -188,6 +206,19 @@ impl Aging {
             self.pos.insert(last, p);
         }
         Op::Delete(id)
+    }
+    /// The longest deleted row, if it was deleted at least `reuse_after` operations ago.
+    fn take_returning(&mut self) -> Option<usize> {
+        let &(at, pi) = self.gone.front()?;
+        let age = self.i - at;
+        if age < self.spec.reuse_after {
+            return None;
+        }
+        self.gone.pop_front();
+        self.returned += 1;
+        self.shortest_return = Some(self.shortest_return.map_or(age, |s| s.min(age)));
+        self.last_returned = Some(pi);
+        Some(pi)
     }
     pub fn initial(&self) -> Vec<(u32, usize)> {
         let mut v: Vec<_> = self.map.iter().map(|(a, b)| (*a, *b)).collect();
@@ -218,8 +249,11 @@ impl Aging {
         if r < UPDATE_PERCENT && self.live.len() >= 10 {
             let j = (self.rnd() % self.live.len() as u64) as usize;
             let id = self.live[j];
-            let fresh = self.cursor;
-            self.cursor += 1;
+            // the vector the update moves towards: the next fresh row, or, once rows return, the one that returned last
+            let fresh = self.last_returned.unwrap_or_else(|| {
+                self.cursor += 1;
+                self.cursor - 1
+            });
             let t = BLEND_MIN + BLEND_SPAN * ((self.rnd() >> 40) as f32 / (1u64 << 24) as f32);
             let index = self.upd_base + self.upd_k;
             self.upd_k += 1;
@@ -232,9 +266,12 @@ impl Aging {
             self.map.insert(id, index);
             return Op::Update(id, index);
         }
-        let (id, pi) = (self.next_id, self.cursor);
+        let id = self.next_id;
         self.next_id += 1;
-        self.cursor += 1;
+        let pi = self.take_returning().unwrap_or_else(|| {
+            self.cursor += 1;
+            self.cursor - 1
+        });
         self.put(id, pi);
         self.pending_delete = self.live.len() > self.spec.n;
         Op::Add(id, pi)
@@ -363,6 +400,24 @@ pub struct PoolReport {
     pub start_end_centroid_cos: f64,
 }
 
+/// The rows of the pool file before the updated vectors. Without reuse, the rows the stream takes. With reuse, those the same stream takes
+/// without it, or all that the source file holds if that is fewer: then both pool files start with the same rows, and only the updated vectors
+/// differ. Fails when the source holds fewer rows than the stream takes.
+pub fn pool_ordered(spec: AgingSpec, src_rows: usize) -> Res<usize> {
+    let takes = Aging::layout(spec).ordered;
+    if src_rows < takes {
+        return Err(format!("the source holds {src_rows} rows, the stream needs {takes}").into());
+    }
+    if spec.reuse_after == 0 {
+        return Ok(takes);
+    }
+    let fresh = Aging::layout(AgingSpec {
+        reuse_after: 0,
+        ..spec
+    });
+    Ok(fresh.ordered.min(src_rows))
+}
+
 /// Writes the derived pool file of the aging stream: the first `layout.ordered` rows of `src` in drifting cluster order, then the updated
 /// vectors (`(1 - t) * old + t * fresh`). The file is a big-ann style file, so the driver maps it like any pool file.
 pub fn build_pool(
@@ -377,13 +432,9 @@ pub fn build_pool(
     let d = src.d;
     let layout = Aging::layout(spec);
     let src_rows = (std::fs::metadata(src_path)?.len() as usize - 8) / (d * 4);
-    if src_rows < first_row + layout.ordered {
-        return Err(format!(
-            "{src_path} holds {src_rows} rows, the stream needs {} from row {first_row} on",
-            layout.ordered
-        )
-        .into());
-    }
+    let ordered = pool_ordered(spec, src_rows.saturating_sub(first_row))
+        .map_err(|e| format!("{src_path} from row {first_row} on: {e}"))?;
+    let layout = Layout { ordered, ..layout };
     let order = drift_order(&src, layout.ordered, rows_per_cluster);
     let tmp = format!("{out_path}.tmp");
     let out = File::create(&tmp)?;
@@ -450,6 +501,7 @@ mod tests {
             ops,
             settle_ops: 500,
             seed: 1,
+            reuse_after: 0,
         }
     }
 
@@ -591,6 +643,7 @@ mod tests {
         // settle 1900 puts the last checkpoint on the same operation as the sixth tenth
         assert!(
             AgingSpec {
+                reuse_after: 0,
                 n: 1000,
                 ops: 20_000,
                 settle_ops: 1900,
@@ -678,6 +731,7 @@ mod tests {
             ops: 3000,
             settle_ops: 300,
             seed: 3,
+            reuse_after: 0,
         };
         let rep = build_pool(src.to_str().unwrap(), der.to_str().unwrap(), s, 100, 0).unwrap();
         assert_eq!(rep.layout, Aging::layout(s));
@@ -717,5 +771,59 @@ mod tests {
             .collect();
         assert!((0..rep.layout.ordered).all(|i| from.contains(&l.bytes(i))));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The stream of `s` replayed: each operation without its pool row, the rows that adds bring, and the stream at the end.
+    fn replay(s: AgingSpec) -> (Vec<(u8, u64)>, Aging) {
+        let mut w = Aging::new(
+            s,
+            Aging::layout(AgingSpec {
+                reuse_after: 0,
+                ..s
+            })
+            .ordered,
+        );
+        let mut deleted_at = std::collections::HashMap::new();
+        let mut ops = vec![];
+        for i in 1..=s.ops {
+            let before = w.map.clone();
+            ops.push(match w.next_op() {
+                Op::Search(q) => (0, q as u64),
+                Op::Add(id, pi) => {
+                    assert!(
+                        !before.values().any(|p| *p == pi),
+                        "a row came back while it was live"
+                    );
+                    if let Some(at) = deleted_at.remove(&pi) {
+                        assert!(i - at >= s.reuse_after);
+                    }
+                    (1, id as u64)
+                }
+                Op::Update(id, _) => (2, id as u64),
+                Op::Delete(id) => {
+                    deleted_at.insert(before[&id], i);
+                    (3, id as u64)
+                }
+            });
+        }
+        (ops, w)
+    }
+
+    #[test]
+    fn reuse_changes_only_the_vectors_that_new_rows_bring() {
+        let fresh = spec(20_000);
+        let reused = AgingSpec {
+            reuse_after: fresh.n,
+            ..fresh
+        };
+        let ((a, wa), (b, wb)) = (replay(fresh), replay(reused));
+        assert_eq!(a, b);
+        assert_eq!(wa.returned, 0);
+        assert!(wb.returned > 0);
+        assert!(wb.shortest_return.unwrap() >= reused.reuse_after);
+        assert!(Aging::layout(reused).ordered < Aging::layout(fresh).ordered);
+        assert_eq!(Aging::layout(reused).updates, Aging::layout(fresh).updates);
+        // a returned row saves a fresh one
+        assert!(Aging::layout(reused).ordered + wb.returned <= Aging::layout(fresh).ordered);
     }
 }

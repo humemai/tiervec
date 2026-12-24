@@ -27,6 +27,9 @@ if len(streams) != 1 or not any(x["kind"] == "host write" for x in locks):
     sys.exit("no stream line or no lock of a host write")
 s = streams[0]
 large = of("large_merge")
+# those that finished, cleanup included, while the host still wrote
+within = [x for x in large if x["at_s"] + x["seconds"] <= s["end_at_s"]]
+NEEDED = 4
 waits = of("slow_wait")
 waited = [x for x in waits if x["wait_ms"] > 50]
 
@@ -64,6 +67,14 @@ table(
 )
 
 print("## Merges that replaced the largest segment, in the order they ran\n")
+print(f"{len(large)} merges replaced the largest segment, {len(within)} of them finished, cleanup included, before the stream ended.\n")
+if len(within) < NEEDED:
+    late = len(large) - len(within)
+    print(
+        f"**THIS RUN DOES NOT COUNT: fewer than {NEEDED} such merges finished inside the stream ({len(within)})."
+        + (f" The cleanup of {late} did not finish before the stream ended." if late else "")
+        + "**\n"
+    )
 
 
 def free(x, side):
@@ -76,12 +87,12 @@ def slow(h):
 
 
 table(
-    ["nr", "start s", "seconds", "rows", "cleanup s", "cleanup txns", "cleanup held ms", "cleanup MB written",
+    ["nr", "in the stream", "start s", "seconds", "rows", "cleanup s", "cleanup txns", "cleanup held ms", "cleanup MB written",
      "free pages before", "free pages after", "WAL MB before", "WAL MB max", "WAL MB after",
      "slowest transaction", "slowest checkpoint"],
     [
         [
-            i, f"{x['at_s']:.0f}", f"{x['seconds']:.0f}", x["rows"], f"{x['cleanup_s']:.1f}", x["cleanup_holds"],
+            i, "yes" if x in within else "NO", f"{x['at_s']:.0f}", f"{x['seconds']:.0f}", x["rows"], f"{x['cleanup_s']:.1f}", x["cleanup_holds"],
             f"{x['cleanup_held_ms']:.0f}", f"{x['cleanup_write_mb']:.0f}", free(x, "before"), free(x, "after"),
             x["before"]["wal_mb"], x["wal_max_mb"], x["after"]["wal_mb"], slow(x["window"]["slowest"]),
             slow(x["window"]["slowest_checkpoint"]),

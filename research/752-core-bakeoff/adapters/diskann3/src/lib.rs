@@ -959,6 +959,19 @@ pub unsafe extern "C" fn bk_maintain(
                 Some(_) => quiet.0 = 0,
                 None => {}
             }
+            // removed rows not yet known to be free, and the epoch moved: that is work too, so that a drain goes on until they are (at most
+            // `RECLAIM_ROUNDS` quiet calls, then `settled` has caught up)
+            let pending = moved.is_some()
+                && ix.removed.load(Ordering::Relaxed)
+                    > ix.reclaimed
+                        .load(Ordering::Relaxed)
+                        .saturating_add(n)
+                        .max(ix.settled.load(Ordering::Relaxed));
+            drop(quiet);
+            if pending {
+                // SAFETY: writable
+                unsafe { *did_work = 1 };
+            }
             if n > 0 {
                 ix.reclaimed.fetch_add(n, Ordering::Relaxed);
                 // SAFETY: writable
@@ -1203,6 +1216,21 @@ mod tests {
                     assert_eq!(bk_add(h, (n + i) as u64 + 1, v), 0, "row {i}, margin {margin}");
                 }
             });
+            // the drain, as the driver calls it: after it no removed row is left
+            let mut did = 1u32;
+            for _ in 0..1000 {
+                if did == 0 {
+                    break;
+                }
+                assert_eq!(bk_maintain(h, 1000, &mut did), 0);
+            }
+            assert_eq!(did, 0, "the drain does not end, margin {margin}");
+            let ix = handle(h).unwrap();
+            assert!(
+                ix.removed.load(Ordering::Relaxed)
+                    <= ix.reclaimed.load(Ordering::Relaxed).max(ix.settled.load(Ordering::Relaxed)),
+                "removed rows left after the drain, margin {margin}"
+            );
             // full: margin more rows fit, the next one is refused with BK_E_FULL, and a remove makes room again
             let v = data.as_ptr();
             for i in 0..margin {

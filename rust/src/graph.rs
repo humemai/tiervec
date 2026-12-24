@@ -182,7 +182,7 @@ impl<'a> SearchParams<'a> {
     }
 
     /// Research switch, off by default. When on, the walk asks the cache for the visited marks of a whole neighbor list before it reads
-    /// them: they are at random places of an array of 4 bytes a row. The hits are the same.
+    /// them: they are at random places of an array of 2 bytes a row. The hits are the same.
     #[doc(hidden)]
     pub fn early_marks(mut self, on: bool) -> Self {
         self.early_marks = on;
@@ -326,12 +326,16 @@ impl Heap {
     }
 }
 
+/// What a `Scratch` marks a visited row with: two bytes a row, so that half as much of the cache and of the TLB goes to the marks as with
+/// four. The marks are cleared once in 65,535 searches.
+type Mark = u16;
+
 /// The working memory of searches: reuse one for one search after another. It belongs to one thread at a time.
 #[derive(Default)]
 pub struct Scratch {
     /// the walk that saw a row last
-    stamp: Vec<u32>,
-    walk: u32,
+    stamp: Vec<Mark>,
+    walk: Mark,
     candidates: Heap,
     results: Heap,
     query: Vec<f32>,
@@ -817,6 +821,9 @@ impl Search<'_> {
         ef: usize,
         budget: usize,
     ) -> (usize, bool) {
+        if self.hidden.is_none() && self.filter.is_none() && ef <= onebit::SORTED_MOST {
+            return self.beam_sorted(s, entry, entry_distance, ef, budget);
+        }
         s.candidates.clear();
         s.results.clear();
         let mut exhausted = false;
@@ -864,8 +871,79 @@ impl Search<'_> {
             if stopped {
                 break 'walk; // the search is cancelled: do not pop the rest of the candidates
             }
+            if let Some((_, next)) = s.candidates.top() {
+                self.ask_links(Some(next), None);
+            }
         }
         s.drain_results();
+        (visited + 1, exhausted)
+    }
+
+    /// Asks the cache for the neighbor list of the row that is expanded next, and for the offset of the list of the one after it, which
+    /// the next step reads to ask for that list. A hint only.
+    #[inline(always)]
+    fn ask_links(&self, next: Option<u32>, after: Option<u32>) {
+        if self.ahead == Ahead::No {
+            return;
+        }
+        if let Some(row) = after {
+            prefetch::range(&self.seg.off0, row as usize, 2);
+        }
+        if let Some(row) = next {
+            prefetch::range(&self.seg.edges0, self.seg.off0[row as usize] as usize, 32);
+        }
+    }
+
+    /// The walk of `beam` for a search that hides and filters nothing: the candidates and the results are one sorted array of `ef`, as in
+    /// the walk on 1-bit records. Without ties it expands the same rows and returns the same ones; rows at exactly the same distance can
+    /// be ordered and cut differently, so which of the tied rows are returned can differ.
+    fn beam_sorted(
+        &self,
+        s: &mut Scratch,
+        entry: usize,
+        entry_distance: f32,
+        ef: usize,
+        budget: usize,
+    ) -> (usize, bool) {
+        let mut lists = std::mem::take(&mut s.one_bit);
+        let sorted = &mut lists.sorted;
+        sorted.clear(ef);
+        s.candidates.clear();
+        s.results.clear();
+        let mut exhausted = false;
+        let mut visited = 0usize;
+        s.stamp[entry] = s.walk;
+        sorted.insert(entry_distance, entry as u32);
+        if self.stop(s, 1) {
+            s.one_bit = lists;
+            s.out.clear();
+            return (0, false);
+        }
+        while let Some(c) = sorted.pop() {
+            if budget > 0 && visited > budget {
+                exhausted = true;
+                break;
+            }
+            let c = c as usize;
+            let (from, to) = (self.seg.off0[c] as usize, self.seg.off0[c + 1] as usize);
+            let list = self.seg.edges0.get(from..to).unwrap_or_default();
+            let (mut pick, mut dist) = (std::mem::take(&mut s.pick), std::mem::take(&mut s.dist));
+            let stopped = self.gather(s, list, &mut pick);
+            visited += pick.len();
+            self.score_rows(&s.query, &pick, &mut dist);
+            for (&x, &d) in pick.iter().zip(&dist) {
+                sorted.insert(d, x);
+            }
+            (s.pick, s.dist) = (pick, dist);
+            if stopped {
+                break;
+            }
+            let (next, after) = sorted.peek_two();
+            self.ask_links(next, after);
+        }
+        s.out.clear();
+        s.out.extend(sorted.rows());
+        s.one_bit = lists;
         (visited + 1, exhausted)
     }
 
@@ -938,6 +1016,9 @@ impl Search<'_> {
             (s.pick, s.dist) = (pick, dist);
             if stopped {
                 return None; // the caller sees the stop in the scratch
+            }
+            if let Some((_, next)) = s.candidates.top() {
+                self.ask_links(Some(next), None);
             }
         }
         s.drain_results();

@@ -14,26 +14,30 @@ use crate::rabitq::records::OneBit;
 const WIDER: usize = 4;
 
 /// A longer candidate list is kept as heaps also when every row passes: an insert into the sorted array moves what lies behind it.
-const SORTED_MOST: usize = 1_024;
+pub(super) const SORTED_MOST: usize = 1_024;
 
 const DONE: u32 = 1 << 31;
 
 /// the `cap` best estimates seen, nearest first, each with a mark for "expanded"
 #[derive(Default)]
-struct Sorted {
+pub(super) struct Sorted {
     items: Vec<(f32, u32)>,
     cap: usize,
     cursor: usize,
 }
 
 impl Sorted {
-    fn clear(&mut self, cap: usize) {
+    pub(super) fn clear(&mut self, cap: usize) {
         self.items.clear();
         (self.cap, self.cursor) = (cap, 0);
     }
 
     #[inline]
-    fn insert(&mut self, key: f32, row: u32) {
+    pub(super) fn insert(&mut self, key: f32, row: u32) {
+        // a NaN distance (a row with a NaN) compares with nothing and would land in front
+        if key.is_nan() {
+            return;
+        }
         if self.items.len() >= self.cap && self.items.last().is_some_and(|l| key >= l.0) {
             return;
         }
@@ -57,17 +61,32 @@ impl Sorted {
     }
 
     /// `peek`, and marks the row as expanded
-    fn pop(&mut self) -> Option<u32> {
+    pub(super) fn pop(&mut self) -> Option<u32> {
         let row = self.peek()?;
         self.items[self.cursor].1 |= DONE;
         Some(row)
+    }
+
+    /// `peek`, and the row that is not expanded after it
+    pub(super) fn peek_two(&mut self) -> (Option<u32>, Option<u32>) {
+        let next = self.peek();
+        let after = next.and_then(|_| {
+            let mut rest = self.items[self.cursor + 1..].iter();
+            rest.find(|x| x.1 & DONE == 0).map(|x| x.1)
+        });
+        (next, after)
+    }
+
+    /// the rows of the array with their keys, smallest key first
+    pub(super) fn rows(&self) -> impl Iterator<Item = (f32, u32)> + '_ {
+        self.items.iter().map(|x| (x.0, x.1 & !DONE))
     }
 }
 
 /// the part of a `Scratch` that only this walk uses
 #[derive(Default)]
 pub(super) struct Lists {
-    sorted: Sorted,
+    pub(super) sorted: Sorted,
     /// the estimates of the passing rows of the beam, keys negated: the top is the worst
     pool: Heap,
     /// the rows of one neighbor list that are visited for the first time, their estimates, and those that get an 8-bit distance
@@ -214,11 +233,13 @@ impl Search<'_> {
                 }
             }
             // the neighbor list of the row that is expanded next
-            if ask
-                && !open
-                && let Some(next) = sorted.peek()
-            {
-                prefetch::range(&self.seg.edges0, self.seg.off0[next as usize] as usize, 32);
+            if ask {
+                if open {
+                    self.ask_links(s.candidates.top().map(|(_, row)| row), None);
+                } else {
+                    let (next, after) = sorted.peek_two();
+                    self.ask_links(next, after);
+                }
             }
             count_walk(2, need.len());
             if !need.is_empty() {

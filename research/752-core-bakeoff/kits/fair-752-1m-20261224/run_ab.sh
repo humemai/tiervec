@@ -23,7 +23,7 @@ R="$HERE/results/$OUT"; mkdir -p "$R"
 refuse() { echo "FINAL FAIL $1" | tee -a "$R/console.txt" >&2; exit "${2:-4}"; }
 fail() { refuse "$1" "${2:-3}"; }
 for v in TIERVEC_SHA WORK POOL QUERIES; do [ "${!v}" != SET_ME ] || refuse "$v is not set in config.env"; done
-[ "$KIND" != final ] || [ "$TUNE_KIT" != SET_ME ] || refuse "TUNE_KIT is not set in config.env"
+[ "$KIND" != final ] || { [ "$TUNE_KIT" != SET_ME ] && [ "$TUNE_KIT_TIERVEC" != SET_ME ]; } || refuse "TUNE_KIT or TUNE_KIT_TIERVEC is not set in config.env"
 mkdir -p "$WORK/tmp"
 case "$(stat -f -c %T "$WORK")" in tmpfs | ramfs) refuse "WORK is in memory ($WORK): its files would count as memory of the runs" ;; esac
 export TMPDIR="$WORK/tmp" CARGO_BUILD_JOBS=4 JOBS=4
@@ -122,9 +122,16 @@ case "$OUT" in
     pick)
         [ "$KIND" = final ] || refuse "pick belongs to the final kit" 2
         [ ! -f "$PICKED" ] || refuse "picked already: $PICKED"
-        cmp -s settings.tsv "$TUNE_KIT/settings.tsv" || refuse "the tune kit has other settings"
-        [ "$(sed -n 's/^TIERVEC_SHA=//p' "$TUNE_KIT/config.env")" = "$TIERVEC_SHA" ] || refuse "the tune kit has another pin"
-        uv run --no-project python -I "$B/results/pick.py" --settings settings.tsv --results "$TUNE_KIT/results" --out "$PICKED" 2>&1 | tee -a "$R/console.txt" || fail pick ;;
+        pin_of() { sed -n 's/^TIERVEC_SHA=//p' "$1/config.env"; }
+        for k in "$TUNE_KIT" "$TUNE_KIT_TIERVEC"; do cmp -s settings.tsv "$k/settings.tsv" || refuse "$k has other settings"; done
+        [ "$(pin_of "$TUNE_KIT_TIERVEC")" = "$TIERVEC_SHA" ] || refuse "tiervec was tuned at another pin"
+        # the other libraries were tuned at an older commit of this repository: the driver, the stream and scorer it is built with, and their
+        # adapters must be the same files in both
+        old="$(pin_of "$TUNE_KIT")"; git -C "$SRC" cat-file -e "$old^{commit}" || refuse "the commit of the tune kit is not in $SRC: $old"
+        same=("$B/src" "$B/include" "$B/Cargo.toml" "$B/Cargo.lock" "$B/rust-toolchain.toml" "$SRC/research/stream-common" "$B/adapters" ":(exclude)research/752-core-bakeoff/adapters/tiervec")
+        for f in "${same[@]:0:7}"; do [ -e "$f" ] || refuse "no $f to compare"; done
+        git -C "$SRC" diff --quiet "$old" "$TIERVEC_SHA" -- "${same[@]}" || refuse "the driver or an adapter changed since the tuning"
+        uv run --no-project python -I "$B/results/pick.py" --settings settings.tsv --results "$TUNE_KIT/results" --results-of "tiervec=$TUNE_KIT_TIERVEC/results" --out "$PICKED" 2>&1 | tee -a "$R/console.txt" || fail pick ;;
     smoke)
         table=settings.tsv; [ "$KIND" = tune ] || table="$PICKED"; [ -s "$table" ] || refuse "run OUT=pick first"
         : > "$R/result.jsonl"; t="$WORK/truth-smoke.bin"

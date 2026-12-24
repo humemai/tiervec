@@ -124,11 +124,11 @@ fn mapping_of(cfg: &Config) -> Mapping {
     }
 }
 
-#[cfg(all(test, not(any(loom, shuttle))))]
-mod kept_mean_tests;
 mod grow;
 #[cfg(all(test, not(any(loom, shuttle))))]
 mod grow_tests;
+#[cfg(all(test, not(any(loom, shuttle))))]
+mod kept_mean_tests;
 mod maintain;
 pub(crate) mod merge;
 mod onebit;

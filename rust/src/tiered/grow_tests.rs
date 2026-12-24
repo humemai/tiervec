@@ -55,7 +55,11 @@ fn recall(t: &TieredIndex, live: &BTreeMap<i64, Vec<f32>>, ef: usize) -> f64 {
         exact.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         let got = t.search(&query, &params, &mut scratch).unwrap();
         for h in &got {
-            assert!(live.contains_key(&h.id), "a deleted row {} is returned", h.id);
+            assert!(
+                live.contains_key(&h.id),
+                "a deleted row {} is returned",
+                h.id
+            );
         }
         hit += exact[..10]
             .iter()
@@ -149,7 +153,11 @@ fn a_grown_graph_answers_through_adds_deletes_returning_ids_and_compaction() {
         }
         if round % 5 == 4 {
             let r = recall(&s.t, &s.live, 96);
-            println!("round {round}: {r:.4} {:?} live {}", s.segments(), s.live.len());
+            println!(
+                "round {round}: {r:.4} {:?} live {}",
+                s.segments(),
+                s.live.len()
+            );
             assert!(r > 0.95, "round {round}: recall {r}");
         }
     }
@@ -168,7 +176,11 @@ fn a_grown_graph_answers_through_adds_deletes_returning_ids_and_compaction() {
                 .any(|h| h.id == **id)
         })
         .count();
-    assert!(found * 100 >= s.live.len() * 98, "{found} of {}", s.live.len());
+    assert!(
+        found * 100 >= s.live.len() * 98,
+        "{found} of {}",
+        s.live.len()
+    );
 }
 
 #[test]

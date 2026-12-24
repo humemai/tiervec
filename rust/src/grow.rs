@@ -144,12 +144,7 @@ impl Segment {
     }
 
     /// layer 0 as the two arrays that a segment file holds
-    pub(crate) fn csr0(
-        &self,
-    ) -> (
-        std::borrow::Cow<'_, [u32]>,
-        std::borrow::Cow<'_, [u32]>,
-    ) {
+    pub(crate) fn csr0(&self) -> (std::borrow::Cow<'_, [u32]>, std::borrow::Cow<'_, [u32]>) {
         if self.grown.is_none() {
             return (self.off0.as_slice().into(), self.edges0.as_slice().into());
         }
@@ -272,7 +267,11 @@ impl Segment {
                 }
             }
         }
-        found.into_sorted_vec().into_iter().map(|At(d, x)| (d, x)).collect()
+        found
+            .into_sorted_vec()
+            .into_iter()
+            .map(|At(d, x)| (d, x))
+            .collect()
     }
 
     /// the link from `x` to the row `o` at one layer, with the prune of a full list (`GraphBuilder::add_reverse`)
@@ -434,7 +433,12 @@ impl Segment {
         for &r in &reused {
             for x in out.links0(r as usize).to_vec() {
                 if out.links0(x as usize).contains(&r) {
-                    let list: Vec<u32> = out.links0(x as usize).iter().copied().filter(|&y| y != r).collect();
+                    let list: Vec<u32> = out
+                        .links0(x as usize)
+                        .iter()
+                        .copied()
+                        .filter(|&y| y != r)
+                        .collect();
                     out.set_links0(x, &list);
                 }
             }
@@ -491,7 +495,9 @@ impl Segment {
             }
             // a row that no list leads to is never found: the nearest takes it in the place of its farthest link
             if let Some(&x) = chosen.first()
-                && !chosen.iter().any(|&x| out.links0(x as usize).contains(&row))
+                && !chosen
+                    .iter()
+                    .any(|&x| out.links0(x as usize).contains(&row))
             {
                 let mut list = out.links0(x as usize).to_vec();
                 list.pop();
@@ -511,7 +517,8 @@ impl Segment {
         }
         tick()?;
         // the length of the file, which sizes a permit: nothing reads it as the length of a file that exists
-        out.info.file_length = self.info.file_length + (end - n) as u64 * self.info.file_length / n.max(1) as u64;
+        out.info.file_length =
+            self.info.file_length + (end - n) as u64 * self.info.file_length / n.max(1) as u64;
         Ok((out, reused))
     }
 }

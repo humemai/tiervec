@@ -4662,7 +4662,7 @@ impl SqliteIndex {
         hidden: &[(Vec<u64>, usize)],
         rows: &[(i64, i64)],
     ) -> Result<Option<InsertBase>> {
-        if self.cfg.merge_mode != MergeMode::Insert {
+        if self.cfg.merge_mode == MergeMode::Rebuild {
             return Ok(None);
         }
         let base = largest_of(shapes, idx.iter().copied());

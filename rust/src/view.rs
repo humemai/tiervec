@@ -177,6 +177,17 @@ impl SealedPart {
         })
     }
 
+    /// The rows that are visible at version `at`. The count of the hidden rows answers when none was hidden after `at`; a view that a
+    /// later delete or replace has passed counts its marks.
+    fn live_at(&self, at: u64) -> usize {
+        let dead = self.dead.load(Ordering::Acquire); // before `last_hidden`: every row in it has its mark there
+        if self.last_hidden.load(Ordering::Acquire) <= at {
+            return self.n() - dead;
+        }
+        let hidden = |m: &AtomicU64| (1..=at).contains(&m.load(Ordering::Acquire));
+        self.n() - self.marks.iter().filter(|m| hidden(m)).count()
+    }
+
     /// whether every row was hidden at version `at`
     fn gone_at(&self, at: u64) -> bool {
         self.dead.load(Ordering::Acquire) >= self.n()
@@ -351,7 +362,12 @@ impl View {
             .map(|s| Source {
                 segment: &s.segment,
                 hidden: s.hidden_at(self.at),
-                live: s.segment.info().n.saturating_sub(s.dead()),
+                // read for `small_segment_beam` alone
+                live: if params.small_beam {
+                    s.live_at(self.at)
+                } else {
+                    0
+                },
                 ef: if size_sum > 0 {
                     k.max((ef as u64 * s.segment.info().n as u64).div_ceil(size_sum) as usize)
                 } else {

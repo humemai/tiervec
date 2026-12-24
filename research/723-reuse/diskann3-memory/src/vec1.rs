@@ -63,7 +63,7 @@ pub fn kernel() -> (String, bool) {
 }
 
 /// The connection of the arm `dkm` (`open_db`) with `vec1` on it.
-fn open_vec1(db: &Path) -> Res<Connection> {
+pub(crate) fn open_vec1(db: &Path) -> Res<Connection> {
     let c = open_db(db)?;
     let mut err: *mut std::ffi::c_char = std::ptr::null_mut();
     #[cfg(vec1_avx2)]
@@ -112,7 +112,7 @@ fn run_query(c: &Connection, sql: &str, arg: &str, q: &[u8]) -> Res<Vec<u32>> {
 }
 
 /// `vec1_train` on the rows of `v`, and `rebuild` with the model: (buckets, training seconds, rebuild seconds).
-fn train(c: &Connection) -> Res<(usize, f64, f64)> {
+pub(crate) fn train(c: &Connection) -> Res<(usize, f64, f64)> {
     let n: i64 = c.query_row("SELECT count(*) FROM v", [], |r| r.get(0))?;
     let nbucket = ((n as f64).sqrt().round() as usize).max(2);
     let json = format!(

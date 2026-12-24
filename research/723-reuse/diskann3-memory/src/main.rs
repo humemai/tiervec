@@ -15,6 +15,7 @@ mod memprobe {
         String::new()
     }
 }
+mod filter;
 mod recheck;
 #[path = "../../diskann3/src/run.rs"]
 mod run;
@@ -59,7 +60,7 @@ fn main() {
     let v: Vec<String> = std::env::args().collect();
     if v.len() < 2 || !v.len().is_multiple_of(2) {
         die(
-            "usage: diskann3-memory-proto gen|stream|opentime|vec1retrain|recheck|test|killer|metriccheck --key value ...",
+            "usage: diskann3-memory-proto gen|stream|opentime|vec1retrain|filtertruth|filterdb|filterrun|recheck|test|killer|metriccheck --key value ...",
         );
     }
     let kv = v[2..]
@@ -85,6 +86,9 @@ fn main() {
         "stream" => run::stream_cmd(&a),
         "opentime" => arms::opentime_cmd(&a),
         "vec1retrain" => vec1::retrain_cmd(&a),
+        "filtertruth" => filter::truth_cmd(&a),
+        "filterdb" => filter::db_cmd(&a),
+        "filterrun" => filter::run_cmd(&a),
         "recheck" => recheck::recheck_cmd(&a),
         "test" => tests::test_cmd(&a),
         "killer" => tests::killer_cmd(&a),

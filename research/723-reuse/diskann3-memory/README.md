@@ -130,3 +130,7 @@ bash kit/make_kit.sh <pushed commit> <new folder> <kit name>   # then OUT=build,
 ```
 
 The stream, the pacing, and the scorer are the `run.rs` and `data.rs` of [`../diskann3`](../diskann3), included by path. Only the arm (`src/arms.rs`) is new.
+
+## Filtered search inside SQLite
+
+[`src/filter.rs`](src/filter.rs) and the kit [`kit-sqlfilter/`](kit-sqlfilter/) measure a filtered search without writes: tiervec, vec1 (flat and IVF, with its metadata filter and with all rows in order), and exact comparison in SQL of the rows that the condition selects. DiskANN3 has no filtered search in this prototype yet. No results yet.

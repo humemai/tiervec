@@ -5,6 +5,7 @@
 
 use crate::context::{Freshness, POLL_INTERVAL, SearchContext};
 use crate::error::Error;
+use crate::intq8::IntQuery;
 use crate::kernel;
 use crate::mapped::Vectors;
 use crate::prefetch;
@@ -447,6 +448,8 @@ struct Search<'a> {
     /// any `f32` without changing a bit
     shift: f32,
     q8: bool,
+    /// the query in integers, for the dots of the walk with SQ8 codes; `None`: the float kernel of the segment
+    int: Option<IntQuery>,
     /// what the walk asks for ahead of scoring, chosen once for the search
     ahead: Ahead,
     /// the query of the RaBitQ estimator, when the segment walks on RaBitQ codes (they replace the SQ8 codes for the walk)
@@ -551,9 +554,11 @@ impl Search<'_> {
         self.walked.set(self.walked.get() + 1);
         let codes = sq8.codes.row(row);
         let coded = self.centered.as_deref().unwrap_or(query);
-        let dv = sq8.base[row] * self.query_sum
-            + sq8.delta[row] * (self.seg.kernel.dot_q8)(coded, codes)
-            + self.shift;
+        let dot = match &self.int {
+            Some(int) => int.dot(codes),
+            None => (self.seg.kernel.dot_q8)(coded, codes),
+        };
+        let dv = sq8.base[row] * self.query_sum + sq8.delta[row] * dot + self.shift;
         match self.seg.info.metric {
             Metric::L2 => self.query_norm - 2.0 * dv + sq8.norm[row],
             Metric::Cosine => 1.0 - dv,
@@ -571,7 +576,7 @@ impl Search<'_> {
     }
 
     /// Issue #722. In a codes-only segment `exact` decodes the codes, so it and `distance` are the same number in real arithmetic and differ
-    /// only by the rounding of their sums, which this bounds for each row of `out` (`rounding`). Empty for a segment that holds vectors,
+    /// by the rounding of their sums, and by the rounding of the query where the walk took it in integers (`intq8`), which this bounds for each row of `out` (`rounding`). Empty for a segment that holds vectors,
     /// whose rescore reads something else than the walk.
     fn slack(&self, out: &[(f32, u32)]) -> Vec<f32> {
         let Some(sq8) = self.seg.sq8.as_ref().filter(|_| self.seg.info.sq8_only) else {
@@ -592,6 +597,13 @@ impl Search<'_> {
         let floor = dim * f32::MIN_POSITIVE;
         let q = self.query_norm.sqrt();
         let mean = sq8.mean.iter().map(|&m| m * m).sum::<f32>().sqrt();
+        // the query of the walk is rounded to integers, which moves a dot by at most this times the norm of the decoded codes
+        let lost = self.int.as_ref().map_or(0.0, |int| int.error);
+        let dots = if self.seg.info.metric == Metric::L2 {
+            2.0
+        } else {
+            1.0
+        };
         move |row| {
             let coded = sq8.norm[row].sqrt() + dim.sqrt() * sq8.base[row].abs();
             let size = match self.seg.info.metric {
@@ -600,7 +612,8 @@ impl Search<'_> {
                 Metric::Cosine => q * (coded + 2.0 * mean) + 1.0,
                 Metric::Dot => q * (coded + 2.0 * mean),
             };
-            unit * size + floor
+            // twice under L2, whose distance holds twice the dot
+            unit * size + floor + dots * lost * (coded + mean)
         }
     }
 
@@ -659,7 +672,10 @@ impl Search<'_> {
         self.walked.set(self.walked.get() + 4);
         let codes = rows.map(|row| sq8.codes.row(row));
         let coded = self.centered.as_deref().unwrap_or(query);
-        let dots = (self.seg.kernel.dot_q8_4)(coded, codes);
+        let dots = match &self.int {
+            Some(int) => int.dot4(codes),
+            None => (self.seg.kernel.dot_q8_4)(coded, codes),
+        };
         let mut out = [0.0f32; 4];
         for (r, &row) in rows.iter().enumerate() {
             let dv = sq8.base[row] * self.query_sum + sq8.delta[row] * dots[r] + self.shift;
@@ -1033,6 +1049,11 @@ fn prepare<'a>(
     };
     let coded = centered.as_deref().unwrap_or(&s.query);
     let (query_sum, query_norm) = (kernel::sum(coded), (seg.kernel.dot)(coded, coded));
+    let q8 = walks_on_codes(seg);
+    // RaBitQ codes replace the SQ8 codes of the walk, and the scalar order stays the reference in float
+    let int = (q8 && seg.rabitq.is_none() && seg.kernel.int_q8)
+        .then(|| IntQuery::new(coded))
+        .flatten();
     Search {
         seg,
         hidden,
@@ -1041,7 +1062,8 @@ fn prepare<'a>(
         query_norm,
         centered,
         shift,
-        q8: walks_on_codes(seg),
+        q8,
+        int,
         ahead: ahead(seg, s.prefetch),
         rabitq: seg
             .rabitq

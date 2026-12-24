@@ -58,6 +58,7 @@ mod graph;
 mod heap_share;
 mod host;
 mod index;
+mod intq8;
 mod ivf;
 mod kernel;
 mod lock;

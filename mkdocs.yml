@@ -124,10 +124,9 @@ nav:
       - The vec1 SQL on tiervec: SQLITE-EXTENSION.md
       - Benchmark harness: BENCHMARKS.md
   - Research:
-      - Related work: RELATED-WORK.md
       - How SQLite vec1 works inside: VEC1-INTERNALS.md
-      - Research of 2026-11-30: RESEARCH-2026-11-30.md
-      - Credibility of that research: CREDIBILITY-2026-11-30.md
+      - Reuse survey of 2026-12-18: REUSE-SURVEY-2026-12-18.md
+      - Vector libraries (core bake-off): VECTOR-LIBRARIES.md
       - Tier policy (proposal): TIER-POLICY.md
       - Agent-memory benchmark: AGENT-MEMORY-BENCHMARK.md
       - Screen ideas: SCREEN-IDEAS.md

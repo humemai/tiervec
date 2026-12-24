@@ -1,0 +1,65 @@
+PASS own transaction (apply Manual): add seen true, delete of it seen true, old row deleted true, update found by new vector true and not by old true
+PASS rollback (apply Manual): deleted row and old vector are back true
+PASS same id and log numbers after a rollback (apply Manual): the new vector is used true
+PASS savepoint rollback (apply Manual): seen inside true, dropped and the earlier add kept true
+PASS after the transactions (apply Manual): 1502 rows, ids equal true, codes current true, self-search misses 0, recall@10 0.982, integrity ok, errors 0 , opened from no triggers: the first open, or they were dropped
+PASS own transaction (apply Background): add seen true, delete of it seen true, old row deleted true, update found by new vector true and not by old true
+PASS rollback (apply Background): deleted row and old vector are back true
+PASS same id and log numbers after a rollback (apply Background): the new vector is used true
+PASS savepoint rollback (apply Background): seen inside true, dropped and the earlier add kept true
+PASS after the transactions (apply Background): 1502 rows, ids equal true, codes current true, self-search misses 0, recall@10 0.986, integrity ok, errors 0 , opened from no triggers: the first open, or they were dropped
+NOTE mean degree after the build (alpha 1.2): 36.3
+PASS after the build: 1500 rows, ids equal true, codes current true, self-search misses 0, recall@10 0.978, integrity ok, errors 0 , opened from no triggers: the first open, or they were dropped
+PASS churn: 16 snapshots, 7 cleaning passes, 1487 live, 2213 slots, 725 free, 0 retired, mean degree 28.4
+PASS after the churn: 1487 rows, ids equal true, codes current true, self-search misses 0, recall@10 0.999, integrity ok, errors 0 , opened from no triggers: the first open, or they were dropped
+PASS open from snapshot and log: opened from snapshot, 243 log rows applied
+PASS after the replay: 1478 rows, ids equal true, codes current true, self-search misses 0, recall@10 1.000, integrity ok, errors 0 , opened from snapshot
+PASS snapshot one flipped bit: rebuilt, reason: damaged snapshot (checksum)
+PASS after the rebuild (one flipped bit): 1478 rows, ids equal true, codes current true, self-search misses 0, recall@10 1.000, integrity ok, errors 0 , opened from damaged snapshot (checksum)
+PASS snapshot cut short: rebuilt, reason: damaged snapshot (checksum)
+PASS after the rebuild (cut short): 1478 rows, ids equal true, codes current true, self-search misses 0, recall@10 1.000, integrity ok, errors 0 , opened from damaged snapshot (checksum)
+PASS snapshot missing: rebuilt, reason: no snapshot
+PASS after the rebuild (missing): 1478 rows, ids equal true, codes current true, self-search misses 0, recall@10 1.000, integrity ok, errors 0 , opened from no snapshot
+PASS a trigger was dropped: rebuilt, reason: a trigger was missing
+PASS after the rebuild (trigger): 1477 rows, ids equal true, codes current true, self-search misses 0, recall@10 1.000, integrity ok, errors 0 , opened from a trigger was missing
+PASS restored backup: the newer snapshot is not used, reason: the snapshot is not of this database's history
+PASS after the restore: 1486 rows, ids equal true, codes current true, self-search misses 0, recall@10 0.988, integrity ok, errors 0 , opened from the snapshot is not of this database's history
+PASS restored backup, then other writes: the newer snapshot is not used, reason: the snapshot is not of this database's history
+PASS after the restore: 1457 rows, ids equal true, codes current true, self-search misses 0, recall@10 0.999, integrity ok, errors 0 , opened from the snapshot is not of this database's history
+PASS an empty table: the first row is found without a graph true, graph of 300 rows built at 100 and up
+PASS after growing from empty: 300 rows, ids equal true, codes current true, self-search misses 0, recall@10 0.999, integrity ok, errors 0 , opened from no triggers: the first open, or they were dropped
+PASS SIGKILL round 0 (random): the child was at the point and alive
+PASS after SIGKILL round 0 (random): 1481 rows, ids equal true, codes current true, self-search misses 0, recall@10 0.996, integrity ok, errors 0 , opened from snapshot
+PASS SIGKILL round 1 (random): the child was at the point and alive
+PASS after SIGKILL round 1 (random): 1510 rows, ids equal true, codes current true, self-search misses 0, recall@10 0.999, integrity ok, errors 0 , opened from snapshot
+PASS SIGKILL round 2 (random): the child was at the point and alive
+PASS after SIGKILL round 2 (random): 1509 rows, ids equal true, codes current true, self-search misses 0, recall@10 0.997, integrity ok, errors 0 , opened from snapshot
+PASS SIGKILL round 3 (random): the child was at the point and alive
+PASS after SIGKILL round 3 (random): 1517 rows, ids equal true, codes current true, self-search misses 0, recall@10 0.999, integrity ok, errors 0 , opened from snapshot
+PASS SIGKILL round 4 (random): the child was at the point and alive
+PASS after SIGKILL round 4 (random): 1513 rows, ids equal true, codes current true, self-search misses 0, recall@10 1.000, integrity ok, errors 0 , opened from snapshot
+PASS SIGKILL round 5 (random): the child was at the point and alive
+PASS after SIGKILL round 5 (random): 1494 rows, ids equal true, codes current true, self-search misses 0, recall@10 1.000, integrity ok, errors 0 , opened from snapshot
+PASS SIGKILL round 6 (random): the child was at the point and alive
+PASS after SIGKILL round 6 (random): 1517 rows, ids equal true, codes current true, self-search misses 0, recall@10 1.000, integrity ok, errors 0 , opened from snapshot
+PASS SIGKILL round 7 (random): the child was at the point and alive
+PASS after SIGKILL round 7 (random): 1520 rows, ids equal true, codes current true, self-search misses 0, recall@10 1.000, integrity ok, errors 0 , opened from snapshot
+PASS SIGKILL round 8 (random): the child was at the point and alive
+PASS after SIGKILL round 8 (random): 1547 rows, ids equal true, codes current true, self-search misses 0, recall@10 1.000, integrity ok, errors 0 , opened from snapshot
+PASS SIGKILL round 9 (random): the child was at the point and alive
+PASS after SIGKILL round 9 (random): 1515 rows, ids equal true, codes current true, self-search misses 0, recall@10 0.999, integrity ok, errors 0 , opened from snapshot
+PASS SIGKILL round 10 (random): the child was at the point and alive
+PASS after SIGKILL round 10 (random): 1514 rows, ids equal true, codes current true, self-search misses 0, recall@10 0.999, integrity ok, errors 0 , opened from snapshot
+PASS SIGKILL round 11 (random): the child was at the point and alive
+PASS after SIGKILL round 11 (random): 1502 rows, ids equal true, codes current true, self-search misses 0, recall@10 0.998, integrity ok, errors 0 , opened from snapshot
+PASS SIGKILL round 12 (snapshot-mid): the child was at the point and alive
+PASS after SIGKILL round 12 (snapshot-mid): 1499 rows, ids equal true, codes current true, self-search misses 0, recall@10 0.998, integrity ok, errors 0 , opened from snapshot
+PASS SIGKILL round 13 (snapshot-before-rename): the child was at the point and alive
+PASS after SIGKILL round 13 (snapshot-before-rename): 1495 rows, ids equal true, codes current true, self-search misses 0, recall@10 0.999, integrity ok, errors 0 , opened from snapshot
+PASS SIGKILL round 14 (snapshot-before-trim): the child was at the point and alive
+PASS after SIGKILL round 14 (snapshot-before-trim): 1495 rows, ids equal true, codes current true, self-search misses 0, recall@10 0.999, integrity ok, errors 0 , opened from snapshot
+PASS SIGKILL round 15 (replay-mid): the child was at the point and alive
+PASS after SIGKILL round 15 (replay-mid): 1483 rows, ids equal true, codes current true, self-search misses 0, recall@10 0.999, integrity ok, errors 0 , opened from snapshot
+PASS SIGKILL round 16 (replay-mid): the child was at the point and alive
+PASS after SIGKILL round 16 (replay-mid): 1473 rows, ids equal true, codes current true, self-search misses 0, recall@10 1.000, integrity ok, errors 0 , opened from snapshot
+SUMMARY 63 checks, 0 failed (cos, apply Background)

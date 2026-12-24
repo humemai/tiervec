@@ -1,15 +1,9 @@
-//! The sealed-segment read path of tiervec in Rust. This is a pilot (issue #71).
+//! tiervec, a tiered vector index over segment files (`docs/SEGMENT-FORMAT.md`).
 //!
-//! It reads what the Java library writes (`docs/SEGMENT-FORMAT.md`): a segment file, or the sealed segments of an index directory with
-//! the rows that its tombstone file hides. It searches them the way the Java library does, and its distance kernels add in the same
-//! order as the Java kernels, so that ids and scores are equal bit for bit.
-//!
-//! [`SealedIndex`] reads a directory and does not change it. [`TieredIndex`] is the in-memory write path on top of it (phase 2 of
-//! `docs/RUST-PARITY.md`): `add`, `delete` and `apply` into a flat tail, a search of the view as of a version, and (phase 3) `seal_now`, which
-//! builds a graph from the tail (`docs/GRAPH-BUILD.md`) and publishes a segment that `Segment::write` writes as a file. Nothing is merged or
-//! checkpointed yet, no manifest is written, and no directory lock is taken: see `rust/README.md` before you point the crate at a directory that a running
-//! process may change. [`DirectoryLock`] takes the lock that the Java library takes, for a
-//! caller that needs it.
+//! [`SealedIndex`] reads an index directory and does not change it. [`TieredIndex`] is the write path: `add`, `delete` and `apply` into a
+//! flat tail, a search of the view as of a version, seals and merges into graph segments (`docs/DESIGN.md`), and `checkpoint` and `open` of a
+//! directory. `TieredIndex` holds the directory lock; `SealedIndex` takes none, so see `rust/README.md` before you point it at a directory
+//! that a running process may change. [`DirectoryLock`] takes the lock for a caller that needs it.
 //!
 //! ```no_run
 //! use tiervec::{Scratch, SealedIndex, SearchParams};
@@ -50,9 +44,13 @@
 //! ```
 
 mod build;
+#[cfg(feature = "dist-count")]
+#[doc(hidden)]
+pub use build::distances;
 mod config;
 mod context;
 mod crc32c;
+mod effort;
 mod error;
 mod flat;
 mod fs;
@@ -69,13 +67,16 @@ mod pending;
 mod prefetch;
 mod quantkernel;
 mod rabitq;
+mod rows;
 mod segment;
 mod source;
+mod sq8mean;
 #[cfg(feature = "sqlite")]
 mod sqlite;
 mod sync;
 mod tail;
 mod tiered;
+mod trim;
 mod view;
 #[cfg(feature = "vtab")]
 pub mod vtab;
@@ -86,6 +87,9 @@ pub use config::{
     VectorStorage,
 };
 pub use context::{Freshness, POLL_INTERVAL, SearchContext, SearchResult};
+pub use effort::{
+    EFFORTS, MEASURE_MIN_ROWS, Measured, Probe, REMEASURE_SHARE, SAMPLE, TARGET, probe,
+};
 pub use error::Error;
 pub use flat::{FlatIndex, Sq8Kernel};
 pub use fs::{Fs, StdFs, Step};
@@ -103,9 +107,12 @@ pub use quantkernel::build_kernel_name;
 pub use rabitq::{Rabitq, RabitqCodes, RabitqQuery, mean as rabitq_mean, rabitq_kernel_name};
 pub use segment::{Metric, Section, Segment, SegmentInfo};
 pub use source::VectorSource;
+#[cfg(feature = "search-profile")]
+pub use sqlite::profile;
 #[cfg(feature = "sqlite")]
 pub use sqlite::{
-    HostPrecision, Maintained, MergePlan, SealPlan, SqliteError, SqliteIndex, encode_fp16,
+    DEFAULT_INSERT_LIMIT, HostPrecision, InsertStats, Maintained, MergePlan, SealPlan,
+    SegmentStats, SqliteError, SqliteIndex, encode_fp16,
 };
 #[cfg(not(any(loom, shuttle)))]
 pub use tiered::MergeWorker;

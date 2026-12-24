@@ -1,0 +1,6 @@
+set	rows	dim	queries	coding	error	recall_query_float	recall_query_coded
+wiki-cohere-768	100000	768	500	one range per vector (today)	3.990e-04	0.9714	0.9666
+wiki-cohere-768	100000	768	500	one range per dimension (20,000-row sample)	2.998e-05	0.9912	0.9894
+wiki-cohere-768	100000	768	500	rotated, per vector	4.982e-05	0.9908	0.9892
+wiki-cohere-768	100000	768	500	mean subtracted, per vector	1.778e-05	0.9944	0.9942
+wiki-cohere-768	100000	768	500	mean subtracted and rotated, per vector	1.594e-05	0.9960	0.9948

@@ -6,16 +6,18 @@
 //! one view and stops recording. A seal or a merge does not run meanwhile (the work lock), so the old tail grows and writes go on against the old state,
 //! which serves searches until the swap.
 //!
-//! Differences from Java, on purpose. The one-argument `rebuild_from` takes no write lock for the whole build as Java does: it is the snapshot form with
-//! no position, so a write that arrives meanwhile is recorded and applied after the swap, which is what Java's blocked writer would have done after the
-//! build. A rebuild reads its records into memory whole, also with `VectorStorage::Mapped` (Java reads and writes one segment of records at a time
-//! there), and builds the segments written to files as a seal does.
+//! Differences from Java, on purpose. The one-argument `rebuild_from` takes no write lock for the whole build as the Java build did: it is the
+//! snapshot form with no position, so a write that arrives meanwhile is recorded and applied after the swap, which is what Java's blocked writer
+//! would have done after the build. A rebuild reads its records into memory whole, also with `VectorStorage::Mapped` (the Java build read and
+//! wrote one segment of records at a time there), and builds the segments written to files as a seal does.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
 use super::*;
+use crate::build::graph_form;
 use crate::host::RecordSource;
+use crate::rows::CHUNK_ROWS;
 
 /// The records a rebuild reads and the highest id they cover (`TieredIndex.Snapshot`): a write whose add has an id at or below `position` is in
 /// the records already.
@@ -137,6 +139,8 @@ impl TieredIndex {
         let result = self.rebuild_recording(source, epoch, positioned, recording.token);
         drop(recording); // a failed or unwinding rebuild stops recording too, before the work lock goes
         drop(turn); // the maintenance after a write takes the work lock
+        // the snapshot's rows, one block each, and the lists of the graph are free now, and glibc would keep them (issue #752)
+        crate::trim::give_back_freed();
         self.after_write(false); // the writes that skipped it while recording, also after a failure
         result
     }
@@ -163,16 +167,41 @@ impl TieredIndex {
         // one row per id, in the order of its first appearance and with its last vector, in stored form
         let mut at: HashMap<i64, usize> = HashMap::new();
         let mut rows: Vec<(i64, Vec<f32>)> = Vec::new();
+        // With an fp16 copy and codes, or with codes only, a rebuild that is large enough for a graph turns each row into those as it comes in
+        // (issues #642 and #784): the rows of `rows` then keep their ids and no vector. Whether it is such an index does not change while the
+        // tier is open
+        let (packing, centered, codes_only) = {
+            let graph = lock(&self.write).cfg.graph;
+            (
+                packed_params(&graph).is_some(),
+                graph.sq8 && graph.centered(),
+                graph.sq8_only,
+            )
+        };
+        let small = (self.fixed.small_limit as usize).max(1);
+        let mut packed: Option<Packed> = None;
         for iv in snapshot.records {
             self.check_open()?; // a close that arrives while a long snapshot is read ends the rebuild between two records
             self.check_dim(&iv.v)?;
             let stored = stored_form(&self.kernel, self.metric, &iv.v);
-            match at.entry(iv.id) {
-                Entry::Occupied(e) => rows[*e.get()].1 = stored,
+            let i = match at.entry(iv.id) {
+                Entry::Occupied(e) => *e.get(),
                 Entry::Vacant(e) => {
                     e.insert(rows.len());
-                    rows.push((iv.id, stored));
+                    rows.push((iv.id, Vec::new()));
+                    rows.len() - 1
                 }
+            };
+            match &mut packed {
+                Some(p) => p.put(i, &graph_form(self.metric, &stored)),
+                None => rows[i].1 = stored,
+            }
+            if packing && packed.is_none() && rows.len() >= small {
+                let mut p = Packed::new(centered, codes_only);
+                for (i, (_, v)) in rows.iter_mut().enumerate() {
+                    p.put(i, &graph_form(self.metric, &std::mem::take(v)));
+                }
+                packed = Some(p);
             }
         }
         drop(at);
@@ -184,8 +213,23 @@ impl TieredIndex {
                 let w = lock(&self.write);
                 self.check_open()?;
                 let how = self.layout_of(&w);
-                let pinned = self.pinned(&w.cfg, how);
-                let input = 4 * self.dim as u64 * n as u64; // the rows that the build reads, beside the old state that is held until the swap
+                let mut pinned = self.pinned(&w.cfg, how);
+                // the rows that the build reads, beside the old state that is held until the swap; codes only holds their codes, and for centered
+                // codes a 16-bit copy that is let go as the codes are made from it (issues #784 and #773), so the most is that copy, the ids,
+                // and the codes of the block of rows whose copy is let go next
+                let dim = self.dim as u64;
+                let per_row = if packing && codes_only {
+                    dim + 12 + if centered { dim + 8 } else { 0 }
+                } else {
+                    4 * dim
+                };
+                let mut input = per_row * n as u64;
+                if packing && codes_only && centered {
+                    input += dim * n.min(CHUNK_ROWS) as u64;
+                }
+                let extra = self.estimate_in(n, &pinned, how) + input;
+                // before any refusal, which the records therefore never cause
+                let records = self.records_for(&w, &pinned, n, extra);
                 if Self::budgeted(&pinned) {
                     // the old state, held until the swap, once; the input; and the replacement in the smallest layout (not the old rows again)
                     let needed = Self::held_by(&w)
@@ -200,8 +244,9 @@ impl TieredIndex {
                         });
                     }
                 }
-                let extra = self.estimate_in(n, &pinned, how) + input;
-                let permit = self.permit(BuildKind::Rebuild, extra, "a rebuild", n)?;
+                let (permit, records) =
+                    self.permit(BuildKind::Rebuild, (extra, records), "a rebuild", n)?;
+                pinned.one_bit_walk = records > 0; // carried through the build
                 // the versions of the rows lie above the counter of now and are taken at the swap, so a rebuild that fails leaves the counter alone
                 (pinned, how, permit, w.counter)
             };
@@ -210,7 +255,8 @@ impl TieredIndex {
                 .enumerate()
                 .map(|(i, (id, v))| (*id, base + 1 + i as u64, v.as_slice()))
                 .collect();
-            built = self.build_segments(&refs, &cfg, how, self.seal_rate_per_sec(), false, None)?;
+            let rate = self.seal_rate_per_sec();
+            built = self.build_segments(&refs, &cfg, how, rate, false, None, packed.take(), &[])?;
             reserved = base + n as u64;
             drop(permit);
         }
@@ -218,7 +264,13 @@ impl TieredIndex {
         let mut w = lock(&self.write);
         self.check_open()?;
         w.counter = w.counter.max(reserved); // below the versions of the recorded writes that are applied now
-        let mut tail = TailWriter::new(self.dim, self.metric, w.cfg.tail_quant, self.kernel);
+        let mut tail = TailWriter::configured(
+            self.dim,
+            self.metric,
+            &w.cfg,
+            self.list_budget(),
+            self.kernel,
+        );
         if built.is_empty() {
             for (id, v) in &rows {
                 w.counter += 1;
@@ -438,7 +490,7 @@ impl TieredIndex {
         // the held ids: the tail first (a row only moves from the tail into a segment), then the rows of the segments with whether they are hidden
         let (tail_ids, seg_rows): (Vec<i64>, Vec<(i64, bool)>) = {
             let w = lock(&self.write);
-            let tail = w.tail.live_rows().into_iter().map(|r| r.0).collect();
+            let tail = w.tail.live_rows().ids;
             let mut rows = Vec::new();
             for part in w.segs.iter() {
                 let hidden = part.hidden_bits();

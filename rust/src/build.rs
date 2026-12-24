@@ -2,21 +2,28 @@
 //!
 //! This is the sequential build of the Java `GraphIndex` as the specification states it: the level of a row from the seed and the number of the
 //! row, the beam search of the insert, the neighbor selection with the alpha prune, the reverse links with their prune, the repair of a row
-//! that no list leads to. Every choice that the specification leaves to the order of events is made as Java makes it, down to the order of
-//! equal keys in the heap, so that one thread gives the graph that Java gives with `buildThreads` 1, bit for bit. (Java uses more threads for
-//! a build above 256 rows, and so does `add_many` with `buildThreads` above 1; then the graph depends on thread scheduling and no build can
+//! that no list leads to. Every choice that the specification leaves to the order of events is made as the Java build made it, down to the order
+//! of equal keys in the heap, so that one thread gives the graph that it gave with `buildThreads` 1, bit for bit. (With more threads, as
+//! `add_many` uses above 256 rows when `build_threads` is above 1, the graph depends on thread scheduling and no build can
 //! reproduce it, only its recall: `docs/CONFORMANCE.md`.)
 
 use crate::config::{BuildPrecision, GraphParams};
 use crate::error::Error;
 use crate::graph::Heap;
 use crate::kernel::Kernel;
+use crate::mapped::{HalfWords, Vectors};
 use crate::quantkernel::QuantKernel;
-use crate::segment::{Metric, Segment, Sq8, f32_to_f16};
+use crate::rows::{CHUNK_ROWS, Rows};
+use crate::segment::{Metric, Segment, Sq8, f16_to_f32, f32_to_f16};
+use crate::sq8mean::{MeanSum, mean_of, quantize_about};
+use crate::writer::StoredVectors;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+#[cfg(test)]
+#[path = "sq8mean_tests.rs"]
+mod sq8mean_tests;
 
 /// the highest layer of a row
 const MAX_LEVEL: usize = 15;
@@ -25,6 +32,9 @@ const MAX_LEVEL: usize = 15;
 pub(crate) struct Built {
     pub(crate) ids: Vec<i64>,
     pub(crate) vectors: Vec<f32>,
+    /// the fp16 copy that a build on fp16 rows (`add_many_half`) read, which holds the rows when `vectors` is empty (the measurement of
+    /// `effort.rs` reads it); empty for every other build
+    pub(crate) half: HalfWords,
     pub(crate) level: Vec<u8>,
     pub(crate) off0: Vec<u32>,
     pub(crate) edges0: Vec<u32>,
@@ -34,6 +44,8 @@ pub(crate) struct Built {
     pub(crate) sq8: Option<Sq8>,
     pub(crate) entry_row: usize,
     pub(crate) max_level: usize,
+    /// set by a caller that wants the segment to have 1-bit records (issue #803); `finish` leaves it empty
+    pub(crate) one_bit: Option<crate::rabitq::records::OneBitPlan>,
 }
 
 /// The pace of one range of inserts: when it began and how many rows it has inserted (`TieredIndex::batch_done` caps the rate by them).
@@ -51,6 +63,207 @@ impl Pace {
     }
 }
 
+/// The rows of a build that holds no fp32 row (issue #642): the fp16 copy of each row's graph form and its SQ8 codes, made as the rows come in.
+/// With `codes_only` (`graph.sq8Only`, issue #784) no fp16 copy is kept: the codes are all that a row holds.
+/// With `centered` (`graph.sq8Centered`, issue #779) the codes are about the mean of all the rows, which is known only when the last one is in:
+/// until then there is a 16-bit copy alone, and `code_about_mean` makes the codes from it in one pass. That copy is the fp16 one where the
+/// index keeps it, and for `codes_only` 65,536 levels over the range of each row (`levels16`), which holds any finite value: fp16 does not.
+#[derive(Default)]
+pub(crate) struct Packed {
+    half: Vec<u16>,
+    /// the lowest value and the step of each row of `half`, when it holds levels and not fp16 (`codes_only` and `centered`)
+    span: Vec<(f32, f32)>,
+    codes: Vec<i8>,
+    base: Vec<f32>,
+    delta: Vec<f32>,
+    norm: Vec<f32>,
+    centered: bool,
+    codes_only: bool,
+}
+
+impl Packed {
+    pub(crate) fn new(centered: bool, codes_only: bool) -> Packed {
+        Packed {
+            centered,
+            codes_only,
+            ..Packed::default()
+        }
+    }
+
+    /// the number of rows: there are fp16 rows, codes, or both
+    fn rows(&self, dim: usize) -> usize {
+        self.half.len().max(self.codes.len()) / dim
+    }
+
+    /// Sets row `at` from its fp32 graph form: a new row when `at` is the number of rows, else the newer vector of a row that is there.
+    pub(crate) fn put(&mut self, at: usize, row: &[f32]) {
+        let dim = row.len();
+        // the fp16 copy: the segment's own, or what centered codes are made from once the mean is known
+        let keeps_half = self.centered || !self.codes_only;
+        if at == self.rows(dim) {
+            if keeps_half {
+                self.half.resize((at + 1) * dim, 0);
+                if self.codes_only {
+                    self.span.push((0.0, 0.0));
+                }
+            }
+            if !self.centered {
+                self.codes.resize((at + 1) * dim, 0);
+                self.base.push(0.0);
+                self.delta.push(0.0);
+                self.norm.push(0.0);
+            }
+        }
+        if keeps_half {
+            let half = &mut self.half[at * dim..(at + 1) * dim];
+            if self.codes_only {
+                self.span[at] = levels16(row, half);
+            } else {
+                for (h, &x) in half.iter_mut().zip(row) {
+                    *h = f32_to_f16(x);
+                }
+            }
+        }
+        if !self.centered {
+            (self.base[at], self.delta[at], self.norm[at]) =
+                quantize(row, &mut self.codes[at * dim..(at + 1) * dim]);
+        }
+    }
+
+    /// Makes the codes of a `centered` set of rows, about the mean of its fp16 rows, and returns that mean. The sum is taken here and not as the
+    /// rows come in: a row that was replaced is in it once, with its last vector, and a set that `into_parts` cut off has the mean of its own rows.
+    fn code_about_mean(&mut self, dim: usize, metric: Metric) -> Vec<f32> {
+        let mut row = vec![0.0f32; dim];
+        let widen = |row: &mut [f32], half: &[u16], span: Option<&(f32, f32)>| {
+            let values = row.iter_mut().zip(half);
+            match span {
+                Some(&(lo, step)) => values.for_each(|(x, &h)| *x = level_value(lo, step, h)),
+                None => values.for_each(|(x, &h)| *x = f16_to_f32(h)),
+            }
+        };
+        let mut sum = MeanSum::new(dim);
+        for (r, half) in self.half.chunks_exact(dim).enumerate() {
+            widen(&mut row, half, self.span.get(r));
+            sum.add(&row);
+        }
+        let mean = sum.mean();
+        let n = self.half.len() / dim;
+        self.codes = vec![0; n * dim];
+        self.base = vec![0.0; n];
+        self.delta = vec![0.0; n];
+        self.norm = vec![0.0; n];
+        // From the last row to the first: with `codes_only` the 16-bit copy gives its memory back from its end as the codes take theirs, so that
+        // they overlap by one block of `CHUNK_ROWS` rows at most (as in `Rows::from_vec`)
+        for r in (0..n).rev() {
+            let at = r * dim..(r + 1) * dim;
+            widen(&mut row, &self.half[at.clone()], self.span.get(r));
+            (self.base[r], self.delta[r], self.norm[r]) =
+                quantize_about(&mean, metric, &row, &mut self.codes[at.clone()]);
+            if self.codes_only && r.is_multiple_of(CHUNK_ROWS) {
+                self.half.truncate(at.start);
+                self.half.shrink_to_fit();
+            }
+        }
+        if self.codes_only {
+            self.span = Vec::new();
+        }
+        mean
+    }
+
+    /// Cuts the rows into sets of `rows` rows each (the last one may have fewer), in their order. The cut goes from the end, and the memory of
+    /// a set that was cut off is given back before the next one: beside the rows, one set at most is held twice.
+    pub(crate) fn into_parts(mut self, rows: usize, dim: usize) -> Vec<Packed> {
+        fn cut<T>(values: &mut Vec<T>, at: usize) -> Vec<T> {
+            if values.is_empty() {
+                return Vec::new(); // a form that these rows do not have
+            }
+            let tail = values.split_off(at);
+            values.shrink_to_fit();
+            tail
+        }
+        let rows = rows.max(1);
+        let n = self.rows(dim);
+        let mut parts = Vec::with_capacity(n.div_ceil(rows));
+        for k in (1..n.div_ceil(rows)).rev() {
+            let at = k * rows;
+            parts.push(Packed {
+                half: cut(&mut self.half, at * dim),
+                span: cut(&mut self.span, at),
+                codes: cut(&mut self.codes, at * dim),
+                base: cut(&mut self.base, at),
+                delta: cut(&mut self.delta, at),
+                norm: cut(&mut self.norm, at),
+                ..Packed::new(self.centered, self.codes_only)
+            });
+        }
+        parts.push(self);
+        parts.reverse();
+        parts
+    }
+}
+
+/// appends the fp16 copy of a row
+fn push_half(half: &mut Rows<u16>, row: &[f32]) {
+    for (h, &x) in half.push_zeroed().iter_mut().zip(row) {
+        *h = f32_to_f16(x);
+    }
+}
+
+/// keeps the elements whose row `map` numbers (`u32::MAX` marks a removed one), moved to the front
+fn compact<T>(values: &mut Vec<T>, map: &[u32]) {
+    if values.is_empty() {
+        return;
+    }
+    let mut at = 0;
+    values.retain(|_| {
+        at += 1;
+        map[at - 1] != u32::MAX
+    });
+}
+
+/// Writes `row` as 65,536 levels over its own range and returns the lowest value and the step: a value is then at most half a step off,
+/// for any finite row (a temporary of a centered codes-only rebuild, issue #784)
+pub(crate) fn levels16(row: &[f32], out: &mut [u16]) -> (f32, f32) {
+    let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+    for &x in row {
+        lo = lo.min(x);
+        hi = hi.max(x);
+    }
+    // in f64: `hi - lo` of two finite fp32 values can exceed fp32
+    let step = ((f64::from(hi) - f64::from(lo)) / 65_535.0) as f32;
+    for (o, &x) in out.iter_mut().zip(row) {
+        *o = if step > 0.0 {
+            ((f64::from(x) - f64::from(lo)) / f64::from(step)).round() as u16 // saturates
+        } else {
+            0
+        };
+    }
+    (lo, step)
+}
+
+/// The value of level `h` of a row that `levels16` wrote; in f64 as there, for a row whose range exceeds fp32
+pub(crate) fn level_value(lo: f32, step: f32, h: u16) -> f32 {
+    (f64::from(lo) + f64::from(step) * f64::from(h)) as f32
+}
+
+/// The parameters of a build that holds the codes and no fp32 row, for an index of `p` that keeps the fp16 copy and has codes (issue #642: the
+/// build holds codes and fp16 rows), or that keeps the codes alone (`graph.sq8Only`, issue #784: codes only); `None` for every other index, and
+/// for a `build_precision` other than `Sq8Sym`. The build walks 8-bit codes: those of the index, or temporary ones when its codes are RaBitQ
+/// alone, which the caller drops from the result.
+pub(crate) fn packed_params(p: &GraphParams) -> Option<GraphParams> {
+    let codes = p.sq8 || p.rabitq_bits != 0;
+    let chosen = matches!(p.build_precision, None | Some(BuildPrecision::Sq8Sym));
+    let copy_and_codes = p.fp16 && !p.sq8_only && codes;
+    let codes_only = p.sq8_only && p.sq8;
+    ((copy_and_codes || codes_only) && chosen).then_some(GraphParams {
+        sq8: true,
+        // the temporary codes of a build for a RaBitQ-only index are of the rows themselves
+        sq8_centered: Some(p.sq8 && p.centered()),
+        build_precision: Some(BuildPrecision::Sq8Sym),
+        ..*p
+    })
+}
+
 /// the working memory of one thread
 struct Work {
     stamp: Vec<u32>,
@@ -66,6 +279,9 @@ struct Work {
     later: Vec<bool>,
     /// a copy of one list, taken under its lock
     nb: Vec<u32>,
+    /// the rows of one list that a walk scores, and their distances (scored four at a time, accepted in list order; issue #722)
+    pick: Vec<u32>,
+    dd: Vec<f32>,
 }
 
 impl Work {
@@ -83,6 +299,8 @@ impl Work {
             taken: Vec::new(),
             later: Vec::new(),
             nb: Vec::new(),
+            pick: Vec::new(),
+            dd: Vec::new(),
         }
     }
 
@@ -124,15 +342,25 @@ pub(crate) struct GraphBuilder {
     alpha: f32,
     ids: Vec<i64>,
     vectors: Vec<f32>,
-    codes: Vec<i8>,
+    codes: Rows<i8>,
     qbase: Vec<f32>,
     qdelta: Vec<f32>,
     qnorm: Vec<f32>,
+    /// centered SQ8 codes (`graph.sq8Centered`, `sq8mean.rs`): the mean of the codes, empty for codes of the rows themselves
+    mean: Vec<f32>,
+    /// per row, the dot of the mean and the decoded centered row, what cosine and dot add to a code dot of two rows (empty without a mean and
+    /// for L2); filled before rows are inserted (`fill_shift`)
+    qshift: Vec<f64>,
+    /// the squared norm of the mean
+    mean_norm: f64,
     /// the precision that the distances of the insert read (`GraphParams::build_precision`)
     precision: BuildPrecision,
     qk: QuantKernel,
-    /// the fp16 copy of every row, only for `Fp16`
-    half: Vec<u16>,
+    /// the fp16 copy of every row, for `Fp16` and for a `packed` builder
+    half: Rows<u16>,
+    /// the builder holds no `vectors`: it walks the codes and holds `half` beside them, or nothing when the index keeps the codes alone
+    /// (`new_packed`)
+    packed: bool,
     /// the sum of the codes of every row, only for `Sq8Sym`
     qsum: Vec<i32>,
     /// per row, per layer, the neighbors in the order in which they were chosen. One lock per row (Java: a striped monitor of the owning node,
@@ -162,8 +390,42 @@ pub(crate) struct GraphBuilder {
     n_dead: usize,
     /// set by `finish` once the deleted rows are removed: no walk goes through them any more (`REMOVED` of Java)
     removed: bool,
-    /// the row of each id, for a builder that takes deletes and replaces (`from_segment`); `None` for a plain build
-    id_map: Option<HashMap<i64, u32>>,
+}
+
+/// The distances that graph construction has computed in this process (measurements only, feature `dist-count`).
+#[cfg(feature = "dist-count")]
+pub mod distances {
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TOTAL: AtomicU64 = AtomicU64::new(0);
+
+    struct Local(Cell<u64>);
+
+    impl Drop for Local {
+        fn drop(&mut self) {
+            TOTAL.fetch_add(self.0.get(), Ordering::Relaxed);
+        }
+    }
+
+    thread_local! {
+        static LOCAL: Local = const { Local(Cell::new(0)) };
+    }
+
+    pub(crate) fn add(n: u64) {
+        LOCAL.with(|l| l.0.set(l.0.get() + n));
+    }
+
+    /// The count of the threads that have ended and of the calling thread.
+    pub fn total() -> u64 {
+        TOTAL.load(Ordering::Relaxed) + LOCAL.with(|l| l.0.get())
+    }
+}
+
+#[inline]
+fn counted(_n: u64) {
+    #[cfg(feature = "dist-count")]
+    distances::add(_n);
 }
 
 /// no row: an empty outside slot
@@ -185,6 +447,8 @@ struct Probe {
     delta: f32,
     norm: f32,
     csum: i32,
+    /// `qshift` of the row, 0 without centering
+    shift: f64,
 }
 
 /// the sum of the codes of a row
@@ -206,17 +470,22 @@ fn round_half_up(x: f32) -> i32 {
 /// the tail normalized already).
 pub(crate) fn graph_form(metric: Metric, v: &[f32]) -> Vec<f32> {
     let mut out = v.to_vec();
+    graph_form_in_place(metric, &mut out);
+    out
+}
+
+/// `graph_form` in place
+pub(crate) fn graph_form_in_place(metric: Metric, v: &mut [f32]) {
     if metric == Metric::Cosine {
         let mut n = 0.0f64;
-        for &x in v {
+        for &x in v.iter() {
             n += f64::from(x) * f64::from(x);
         }
         if n > 0.0 {
             let inv = (1.0 / n.sqrt()) as f32;
-            out.iter_mut().for_each(|x| *x *= inv);
+            v.iter_mut().for_each(|x| *x *= inv);
         }
     }
-    out
 }
 
 /// The SQ8 codes of a vector and the three numbers of its row (`GraphIndex.quantize`).
@@ -243,6 +512,13 @@ pub(crate) fn quantize(v: &[f32], codes: &mut [i8]) -> (f32, f32, f32) {
         nn += f64::from(xr) * f64::from(xr);
     }
     (base, delta, nn as f32)
+}
+
+/// a row held fixed while its distances to other rows are taken (`GraphBuilder::node_probe`)
+struct NodeProbe {
+    a: u32,
+    /// the row widened, under `Fp16` only
+    f: Vec<f32>,
 }
 
 impl GraphBuilder {
@@ -272,13 +548,17 @@ impl GraphBuilder {
             },
             ids: Vec::new(),
             vectors: Vec::new(),
-            codes: Vec::new(),
+            codes: Rows::new(dim),
             qbase: Vec::new(),
             qdelta: Vec::new(),
             qnorm: Vec::new(),
-            precision: p.build_precision,
+            mean: Vec::new(),
+            qshift: Vec::new(),
+            mean_norm: 0.0,
+            precision: p.build_precision.unwrap_or_default(),
             qk: QuantKernel::detect(),
-            half: Vec::new(),
+            half: Rows::new(dim),
+            packed: false,
             qsum: Vec::new(),
             links: Vec::new(),
             indeg: Vec::new(),
@@ -292,8 +572,27 @@ impl GraphBuilder {
             dead: Vec::new(),
             n_dead: 0,
             removed: false,
-            id_map: None,
         })
+    }
+
+    /// A builder that keeps each row as its fp16 copy and its SQ8 codes and never holds the fp32 rows (issue #642), or, under `graph.sq8Only`, as
+    /// its codes alone (issue #784; `Built::half` is then empty too). `p` is from `packed_params`.
+    /// Rows go in through `add_many` and `add_many_packed`; the graph is the one that `Sq8Sym` builds from the same rows, and `finish` gives the
+    /// rows in `Built::half`, with `Built::vectors` empty.
+    pub(crate) fn new_packed(
+        dim: usize,
+        metric: Metric,
+        kernel: Kernel,
+        p: &GraphParams,
+    ) -> Result<GraphBuilder, Error> {
+        if p.build_precision != Some(BuildPrecision::Sq8Sym) || !p.sq8 {
+            return Err(Error::Argument(
+                "a packed build is an Sq8Sym build with codes".into(),
+            ));
+        }
+        let mut b = GraphBuilder::new(dim, metric, kernel, p)?;
+        b.packed = true;
+        Ok(b)
     }
 
     /// `GraphIndex.fromSealed`: a mutable graph with the rows, the lists and the entry point of a segment. `p.sq8` says whether the new graph keeps
@@ -305,30 +604,98 @@ impl GraphBuilder {
         p: &GraphParams,
         seg: &Segment,
     ) -> Result<GraphBuilder, Error> {
-        let mut b = GraphBuilder::new(dim, metric, kernel, p)?;
+        let b = GraphBuilder::new(dim, metric, kernel, p)?;
+        GraphBuilder::copy_segment(b, seg, true)
+    }
+
+    /// `from_segment` for a `new_packed` builder: links, levels and fp16 rows are copied, and the codes of the segment, or codes made of its
+    /// rows when it has none (RaBitQ)
+    pub(crate) fn from_segment_packed(
+        dim: usize,
+        metric: Metric,
+        kernel: Kernel,
+        p: &GraphParams,
+        seg: &Segment,
+    ) -> Result<GraphBuilder, Error> {
+        let b = GraphBuilder::new_packed(dim, metric, kernel, p)?;
+        GraphBuilder::copy_segment(b, seg, false)
+    }
+
+    /// `from_segment` for a segment whose rows are not read: codes, links and levels are copied and the builder holds no fp32 row.
+    /// The segment must have SQ8 codes and `p` must build on them alone (`Sq8Sym`).
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
+    pub(crate) fn from_segment_codes(
+        dim: usize,
+        metric: Metric,
+        kernel: Kernel,
+        p: &GraphParams,
+        seg: &Segment,
+    ) -> Result<GraphBuilder, Error> {
+        if p.build_precision != Some(BuildPrecision::Sq8Sym) || !p.sq8 || seg.sq8.is_none() {
+            return Err(Error::Argument(
+                "from_segment_codes takes an Sq8Sym build and a segment with codes".into(),
+            ));
+        }
+        let b = GraphBuilder::new(dim, metric, kernel, p)?;
+        GraphBuilder::copy_segment(b, seg, false)
+    }
+
+    /// fills the empty builder `b` from a segment; `rows` reads its fp32 rows into the builder
+    fn copy_segment(mut b: GraphBuilder, seg: &Segment, rows: bool) -> Result<GraphBuilder, Error> {
+        let (dim, p) = (b.dim, b.p);
         let n = seg.info().n;
-        let mut map = HashMap::with_capacity(n);
+        // the codes and the fp16 rows of the segment are its chunks, shared and not copied (issue #796)
+        if let Some(q) = seg.sq8.as_ref().filter(|_| p.sq8) {
+            b.codes = q.codes.clone();
+        }
+        let half_shared = match &seg.vectors {
+            Vectors::Half(HalfWords::Heap(h)) if b.packed && !p.sq8_only => {
+                b.half = h.clone();
+                true
+            }
+            _ => false,
+        };
+        if p.sq8 {
+            match &seg.sq8 {
+                // the codes are copied, so their mean comes with them, and the rows that are added later are coded about it
+                Some(q) => b.set_mean(q.mean.clone()),
+                None if p.centered() => {
+                    let mut sum = MeanSum::new(dim);
+                    (0..n).for_each(|r| sum.add(&seg.row_vector(r)));
+                    b.set_mean(sum.mean());
+                }
+                None => {}
+            }
+        }
         for r in 0..n {
-            let id = seg.ids[r];
-            b.ids.push(id);
-            map.insert(id, r as u32);
-            let v = seg.row_vector(r);
-            b.vectors.extend_from_slice(&v);
+            b.ids.push(seg.ids[r]);
+            let v = if rows || (b.packed && seg.sq8.is_none()) {
+                seg.row_vector(r)
+            } else {
+                Default::default()
+            };
+            if b.packed && !p.sq8_only && !half_shared {
+                match seg.stored_vectors() {
+                    StoredVectors::Half(h) => b.half.push(h.row(r, dim)),
+                    StoredVectors::F32(_) => push_half(&mut b.half, &seg.row_vector(r)),
+                }
+            }
+            if !b.packed {
+                b.vectors.extend_from_slice(&v);
+            }
             if b.precision == BuildPrecision::Fp16 {
-                b.half.extend(v.iter().map(|&x| f32_to_f16(x)));
+                push_half(&mut b.half, &v);
             }
             if p.sq8 {
                 match &seg.sq8 {
                     Some(q) => {
-                        b.codes.extend_from_slice(&q.codes[r * dim..(r + 1) * dim]);
                         b.qbase.push(q.base[r]);
                         b.qdelta.push(q.delta[r]);
                         b.qnorm.push(q.norm[r]);
                     }
                     None => {
-                        let at = b.codes.len();
-                        b.codes.resize(at + dim, 0);
-                        let (base, delta, norm) = quantize(&v, &mut b.codes[at..]);
+                        let (base, delta, norm) =
+                            quantize_about(&b.mean, b.metric, &v, b.codes.push_zeroed());
                         b.qbase.push(base);
                         b.qdelta.push(delta);
                         b.qnorm.push(norm);
@@ -364,8 +731,9 @@ impl GraphBuilder {
             b.dead.push(false);
         }
         if b.precision == BuildPrecision::Sq8Sym {
-            b.qsum = b.codes.chunks_exact(dim).map(code_sum).collect();
+            b.qsum = b.codes.iter().map(code_sum).collect();
         }
+        b.fill_shift();
         *b.started.get_mut() = n;
         for r in 0..n {
             for &v in &b.links[r].get_mut().unwrap_or_else(PoisonError::into_inner)[0] {
@@ -377,18 +745,56 @@ impl GraphBuilder {
             *b.entry.get_mut().unwrap_or_else(PoisonError::into_inner) =
                 Some((e as u32, seg.level[e] as usize));
         }
-        b.id_map = Some(map);
         Ok(b)
     }
 
-    /// `GraphIndex.delete`: the row of `id` leads walks as before, and is no hit and no neighbor after `finish`. False when the graph has no
-    /// such id (or no id map).
-    pub(crate) fn delete(&mut self, id: i64) -> bool {
-        let Some(o) = self.id_map.as_mut().and_then(|m| m.remove(&id)) else {
-            return false;
-        };
-        self.tombstone(o);
-        true
+    /// The mean that the codes are taken about, for a builder that is given codes (`add_many_codes`, `add_many_half`): set before the rows.
+    pub(crate) fn set_mean(&mut self, mean: Vec<f32>) {
+        self.mean_norm = mean.iter().map(|&m| f64::from(m) * f64::from(m)).sum();
+        self.mean = mean;
+    }
+
+    /// `qshift` for the rows that have none yet
+    fn fill_shift(&mut self) {
+        if self.mean.is_empty() || self.metric == Metric::L2 {
+            return;
+        }
+        for row in self.qshift.len()..self.codes.rows() {
+            let (base, delta) = (f64::from(self.qbase[row]), f64::from(self.qdelta[row]));
+            let codes = self.codes.row(row);
+            let shift: f64 = codes
+                .iter()
+                .zip(&self.mean)
+                .map(|(&c, &m)| (base + delta * f64::from(c)) * f64::from(m))
+                .sum();
+            self.qshift.push(shift);
+        }
+    }
+
+    /// The code dot `dv` of two rows made the dot of the reconstructed rows: with a mean `m` and `x = x' + m`, under cosine and dot it is
+    /// `x1'.x2' + m.x1' + m.x2' + m.m`. L2 does not change when both sides lose the same vector.
+    #[inline]
+    fn shifted(&self, dv: f64, shift: f64, x: usize) -> f64 {
+        if self.qshift.is_empty() {
+            dv
+        } else {
+            dv + shift + self.qshift[x] + self.mean_norm
+        }
+    }
+
+    fn shift_of(&self, row: u32) -> f64 {
+        self.qshift.get(row as usize).copied().unwrap_or(0.0)
+    }
+
+    /// Deletes the rows that `hidden` marks, one bit for each row: they lead walks as before, and are no hit and no neighbor after `finish`.
+    /// For a merge by insertion, on a builder that a segment was just copied into. The builder keeps no map of its ids: the caller sees to it
+    /// that no added row has the id of a row that stays.
+    pub(crate) fn delete_rows(&mut self, hidden: &[u64]) {
+        for o in 0..self.ids.len() {
+            if hidden[o >> 6] >> (o & 63) & 1 != 0 {
+                self.tombstone(o as u32);
+            }
+        }
     }
 
     fn tombstone(&mut self, o: u32) {
@@ -404,6 +810,7 @@ impl GraphBuilder {
     }
 
     fn dist(&self, a: &[f32], b: &[f32]) -> f32 {
+        counted(1);
         match self.metric {
             Metric::L2 => (self.kernel.l2)(a, b),
             Metric::Cosine => 1.0 - (self.kernel.dot)(a, b),
@@ -422,6 +829,7 @@ impl GraphBuilder {
                     self.qnorm[a as usize],
                 ),
                 self.qsum[a as usize],
+                self.shift_of(a),
                 b,
             ),
             BuildPrecision::Fp16 | BuildPrecision::Sq8 => DECODED.with(|cell| {
@@ -429,20 +837,43 @@ impl GraphBuilder {
                 buf.clear();
                 buf.resize(self.dim, 0.0);
                 self.decode(a, &mut buf);
-                let (sumq, qq) = self.sum_and_norm(&buf);
-                self.dist_decoded(&buf, sumq, qq, b)
+                // the fp16 distance reads neither the sum nor the norm of the decoded row
+                let (sumq, qq) = if self.precision == BuildPrecision::Fp16 {
+                    (0.0, 0.0)
+                } else {
+                    self.sum_and_norm(&buf)
+                };
+                self.dist_decoded(&buf, sumq, qq, self.shift_of(a), b)
             }),
         }
     }
 
+    /// row `a` as the fixed side of many distances (`dist_from`): under `Fp16` it is widened once, the fp16 kernel then reads each other row
+    /// as words and widens it in the register (issue #734); the other precisions read the rows themselves
+    fn node_probe(&self, a: u32) -> NodeProbe {
+        let mut f = Vec::new();
+        if self.precision == BuildPrecision::Fp16 {
+            f.resize(self.dim, 0.0);
+            self.decode(a, &mut f);
+        }
+        NodeProbe { a, f }
+    }
+
+    /// `dist_nodes(p.a, b)`
+    fn dist_from(&self, p: &NodeProbe, b: u32) -> f32 {
+        if self.precision == BuildPrecision::Fp16 {
+            self.dist_decoded(&p.f, 0.0, 0.0, 0.0, b)
+        } else {
+            self.dist_nodes(p.a, b)
+        }
+    }
+
     fn row_codes(&self, row: u32) -> &[i8] {
-        let at = row as usize * self.dim;
-        &self.codes[at..at + self.dim]
+        self.codes.row(row as usize)
     }
 
     fn row_half(&self, row: u32) -> &[u16] {
-        let at = row as usize * self.dim;
-        &self.half[at..at + self.dim]
+        self.half.row(row as usize)
     }
 
     /// the row as construction reads it: the fp16 copy widened, or the SQ8 code decoded (`GraphIndex.decode`)
@@ -463,10 +894,15 @@ impl GraphBuilder {
     }
 
     /// the distance of a decoded vector to row `x`, from the fp16 copy or the SQ8 codes (`GraphIndex.distDecoded`)
-    fn dist_decoded(&self, q: &[f32], sumq: f32, qq: f32, x: u32) -> f32 {
+    /// With centered codes `q` is the decoded row less the mean, and `shift` is its `qshift`.
+    fn dist_decoded(&self, q: &[f32], sumq: f32, qq: f32, shift: f64, x: u32) -> f32 {
+        counted(1);
         if self.precision == BuildPrecision::Sq8 {
-            let dv = self.qbase[x as usize] * sumq
+            let mut dv = self.qbase[x as usize] * sumq
                 + self.qdelta[x as usize] * (self.kernel.dot_q8)(q, self.row_codes(x));
+            if !self.qshift.is_empty() {
+                dv = self.shifted(f64::from(dv), shift, x as usize) as f32;
+            }
             return match self.metric {
                 Metric::L2 => qq - 2.0 * dv + self.qnorm[x as usize],
                 Metric::Cosine => 1.0 - dv,
@@ -484,20 +920,95 @@ impl GraphBuilder {
     /// The symmetric SQ8 distance of a row given by its codes and `(base, delta, norm)` and the sum of its codes to row `x`. A value is
     /// `base + delta * code`, so the dot of two rows is `dim * b1 * b2 + b1 * d2 * sum(c2) + b2 * d1 * sum(c1) + d1 * d2 * (c1 . c2)`; the
     /// last factor is the exact int8 dot, the rest is a few operations in `f64`.
-    fn sym(&self, codes: &[i8], (base, delta, norm): (f32, f32, f32), csum: i32, x: u32) -> f32 {
+    fn sym(
+        &self,
+        codes: &[i8],
+        (base, delta, norm): (f32, f32, f32),
+        csum: i32,
+        shift: f64,
+        x: u32,
+    ) -> f32 {
+        counted(1);
         let xi = x as usize;
         let dot = f64::from((self.qk.dot_i8)(codes, self.row_codes(x)));
         let (b2, d2) = (f64::from(self.qbase[xi]), f64::from(self.qdelta[xi]));
         let (b1, d1) = (f64::from(base), f64::from(delta));
-        let dv = (self.dim as f64 * b1 * b2
+        let dv = self.dim as f64 * b1 * b2
             + b1 * d2 * f64::from(self.qsum[xi])
             + b2 * d1 * f64::from(csum)
-            + d1 * d2 * dot) as f32;
+            + d1 * d2 * dot;
+        let dv = self.shifted(dv, shift, xi) as f32;
         match self.metric {
             Metric::L2 => norm - 2.0 * dv + self.qnorm[xi],
             Metric::Cosine => 1.0 - dv,
             Metric::Dot => -dv,
         }
+    }
+
+    /// `dist(a, row)` for four rows through one pass of the four-row kernel: every score has the bits of the single-row form
+    fn dist4(&self, a: &[f32], rows: [u32; 4]) -> [f32; 4] {
+        counted(4);
+        let v = rows.map(|r| self.vec(r));
+        match self.metric {
+            Metric::L2 => (self.kernel.l2_4)(a, v),
+            Metric::Cosine => (self.kernel.dot4)(a, v).map(|d| 1.0 - d),
+            Metric::Dot => (self.kernel.dot4)(a, v).map(|d| -d),
+        }
+    }
+
+    /// `dist_decoded` on the SQ8 codes (precision `Sq8`) for four rows: the same terms in the same order, from one pass of the four-row kernel
+    fn dist_decoded4(&self, q: &[f32], sumq: f32, qq: f32, shift: f64, rows: [u32; 4]) -> [f32; 4] {
+        counted(4);
+        let dots = (self.kernel.dot_q8_4)(q, rows.map(|r| self.row_codes(r)));
+        let mut out = [0.0f32; 4];
+        for (i, &x) in rows.iter().enumerate() {
+            let mut dv = self.qbase[x as usize] * sumq + self.qdelta[x as usize] * dots[i];
+            if !self.qshift.is_empty() {
+                dv = self.shifted(f64::from(dv), shift, x as usize) as f32;
+            }
+            out[i] = match self.metric {
+                Metric::L2 => qq - 2.0 * dv + self.qnorm[x as usize],
+                Metric::Cosine => 1.0 - dv,
+                Metric::Dot => -dv,
+            };
+        }
+        out
+    }
+
+    /// `dist_probe(q, x)` for every row of `rows`, in order, into `out` (cleared first): the fp32 and the SQ8 precisions score four rows at a
+    /// time, with the bits of the one-row form, so what the caller does with them in order is what it did with one call per row
+    fn dist_probe_rows(&self, q: &Probe, rows: &[u32], out: &mut Vec<f32>) {
+        out.clear();
+        // the other precisions have no four-row form here: every row goes one by one
+        let grouped = matches!(self.precision, BuildPrecision::Fp32 | BuildPrecision::Sq8);
+        let (quads, rest): (&[[u32; 4]], &[u32]) = if grouped {
+            rows.as_chunks::<4>()
+        } else {
+            (&[], rows)
+        };
+        for &g in quads {
+            if self.precision == BuildPrecision::Fp32 {
+                out.extend(self.dist4(&q.f, g));
+            } else {
+                out.extend(self.dist_decoded4(&q.f, q.sumq, q.qq, q.shift, g));
+            }
+        }
+        out.extend(rest.iter().map(|&x| self.dist_probe(q, x)));
+    }
+
+    /// `dist_from(p, row)` for every row of `rows`, in order, into `out` (cleared first); the fp32 precision scores four rows at a time
+    fn dist_from_rows(&self, p: &NodeProbe, rows: &[u32], out: &mut Vec<f32>) {
+        out.clear();
+        if self.precision != BuildPrecision::Fp32 {
+            out.extend(rows.iter().map(|&x| self.dist_from(p, x)));
+            return;
+        }
+        let a = self.vec(p.a);
+        let (quads, rest) = rows.as_chunks::<4>();
+        for &g in quads {
+            out.extend(self.dist4(a, g));
+        }
+        out.extend(rest.iter().map(|&x| self.dist_from(p, x)));
     }
 
     /// the row `o` that is being inserted, in the form that its distances read
@@ -512,6 +1023,7 @@ impl GraphBuilder {
             delta: 0.0,
             norm: 0.0,
             csum: 0,
+            shift: self.shift_of(o),
         };
         match self.precision {
             BuildPrecision::Fp32 => p.f = self.vec(o).to_vec(),
@@ -537,8 +1049,12 @@ impl GraphBuilder {
     fn dist_probe(&self, p: &Probe, x: u32) -> f32 {
         match self.precision {
             BuildPrecision::Fp32 => self.dist(&p.f, self.vec(x)),
-            BuildPrecision::Fp16 | BuildPrecision::Sq8 => self.dist_decoded(&p.f, p.sumq, p.qq, x),
-            BuildPrecision::Sq8Sym => self.sym(&p.codes, (p.base, p.delta, p.norm), p.csum, x),
+            BuildPrecision::Fp16 | BuildPrecision::Sq8 => {
+                self.dist_decoded(&p.f, p.sumq, p.qq, p.shift, x)
+            }
+            BuildPrecision::Sq8Sym => {
+                self.sym(&p.codes, (p.base, p.delta, p.norm), p.csum, p.shift, x)
+            }
         }
     }
 
@@ -595,35 +1111,57 @@ impl GraphBuilder {
     /// a row whose vector is in the form of the graph already, inserted on this thread
     #[cfg(test)]
     pub(crate) fn push_row(&mut self, id: i64, stored: Vec<f32>) {
-        let (o, level, replaced) = self.prepare_row(id, stored);
+        let (o, level) = self.prepare_row(id, stored);
         let mut work = std::mem::replace(&mut self.work, Work::new());
         self.insert(&mut work, o, level);
         self.work = work;
-        if let Some(old) = replaced {
-            self.tombstone(old);
+    }
+
+    /// Appends a row without linking it: its vector and codes, its layer, an empty list for each layer. Returns its number and its layer.
+    fn prepare_row(&mut self, id: i64, stored: Vec<f32>) -> (u32, usize) {
+        if self.packed {
+            self.push_codes(&stored);
+            if !self.p.sq8_only {
+                push_half(&mut self.half, &stored);
+            }
+            self.ids.push(id);
+            return self.register_row();
+        }
+        self.vectors.extend_from_slice(&stored);
+        let at = self.ids.len();
+        self.prepare_row_meta(id, at)
+    }
+
+    /// the registration of row `at` of `self.vectors` (already there, in graph form): its codes, level and lists
+    fn prepare_row_meta(&mut self, id: i64, at_row: usize) -> (u32, usize) {
+        self.ids.push(id);
+        if self.p.sq8 {
+            let vectors = std::mem::take(&mut self.vectors);
+            self.push_codes(&vectors[at_row * self.dim..(at_row + 1) * self.dim]);
+            self.vectors = vectors;
+        }
+        if self.precision == BuildPrecision::Fp16 {
+            let row = &self.vectors[at_row * self.dim..(at_row + 1) * self.dim];
+            push_half(&mut self.half, row);
+        }
+        self.register_row()
+    }
+
+    /// appends the SQ8 codes of a row in graph form, and their three numbers
+    fn push_codes(&mut self, row: &[f32]) {
+        let (b, d, n) = quantize_about(&self.mean, self.metric, row, self.codes.push_zeroed());
+        self.qbase.push(b);
+        self.qdelta.push(d);
+        self.qnorm.push(n);
+        if self.precision == BuildPrecision::Sq8Sym {
+            self.qsum
+                .push(code_sum(self.codes.row(self.codes.rows() - 1)));
         }
     }
 
-    /// Appends a row without linking it: its vector and codes, its layer, an empty list for each layer. Returns its number, its layer, and the
-    /// row of the same id that it replaces (`GraphIndex.add`: the old row is deleted once the new one is in).
-    fn prepare_row(&mut self, id: i64, stored: Vec<f32>) -> (u32, usize, Option<u32>) {
-        let o = self.ids.len() as u32;
-        self.ids.push(id);
-        self.vectors.extend_from_slice(&stored);
-        if self.p.sq8 {
-            let at = self.codes.len();
-            self.codes.resize(at + self.dim, 0);
-            let (b, d, n) = quantize(&stored, &mut self.codes[at..]);
-            self.qbase.push(b);
-            self.qdelta.push(d);
-            self.qnorm.push(n);
-            if self.precision == BuildPrecision::Sq8Sym {
-                self.qsum.push(code_sum(&self.codes[at..]));
-            }
-        }
-        if self.precision == BuildPrecision::Fp16 {
-            self.half.extend(stored.iter().map(|&x| f32_to_f16(x)));
-        }
+    /// the part of a row's registration that does not read its vector: its layer, an empty list for each layer
+    fn register_row(&mut self) -> (u32, usize) {
+        let o = self.ids.len() as u32 - 1;
         let level = self.level_for();
         self.links.push(RwLock::new(vec![Vec::new(); level + 1]));
         self.indeg.push(AtomicI32::new(0));
@@ -632,8 +1170,7 @@ impl GraphBuilder {
         }
         self.live.push(AtomicBool::new(false));
         self.dead.push(false);
-        let replaced = self.id_map.as_mut().and_then(|m| m.insert(id, o));
-        (o, level, replaced)
+        (o, level)
     }
 
     /// Adds `n` rows, `row(i)` giving the id and the vector of the i-th, and inserts them with up to `threads` threads, as Java's `insertAll`
@@ -642,26 +1179,68 @@ impl GraphBuilder {
     /// two runs give two graphs (`docs/CONFORMANCE.md`, "Graphs that no build reproduces"). `tick` is called after every 32 inserts of a range
     /// and after its last partial batch, with the pace of the range and the number of threads; an error from it stops every range and is
     /// returned (the first one). `pace` is the pace of the one range of a single-threaded build, so that its count runs across calls.
-    pub(crate) fn add_many<'r>(
+    pub(crate) fn add_many<R: AsRef<[f32]>>(
         &mut self,
         n: usize,
-        row: &(dyn Fn(usize) -> (i64, &'r [f32]) + Sync),
+        row: &(dyn Fn(usize) -> (i64, R) + Sync),
         stored: bool,
         threads: usize,
         pace: &mut Pace,
         tick: &(dyn Fn(&Pace, usize) -> Result<(), Error> + Sync),
     ) -> Result<(), Error> {
         let mut todo: Vec<(u32, usize)> = Vec::with_capacity(n);
-        let mut replaced = Vec::new();
         for i in 0..n {
             let (_, v) = row(i);
+            let v = v.as_ref();
             if v.len() != self.dim {
                 return Err(Error::Argument(format!("dim {} != {}", v.len(), self.dim)));
             }
         }
+        // codes only reads its rows twice instead (below): the mean first, then the codes from the fp32 rows, one at a time
+        if self.packed
+            && !self.p.sq8_only
+            && self.p.centered()
+            && self.ids.is_empty()
+            && self.mean.is_empty()
+        {
+            // the codes wait for the last row: the rows go into fp16 first
+            let mut rows = Packed::new(true, false);
+            rows.half.reserve_exact(n * self.dim);
+            let mut ids = Vec::with_capacity(n);
+            for i in 0..n {
+                let (id, v) = row(i);
+                if stored {
+                    rows.put(i, v.as_ref());
+                } else {
+                    rows.put(i, &graph_form(self.metric, v.as_ref()));
+                }
+                ids.push(id);
+            }
+            return self.add_many_packed(&ids, rows, threads, pace, tick);
+        }
+        if self.packed {
+            self.ids.reserve_exact(n);
+            self.qbase.reserve_exact(n);
+            self.qdelta.reserve_exact(n);
+            self.qnorm.reserve_exact(n);
+        }
+        // the mean of a new segment is taken from all its rows before the first one is coded; a builder that has rows or a mean keeps it
+        if self.p.centered() && self.ids.is_empty() && self.mean.is_empty() {
+            let mut sum = MeanSum::new(self.dim);
+            for i in 0..n {
+                let (_, v) = row(i);
+                if stored {
+                    sum.add(v.as_ref());
+                } else {
+                    sum.add(&graph_form(self.metric, v.as_ref()));
+                }
+            }
+            self.set_mean(sum.mean());
+        }
         for i in 0..n {
             let (id, v) = row(i);
-            let (o, level, old) = self.prepare_row(
+            let v = v.as_ref();
+            let (o, level) = self.prepare_row(
                 id,
                 if stored {
                     v.to_vec() // unit length already: a second normalization can move the last bit of the fp16 copy
@@ -670,10 +1249,197 @@ impl GraphBuilder {
                 },
             );
             todo.push((o, level));
-            replaced.extend(old);
         }
+        self.insert_prepared(n, todo, threads, pace, tick)
+    }
+
+    /// `add_many` for a builder that is empty, taking the rows as one array that it keeps: `vectors` holds `ids.len()` rows of `dim` floats, in
+    /// the stored form of the caller, and is made the graph form in place (what `add_many` does to a copy with `stored` false). No second
+    /// copy of the rows is made, so a seal or a merge holds the rows once (issue #734). The graph is the one that `add_many` builds from the
+    /// same rows, because the rows go in in the same order with the same levels.
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
+    pub(crate) fn add_many_owned(
+        &mut self,
+        ids: &[i64],
+        mut vectors: Vec<f32>,
+        threads: usize,
+        pace: &mut Pace,
+        tick: &(dyn Fn(&Pace, usize) -> Result<(), Error> + Sync),
+    ) -> Result<(), Error> {
+        let n = ids.len();
+        if self.packed || !self.ids.is_empty() || vectors.len() != n * self.dim {
+            return Err(Error::Argument(
+                "add_many_owned takes an empty builder and one array of dim floats a row".into(),
+            ));
+        }
+        for row in vectors.chunks_exact_mut(self.dim.max(1)) {
+            graph_form_in_place(self.metric, row);
+        }
+        if self.p.centered() {
+            self.set_mean(mean_of(&vectors, self.dim));
+        }
+        self.vectors = vectors;
+        self.ids.reserve_exact(n);
+        if self.p.sq8 {
+            self.qbase.reserve_exact(n);
+            self.qdelta.reserve_exact(n);
+            self.qnorm.reserve_exact(n);
+        }
+        let mut todo: Vec<(u32, usize)> = Vec::with_capacity(n);
+        for (i, &id) in ids.iter().enumerate() {
+            let (o, level) = self.prepare_row_meta(id, i);
+            todo.push((o, level));
+        }
+        self.insert_prepared(n, todo, threads, pace, tick)
+    }
+
+    /// `add_many_owned` for a builder of `BuildPrecision::Fp16` over a segment with external vectors (issue #734): the rows come as the fp16
+    /// copy that construction reads and the SQ8 codes of their fp32 graph form, both made by the caller while it read the rows, so no array of
+    /// fp32 rows exists. The graph is the one that a build of `BuildPrecision::Fp16` makes from the same rows, in the same order with the
+    /// same levels; the codes are those that `add_many_owned` makes.
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn add_many_half(
+        &mut self,
+        ids: &[i64],
+        half: Vec<u16>,
+        codes: Vec<i8>,
+        base: Vec<f32>,
+        delta: Vec<f32>,
+        norm: Vec<f32>,
+        threads: usize,
+        pace: &mut Pace,
+        tick: &(dyn Fn(&Pace, usize) -> Result<(), Error> + Sync),
+    ) -> Result<(), Error> {
+        let n = ids.len();
+        let d = self.dim;
+        if !self.ids.is_empty()
+            || self.precision != BuildPrecision::Fp16
+            || !self.p.sq8
+            || half.len() != n * d
+            || codes.len() != n * d
+            || base.len() != n
+            || delta.len() != n
+            || norm.len() != n
+        {
+            return Err(Error::Argument(
+                "add_many_half takes an empty fp16 builder with codes, and the rows of ids as fp16 and as codes".into(),
+            ));
+        }
+        self.half = Rows::from_vec(d, half);
+        self.codes = Rows::from_vec(d, codes);
+        self.qbase = base;
+        self.qdelta = delta;
+        self.qnorm = norm;
+        self.ids.reserve_exact(n);
+        let mut todo: Vec<(u32, usize)> = Vec::with_capacity(n);
+        for &id in ids {
+            self.ids.push(id);
+            let (o, level) = self.register_row();
+            todo.push((o, level));
+        }
+        self.insert_prepared(n, todo, threads, pace, tick)
+    }
+
+    /// `add_many_owned` for a builder of `BuildPrecision::Sq8Sym` over a segment with external vectors (issue #747): the rows come as the SQ8
+    /// codes of their fp32 graph form, made by the caller while it read the rows, so no array of fp32 rows (and no fp16 copy) exists. The graph
+    /// is the one that `add_many_owned` builds on `Sq8Sym` from the same rows, in the same order with the same levels, and the codes are the
+    /// ones it makes.
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn add_many_codes(
+        &mut self,
+        ids: &[i64],
+        codes: Vec<i8>,
+        base: Vec<f32>,
+        delta: Vec<f32>,
+        norm: Vec<f32>,
+        threads: usize,
+        pace: &mut Pace,
+        tick: &(dyn Fn(&Pace, usize) -> Result<(), Error> + Sync),
+    ) -> Result<(), Error> {
+        let n = ids.len();
+        let d = self.dim;
+        if !self.vectors.is_empty()
+            || (self.packed && !self.ids.is_empty())
+            || self.precision != BuildPrecision::Sq8Sym
+            || !self.p.sq8
+            || codes.len() != n * d
+            || base.len() != n
+            || delta.len() != n
+            || norm.len() != n
+        {
+            return Err(Error::Argument(
+                "add_many_codes takes an Sq8Sym builder without fp32 rows and the rows of ids as codes"
+                    .into(),
+            ));
+        }
+        self.qsum.extend(codes.chunks_exact(d.max(1)).map(code_sum));
+        if self.ids.is_empty() {
+            self.codes = Rows::from_vec(d, codes);
+            self.qbase = base;
+            self.qdelta = delta;
+            self.qnorm = norm;
+        } else {
+            codes
+                .chunks_exact(d.max(1))
+                .for_each(|c| self.codes.push(c));
+            self.qbase.extend_from_slice(&base);
+            self.qdelta.extend_from_slice(&delta);
+            self.qnorm.extend_from_slice(&norm);
+        }
+        self.ids.reserve_exact(n);
+        let mut todo: Vec<(u32, usize)> = Vec::with_capacity(n);
+        for &id in ids {
+            self.ids.push(id);
+            let (o, level) = self.register_row();
+            todo.push((o, level));
+        }
+        self.insert_prepared(n, todo, threads, pace, tick)
+    }
+
+    /// `add_many_codes` for a `new_packed` builder that is empty: the rows of `ids` as `rows` holds them, taken over, not copied
+    pub(crate) fn add_many_packed(
+        &mut self,
+        ids: &[i64],
+        rows: Packed,
+        threads: usize,
+        pace: &mut Pace,
+        tick: &(dyn Fn(&Pace, usize) -> Result<(), Error> + Sync),
+    ) -> Result<(), Error> {
+        if !self.packed
+            || !self.ids.is_empty()
+            || rows.rows(self.dim) != ids.len()
+            || rows.centered != self.p.centered()
+            || rows.codes_only != self.p.sq8_only
+        {
+            return Err(Error::Argument(
+                "add_many_packed takes an empty packed builder and the rows of ids".into(),
+            ));
+        }
+        let mut rows = rows;
+        if rows.centered {
+            let mean = rows.code_about_mean(self.dim, self.metric);
+            self.set_mean(mean);
+        }
+        self.half = Rows::from_vec(self.dim, rows.half);
+        self.add_many_codes(
+            ids, rows.codes, rows.base, rows.delta, rows.norm, threads, pace, tick,
+        )
+    }
+
+    /// the inserts of rows that `prepare_row` has registered, with up to `threads` threads
+    fn insert_prepared(
+        &mut self,
+        n: usize,
+        todo: Vec<(u32, usize)>,
+        threads: usize,
+        pace: &mut Pace,
+        tick: &(dyn Fn(&Pace, usize) -> Result<(), Error> + Sync),
+    ) -> Result<(), Error> {
+        self.fill_shift();
         let th = threads.clamp(1, n / 256 + 1);
-        let result = if th == 1 {
+        if th == 1 {
             let mut work = std::mem::replace(&mut self.work, Work::new());
             let r = self.insert_range(&mut work, &todo, pace, 1, tick, &AtomicBool::new(false));
             self.work = work;
@@ -712,12 +1478,7 @@ impl GraphBuilder {
             // a later single-threaded call on the same pace (the last, smaller segment of a merge) waits for the whole of them, not only its own
             pace.inserted += n as u64;
             results.into_iter().collect()
-        };
-        // an id that the graph held already is replaced: its old row is deleted (`GraphIndex.add`)
-        for old in replaced {
-            self.tombstone(old);
         }
-        result
     }
 
     /// the inserts of one range of rows, on the calling thread; an error (or a stop that another range raised) ends it
@@ -895,17 +1656,23 @@ impl GraphBuilder {
             // the list of the row where the pass began: a move inside the pass does not change what the pass walks over
             self.list_into(cur, layer, &mut work.nb);
             let mut next = cur;
-            for &x in &work.nb {
-                if self.removed && self.dead[x as usize] {
-                    continue;
-                }
-                let d = self.dist_probe(q, x);
+            let mut pick = std::mem::take(&mut work.pick);
+            pick.clear();
+            pick.extend(
+                work.nb
+                    .iter()
+                    .copied()
+                    .filter(|&x| !(self.removed && self.dead[x as usize])),
+            );
+            self.dist_probe_rows(q, &pick, &mut work.dd);
+            for (&x, &d) in pick.iter().zip(&work.dd) {
                 if d < cur_d {
                     cur_d = d;
                     next = x;
                     moved = true;
                 }
             }
+            work.pick = pick;
             cur = next;
         }
         cur
@@ -928,15 +1695,20 @@ impl GraphBuilder {
                 break;
             }
             self.list_into(cn, layer, &mut nb);
+            let mut pick = std::mem::take(&mut work.pick);
+            pick.clear();
             for &x in &nb {
                 if !work.visit(x) {
                     continue;
                 }
-                let gone = self.dead[x as usize];
-                if gone && self.removed {
+                if self.dead[x as usize] && self.removed {
                     continue;
                 }
-                let d = self.dist_probe(q, x);
+                pick.push(x);
+            }
+            self.dist_probe_rows(q, &pick, &mut work.dd);
+            for (&x, &d) in pick.iter().zip(&work.dd) {
+                let gone = self.dead[x as usize];
                 let worst = work.res.top().map_or(0.0, |t| -t.0);
                 if work.res.len() < ef || d < worst {
                     work.cand.push(d, x);
@@ -949,6 +1721,7 @@ impl GraphBuilder {
                     }
                 }
             }
+            work.pick = pick;
         }
         work.nb = nb;
         let n = work.res.len();
@@ -980,8 +1753,9 @@ impl GraphBuilder {
             let c = work.cn[i];
             let mut ok = true;
             let mut later = two;
+            let from_c = self.node_probe(c);
             for j in 0..m {
-                let d = self.dist_nodes(c, work.sel[j]);
+                let d = self.dist_from(&from_c, work.sel[j]);
                 if (if d >= 0.0 { d * self.alpha } else { d }) <= work.cd[i] {
                     ok = false;
                     later = false;
@@ -1006,8 +1780,9 @@ impl GraphBuilder {
             if work.later[i] {
                 let c = work.cn[i];
                 let mut ok = true;
+                let from_c = self.node_probe(c);
                 for j in first..m {
-                    let d = self.dist_nodes(c, work.sel[j]);
+                    let d = self.dist_from(&from_c, work.sel[j]);
                     if (if d >= 0.0 { d * self.alpha } else { d }) <= work.cd[i] {
                         ok = false;
                         break;
@@ -1066,9 +1841,15 @@ impl GraphBuilder {
         }
         work.cn.clear();
         work.cd.clear();
+        let from_x = self.node_probe(x);
+        let mut rows = std::mem::take(&mut work.pick);
+        rows.clear();
+        rows.extend_from_slice(&cur);
+        rows.push(o);
+        self.dist_from_rows(&from_x, &rows, &mut work.dd);
         for i in 0..=cur.len() {
-            let v = if i < cur.len() { cur[i] } else { o };
-            let d = self.dist_nodes(x, v);
+            let v = rows[i];
+            let d = work.dd[i];
             // insertion sort, ascending, a new entry after the equal ones
             let mut j = work.cn.len();
             work.cn.push(v);
@@ -1081,6 +1862,7 @@ impl GraphBuilder {
             work.cd[j] = d;
             work.cn[j] = v;
         }
+        work.pick = rows;
         let n = work.cn.len();
         let m = self.select(work, n, max_deg, true);
         if layer == 0 {
@@ -1190,7 +1972,7 @@ impl GraphBuilder {
     }
 
     /// `GraphIndex.repairOrphans`: a row that no layer 0 list leads to, from the entry point, is linked from the nearest rows that are reached
-    fn repair_orphans(&mut self) {
+    fn repair_orphans(&mut self, stop: &dyn Fn() -> bool) {
         let Some((entry, entry_level)) = *self.entry() else {
             return;
         };
@@ -1200,6 +1982,9 @@ impl GraphBuilder {
         seen[entry as usize] = true;
         let mut head = 0;
         while head < queue.len() {
+            if head.is_multiple_of(1024) && stop() {
+                return;
+            }
             let u = queue[head];
             head += 1;
             if self.removed && self.dead[u as usize] {
@@ -1214,8 +1999,14 @@ impl GraphBuilder {
         }
         let mut work = std::mem::replace(&mut self.work, Work::new());
         for o in 0..hi as u32 {
+            if o.is_multiple_of(1024) && stop() {
+                break;
+            }
             if seen[o as usize] || self.dead[o as usize] {
                 continue;
+            }
+            if stop() {
+                break;
             }
             let q = self.probe(o);
             let d0 = self.dist_probe(&q, entry);
@@ -1249,10 +2040,13 @@ impl GraphBuilder {
 
     /// `GraphIndex.consolidate` of a graph that has deleted rows: every live list that holds a deleted row is repaired from the live neighbors of
     /// the deleted ones, the entry point moves off a deleted row, and the deleted rows leave the walks.
-    fn consolidate(&mut self) {
+    fn consolidate(&mut self, stop: &dyn Fn() -> bool) {
         let hi = self.ids.len();
         let mut work = std::mem::replace(&mut self.work, Work::new());
         for o in 0..hi {
+            if o.is_multiple_of(128) && stop() {
+                break;
+            }
             if self.dead[o] {
                 continue;
             }
@@ -1286,7 +2080,7 @@ impl GraphBuilder {
                 }
             }
         }
-        self.repair_orphans();
+        self.repair_orphans(stop);
     }
 
     /// `GraphIndex.repairNode`: the list of `x` at one layer, when it holds a deleted row, is the live rows of the list and of the lists of its
@@ -1338,10 +2132,9 @@ impl GraphBuilder {
             }
         }
         let n = work.cn.len();
-        for i in 0..n {
-            let d = self.dist_nodes(x, work.cn[i]);
-            work.cd.push(d);
-        }
+        let from_x = self.node_probe(x);
+        self.dist_from_rows(&from_x, &work.cn, &mut work.dd);
+        work.cd.extend_from_slice(&work.dd);
         // insertion sort, ascending, stable
         for i in 1..n {
             let (d, v) = (work.cd[i], work.cn[i]);
@@ -1376,11 +2169,16 @@ impl GraphBuilder {
     }
 
     /// `GraphIndex.seal`: the arrays of a segment
-    pub(crate) fn finish(mut self) -> Built {
+    pub(crate) fn finish(self) -> Built {
+        self.finish_until(&|| false)
+    }
+
+    /// `finish` with a tick in its repairs: once `stop` says true they are left out, and the caller drops what it gets.
+    pub(crate) fn finish_until(mut self, stop: &dyn Fn() -> bool) -> Built {
         if self.n_dead > 0 {
-            self.consolidate();
+            self.consolidate(stop);
         } else {
-            self.repair_orphans();
+            self.repair_orphans(stop);
         }
         // the live rows, in the order in which they were added (`GraphIndex.seal`); a row that is deleted leaves, and the lists skip it
         let hi = self.ids.len();
@@ -1395,7 +2193,15 @@ impl GraphBuilder {
         }
         let mut level = vec![0u8; n];
         let mut off0 = vec![0u32; n + 1];
-        let mut edges0: Vec<u32> = Vec::new();
+        // counted first: an array that doubles as it fills leaves its smaller copies behind in the allocator
+        let links0 = self
+            .links
+            .iter_mut()
+            .zip(&map)
+            .filter(|(_, r)| **r != u32::MAX)
+            .map(|(l, _)| l.get_mut().unwrap_or_else(PoisonError::into_inner)[0].len())
+            .sum();
+        let mut edges0: Vec<u32> = Vec::with_capacity(links0);
         let mut up_idx = vec![-1i32; n];
         let mut up_off: Vec<u32> = Vec::new();
         let mut up_edges: Vec<u32> = Vec::new();
@@ -1449,43 +2255,46 @@ impl GraphBuilder {
             }
             _ => (0, 0),
         };
-        let (ids, vectors, sq8) = if self.n_dead == 0 {
-            let sq8 = self.p.sq8.then_some(Sq8 {
-                codes: self.codes,
-                base: self.qbase,
-                delta: self.qdelta,
-                norm: self.qnorm,
-            });
-            (self.ids, self.vectors, sq8)
-        } else {
-            let dim = self.dim;
-            let mut ids = Vec::with_capacity(n);
-            let mut vectors = Vec::with_capacity(n * dim);
-            let mut sq8 = self.p.sq8.then(|| Sq8 {
-                codes: Vec::with_capacity(n * dim),
-                base: Vec::with_capacity(n),
-                delta: Vec::with_capacity(n),
-                norm: Vec::with_capacity(n),
-            });
-            for o in 0..hi {
-                if map[o] == u32::MAX {
-                    continue;
-                }
-                ids.push(self.ids[o]);
-                vectors.extend_from_slice(&self.vectors[o * dim..(o + 1) * dim]);
-                if let Some(q) = sq8.as_mut() {
-                    q.codes
-                        .extend_from_slice(&self.codes[o * dim..(o + 1) * dim]);
-                    q.base.push(self.qbase[o]);
-                    q.delta.push(self.qdelta[o]);
-                    q.norm.push(self.qnorm[o]);
-                }
+        // every array that has a row per row of the graph is compacted where it is, so no second one is made (issue #796)
+        let mut half = std::mem::replace(&mut self.half, Rows::new(self.dim));
+        if self.n_dead > 0 {
+            if self.packed && !self.p.sq8_only {
+                half.retain(|o| map[o] != u32::MAX);
+            } else {
+                half = Rows::new(self.dim);
             }
-            (ids, vectors, sq8)
-        };
+            let dim = self.dim;
+            if !self.vectors.is_empty() {
+                for o in (0..hi).filter(|&o| map[o] != u32::MAX) {
+                    let to = map[o] as usize * dim;
+                    self.vectors.copy_within(o * dim..(o + 1) * dim, to);
+                }
+                self.vectors.truncate(n * dim);
+            }
+            compact(&mut self.ids, &map);
+            compact(&mut self.qbase, &map);
+            compact(&mut self.qdelta, &map);
+            compact(&mut self.qnorm, &map);
+        } else if self.packed && !self.p.sq8_only {
+            half.retain(|_| true); // folds the chunks that are less than half full
+        }
+        if self.p.sq8 {
+            self.codes.retain(|o| map[o] != u32::MAX);
+        }
+        let (ids, vectors) = (self.ids, self.vectors);
+        let sq8 = self.p.sq8.then_some(Sq8 {
+            codes: self.codes,
+            base: self.qbase,
+            delta: self.qdelta,
+            norm: self.qnorm,
+            mean: self.mean,
+        });
+        let half = HalfWords::Heap(half);
         Built {
+            one_bit: None,
             ids,
             vectors,
+            half,
             level,
             off0,
             edges0,
@@ -1504,6 +2313,7 @@ mod tests {
     //! #465: the in-degree of a row that a deleted row links to must not count that edge when `consolidate` repairs the orphans.
     use super::*;
     use crate::kernel::SumOrder;
+    use crate::quantkernel::QuantKernel;
     use crate::writer::segment_of;
 
     const DIM: usize = 8;
@@ -1587,10 +2397,7 @@ mod tests {
         let mut b = GraphBuilder::new(DIM, Metric::L2, kernel, &p).unwrap();
         let n = 1600usize;
         let todo: Vec<(u32, usize)> = (0..n as u64)
-            .map(|i| {
-                let (o, level, _) = b.prepare_row(i as i64, graph_form(Metric::L2, &vec_of(i)));
-                (o, level)
-            })
+            .map(|i| b.prepare_row(i as i64, graph_form(Metric::L2, &vec_of(i))))
             .collect();
         let mut work = Work::new();
         for k in 0..100 {
@@ -1637,7 +2444,7 @@ mod tests {
                 z ^= z >> 7;
                 z ^= z << 17;
                 if z % 10 < 4 {
-                    assert!(g.delete(id as i64));
+                    g.tombstone(id as u32);
                 }
             }
             for id in n..n + 20 {
@@ -1676,7 +2483,7 @@ mod tests {
                 segment_of(built, DIM, Metric::L2, p, &vec![0i64; n], SumOrder::Scalar).unwrap();
             let mut g = GraphBuilder::from_segment(DIM, Metric::L2, kernel, &p, &seg).unwrap();
             for id in (0..n).filter(|id| id % 3 == 0) {
-                assert!(g.delete(id as i64));
+                g.tombstone(id as u32);
             }
             for id in n..n + 20 {
                 g.add(id as i64, &vec_of(seed * 10_000 + id as u64))
@@ -1706,9 +2513,9 @@ mod tests {
                 segment_of(built, DIM, Metric::L2, p, &vec![0i64; n], SumOrder::Scalar).unwrap();
             let mut g = GraphBuilder::from_segment(DIM, Metric::L2, kernel, &p, &seg).unwrap();
             for id in (0..n).filter(|id| id % 3 == 0) {
-                assert!(g.delete(id as i64));
+                g.tombstone(id as u32);
             }
-            g.consolidate();
+            g.consolidate(&|| false);
             let mut count = vec![0i32; n];
             for o in 0..n {
                 if !g.dead[o] {
@@ -1741,7 +2548,7 @@ mod tests {
         }
         eat(b.entry_row as u64);
         if let Some(q) = &b.sq8 {
-            for &c in &q.codes {
+            for &c in q.codes.iter().flatten() {
                 eat(c as u8 as u64);
             }
         }
@@ -1789,7 +2596,7 @@ mod tests {
                 BuildPrecision::Sq8Sym,
             ] {
                 let mut p = base;
-                p.build_precision = precision;
+                p.build_precision = Some(precision);
                 let got = built_with(metric, &p, 400);
                 assert_eq!(got.vectors, want.vectors, "{precision:?} {metric:?}");
                 assert_eq!(
@@ -1817,7 +2624,7 @@ mod tests {
     fn the_sq8_precisions_refuse_a_graph_without_codes() {
         for precision in [BuildPrecision::Sq8, BuildPrecision::Sq8Sym] {
             let mut p = GraphParams::defaults();
-            p.build_precision = precision;
+            p.build_precision = Some(precision);
             assert!(GraphBuilder::new(DIM, Metric::L2, Kernel::of(SumOrder::Scalar), &p).is_err());
         }
     }
@@ -1827,7 +2634,7 @@ mod tests {
     fn the_symmetric_distance_is_that_of_the_decoded_rows() {
         let mut p = GraphParams::defaults();
         p.sq8 = true;
-        p.build_precision = BuildPrecision::Sq8Sym;
+        p.build_precision = Some(BuildPrecision::Sq8Sym);
         let mut b = GraphBuilder::new(DIM, Metric::L2, Kernel::of(SumOrder::Scalar), &p).unwrap();
         for i in 0..20 {
             b.add(i, &vec_of(i as u64)).unwrap();
@@ -1837,6 +2644,67 @@ mod tests {
             let exact: f32 = vx.iter().zip(&vy).map(|(a, c)| (a - c) * (a - c)).sum();
             let got = b.dist_nodes(x, y);
             assert!((got - exact).abs() < 0.02, "{x} {y}: {got} against {exact}");
+        }
+    }
+
+    /// `add_many_half` builds the graph that `add_many_owned` builds on `BuildPrecision::Fp16` from the same rows, with the kernels that this CPU
+    /// runs and with the portable ones (issue #734)
+    #[test]
+    fn the_fp16_rows_of_a_merge_build_the_graph_of_the_fp16_build() {
+        for portable in [false, true] {
+            for metric in [Metric::L2, Metric::Cosine] {
+                let n = 600usize;
+                let mut p = GraphParams::defaults();
+                p.sq8 = true;
+                p.build_precision = Some(BuildPrecision::Fp16);
+                let ids: Vec<i64> = (0..n as i64).collect();
+                let mut rows: Vec<f32> = (0..n as u64).flat_map(vec_of).collect();
+                let make = || {
+                    let mut b =
+                        GraphBuilder::new(DIM, metric, Kernel::of(SumOrder::Scalar), &p).unwrap();
+                    if portable {
+                        b.qk = QuantKernel::portable();
+                    }
+                    b
+                };
+                let mut whole = make();
+                whole
+                    .add_many_owned(&ids, rows.clone(), 1, &mut Pace::new(), &|_, _| Ok(()))
+                    .unwrap();
+                // what the merge scan makes of each row: the graph form, its codes, its fp16 copy
+                let (mut half, mut codes) = (Vec::new(), Vec::new());
+                let (mut base, mut delta, mut norm) = (Vec::new(), Vec::new(), Vec::new());
+                for row in rows.as_chunks_mut::<DIM>().0 {
+                    graph_form_in_place(metric, row);
+                    let at = codes.len();
+                    codes.resize(at + DIM, 0);
+                    let (b, d, nn) = quantize(row, &mut codes[at..]);
+                    base.push(b);
+                    delta.push(d);
+                    norm.push(nn);
+                    half.extend(row.iter().map(|&x| f32_to_f16(x)));
+                }
+                let mut by_half = make();
+                by_half
+                    .add_many_half(
+                        &ids,
+                        half,
+                        codes,
+                        base,
+                        delta,
+                        norm,
+                        1,
+                        &mut Pace::new(),
+                        &|_, _| Ok(()),
+                    )
+                    .unwrap();
+                let (a, b) = (whole.finish(), by_half.finish());
+                assert_eq!(a.off0, b.off0, "portable {portable} {metric:?}");
+                assert_eq!(a.edges0, b.edges0, "portable {portable} {metric:?}");
+                assert_eq!(a.level, b.level);
+                assert_eq!(a.entry_row, b.entry_row);
+                assert!(a.sq8.as_ref().unwrap().codes == b.sq8.as_ref().unwrap().codes);
+            }
         }
     }
 }

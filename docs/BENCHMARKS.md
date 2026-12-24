@@ -1,6 +1,6 @@
 # Benchmarks
 
-This page records the benchmark harness of the Java implementation, and says what exists for the Rust crate. The Java implementation was removed on 2026-12-17; its last state, with the harness (`Bench`, `PacedWrites`, `MergeGenerations`, `ScaleGate`, `SmallMemoryGate`, the JVector and Lucene arms) and the workflows that ran it, is the branch `java-final`. Every result file under `results/` that names the JDK, a Java class or a `.java` file was written by that harness. The result files stay in the repository as the record, and so does the description of the harness below. The commands that started the Java harness are gone from this page, because the code they ran is no longer on `main`.
+This page records the benchmark harness of the Java implementation, says what exists for the Rust crate, and holds [one timed comparison of the Rust core with FAISS](#timed-comparison-with-faiss-hnsw-rust-2026-12-22). The Java implementation was removed on 2026-12-17; its last state, with the harness (`Bench`, `PacedWrites`, `MergeGenerations`, `ScaleGate`, `SmallMemoryGate`, the JVector and Lucene arms) and the workflows that ran it, is the branch `java-final`. Every result file under `results/` that names the JDK, a Java class or a `.java` file was written by that harness. The result files stay in the repository as the record, and so does the description of the harness below. The commands that started the Java harness are gone from this page, because the code they ran is no longer on `main`.
 
 ## What exists for Rust
 
@@ -16,7 +16,38 @@ This page records the benchmark harness of the Java implementation, and says wha
 | Churn study kit | `research/632-churn/` | [#632](https://github.com/humemai/tiervec/issues/632) |
 | Release gate kit | `research/321-release-gates/` | The gates are to be run on the Rust build ([#321](https://github.com/humemai/tiervec/issues/321)) |
 
-There is no Rust port yet of the static recall and latency harness, the write-stream programs, the release gate programs or the small-memory gates. Each one is to be ported before a claim that rests on it is made for the Rust build: the gates under [#321](https://github.com/humemai/tiervec/issues/321), the churn comparison under [#632](https://github.com/humemai/tiervec/issues/632). Until then the recall, latency and memory figures below describe the Java implementation and say nothing about Rust.
+There is no Rust port yet of the static recall and latency harness, the write-stream programs, the release gate programs or the small-memory gates. Each one is to be ported before a claim that rests on it is made for the Rust build: the gates under [#321](https://github.com/humemai/tiervec/issues/321), the churn comparison under [#632](https://github.com/humemai/tiervec/issues/632). Until then the recall, latency, and memory figures of the Java harness, from its section on, describe the Java implementation and say nothing about Rust.
+
+## Timed comparison with FAISS HNSW (Rust, 2026-12-22)
+
+Search and build before and after the four-row kernels of [PR #760](https://github.com/humemai/tiervec/pull/760), beside FAISS HNSW ([#722](https://github.com/humemai/tiervec/issues/722)). The source of every figure is [this comment](https://github.com/humemai/tiervec/issues/722#issuecomment-7949093316). The kit (`tiervec-722-score-in-fours-20261222`) and its result files are not in this repository. Before is commit `3da70583`, and after is `ccf6be56`, the head of #760.
+
+Cohere Wikipedia, 768 dimensions, inner product, M 16, efConstruction 200, 4 build threads, one search thread, on an Intel Core Ultra 7 265. The ratio is to tiervec before #760 in the same round (below 1 is faster), median with the lowest and highest round in brackets.
+
+**100,000 rows, 5 rounds**
+
+| | search, ef 40, us | recall@10 | search, ef 120, us | recall@10 | build, s |
+|---|---:|---:|---:|---:|---:|
+| tiervec before #760 | 231.9 | 0.8638 | 562.5 | 0.9628 | 20.2 |
+| tiervec with #760 | 155.1 (0.67, 0.62 to 0.72) | 0.8650 | 381.7 (0.68, 0.64 to 0.72) | 0.9625 | 17.2 (0.85, 0.81 to 0.89) |
+| FAISS HNSW 1.16.1 | 152.6 (0.64, 0.62 to 0.73) | 0.8646 | 371.2 (0.66, 0.63 to 0.69) | 0.9617 | 18.7 (0.93, 0.91 to 0.96) |
+
+**1,000,000 rows, 3 rounds**
+
+| | search, ef 40, us | recall@10 | search, ef 120, us | recall@10 | build, s |
+|---|---:|---:|---:|---:|---:|
+| tiervec before #760 | 303.4 | 0.8524 | 778.0 | 0.9465 | 327.8 |
+| tiervec with #760 | 183.9 (0.63, 0.60 to 0.64) | 0.8522 | 447.9 (0.64, 0.57 to 0.66) | 0.9459 | 259.7 (0.79, 0.79 to 1.04) |
+| FAISS HNSW 1.16.1 | 193.4 (0.62, 0.58 to 0.64) | 0.8485 | 479.1 (0.62, 0.60 to 0.62) | 0.9447 | 273.2 (0.83, 0.82 to 0.85) |
+
+The limits of this result:
+
+- It is one machine and one data set, at two search efforts (40 and 120) and at 100,000 and 1,000,000 rows.
+- Recall 0.99 and the 1,536-dimension data set are not measured, so [#722](https://github.com/humemai/tiervec/issues/722) stays open.
+- The effort was fixed, so the recalls of tiervec and FAISS differ slightly.
+- The host ran other jobs on its other cores.
+- Before and after give the same hits bit for bit when built with one thread. With 4 threads, every build makes a slightly different graph.
+- It compares the standalone core, not the SQLite adapter, and says nothing about other libraries.
 
 ## The Java harness (state at `java-final`)
 
@@ -498,7 +529,7 @@ Differences from `ScaleGate`, all stated in the result file:
 - Memory is the resident set of the process, not a JVM heap. The check `memory peakAnonGiB` is the peak of `RssAnon` plus `VmSwap` sampled every 100 ms (the same rule as Java), `MEM` lines say `kind=rss`, and `MEM-PEAK` adds `VmHWM`. There is no heap cap, so the library budget and the claim's memory limit are the only caps. `gcCount` and `gcMs` of the `WINDOW` lines are 0.
 - A process that runs out of memory is killed, so `memory outOfMemory` is 0 when the run reaches its end, and the killed child shows as a failed `harness` row of the driver, as in Java.
 - Only `gate` is ported (`gen` and `study` are not), and the inputs are `.fbin` files (the multi-vector Caselaw file and prepared sets are not read). `SplittableRandom` is reimplemented, so the churn order and the crash writer's choices equal Java's for the same seed.
-- The defaults are the crate's own (`Config::defaults()`), which equal the Java defaults after #627 (`compactEfSearch` 70); the `CONFIG` line prints them.
+- The defaults are the crate's own (`Config::defaults()`), which equal the Java defaults after #627 (`compactEfSearch` 70 then; 80 since #736); the `CONFIG` line prints them.
 
 The tiny-scale test (`cargo test --release --example scale_gate`) runs every phase on 2,600 rows of 16 dimensions, including real `SIGKILL`s of the writer, and checks that the correctness checks pass.
 
@@ -531,6 +562,7 @@ What a run shows: a wrong answer, a lost or resurrected row, a rebuild or change
 cargo build --release --locked --example small_gate
 small_gate gate --dim 768 --scale 100 --dir EMPTY_DIR --drop-cache 'sync; uv run --no-project python -I research/331-small-memory-gates/kits/20261218/dropcache.py EMPTY_DIR'
 small_gate gate --smoke --dim 128 --dir EMPTY_DIR
+small_gate gate --dim 768 --scale 100 --data wiki-cohere-768/wikipedia_base_prefix10M.bin --queries wiki-cohere-768/wikipedia_query.bin --dir EMPTY_DIR
 uv run --no-project python -I research/331-small-memory-gates/score.py results/331/bars.properties EMPTY_DIR
 ```
 
@@ -540,7 +572,9 @@ The program is the Rust port of the Java `SmallMemoryGate` (removed with the Jav
 |---|---|
 | `--dim` | 768 or 1,536 (any dimension works) |
 | `--scale` | The mix of the issue in steps of 100 collections: 80 of 20 rows, 15 of 200, 4.5 of 2,000, and 0.5 of 20,000, so the scale must be even. `10` is the 1,000-collection rehearsal (800, 150, 45, 5), `100` the 10,000 of the gate (8,000, 1,500, 450, 50: 2.36 million rows, 7.25 GB raw at 768). The Java program built 4 and 1 per step, 400 of 2,000 rows and 100 of 20,000 (3.26 million rows), which is not the mix of the issue |
-| `--smoke` | 8 collections of 20 rows, 2 of 200, and 1 of 2,000, for a check of the program |
+| `--smoke` | 8 collections of 20 rows, 2 of 200, and 1 of 2,000, for a check of the program. Gate 1 is only `REPORTED` in a smoke: a figure per collection over 11 collections divides the fixed cost of the process by 11 |
+| `--data`, `--queries` | The published vectors, as `.fbin` files (uint32 rows, uint32 dimension, float32 values), the files of the #321 gates. Collection `c` takes one contiguous slice of `--data` in the order of the collections, slices do not overlap, and a file with fewer rows than the mix (2.36 million at `--scale 100`) is refused. Rows that no collection holds (the adds of gates 4 and 8, and everything of gate 11) are held-out rows after the last slice (at least 100,000 must be left, or `--allow-short`, for a smoke). Queries are the rows of `--queries` when it has at least 2,000, else held-out rows from the end of `--data`. Rows are scaled to unit length when read (the index measures by cosine) and read with `pread` row by row, so the file is not in the heap or in the anonymous memory. The result lines say `data=<name>`, the folder of the file or `--data-name`. Without `--data` the vectors are generated and a run that is not a `--smoke` exits 3 (a rehearsal is not the gate) |
+| `--timer-drain-seconds` | After gate 1, wait this long and report the heap per closed collection again (`SMALLGATE-TIMERS-DRAINED`): a diagnosis of what the host's timer holds, not a gate |
 | `--dir` | An empty directory for the collections and the results |
 | `--drop-cache` | A shell command that drops the file cache. It runs once, before the cold opens of gate 6. Without it gate 6 prints its figures as `NOT-MEASURED` |
 | `--host-timer` | `true` (default): the host has a timer. `false`: it has none, and the library asks for `maintain()` calls instead |
@@ -572,12 +606,13 @@ What "heap" is. The Java program read the live heap after full collections. This
 
 What the program does not do yet, and what to read with its figures:
 
-- The vectors are generated (clustered unit vectors, seeded), not real embeddings. The result lines say `data=generated`. Memory and latency depend on the rows and the dimension, not on the values; recall on clusters is easier than on real data. The stream of random numbers is not the JVM's (`SplittableRandom.nextGaussian` is not ported), so the rows are the same construction as the Java rows, not the same numbers.
+- Without `--data` the vectors are generated (clustered unit vectors, seeded) and the result lines say `data=generated`; such a run is a rehearsal (exit 3) unless it is a smoke. The gate itself runs with `--data` on the published vectors. Generated rows have the construction of the Java rows, not the same numbers (`SplittableRandom.nextGaussian` is not ported).
+- Gate 1 at the full mix is bounded below by what the host's timer holds: the library asks the timer for a seal by age (60 s), and the task keeps the memory of the tier struct (about 1.6 KB) alive until it runs, also after `close` ([#711](https://github.com/humemai/tiervec/issues/711)). `SMALLGATE-TIMERS` prints the tasks that wait.
 - The mix is the one of the issue (450 collections of 2,000 rows and 50 of 20,000). The Java program built 400 and 100, so its figures at 10,000 collections are for 3.26 million rows, not 2.36 million.
-- Each run is one run of one process. The gate asks for three runs per dimension; the kit [`research/331-small-memory-gates/kits/20261218`](../research/331-small-memory-gates/kits/20261218) has one claim for each, and says in its README how a loaded host affects each gate.
+- Each run is one run of one process. The gate asks for three runs per dimension; the kit [`research/331-small-memory-gates/kits/20261218b`](../research/331-small-memory-gates/kits/20261218b) has one claim for each, and says in its README how a loaded host affects each gate.
 - The unload of gates 6 and 7 times `checkpoint` and `close`; the release of the memory when the tier is dropped afterwards is not timed, as the garbage collection after `close` was not in Java.
 
-The tests of the example (`cargo test --release --locked`, which CI runs) check the mix of the issue, the percentile and the ledger, the counting allocator, and run every gate at the smoke size (11 collections, 2 s of mixed load, 2 kills): the correctness checks must pass, a timing or memory bar may fail on a shared runner. There is no rehearsal workflow yet; the kit in [`research/331-small-memory-gates/kits/20261218`](../research/331-small-memory-gates/kits/20261218) is the run on the benchmark host.
+The tests of the example (`cargo test --release --locked`, which CI runs) check the mix of the issue, the percentile and the ledger, the counting allocator (an allocator of the test's own), the slices and held-out rows of `--data`, and run every gate at the smoke size (11 collections, 2 s of mixed load, 2 kills): the correctness checks must pass, a timing or memory bar may fail on a shared runner. There is no rehearsal workflow yet; the kit in [`research/331-small-memory-gates/kits/20261218b`](../research/331-small-memory-gates/kits/20261218b) is the run on the benchmark host (the kit `20261218` ran generated data and is a first look).
 
 ## Memory per row
 

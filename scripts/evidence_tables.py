@@ -504,8 +504,9 @@ def readme_row() -> str:
     a0, a1, s0, s1 = real["a0"], real["a1"], synthetic["s100k"], synthetic["s1m"]
     queries = f"{int(a1['tags']['PARAMS']['queries']):,}"
     text = (
-        f"Barely measured: recall at {n(s0)} and about {n(s1)} vectors, one build per arm. Speed is not established, and nothing is measured at"
-        f" 7.4 or 10 million. On one set of real embeddings (DBpedia with OpenAI embeddings, cut to {a1['tags']['DATASET']['dim']} dimensions,"
+        f"Barely measured: recall at {n(s0)} and about {n(s1)} vectors, one build per arm. Speed is compared with another library"
+        f" in [one timed study](docs/BENCHMARKS.md#timed-comparison-with-faiss-hnsw-rust-2026-12-22)"
+        f" on one machine and one data set, and nothing is measured at 7.4 or 10 million. On one set of real embeddings (DBpedia with OpenAI embeddings, cut to {a1['tags']['DATASET']['dim']} dimensions,"
         f" {queries} queries) the default build has recall@10 {r(a0)} at {n(a0)} vectors and {r(a1)} at {n(a1)}, at `ef` 100. On generated"
         f" clustered Gaussian data the same defaults have {r(s0)} at {n(s0)} and {r(s1)} at {n(s1)}. The runs used low-power or efficiency"
         " cores and were not timed studies, so their latency columns show a direction only. CI runs the harness at 10,000 vectors as a smoke"

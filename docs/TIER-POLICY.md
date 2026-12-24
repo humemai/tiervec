@@ -4,11 +4,13 @@ Design proposal of 2026-11-30 for [#275](https://github.com/humemai/tiervec/issu
 
 **Update 2026-12-17.** The target grew after this page was written: 0.2.0 stays at 10 million ([#321](https://github.com/humemai/tiervec/issues/321)), and the next target is 100 million vectors at 768 dimensions on a 64 GB machine, with codes of 1, 2 or 4 bits in memory and the full vectors on disk, measured small first ([#60](https://github.com/humemai/tiervec/issues/60)). So the lines below that call trained codebooks, partition indexes and RaBitQ codes "not to build" or "not tried" describe the 10-million target. Today: RaBitQ codes of 1, 2 and 4 bits are on `main` ([PR #655](https://github.com/humemai/tiervec/pull/655)); the code widths are screened side by side ([#74](https://github.com/humemai/tiervec/issues/74)); IVF as a segment format is reopened for the 100M tier, graph with RaBitQ codes against IVF with the same codes ([#404](https://github.com/humemai/tiervec/issues/404)); the on-disk graph stays a question ([#405](https://github.com/humemai/tiervec/issues/405)). Nothing here changes a default.
 
+**Update 2026-12-22.** The core bake-off ([#752](https://github.com/humemai/tiervec/issues/752)) decides what this page leaves open: the code width and what stays on disk are settings, chosen from the memory budget by default ([#774](https://github.com/humemai/tiervec/issues/774)), and there is one index algorithm with settings, not one to choose ([ROADMAP.md](ROADMAP.md#three-choices-each-compared-alone)).
+
 How to read it:
 
 - A statement about tiervec comes from the code or from [DESIGN.md](DESIGN.md), and a figure from the linked screen, study, or issue. A statement about another system comes from the linked source; its numbers are the authors' own, not reproduced here.
 - *(inference)* marks a conclusion drawn here that no source states. *(claim)* marks a project's statement about itself.
-- Credibility grades of papers and projects are those of the [credibility check](CREDIBILITY-2026-11-30.md). A paper that the check did not cover is not graded: the table gives its venue and its citation count in Semantic Scholar on 2026-11-30, and no reproduction was searched for. Projects get the date flags of the same [rules](CREDIBILITY-2026-11-30.md#flag-rules) under [Projects named](#projects-named).
+- Papers are graded by venue and citation count in Semantic Scholar on 2026-11-30, and no reproduction was searched for. Projects get date flags under [Projects named](#projects-named).
 - "Screen" means a counting run on CI that times nothing ([SCREEN-IDEAS.md](SCREEN-IDEAS.md)). No default changes on a screen alone.
 
 ## Answer
@@ -35,15 +37,15 @@ How to read it:
 
 ### Tail
 
-`add` writes into the active tail, a `FlatIndex`, and every search scans it exactly ([DESIGN.md](DESIGN.md#exact-tail)). With `tailQuant` `NONE` (default) the scan is fp32. With `SQ8` it scans int8 codes with one scale per vector and rescores the best 5 times `k` in fp32 (`BINARY` is refused for the tail). Once the tier holds `smallLimit` live rows, a seal freezes the tail at `tailLimit` (2,000) rows or when its oldest row is older than `tailAgeMs` (60,000 ms), and writers wait at `hardTailFactor` times `max(tailLimit, smallLimit)`, 8,000 rows with the defaults ([DESIGN.md](DESIGN.md#bounds-and-threads)).
+`add` writes into the active tail, a `FlatIndex`, and every search scans all of it ([DESIGN.md](DESIGN.md#exact-tail)). With `tailQuant` `NONE` the scan is fp32. With `SQ8` it scans int8 codes with one scale per vector and rescores in fp32 every row that the codes' error leaves among the best `k` (the interval bounds the error, so the hits are those of the fp32 scan up to rounding) (`BINARY` is refused for the tail). The default `AUTO` is `SQ8` for an index with `graph.sq8` whose list reaches 4 MiB of fp32 rows (1,366 rows of 768 dimensions), by the seal threshold in force or by `smallLimit` when that is larger, and reads the codes from that size on; it is `NONE` otherwise ([#722](https://github.com/humemai/tiervec/issues/722)). Once the tier holds `smallLimit` live rows, a seal freezes the tail at `tailLimit` (2,000) rows or when its oldest row is older than `tailAgeMs` (60,000 ms), and writers wait at `hardTailFactor` times `max(tailLimit, smallLimit)`, 8,000 rows with the defaults ([DESIGN.md](DESIGN.md#bounds-and-threads)).
 
-Evidence: none for the values. The tail size and whether a small graph on the tail would pay are unmeasured ([Related work](RELATED-WORK.md#freshness-the-exact-tail)), and the sweep of `smallLimit` and `tailLimit` that [#4](https://github.com/humemai/tiervec/issues/4) asks for ran as screen [S26](SCREEN-IDEAS.md#s26-results) after this proposal was written (counts only, no timing): no other value of either passed its bars, so both stay. SQ8 in the tail has no measurement of its own. `hardTailFactor` ran as counts in screen [S44](SCREEN-IDEAS.md#s44-results): 2 and 8 each passed rule 3 against 4 on `a10k` (a tail of half the peak with more build work, or less build work with a larger peak), so they are candidates and 4 stays until a change of default is decided on its own issue.
+Evidence: none for the values. The tail size and whether a small graph on the tail would pay are unmeasured, and the sweep of `smallLimit` and `tailLimit` that [#4](https://github.com/humemai/tiervec/issues/4) asks for ran as screen [S26](SCREEN-IDEAS.md#s26-results) after this proposal was written (counts only, no timing): no other value of either passed its bars, so both stay. SQ8 in the tail was measured on one laptop (`rust/examples/tailcodes722.rs`). `hardTailFactor` ran as counts in screen [S44](SCREEN-IDEAS.md#s44-results): 2 and 8 each passed rule 3 against 4 on `a10k` (a tail of half the peak with more build work, or less build work with a larger peak), so they are candidates and 4 stays until a change of default is decided on its own issue.
 
 From the code (`TieredIndex.sealDue`): once the tier holds `smallLimit` live rows, any non-empty tail that is older than `tailAgeMs` is sealed, a tail of one row included. A memory above 1,000 rows that receives a few writes a minute therefore seals a small graph segment about once a minute, and the count rule merges them later. Screen [S26](SCREEN-IDEAS.md#s26-results) measured it, [#297](https://github.com/humemai/tiervec/issues/297).
 
 ### Small collection below `smallLimit`
 
-Below `smallLimit` (1,000) live rows no graph is built and every search is the exact tail scan ([DESIGN.md](DESIGN.md#sealed-hnsw-segments)). The idea matches practice: Lucene builds no graph for a tiny segment (a threshold of 100 expected visits), and Weaviate's dynamic index starts flat and switches to HNSW above 10,000 objects by default ([Related work](RELATED-WORK.md#small-collections-and-many-collections)).
+Below `smallLimit` (1,000) live rows no graph is built and every search is the brute-force tail scan ([DESIGN.md](DESIGN.md#sealed-hnsw-segments)). The idea matches practice: Lucene builds no graph for a tiny segment (a threshold of 100 expected visits), and Weaviate's dynamic index starts flat and switches to HNSW above 10,000 objects by default.
 
 Evidence: the value 1,000 is unproven. In the study of many small collections, one tier per collection answered at a p50 of 57.2 µs for 200 rows, below `smallLimit`, and 149.8 µs for 2,000 rows, at recall 1.0000, on generated data of 384 dimensions; at 10,000 collections of 20 rows it used 4.53 times the heap of one shared tier, and an empty tier held about 115 KiB, about 17 KiB since [#239](https://github.com/humemai/tiervec/pull/239) ([BENCHMARKS.md](BENCHMARKS.md#many-small-collections)). In the screen, the tier built no graph on the shapes `p20` and `p200` ([results](SCREEN-IDEAS.md#segments-against-one-graph-results)).
 
@@ -90,7 +92,7 @@ Evidence: a walk of fp32 vectors took 0.92 to 1.40 times as long on mapped rows 
 
 ### Filtered search
 
-The tails are always scanned exactly. In a segment, a `SizedIdFilter` that allows at most `ef` ids is scanned exactly; otherwise the walk runs with a budget of `max(50 * ef, rows / 20)` visits, and a walk that its budget stops is replaced by an exact scan ([DESIGN.md](DESIGN.md#segment-graphs)). With `filterScanBelow` above 0 (default 0.02 since [#272](https://github.com/humemai/tiervec/pull/272); 0 is off), a walk that has asked the filter more than 5 times `ef` and has not ended takes a sample of 256 rows, and a sampled share at or below the threshold is scanned exactly (walk first, since [#298](https://github.com/humemai/tiervec/issues/298)). A segment with hidden rows takes this path even without a filter.
+The tails are always scanned whole. In a segment, a `SizedIdFilter` that allows at most `ef` ids is scanned exactly; otherwise the walk runs with a budget of `max(50 * ef, rows / 20)` visits, and a walk that its budget stops is replaced by an exact scan ([DESIGN.md](DESIGN.md#segment-graphs)). With `filterScanBelow` above 0 (default 0.02 since [#272](https://github.com/humemai/tiervec/pull/272); 0 is off), a walk that has asked the filter more than 5 times `ef` and has not ended takes a sample of 256 rows, and a sampled share at or below the threshold is scanned exactly (walk first, since [#298](https://github.com/humemai/tiervec/issues/298)). A segment with hidden rows takes this path even without a filter.
 
 | Study or screen | Result | Source |
 |---|---|---|
@@ -129,10 +131,10 @@ JVector ships the same idea as fused PQ and fused ASH ([README](https://github.c
 |---|---|---|---|---|
 | [IVF with PQ](https://doi.org/10.1109/TPAMI.2010.57) | k-means lists, probe the nearest (not read) | TPAMI, 4,036 citations | `IvfIndex` exists; not on the churn ([#19](https://github.com/humemai/tiervec/issues/19)) | Needs training; at a few thousand rows a probe costs about what a scan does *(inference)* |
 | [SPANN](https://arxiv.org/abs/2111.08566) | Centroids in memory, posting lists on SSD, billion scale (abstract) | solid | No | Built for SSD and billions |
-| [SPFresh](https://arxiv.org/abs/2410.14452) | In-place updates by splitting and reassigning partitions | solid | No | Billion scale with 1% daily updates ([Related work](RELATED-WORK.md#segments-or-one-graph-that-changes)) |
-| [ScaNN](https://proceedings.mlr.press/v119/guo20h.html), [SOAR](https://arxiv.org/abs/2404.00774) | Anisotropic quantization loss; spilled assignments with amplified residuals (abstracts) | ICML 2020 and NeurIPS, 39 citations for SOAR | No | Trained partitions and codebooks, which drift degrades unless retrained ([Related work](RELATED-WORK.md#quantization-and-memory-per-vector)) |
+| [SPFresh](https://arxiv.org/abs/2410.14452) | In-place updates by splitting and reassigning partitions | solid | No | Billion scale with 1% daily updates |
+| [ScaNN](https://proceedings.mlr.press/v119/guo20h.html), [SOAR](https://arxiv.org/abs/2404.00774) | Anisotropic quantization loss; spilled assignments with amplified residuals (abstracts) | ICML 2020 and NeurIPS, 39 citations for SOAR | No | Trained partitions and codebooks, which drift degrades unless retrained |
 
-The newer partition work (UBIS, Quake, MicroNN, PrairieFire) is in [the research of 2026-11-30](RESEARCH-2026-11-30.md#partition-indexes); MicroNN is the one that bears on tight memory.
+Of the newer partition work (UBIS, Quake, MicroNN, PrairieFire), MicroNN is the one that bears on tight memory.
 
 ### Quantization
 
@@ -152,7 +154,7 @@ What shipping software uses (documentation of the named version; figures are *(c
 |---|---|---|---|
 | Weaviate 1.33 | Rotational quantization, "No training phase required" | 8-bit RQ for new collections | [release post](https://weaviate.io/blog/weaviate-1-33-release), 2025-10-02 |
 | Elasticsearch 9.1 | BBQ, Lucene's binary codes | BBQ at 384 dimensions or more | [post](https://www.elastic.co/search-labs/blog/elasticsearch-9-1-bbq-acorn-vector-search), 2025-07-29 |
-| Lucene | 4-bit and 8-bit scalar, binary formats with a centroid | Not checked | [Related work](RELATED-WORK.md#quantization-and-memory-per-vector) |
+| Lucene | 4-bit and 8-bit scalar, binary formats with a centroid | Not checked | - |
 | JVector | PQ ("the stable, widely deployed way"), binary, ASH for the walk; fp32 or NVQ to rerank | Not checked | [README](https://github.com/datastax/jvector#readme) |
 | DiskANN3 | PQ, MinMax, Scalar, Spherical | Not checked | [README](https://github.com/microsoft/DiskANN#readme) |
 | Faiss | RaBitQ since 1.11.0 (2025-04-25) | Not checked | [release](https://github.com/facebookresearch/faiss/releases/tag/v1.11.0) |
@@ -168,7 +170,7 @@ The two engines that changed their default in 2025 moved to codes without traine
 | [DiskANN](https://proceedings.neurips.cc/paper_files/paper/2019/file/09853c7fb1d3f8ee67a61b6bf4a7f8e6-Paper.pdf) | Graph and full vectors on SSD, compressed vectors in memory | solid | No | A tier that does not fit in memory ([#60](https://github.com/humemai/tiervec/issues/60)), not one memory |
 | [Starling](https://arxiv.org/abs/2401.02116) | A disk graph per segment with an in-memory navigation graph, for segments with little memory and disk (abstract) | Proc. ACM Manag. Data, 151 citations; code archived | No | The nearest design to tiervec's segments, for disk; `MAPPED` vectors are the cheaper step that exists *(inference)* |
 
-Reopening an idle tier from its files already takes 1.2 to 6.6 ms at p50 for 20 to 2,000 rows, so for small memories the need is a cheap close and reopen, not an on-disk graph ([Related work](RELATED-WORK.md#hot-and-cold-data) came to the same view).
+Reopening an idle tier from its files already takes 1.2 to 6.6 ms at p50 for 20 to 2,000 rows, so for small memories the need is a cheap close and reopen, not an on-disk graph.
 
 ### Filtered search
 
@@ -184,11 +186,11 @@ Reopening an idle tier from its files already takes 1.2 to 6.6 ms at p50 for 20 
 | Method | Claim | Grade | Tested here | Fit |
 |---|---|---|---|---|
 | [FreshDiskANN](https://arxiv.org/abs/2105.09613) | Stable recall over update cycles with `alpha` above 1 and batch consolidation | caution | `consolidate()` exists; S1, S4, S6, S9 | tiervec's live graph repairs with `consolidate()`; it lost rows on generated data (S6) and none on real data (S23) |
-| [IP-DiskANN](https://arxiv.org/abs/2502.13826) | Each delete repaired in place with a few new edges | caution | No ([research rank 3](RESEARCH-2026-11-30.md#next-experiments)) | Candidate for the live graph and `INSERT` merges; DiskANN3 ships it |
+| [IP-DiskANN](https://arxiv.org/abs/2502.13826) | Each delete repaired in place with a few new edges | caution | No | Candidate for the live graph and `INSERT` merges; DiskANN3 ships it |
 | [SPFresh](https://arxiv.org/abs/2410.14452) | In-place partition updates | solid | No | Billion scale |
-| Segments, row marks, rebuild merges (tiervec) | Matches SingleStore-V, Milvus, and Lucene | - | All screens | Today's design ([Related work](RELATED-WORK.md#segments-or-one-graph-that-changes)) |
+| Segments, row marks, rebuild merges (tiervec) | Matches SingleStore-V, Milvus, and Lucene | - | All screens | Today's design |
 
-Users of other libraries report the failure that these methods target: "Live records become unreachable by query() after deletes and upserts" ([Chroma #7758](https://github.com/chroma-core/chroma/issues/7758)), and JVector graphs that "routinely contain nodes that are unreachable" ([JVector #804](https://github.com/datastax/jvector/issues/804); fixed for graphs that go through `cleanup()` by [JVector #863](https://github.com/datastax/jvector/pull/863) on 2026-12-01, while deletes without `cleanup()` and compaction are not covered by it). Both are single voices ([credibility check](CREDIBILITY-2026-11-30.md#user-quotations)).
+Users of other libraries report the failure that these methods target: "Live records become unreachable by query() after deletes and upserts" ([Chroma #7758](https://github.com/chroma-core/chroma/issues/7758)), and JVector graphs that "routinely contain nodes that are unreachable" ([JVector #804](https://github.com/datastax/jvector/issues/804); fixed for graphs that go through `cleanup()` by [JVector #863](https://github.com/datastax/jvector/pull/863) on 2026-12-01, while deletes without `cleanup()` and compaction are not covered by it). Both are single voices.
 
 Intel's SVS documents a streaming benchmark against FreshVamana and hnswlib with delete consolidation up to 17.7 times faster and stable recall *(claim)* ([benchmark page](https://intel.github.io/ScalableVectorSearch/benchs/dynamic.html)); the page does not say which codes that run used, and hnswlib has no consolidation step to compare.
 
@@ -221,8 +223,7 @@ Nothing below exists. It shows how per-tier choices could be configured without 
 
 | Key | Tier | Default | Fingerprint | Rank |
 |---|---|---|---|---|
-| `tailQuant` (exists) | Tail, small | `NONE` | No | 2 |
-| `tail.rerankFactor` (new) | Tail, small | 5, the fixed factor today | No, search time | 2 |
+| `tailQuant` (exists) | Tail, small | `AUTO` | No | 2 |
 | `smallLimit`, `tailLimit`, `tailAgeMs`, `hardTailFactor` (exist) | Tail, small | 1000, 2000, 60000, 4 | No | 3, 6 |
 | `seal.graphMinRows` (new) | Sealed | 0: every seal builds a graph | No; the file says its kind | 3 |
 | `graph.M`, `graph.efConstruction`, `graph.alpha`, `graph.sq8` (exist) | Sealed, merged | 16, 200, 1.0, false | Yes, as today | 4, 7 |
@@ -230,7 +231,7 @@ Nothing below exists. It shows how per-tier choices could be configured without 
 | `graph.fp16` (exists since [#568](https://github.com/humemai/tiervec/issues/568)) | Sealed, merged | false: the fp32 copy | Only when true, after `graph.outsideDraws` | 4 |
 | `graph.bits` (new) | Sealed, merged | 0: no 1-bit codes | Only when not 0 | 7, 10 |
 | `graph.rescore` (new) | Sealed, merged | `ALL`: every `ef` result in fp32 | No, search time | 7 |
-| `graph.efSearch`, `compactEfSearch`, `splitBeam` (exist) | Search | 200, 70, true | No | 9 |
+| `graph.efSearch`, `compactEfSearch`, `splitBeam` (exist) | Search | 200, 80, true | No | 9 |
 | `mergeMode` (exists) | Merged | `REBUILD` | No | 4, 5 |
 | `merge.deleteRepair` (new) | Merged, live graph | `NONE` | No | 8 |
 | `maxSegments`, `mergeFan`, `mergeTriggerRatio`, `deadFraction`, `mergeRatePerSec` (exist) | Merged | 2, 2, 0.10, 0.3, 50000 | No | 9 |
@@ -271,7 +272,7 @@ Cheapest first. Every screen runs on generated data and on the real-data pool of
 5. **#249, second run.** Ran: real embeddings at `ef` 10, and 1,000,000 generated rows. `INSERT` was cheaper than the compactor in every cell and held recall where the compactor drifted, and it showed a weakness of its own, rows lost by self search growing with the merges (#283).
 6. **Exact scan against one graph.** Timed p50 at matched recall@10 of 0.95 and 0.99 between the exact scan and one sealed graph from 1,000 to 20,000 rows at 384, 768, and 1536 dimensions, with the graph build cost per written row from rank 3 added at the churn rates of the runbook. Counts do not decide this: a scan reads vectors in order and a walk does not ([#12](https://github.com/humemai/tiervec/issues/12)).
 7. **Segment codes.** The timed measurement that #164 asks for (float32 and SQ8, each with `HEAP` and `MAPPED`, at 100,000 and 1,000,000 rows of 768 and 1536 dimensions, heap and resident bytes per row, p50 at matched recall), with the 1-bit kernel prototyped in the benchmark if option B is chosen.
-8. **In-place deletion.** The IP-DiskANN variant and its control at the same distance spend, as [rank 3 of the research](RESEARCH-2026-11-30.md#next-experiments) describes. On real data S23 found nothing to repair in the live graph, so this runs only if S24 finds a loss there.
+8. **In-place deletion.** The IP-DiskANN variant and its control at the same distance spend. On real data S23 found nothing to repair in the live graph, so this runs only if S24 finds a loss there.
 9. **Merge policy.** The #4 study again, now that a seal can run beside a long merge. Its first run was 80 timed runs from 2026-11-28 20:39 to 2026-11-29 11:56 UTC.
 10. **More bits.** Extended RaBitQ at 2 and 4 bits per dimension, and a query reduced to a few bits, judged by recall on the graph as S20 was.
 
@@ -291,7 +292,7 @@ If real memories are small, ranks 2 and 3 move ahead of everything else, and the
 
 - **Most memories may never leave the tail.** If one memory holds a few hundred rows, a graph is never built, and keys for segment codes, merges, and filtered walks are configuration that most hosts never reach *(inference)*.
 - **Every key widens the test matrix.** The fast tests, the slow tests, the scalar twin, the crash tests, and the format tests would each have to cover every value that changes data.
-- **One updatable graph may do without tiers.** DiskANN3 claims real-time updates with stable recall and "no merges, rebuilds, patches needed" ([README](https://github.com/microsoft/DiskANN#readme), *(claim)*). No arm compares it with the tier ([research](RESEARCH-2026-11-30.md#the-case-against-building-it)).
+- **One updatable graph may do without tiers.** DiskANN3 claims real-time updates with stable recall and "no merges, rebuilds, patches needed" ([README](https://github.com/microsoft/DiskANN#readme), *(claim)*). No arm compares it with the tier.
 - **Shipping engines ask users for less.** Weaviate and Elasticsearch changed one default code for all users rather than exposing a choice per stage *(inference from their posts)*.
 - **The candidates are untimed.** S14, S20, S21, and S23 passed as screens only.
 
@@ -314,12 +315,12 @@ If real memories are small, ranks 2 and 3 move ahead of everything else, and the
 
 - Searched and not found: current Milvus documentation of how growing segments are searched (only [design proposals](https://wiki.lfaidata.foundation/x/KADOAw) and an [old discussion](https://github.com/milvus-io/milvus/discussions/5023) came up), documentation of the delete consolidation of SVS's dynamic index, and which codes SVS's streaming benchmark used.
 - Not reached: the Semantic Scholar records of Starling, SymphonyQG, and ScaNN at the first try (rate limit); Starling and SymphonyQG came from a second query, and ScaNN's venue is from its [proceedings page](https://proceedings.mlr.press/v119/guo20h.html), with no citation count.
-- Not read beyond the abstract: HNSW, NSG, CAGRA, ScaNN, SOAR, LeanVec, Starling, SymphonyQG. No reproduction was searched for the papers that the credibility check did not cover.
+- Not read beyond the abstract: HNSW, NSG, CAGRA, ScaNN, SOAR, LeanVec, Starling, SymphonyQG. No reproduction was searched for the papers.
 - Not covered: GPU indexes beyond CAGRA as context, sparse and multi-vector search, learned indexes, and range filters.
 
 ## Projects named
 
-Read from GitHub on 2026-11-30 by a script. "Open" counts open issues and pull requests together, and commits are those on the default branch since 2026-09-01. The date flags apply the `archived`, `dormant`, `quiet`, and `old-release` rules of the [credibility check](CREDIBILITY-2026-11-30.md#flag-rules); the other flags are in that check for the projects it covers. ScaNN lives in the `google-research` repository, so its commit figures are that repository's; its PyPI package `scann` was last released as 1.4.2 on 2025-08-29.
+Read from GitHub on 2026-11-30 by a script. "Open" counts open issues and pull requests together, and commits are those on the default branch since 2026-09-01. The date flags apply the `archived`, `dormant`, `quiet`, and `old-release` rules. ScaNN lives in the `google-research` repository, so its commit figures are that repository's; its PyPI package `scann` was last released as 1.4.2 on 2025-08-29.
 
 <!-- projects:begin -->
 | Project | Licence | Latest GitHub release | Last commit | Commits since 09-01 | Open | Date flags |
@@ -351,7 +352,7 @@ Read from GitHub on 2026-11-30 by a script. "Open" counts open issues and pull r
 
 ## Sources
 
-"Abstract" means the abstract as arXiv serves it. "Passages" and "Searched" are used as in [the research of 2026-11-30](RESEARCH-2026-11-30.md#sources).
+"Abstract" means the abstract as arXiv serves it. "Passages" and "Searched" give how much of the source was read and how far it was searched.
 
 | Source | Read |
 |---|---|

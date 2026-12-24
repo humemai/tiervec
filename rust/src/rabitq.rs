@@ -39,7 +39,8 @@
 //! * 4 bits: a block of 64 dimensions is 32 bytes; byte `j` holds the dimension `j` in the low nibble and `j + 32` in the high nibble.
 //!
 //! Forms, picked once per quantizer: x86-64 AVX2 (nibble-table popcount for 1 bit; `vpmaddubsw` and `vpmaddwd` for 2 and 4 bits, whose pair
-//! sums are at most `2 * 255 * 15`, no saturation), aarch64 NEON (`vcnt` for 1 bit) and NEON `udot` (feature `dotprod`, for 2 and 4 bits), and
+//! sums are at most `2 * 255 * 15`, no saturation), AVX-VNNI and AVX-512 VNNI (`vpdpbusd` for 2 and 4 bits: four byte products into each `i32`
+//! lane, exact), aarch64 NEON (`vcnt` for 1 bit) and NEON `udot` (feature `dotprod`, for 2 and 4 bits), and
 //! the portable form. `TIERVEC_QUANT_KERNEL=portable` forces the portable form, as for the build kernels of `quantkernel.rs`.
 
 #![allow(
@@ -49,7 +50,9 @@
 )]
 
 use crate::error::Error;
-use crate::segment::Metric;
+use crate::segment::{Metric, f16_to_f32};
+
+pub(crate) mod records;
 
 /// the `kConstEpsilon` of the library: the number of standard deviations of the error that the bound covers
 const EPSILON: f64 = 1.9;
@@ -70,7 +73,7 @@ pub(crate) struct RabitqForm {
     dot2: DotBytes,
     /// the same for 4-bit codes
     dot4: DotBytes,
-    /// `portable`, `avx2`, `neon`, or `neon-dotprod`
+    /// `portable`, `avx2`, `avxvnni`, `avx512vnni`, `neon`, or `neon-dotprod`
     pub(crate) name: &'static str,
 }
 
@@ -91,6 +94,28 @@ pub(crate) fn forms() -> Vec<RabitqForm> {
             dot4: x86::dot4,
             name: "avx2",
         });
+        // the 2-bit and 4-bit sums with `vpdpbusd` (the query bytes are the unsigned operand, the codes at most 15 the signed one, so no offset
+        // is needed); the 1-bit kernel has no byte products and stays the AVX2 form
+        if std::arch::is_x86_feature_detected!("avxvnni") {
+            v.push(RabitqForm {
+                dot1: x86::dot1,
+                dot2: x86::dot2_vnni,
+                dot4: x86::dot4_vnni,
+                name: "avxvnni",
+            });
+        }
+        if std::arch::is_x86_feature_detected!("avx512f")
+            && std::arch::is_x86_feature_detected!("avx512bw")
+            && std::arch::is_x86_feature_detected!("avx512vl")
+            && std::arch::is_x86_feature_detected!("avx512vnni")
+        {
+            v.push(RabitqForm {
+                dot1: x86::dot1,
+                dot2: x86::dot2_vnni512,
+                dot4: x86::dot4_vnni512,
+                name: "avx512vnni",
+            });
+        }
     }
     #[cfg(target_arch = "aarch64")]
     if std::arch::is_aarch64_feature_detected!("neon") {
@@ -120,7 +145,7 @@ fn detect() -> RabitqForm {
     *all.last().expect("the portable form is always there")
 }
 
-/// The name of the RaBitQ kernel that runs on this CPU, for a result file: `avx2`, `neon`, `neon-dotprod`, or `portable`.
+/// The name of the RaBitQ kernel that runs on this CPU, for a result file: `avx2`, `avxvnni`, `avx512vnni`, `neon`, `neon-dotprod`, or `portable`.
 pub fn rabitq_kernel_name() -> &'static str {
     detect().name
 }
@@ -322,7 +347,37 @@ impl Rabitq {
         Ok((rq, codes))
     }
 
-    /// the kernel form that scores the rows: `avx2`, `neon`, `neon-dotprod` or `portable`
+    /// `encode_rows` of the rows of an fp16 copy (`dim` half words a row), widened one at a time: the same centroid and codes as for the widened
+    /// array, which is never made (issue #642)
+    pub(crate) fn encode_half_rows<'a>(
+        half: impl ExactSizeIterator<Item = &'a [u16]> + Clone,
+        dim: usize,
+        bits: usize,
+        metric: Metric,
+        seed: u64,
+    ) -> Result<(Rabitq, RabitqCodes), Error> {
+        let mut row = vec![0.0f32; dim];
+        let widen = |row: &mut [f32], h: &[u16]| {
+            row.iter_mut().zip(h).for_each(|(x, &w)| *x = f16_to_f32(w));
+        };
+        let centroid = (half.len() > 0).then(|| {
+            let mut sum = vec![0.0f64; dim];
+            for h in half.clone() {
+                widen(&mut row, h);
+                add_to(&mut sum, &row);
+            }
+            average(&sum, half.len())
+        });
+        let rq = Rabitq::new(dim, bits, metric, centroid.as_deref(), seed)?;
+        let mut codes = RabitqCodes::new();
+        for h in half {
+            widen(&mut row, h);
+            codes.push(&rq, &row);
+        }
+        Ok((rq, codes))
+    }
+
+    /// the kernel form that scores the rows: `avx2`, `avxvnni`, `avx512vnni`, `neon`, `neon-dotprod` or `portable`
     pub fn kernel_name(&self) -> &'static str {
         self.form.name
     }
@@ -397,10 +452,18 @@ pub fn mean(vectors: &[f32], dim: usize) -> Vec<f32> {
     let mut sum = vec![0.0f64; dim];
     let rows = vectors.len() / dim;
     for row in vectors.chunks_exact(dim) {
-        for (s, x) in sum.iter_mut().zip(row) {
-            *s += f64::from(*x);
-        }
+        add_to(&mut sum, row);
     }
+    average(&sum, rows)
+}
+
+fn add_to(sum: &mut [f64], row: &[f32]) {
+    for (s, x) in sum.iter_mut().zip(row) {
+        *s += f64::from(*x);
+    }
+}
+
+fn average(sum: &[f64], rows: usize) -> Vec<f32> {
     sum.iter()
         .map(|s| (s / rows.max(1) as f64) as f32)
         .collect()
@@ -659,6 +722,13 @@ impl RabitqCodes {
         self.factors.len() - 1
     }
 
+    /// asks the cache for the code and the factors of `row` (issue #722); a hint, it reads no byte
+    pub(crate) fn prefetch(&self, rq: &Rabitq, row: usize) {
+        let cb = rq.code_bytes();
+        crate::prefetch::range(&self.codes, row * cb, cb);
+        crate::prefetch::range(&self.factors, row, 1);
+    }
+
     /// The estimate for one row and its error: `(score, bound)`. The score is higher for a nearer row (`-distance^2` for L2, the dot product
     /// otherwise, as the exact kernels of tiervec); the true score is within `bound` of it for most rows (see the module text).
     pub fn estimate(&self, rq: &Rabitq, q: &RabitqQuery, row: usize) -> (f32, f32) {
@@ -899,6 +969,261 @@ mod x86 {
     pub(super) fn dot2(q: &[u8], code: &[u8]) -> u32 {
         // SAFETY: `forms` hands this function out only on a CPU with AVX2
         unsafe { dot2_in(q, code) }
+    }
+
+    fn hsum128(v: __m128i) -> u32 {
+        let mut l = [0i32; 4];
+        // SAFETY: stores 16 bytes into a 16-byte array; SSE2 is the baseline
+        unsafe { _mm_storeu_si128(l.as_mut_ptr().cast(), v) };
+        l.iter().map(|&x| x as u32).fold(0u32, u32::wrapping_add)
+    }
+
+    /// As `dot4_in`, with `vpdpbusd`: the query bytes (0 to 255) are its unsigned operand and the nibbles (0 to 15) its signed one, four
+    /// products into each `i32` lane, no offset and no saturation.
+    #[target_feature(enable = "avx2,avxvnni")]
+    fn dot4_vnni_in(q: &[u8], code: &[u8]) -> u32 {
+        let blocks = code.len() / 32;
+        let (pq, pc) = (q.as_ptr(), code.as_ptr());
+        // SAFETY: a block reads 32 bytes of the code and 64 of the query, both below their lengths; the features are those of this function
+        unsafe {
+            let mask = _mm256_set1_epi8(0x0f);
+            // one accumulator for the low nibbles and one for the high ones, and two blocks a step, so that four chains of `vpdpbusd` run side by side
+            let mut acc = [_mm256_setzero_si256(); 4];
+            let mut b = 0;
+            while b < blocks {
+                for k in 0..2.min(blocks - b) {
+                    let c = _mm256_loadu_si256(pc.add(32 * (b + k)).cast());
+                    let lo = _mm256_and_si256(c, mask);
+                    let hi = _mm256_and_si256(_mm256_srli_epi16(c, 4), mask);
+                    let ql = _mm256_loadu_si256(pq.add(64 * (b + k)).cast());
+                    let qh = _mm256_loadu_si256(pq.add(64 * (b + k) + 32).cast());
+                    acc[2 * k] = _mm256_dpbusd_avx_epi32(acc[2 * k], ql, lo);
+                    acc[2 * k + 1] = _mm256_dpbusd_avx_epi32(acc[2 * k + 1], qh, hi);
+                }
+                b += 2;
+            }
+            let sum = _mm256_add_epi32(
+                _mm256_add_epi32(acc[0], acc[1]),
+                _mm256_add_epi32(acc[2], acc[3]),
+            );
+            hsum(sum)
+        }
+    }
+
+    pub(super) fn dot4_vnni(q: &[u8], code: &[u8]) -> u32 {
+        // SAFETY: `forms` hands this function out only on a CPU with AVX2 and AVX-VNNI
+        unsafe { dot4_vnni_in(q, code) }
+    }
+
+    /// As `dot2_in`, with `vpdpbusd`, two blocks (32 bytes of code) a step: the bit pair `t` of the 32 bytes against the 16 query bytes of the
+    /// term `t` of each of the two blocks. A last single block goes through the 128-bit form.
+    #[target_feature(enable = "avx2,avxvnni")]
+    fn dot2_vnni_in(q: &[u8], code: &[u8]) -> u32 {
+        let blocks = code.len() / 16;
+        let (pq, pc) = (q.as_ptr(), code.as_ptr());
+        let mut b = 0;
+        // SAFETY: a block reads 16 bytes of the code and 64 of the query, both below their lengths; the features are those of this function
+        unsafe {
+            let mask = _mm256_set1_epi8(3);
+            // one accumulator per bit pair, so that four chains of `vpdpbusd` run side by side
+            let mut acc = [_mm256_setzero_si256(); 4];
+            while b + 2 <= blocks {
+                let c = _mm256_loadu_si256(pc.add(16 * b).cast());
+                let lane = |t: usize| {
+                    _mm256_inserti128_si256(
+                        _mm256_castsi128_si256(_mm_loadu_si128(pq.add(64 * b + 16 * t).cast())),
+                        _mm_loadu_si128(pq.add(64 * (b + 1) + 16 * t).cast()),
+                        1,
+                    )
+                };
+                acc[0] = _mm256_dpbusd_avx_epi32(acc[0], lane(0), _mm256_and_si256(c, mask));
+                acc[1] = _mm256_dpbusd_avx_epi32(
+                    acc[1],
+                    lane(1),
+                    _mm256_and_si256(_mm256_srli_epi16(c, 2), mask),
+                );
+                acc[2] = _mm256_dpbusd_avx_epi32(
+                    acc[2],
+                    lane(2),
+                    _mm256_and_si256(_mm256_srli_epi16(c, 4), mask),
+                );
+                acc[3] = _mm256_dpbusd_avx_epi32(
+                    acc[3],
+                    lane(3),
+                    _mm256_and_si256(_mm256_srli_epi16(c, 6), mask),
+                );
+                b += 2;
+            }
+            let mut total = hsum(_mm256_add_epi32(
+                _mm256_add_epi32(acc[0], acc[1]),
+                _mm256_add_epi32(acc[2], acc[3]),
+            ));
+            if b < blocks {
+                let m = _mm_set1_epi8(3);
+                let c = _mm_loadu_si128(pc.add(16 * b).cast());
+                let mut a = _mm_setzero_si128();
+                a = _mm_dpbusd_avx_epi32(
+                    a,
+                    _mm_loadu_si128(pq.add(64 * b).cast()),
+                    _mm_and_si128(c, m),
+                );
+                a = _mm_dpbusd_avx_epi32(
+                    a,
+                    _mm_loadu_si128(pq.add(64 * b + 16).cast()),
+                    _mm_and_si128(_mm_srli_epi16(c, 2), m),
+                );
+                a = _mm_dpbusd_avx_epi32(
+                    a,
+                    _mm_loadu_si128(pq.add(64 * b + 32).cast()),
+                    _mm_and_si128(_mm_srli_epi16(c, 4), m),
+                );
+                a = _mm_dpbusd_avx_epi32(
+                    a,
+                    _mm_loadu_si128(pq.add(64 * b + 48).cast()),
+                    _mm_and_si128(_mm_srli_epi16(c, 6), m),
+                );
+                total = total.wrapping_add(hsum128(a));
+            }
+            total
+        }
+    }
+
+    pub(super) fn dot2_vnni(q: &[u8], code: &[u8]) -> u32 {
+        // SAFETY: `forms` hands this function out only on a CPU with AVX2 and AVX-VNNI
+        unsafe { dot2_vnni_in(q, code) }
+    }
+
+    /// As `dot4_vnni_in` on 512-bit registers: two blocks (64 bytes of code) a step, the query halves of the two blocks side by side. A last
+    /// single block goes through the 256-bit form of the same instruction.
+    #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vnni")]
+    fn dot4_vnni512_in(q: &[u8], code: &[u8]) -> u32 {
+        let blocks = code.len() / 32;
+        let (pq, pc) = (q.as_ptr(), code.as_ptr());
+        let mut b = 0;
+        // SAFETY: a block reads 32 bytes of the code and 64 of the query, both below their lengths; the features are those of this function
+        unsafe {
+            let mask = _mm512_set1_epi8(0x0f);
+            // the low and the high nibbles in two accumulators: two chains of `vpdpbusd` side by side
+            let (mut acc_lo, mut acc_hi) = (_mm512_setzero_si512(), _mm512_setzero_si512());
+            while b + 2 <= blocks {
+                let c = _mm512_loadu_si512(pc.add(32 * b).cast());
+                let lo = _mm512_and_si512(c, mask);
+                let hi = _mm512_and_si512(_mm512_srli_epi16(c, 4), mask);
+                let join = |at: usize| {
+                    _mm512_inserti64x4(
+                        _mm512_castsi256_si512(_mm256_loadu_si256(pq.add(at).cast())),
+                        _mm256_loadu_si256(pq.add(at + 64).cast()),
+                        1,
+                    )
+                };
+                acc_lo = _mm512_dpbusd_epi32(acc_lo, join(64 * b), lo);
+                acc_hi = _mm512_dpbusd_epi32(acc_hi, join(64 * b + 32), hi);
+                b += 2;
+            }
+            let mut total = _mm512_reduce_add_epi32(_mm512_add_epi32(acc_lo, acc_hi)) as u32;
+            if b < blocks {
+                let m = _mm256_set1_epi8(0x0f);
+                let c = _mm256_loadu_si256(pc.add(32 * b).cast());
+                let mut a = _mm256_setzero_si256();
+                a = _mm256_dpbusd_epi32(
+                    a,
+                    _mm256_loadu_si256(pq.add(64 * b).cast()),
+                    _mm256_and_si256(c, m),
+                );
+                a = _mm256_dpbusd_epi32(
+                    a,
+                    _mm256_loadu_si256(pq.add(64 * b + 32).cast()),
+                    _mm256_and_si256(_mm256_srli_epi16(c, 4), m),
+                );
+                total = total.wrapping_add(hsum(a));
+            }
+            total
+        }
+    }
+
+    pub(super) fn dot4_vnni512(q: &[u8], code: &[u8]) -> u32 {
+        // SAFETY: `forms` hands this function out only on a CPU with AVX-512 F, BW, VL and VNNI
+        unsafe { dot4_vnni512_in(q, code) }
+    }
+
+    /// As `dot2_vnni_in` on 512-bit registers: four blocks (64 bytes of code) a step. The last blocks (fewer than four) go one by one
+    /// through the 128-bit form.
+    #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vnni")]
+    fn dot2_vnni512_in(q: &[u8], code: &[u8]) -> u32 {
+        let blocks = code.len() / 16;
+        let (pq, pc) = (q.as_ptr(), code.as_ptr());
+        let mut b = 0;
+        // SAFETY: a block reads 16 bytes of the code and 64 of the query, both below their lengths; the features are those of this function
+        unsafe {
+            let mask = _mm512_set1_epi8(3);
+            // one accumulator per bit pair: four chains of `vpdpbusd` side by side
+            let mut acc = [_mm512_setzero_si512(); 4];
+            while b + 4 <= blocks {
+                let c = _mm512_loadu_si512(pc.add(16 * b).cast());
+                let lane = |t: usize| {
+                    let at = |k: usize| _mm_loadu_si128(pq.add(64 * (b + k) + 16 * t).cast());
+                    let x = _mm512_castsi128_si512(at(0));
+                    let x = _mm512_inserti32x4(x, at(1), 1);
+                    let x = _mm512_inserti32x4(x, at(2), 2);
+                    _mm512_inserti32x4(x, at(3), 3)
+                };
+                acc[0] = _mm512_dpbusd_epi32(acc[0], lane(0), _mm512_and_si512(c, mask));
+                acc[1] = _mm512_dpbusd_epi32(
+                    acc[1],
+                    lane(1),
+                    _mm512_and_si512(_mm512_srli_epi16(c, 2), mask),
+                );
+                acc[2] = _mm512_dpbusd_epi32(
+                    acc[2],
+                    lane(2),
+                    _mm512_and_si512(_mm512_srli_epi16(c, 4), mask),
+                );
+                acc[3] = _mm512_dpbusd_epi32(
+                    acc[3],
+                    lane(3),
+                    _mm512_and_si512(_mm512_srli_epi16(c, 6), mask),
+                );
+                b += 4;
+            }
+            let both = _mm512_add_epi32(
+                _mm512_add_epi32(acc[0], acc[1]),
+                _mm512_add_epi32(acc[2], acc[3]),
+            );
+            let mut total = _mm512_reduce_add_epi32(both) as u32;
+            while b < blocks {
+                let m = _mm_set1_epi8(3);
+                let c = _mm_loadu_si128(pc.add(16 * b).cast());
+                let mut a = _mm_setzero_si128();
+                a = _mm_dpbusd_epi32(
+                    a,
+                    _mm_loadu_si128(pq.add(64 * b).cast()),
+                    _mm_and_si128(c, m),
+                );
+                a = _mm_dpbusd_epi32(
+                    a,
+                    _mm_loadu_si128(pq.add(64 * b + 16).cast()),
+                    _mm_and_si128(_mm_srli_epi16(c, 2), m),
+                );
+                a = _mm_dpbusd_epi32(
+                    a,
+                    _mm_loadu_si128(pq.add(64 * b + 32).cast()),
+                    _mm_and_si128(_mm_srli_epi16(c, 4), m),
+                );
+                a = _mm_dpbusd_epi32(
+                    a,
+                    _mm_loadu_si128(pq.add(64 * b + 48).cast()),
+                    _mm_and_si128(_mm_srli_epi16(c, 6), m),
+                );
+                total = total.wrapping_add(hsum128(a));
+                b += 1;
+            }
+            total
+        }
+    }
+
+    pub(super) fn dot2_vnni512(q: &[u8], code: &[u8]) -> u32 {
+        // SAFETY: `forms` hands this function out only on a CPU with AVX-512 F, BW, VL and VNNI
+        unsafe { dot2_vnni512_in(q, code) }
     }
 }
 
@@ -1177,7 +1502,17 @@ mod tests {
                 }
             }
         }
-        assert!(["avx2", "neon", "neon-dotprod", "portable"].contains(&rabitq_kernel_name()));
+        assert!(
+            [
+                "avx512vnni",
+                "avxvnni",
+                "avx2",
+                "neon",
+                "neon-dotprod",
+                "portable"
+            ]
+            .contains(&rabitq_kernel_name())
+        );
     }
 
     /// The estimate is near the truth, the error shrinks with the width, and the bound covers the error for nearly every pair

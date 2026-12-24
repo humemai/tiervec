@@ -6,19 +6,19 @@
 //! of its changes and stores one view: a search sees all of the batch or none of it. A search takes no lock and never waits for a writer.
 //!
 //! `seal_now` turns the tail into a segment (docs/DESIGN.md, "Sealed HNSW segments"): the tail is frozen under the write lock, the graph is
-//! built off it while searches and writes go on (a search reads both tails), and one swap publishes the segment. Nothing seals by itself yet.
+//! built off it while searches and writes go on (a search reads both tails), and one swap publishes the segment. A worker thread or a host task
+//! also seals when the tail is full or old (see `tiered/maintain.rs`).
 //!
 //! `checkpoint` writes the tier to a directory as a generation (docs/SEGMENT-FORMAT.md, "Publish"), `open` reads one back, with its tail, and a
 //! tier that has a directory holds its lock until it is closed or dropped (see `persist.rs`).
-//!
-//! Left to later phases (docs/RUST-PARITY.md): the worker that seals when the tail is full or old (until then a caller that wants a bound counts
-//! `pending_tail` and calls `seal_now`), back pressure, merge.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use crate::build::{GraphBuilder, Pace};
+use crate::build::{GraphBuilder, Pace, Packed, packed_params};
 use crate::config::{Config, GraphParams, VectorStorage};
+use crate::effort::{Carried, measured_segment};
 use crate::error::Error;
 use crate::fs::{Fs, StdFs};
 use crate::graph::{Hit, Scratch, SearchParams};
@@ -27,6 +27,7 @@ use crate::index::{self, Generation, Part};
 use crate::kernel::{Kernel, SumOrder};
 use crate::lock::DirectoryLock;
 use crate::manifest::{self, Manifest, NONE, TailRows};
+use crate::mapped::Mapping;
 use crate::pending::{self, PendingFile};
 use crate::segment::{Metric, Segment};
 use crate::sync::{
@@ -34,7 +35,6 @@ use crate::sync::{
 };
 use crate::tail::TailWriter;
 use crate::view::{SealedPart, SearchStats, View, stored_form};
-use crate::writer::{built_image, segment_of};
 use layout::Layout;
 pub use maintain::{Health, SegmentLayout, Stats, Work};
 use maintain::{Maint, Turn};
@@ -73,6 +73,8 @@ struct Start {
     persist: Option<persist::Persist>,
     /// the host, or `None` for a tier that runs on its own
     env: Option<std::sync::Arc<dyn HostEnv>>,
+    /// whether the codes of the directory that was read are centered, decided; `None` for a new tier
+    centered: Option<bool>,
 }
 
 /// A tail row is the only visible copy of its id and the newest one: the tail holds an id once, every copy of that id in a segment is older and
@@ -113,32 +115,59 @@ fn check_tail(parts: &[Part], tail: &TailRows, m: &Manifest) -> Result<(), Error
 }
 
 pub(crate) mod layout;
+/// what a load maps under `cfg` when AUTO does not choose: `MAPPED` leaves fp32 and the fp16 copy in the file. A segment that AUTO spills or
+/// reopens in the compact layout takes `Mapping::Fp32`
+fn mapping_of(cfg: &Config) -> Mapping {
+    match cfg.vector_storage {
+        VectorStorage::Mapped => Mapping::Full,
+        _ => Mapping::Fp32,
+    }
+}
+
+#[cfg(all(test, not(any(loom, shuttle))))]
+mod kept_mean_tests;
 mod maintain;
 pub(crate) mod merge;
+mod onebit;
+#[cfg(all(test, not(any(loom, shuttle))))]
+mod onebit_tests;
+#[cfg(all(test, not(any(loom, shuttle))))]
+mod packed_tests;
 mod persist;
 mod rebuild;
+#[cfg(all(test, not(any(loom, shuttle))))]
+#[path = "tiered/shared_chunks_tests.rs"]
+mod shared_chunks_tests;
 #[cfg(not(any(loom, shuttle)))]
 mod worker;
 #[cfg(not(any(loom, shuttle)))]
 pub use worker::MergeWorker;
 
-/// a row of a tail that a seal reads: id, version, vector in stored form
-type Row = (i64, u64, Vec<f32>);
-type Rows = Vec<Row>;
 /// a row that a build reads where it lies (the tail that a seal froze, or the segment that a merge takes): id, version, vector in stored form
 type RowRef<'a> = (i64, u64, &'a [f32]);
 
-fn refs(rows: &[Row]) -> Vec<RowRef<'_>> {
-    rows.iter().map(|r| (r.0, r.1, r.2.as_slice())).collect()
+/// the vector of a row of a build, in stored form
+trait RowVector {
+    fn vector(&self) -> Cow<'_, [f32]>;
 }
-/// the fp32 rows that a merge holds for its build: `4 * dim` for each of `widened`, the visible rows of the selected fp16 segments
-/// (an fp32 segment is read where it lies, so the output setting and unselected segments are not charged)
-fn merge_widened_bytes(dim: u64, kind: Build) -> u64 {
-    match kind {
-        Build::Merge { widened, .. } => widened as u64 * 4 * dim,
-        Build::Seal => 0,
+
+impl RowVector for &[f32] {
+    fn vector(&self) -> Cow<'_, [f32]> {
+        Cow::Borrowed(self)
     }
 }
+
+/// a row of a segment that a merge takes. A row of an fp16 (or codes-only) segment is widened each time the build asks for it and dropped once
+/// the builder has taken it, so that the merge holds no fp32 copy of the rows beside the one of the builder (issue #752)
+#[derive(Clone, Copy)]
+struct SegmentRow<'a>(&'a Segment, usize);
+
+impl RowVector for SegmentRow<'_> {
+    fn vector(&self) -> Cow<'_, [f32]> {
+        self.0.row_vector(self.1)
+    }
+}
+
 /// the kind of a build, for the budget
 #[derive(Clone, Copy)]
 enum Build {
@@ -147,8 +176,6 @@ enum Build {
     Merge {
         force: bool,
         whole: bool,
-        /// the visible rows of the selected fp16 segments, which the build widens to fp32 (the base of an INSERT merge is copied, not widened)
-        widened: usize,
     },
 }
 /// a segment that a build made, and the file that it wrote for it (a tier with a directory and mapped vectors)
@@ -167,8 +194,10 @@ pub(super) enum Sealed {
     Cut,
 }
 
-type FrozenParts = (Rows, Config, Layout, Permit);
+type FrozenParts = (crate::tail::FrozenRows, Config, Layout, Permit);
 
+// a value returned once per seal, never stored: the size of the variant does not matter
+#[allow(clippy::large_enum_variant)]
 enum Frozen {
     Ready(Option<FrozenParts>),
     NotDue,
@@ -296,6 +325,8 @@ pub struct TieredIndex {
     limit_held: AtomicU64,
     /// what this tier reports to `heap_share` (`HeapShare.Part`)
     share: crate::heap_share::Part,
+    /// the bytes of its 1-bit records, reported apart
+    records: crate::heap_share::Part,
     /// whether the segments are the ones that the last report counted (`sharedSegs` of Java), so that a change of segments is always reported
     shared_segs: Mutex<usize>,
     /// the settings that no call changes after the tier exists (`reconfigure` takes only search knobs): the tail, the age and the maintenance
@@ -457,7 +488,7 @@ impl TieredIndex {
             crate::heap_share::total(),
         );
         // AUTO: the layout that the rows of the directory need in the room that is free now (`restore` of Java): compact when they do not fit
-        // in fp32 on the heap, which reads every segment mapped
+        // in fp32 on the heap, which reads the fp32 vectors of every segment mapped
         let compact = std::cell::Cell::new(false);
         let Generation {
             manifest: m,
@@ -486,9 +517,15 @@ impl TieredIndex {
                     budget,
                     false,
                 ));
-                compact.get()
+                if compact.get() {
+                    Mapping::Fp32
+                } else {
+                    Mapping::Heap
+                }
+            } else if cfg.vector_storage == VectorStorage::Mapped {
+                Mapping::Full
             } else {
-                cfg.vector_storage == VectorStorage::Mapped
+                Mapping::Heap
             }
         })?;
         let compact = compact.get();
@@ -514,13 +551,21 @@ impl TieredIndex {
                 cfg.graph.sq8_only
             )));
         }
+        // An open `graph.sq8Centered` keeps what the segments were built with (issue #779): centered when all that have codes have a mean.
+        // A directory with no codes yet says nothing, and is decided as a new index
+        let held = parts
+            .iter()
+            .filter_map(|p| p.segment.sq8.as_ref())
+            .map(|q| !q.mean.is_empty())
+            .reduce(|a, b| a && b);
+        let centered = cfg.graph.decide_centered(m.metric, held);
         if automatic {
             for p in &mut parts {
-                // as `inOtherLayout` and relayout: compact makes codes for an fp32 segment only, an fp16 copy is never mapped and codes beside it grow the heap
+                // as `inOtherLayout` and relayout: compact makes codes for an fp32 segment only, AUTO does not map an fp16 copy and codes beside it grow the heap
                 let codes = (compact && !p.segment.info().fp16) || cfg.graph.sq8;
                 if codes && p.segment.sq8.is_none() {
                     // the file lacks the codes: they are made in memory from its vectors, as `g.as(g.vectors, true)` of Java does
-                    p.segment.sq8 = Some(p.segment.quantized());
+                    p.segment.sq8 = Some(p.segment.quantized(centered));
                     p.segment.info.sq8 = true; // the graph walks them, as `walks_on_codes` asks
                 } else if !codes && p.segment.sq8.is_some() {
                     // the file of a segment that came back from the compact layout still holds its codes; the tier does not ask for them, so they
@@ -536,14 +581,18 @@ impl TieredIndex {
                         .sections
                         .iter()
                         .filter(|s| {
-                            s.id == crate::segment::SQ8_CODES || s.id == crate::segment::SQ8_PARAMS
+                            s.id == crate::segment::SQ8_CODES
+                                || s.id == crate::segment::SQ8_PARAMS
+                                || s.id == crate::segment::SQ8_MEAN
                         })
                         .map(|s| s.length)
                         .sum();
                     p.segment.sq8 = None;
                     p.segment.info.sq8 = false;
                     p.segment.info.sections.retain(|s| {
-                        s.id != crate::segment::SQ8_CODES && s.id != crate::segment::SQ8_PARAMS
+                        s.id != crate::segment::SQ8_CODES
+                            && s.id != crate::segment::SQ8_PARAMS
+                            && s.id != crate::segment::SQ8_MEAN
                     });
                 }
             }
@@ -599,6 +648,7 @@ impl TieredIndex {
                 epoch,
                 persist: None,
                 env,
+                centered: Some(centered),
             },
             m,
         ))
@@ -619,11 +669,21 @@ impl TieredIndex {
             epoch,
             persist,
             env,
+            centered,
         } = from;
         let env = env.unwrap_or_else(crate::host::standalone);
         cfg.validate()?;
+        // every build of this tier reads the decided value
+        let mut cfg = cfg;
+        cfg.graph.sq8_centered = Some(cfg.graph.decide_centered(metric, centered));
         let kernel = Kernel::of(order);
-        let mut tail = TailWriter::new(dim, metric, cfg.tail_quant, kernel);
+        // as `list_budget`: a tier on a host has no budget of the caller yet
+        let budget = if env.is_standalone() {
+            u64::MAX
+        } else {
+            env.memory_budget_bytes()
+        };
+        let mut tail = TailWriter::configured(dim, metric, &cfg, budget, kernel);
         for (r, (&id, &ver)) in rows.ids.iter().zip(&rows.vers).enumerate() {
             let v = &rows.vecs[r * dim..(r + 1) * dim];
             // a file of minor 0 holds the vector as the host passed it, and `open` normalizes it
@@ -677,6 +737,7 @@ impl TieredIndex {
             env,
             limit_held: AtomicU64::new(0),
             share: crate::heap_share::Part::new(),
+            records: crate::heap_share::Part::records(),
             shared_segs: Mutex::new(0),
             fixed,
             frozen_held: AtomicBool::new(false),
@@ -686,10 +747,9 @@ impl TieredIndex {
             release_at_turn_end: AtomicBool::new(false),
             seal_hooks: Mutex::new((None, None)),
         };
-        index.limit_held.store(
-            Self::limit_held_by(&lock(&index.write), dim),
-            Ordering::Release,
-        );
+        index
+            .limit_held
+            .store(Self::limit_held_by(&lock(&index.write)), Ordering::Release);
         // what a directory restored is held from now on: the others must leave room for it before the first write
         index.report_held(&lock(&index.write));
         // rows that were restored are a tail with an age from now on (a seal by age must not wait for the next write); an empty one has none
@@ -725,7 +785,8 @@ impl TieredIndex {
 
     /// Sets the memory budget: the most bytes that the tier should own (see `docs/RUST-WRITE-PATH-DESIGN.md`, "Memory budget"). A seal or a
     /// merge whose build would take the tier above it is refused with [`Error::BuildRefused`] (a merge that is only due waits instead), and
-    /// writes are never refused. `u64::MAX` is no limit, the default. This stands for `HostEnv.memoryBudgetBytes` until phase 6 builds `HostEnv`.
+    /// writes are never refused. `u64::MAX` is no limit, the default. The budget of a host
+    /// (`HostEnv::memory_budget_bytes`) applies too, and the smaller of the two counts.
     pub fn set_memory_budget(&self, bytes: u64) {
         self.budget.store(bytes, Ordering::Release);
     }
@@ -763,34 +824,43 @@ impl TieredIndex {
             sq8: cfg.graph.sq8,
             mapped: cfg.vector_storage == VectorStorage::Mapped && !cfg.graph.sq8_only,
             fp16: cfg.graph.fp16,
+            half_mapped: cfg.vector_storage == VectorStorage::Mapped && !cfg.graph.sq8_only,
             codes_only: cfg.graph.sq8_only,
+            from_codes: layout::builds_from_codes(&cfg.graph),
         };
-        self.estimate_in(rows, cfg, how)
+        self.estimate_in(rows, cfg, how) + self.one_bit_estimate(cfg, rows)
     }
 
     /// the estimate of a build in the layout `how`
     fn estimate_in(&self, rows: usize, cfg: &Config, how: Layout) -> u64 {
         let (n, dim, m) = (rows as u64, self.dim as u64, u64::from(cfg.graph.m));
-        let vectors = if how.mapped { 0 } else { 4 * dim };
+        // a build from the codes holds no fp32 row, neither in the builder nor in its arrays and file (issue #784)
+        let full = if how.from_codes { 0 } else { 4 * dim };
+        let vectors = if how.mapped { 0 } else { full };
         let codes = if how.sq8 { dim + 12 } else { 0 };
         let arrays = n * (8 + 8 + 4 + 1 + vectors + codes + 4 * 2 * m + 4 + 8 + 8) + 8 * (n + 1);
-        // the file image: the vectors and arrays, and the header, padding and footer of each file that the build writes
+        // the file image, which only a mapped build makes (a heap build's arrays become the segment): the vectors and arrays, and the header,
+        // padding and footer of each file that the build writes
         let parts = if rows == 0 {
             0
         } else {
             rows.div_ceil(self.row_cap(cfg, how)) as u64
         };
-        let file = Self::file_image_bytes(n, dim, arrays, parts);
-        n * (4 * dim + 16) + n * 4 * dim + arrays + file
+        let file = if how.mapped {
+            Self::file_image_bytes(n * full, arrays, parts)
+        } else {
+            0
+        };
+        n * (4 * dim + 16) + n * full + arrays + file
     }
 
     /// the bytes of the file image of a build: the vectors and the arrays, and the header, padding and footer of each of its `parts` files
-    fn file_image_bytes(n: u64, dim: u64, arrays: u64, parts: u64) -> u64 {
-        n * 4 * dim + arrays + parts * crate::writer::MAX_FILE_OVERHEAD
+    fn file_image_bytes(vectors: u64, arrays: u64, parts: u64) -> u64 {
+        vectors + arrays + parts * crate::writer::MAX_FILE_OVERHEAD
     }
 
-    /// the file image that a build of `rows` rows holds while it writes its file (`built_image` keeps the `Built` beside the bytes). Java streams
-    /// the file, so this is counted in the Rust admission only (#466).
+    /// the file image that a mapped build of `rows` rows holds while it writes its file (the segment stays beside the bytes). Java streams the
+    /// file, so this is counted in the Rust admission only (#466).
     fn image_bytes(&self, rows: usize, cfg: &Config, how: Layout) -> u64 {
         let (n, dim, m) = (rows as u64, self.dim as u64, u64::from(cfg.graph.m));
         let codes = if how.sq8 { dim + 12 } else { 0 };
@@ -800,7 +870,7 @@ impl TieredIndex {
         } else {
             rows.div_ceil(self.row_cap(cfg, how)) as u64
         };
-        Self::file_image_bytes(n, dim, arrays, parts)
+        Self::file_image_bytes(n * 4 * dim, arrays, parts)
     }
 
     /// Refuses a build of `rows` rows that does not fit, before the rows are copied, so a refused build allocates nothing (`doSeal` and
@@ -813,20 +883,11 @@ impl TieredIndex {
     ///
     /// `cfg` is the configuration from `pinned`, taken once before this call: the estimate and the build then use the same segment cap, even if
     /// the host moves its budget while it grants the permit.
-    fn check_budget(
-        &self,
-        w: &Writer,
-        rows: usize,
-        cfg: &Config,
-        how: Layout,
-        what: &str,
-        kind: Build,
-    ) -> Result<u64, Error> {
-        // the bytes that the build adds to what the tier holds: what the host is asked for (`permitBytes`)
-        let extra = if Self::automatic(cfg) {
+    /// the bytes that a build of `rows` rows adds to what the tier holds: what the host is asked for (`permitBytes`)
+    fn build_extra(&self, rows: usize, cfg: &Config, how: Layout, whole: bool) -> u64 {
+        if Self::automatic(cfg) {
             let (dim, m) = (self.dim as u64, u64::from(cfg.graph.m));
             let n = rows as u64;
-            let whole = matches!(kind, Build::Merge { whole: true, .. });
             let part = if whole {
                 n
             } else {
@@ -841,13 +902,25 @@ impl TieredIndex {
             }
         } else {
             self.estimate_in(rows, cfg, how)
-        };
-        // a merge widens each live row of an fp16 segment into an fp32 row that its build reads (`merge`), beside the builder's own copy
-        let widened = merge_widened_bytes(self.dim as u64, kind);
-        let extra = extra + widened;
+        }
+    }
+
+    fn check_budget(
+        &self,
+        w: &Writer,
+        rows: usize,
+        cfg: &Config,
+        how: Layout,
+        what: &str,
+        kind: Build,
+    ) -> Result<(u64, u64), Error> {
+        let whole = matches!(kind, Build::Merge { whole: true, .. });
+        let extra = self.build_extra(rows, cfg, how, whole);
+        // before any refusal, which the records therefore never cause
+        let records = self.records_for(w, cfg, rows, extra);
         let (budget, room) = (self.memory_budget(), self.memory_room());
         if room == u64::MAX {
-            return Ok(extra);
+            return Ok((extra, records));
         }
         let refuse = |needed: u64, room: u64| Error::BuildRefused {
             what: format!("{what} of {rows} rows"),
@@ -856,16 +929,15 @@ impl TieredIndex {
         };
         if Self::budgeted(cfg) {
             let Build::Merge { force, whole, .. } = kind else {
-                return Ok(extra); // a seal frees memory: it is never refused
+                return Ok((extra, records)); // a seal frees memory: it is never refused
             };
-            // the room that the other tiers leave (`memoryRoom`): a merge that cannot fit in the smallest layout is refused. The widened rows are
-            // held whole beside the build in any layout, so they count here too (a forced merge returns right after this check)
-            let smallest = self.smallest_bytes(w, rows as u64, whole) + widened;
+            // the room that the other tiers leave (`memoryRoom`): a merge that cannot fit in the smallest layout is refused
+            let smallest = self.smallest_bytes(w, rows as u64, whole);
             if smallest > room {
                 return Err(refuse(smallest, room));
             }
             if force {
-                return Ok(extra);
+                return Ok((extra, records));
             }
         }
         // the budget of the host stands for the permit (`env.memoryBudgetBytes` in `doMerge`)
@@ -874,18 +946,24 @@ impl TieredIndex {
         if needed > budget {
             return Err(refuse(needed, budget));
         }
-        Ok(extra)
+        Ok((extra, records))
     }
 
-    /// The permit of the host for a build that adds `extra` bytes (`permit` of Java). `Error::BuildRefused` when the host refuses it; the caller
-    /// of a due merge treats that as "wait".
+    /// The permit of the host for a build that adds `extra` bytes (`permit` of Java), and `records` bytes for its 1-bit records on top: a host
+    /// that refuses the sum is asked once more without them. Gives the records that the build may make, 0 for none. `Error::BuildRefused`
+    /// when the host refuses the build; the caller of a due merge treats that as "wait".
     fn permit(
         &self,
         kind: BuildKind,
-        extra: u64,
+        (extra, records): (u64, u64),
         what: &str,
         rows: usize,
-    ) -> Result<Permit, Error> {
+    ) -> Result<(Permit, u64), Error> {
+        if records > 0
+            && let Some(permit) = self.env.acquire_build(kind, extra + records)
+        {
+            return Ok((permit, records));
+        }
         self.env
             .acquire_build(kind, extra)
             .ok_or_else(|| Error::BuildRefused {
@@ -893,6 +971,7 @@ impl TieredIndex {
                 needed: extra,
                 room: self.memory_budget(),
             })
+            .map(|permit| (permit, 0))
     }
 
     /// per segment, oldest first, whether its fp32 vectors are read from a mapped file (`TieredIndex.segmentsMapped`, a test hook in Java)
@@ -901,6 +980,16 @@ impl TieredIndex {
             .segs
             .iter()
             .map(|p| p.segment.is_mapped())
+            .collect()
+    }
+
+    /// per segment, oldest first, the rows and the effort that its build measured, 0 for none (a test hook, as `segments_mapped`)
+    #[doc(hidden)]
+    pub fn segments_measured(&self) -> Vec<(usize, u32)> {
+        lock(&self.write)
+            .segs
+            .iter()
+            .map(|p| (p.segment.info().n, p.segment.info().measured_effort))
             .collect()
     }
 
@@ -923,7 +1012,7 @@ impl TieredIndex {
     pub fn default_params(&self, k: usize) -> SearchParams<'static> {
         let w = lock(&self.write);
         SearchParams::new(k, w.cfg.graph.ef_search as usize)
-            .compact_ef(w.cfg.compact_ef_search as usize)
+            .compact_floor(w.cfg.compact_ef_search as usize)
     }
 
     pub fn config(&self) -> Config {
@@ -967,7 +1056,7 @@ impl TieredIndex {
     fn publish(&self, w: &Writer) {
         self.maint.note_tail(w.tail.live() == 0);
         self.limit_held
-            .store(Self::limit_held_by(w, self.dim), Ordering::Release);
+            .store(Self::limit_held_by(w), Ordering::Release);
         self.frozen_held
             .store(w.frozen.is_some(), Ordering::Release);
         self.report_held(w);
@@ -995,7 +1084,11 @@ impl TieredIndex {
         if self.closed.load(Ordering::Acquire) {
             return;
         }
-        let held = Self::limit_held_by(w, self.dim);
+        let records = Self::one_bit_held(w);
+        if records != self.records.bytes() {
+            self.records.report(records);
+        }
+        let held = Self::limit_held_by(w);
         let segs = Arc::as_ptr(&w.segs) as usize;
         let mut seen = lock(&self.shared_segs);
         let changed = *seen != segs;
@@ -1118,8 +1211,8 @@ impl TieredIndex {
         self.seal_rate.load(Ordering::Acquire)
     }
 
-    /// `setSealRatePerSec`: a rate of 0 or below is no cap. It applies to the builds that start after the call. Java paces a build thread at
-    /// every 128th insert and divides the rate between its threads; this build has one thread and paces at every 32nd insert, as it does a merge.
+    /// `setSealRatePerSec`: a rate of 0 or below is no cap. It applies to the builds that start after the call. Each build thread is paced at
+    /// every 32nd insert, and the threads divide the rate between them, as in a merge.
     pub fn set_seal_rate_per_sec(&self, per_sec: i32) {
         self.seal_rate
             .store(per_sec.max(0) as u32, Ordering::Release);
@@ -1189,12 +1282,14 @@ impl TieredIndex {
             cfg.build_threads = 1; // the merge has the other cores
         }
         let parts = self.build_segments(
-            &refs(&rows),
+            &rows.refs(),
             &cfg,
             how,
             self.seal_rate_per_sec(),
             false,
             None,
+            None,
+            &[],
         )?; // off the lock
         // each hook is read when its step comes, as Java does (`TieredIndex.java:2339`, `:2357`): a hook that is taken away by the one before
         // it does not run for this seal
@@ -1211,7 +1306,7 @@ impl TieredIndex {
 
     /// under the work lock: freezes the active tail (or takes the one a failed seal left) and returns its live rows and the settings
     #[cfg(test)]
-    fn freeze(&self) -> Result<Option<(Rows, Config, Layout, Permit)>, Error> {
+    fn freeze(&self) -> Result<Option<FrozenParts>, Error> {
         match self.freeze_gated(false)? {
             Frozen::Ready(parts) => Ok(parts),
             Frozen::NotDue | Frozen::Cut => Ok(None), // only an automatic call is gated
@@ -1245,17 +1340,24 @@ impl TieredIndex {
         // gets the same configuration, so a budget that the host changes while it grants the permit cannot make the build larger than the
         // permit covered.
         let how = self.layout_of(&w);
-        let pinned = self.pinned(&w.cfg, how);
-        let extra = self.check_budget(&w, rows, &pinned, how, "a seal", Build::Seal)?;
-        let permit = self.permit(BuildKind::Seal, extra, "a seal", rows)?;
+        let mut pinned = self.pinned(&w.cfg, how);
+        let asked = self.check_budget(&w, rows, &pinned, how, "a seal", Build::Seal)?;
+        let (permit, records) = self.permit(BuildKind::Seal, asked, "a seal", rows)?;
+        pinned.one_bit_walk = records > 0; // carried through the build
         if w.frozen.is_none() {
-            let fresh = TailWriter::new(self.dim, self.metric, w.cfg.tail_quant, self.kernel);
+            let fresh = TailWriter::configured(
+                self.dim,
+                self.metric,
+                &w.cfg,
+                self.list_budget(),
+                self.kernel,
+            );
             w.frozen = Some(std::mem::replace(&mut w.tail, fresh));
             self.publish(&w);
         }
         let frozen = w.frozen.as_ref().expect("frozen above");
         Ok(Frozen::Ready(Some((
-            frozen.live_rows(),
+            frozen.frozen_rows(),
             pinned,
             how,
             permit,
@@ -1314,16 +1416,24 @@ impl TieredIndex {
 
     /// the segments of rows (id, version, vector in stored form): one per `max_segment_rows` rows, in their order
     /// `rate` is the most rows per second that the graph build inserts, 0 for no cap (`mergeRatePerSec`: a merge is throttled, a seal is not)
-    fn build_segments(
+    /// `ready` holds the rows of a packed build that were turned into codes and fp16 as they came in (a rebuild); `rows` then give only ids and
+    /// versions. `kept_mean` is the mean that every segment of this build codes its rows about (`graph.sq8Centered`); empty, each takes the mean
+    /// of its own rows
+    #[allow(clippy::too_many_arguments)]
+    fn build_segments<V: RowVector + Sync>(
         &self,
-        rows: &[RowRef<'_>],
+        rows: &[(i64, u64, V)],
         cfg: &Config,
         how: Layout,
         rate: u32,
         stored: bool,
         beside: Option<&merge::Beside>,
+        ready: Option<Packed>,
+        kept_mean: &[f32],
     ) -> Result<Vec<Built>, Error> {
         let graph = Self::graph_of(cfg, how);
+        // an fp16 copy and codes: the build holds those, not the fp32 rows (issue #642)
+        let packed = packed_params(&graph);
         let mut pace = Pace::new();
         let threads = cfg.build_threads as usize;
         // a tier with a directory and mapped vectors writes each segment to its file as soon as the graph is built, and maps it; a tier
@@ -1337,79 +1447,132 @@ impl TieredIndex {
             None
         };
         let cap = self.row_cap(cfg, how);
+        // the rows of a packed rebuild are cut into the sets of the segments before the first build (`Packed::into_parts`)
+        let mut ready = ready.map(|all| all.into_parts(cap, self.dim).into_iter());
         let mut out = Vec::new();
         for part in rows.chunks(cap) {
-            let mut builder = GraphBuilder::new(self.dim, self.metric, self.kernel, &graph)?;
+            let mut builder = match &packed {
+                Some(p) => GraphBuilder::new_packed(self.dim, self.metric, self.kernel, p)?,
+                None => GraphBuilder::new(self.dim, self.metric, self.kernel, &graph)?,
+            };
+            builder.set_mean(kept_mean.to_vec());
+            let tick = |p: &Pace, th: usize| {
+                self.tick_of_build(beside, p.started, p.inserted, Self::share_of(rate, th))
+            };
             // up to `build_threads` threads insert ranges of the rows (`GraphBuilder::add_many`); each is capped at its share of the rate, and
             // the last partial batch is looked at too, so that a small merge is capped
-            builder.add_many(
-                part.len(),
-                &|i| (part[i].0, part[i].2),
-                stored,
-                threads,
-                &mut pace,
-                &|p, th| {
-                    self.tick_of_build(beside, p.started, p.inserted, Self::share_of(rate, th))
-                },
-            )?;
+            match &mut ready {
+                Some(all) => {
+                    let ids: Vec<i64> = part.iter().map(|r| r.0).collect();
+                    let these = all.next().expect("a set of packed rows per segment");
+                    builder.add_many_packed(&ids, these, threads, &mut pace, &tick)?;
+                }
+                None => builder.add_many(
+                    part.len(),
+                    &|i| (part[i].0, part[i].2.vector()),
+                    stored,
+                    threads,
+                    &mut pace,
+                    &tick,
+                )?,
+            }
             let vers: Vec<i64> = part.iter().map(|r| r.1 as i64).collect();
-            let built = builder.finish();
+            let mut built = builder.finish();
+            if !graph.sq8 {
+                built.sq8 = None; // the temporary codes of a build for a RaBitQ index
+            }
+            built.one_bit =
+                self.one_bit_plan(cfg.one_bit_walk, &graph, built.ids.len(), threads, None);
+            // a segment that walks on codes and has enough rows measures its own effort here, and the footer keeps it (`effort.rs`)
+            let segment = measured_segment(
+                built,
+                self.dim,
+                self.metric,
+                graph,
+                &vers,
+                false,
+                self.order,
+                threads,
+                None,
+                &|| self.closed.load(Ordering::Acquire),
+            )?;
             let Some(spill) = &spill else {
-                let segment = segment_of(built, self.dim, self.metric, graph, &vers, self.order)?;
                 out.push((segment, None));
                 continue;
             };
-            let bytes = built_image(built, self.dim, self.metric, graph, &vers);
-            out.push(self.spill_image(spill, &bytes)?);
+            let bytes = segment.to_image();
+            drop(segment);
+            out.push(self.spill_image(spill, &bytes, mapping_of(cfg))?);
         }
         Ok(out)
     }
 
-    /// The segment of a merge by insertion (`MergeMode.INSERT`): a copy of the graph of `largest` without its hidden rows (`seen`: the rows hidden
-    /// when the merge began), into which the rows of `others` (in the order of their versions) are inserted, then repaired and sealed. `vers` has
-    /// the version of each row of `largest`. `params` are the parameters that the graph keeps (those of `largest`, with the layout's `sq8`).
+    /// The segment of a merge by insertion (`MergeMode.INSERT`): a copy of the graph of `base` without its hidden rows (`seen`: the rows hidden
+    /// when the merge began), into which the rows of `others` (in the order of their versions) are inserted, then repaired and sealed.
+    /// `params` are the parameters that the graph keeps (those of `base`, with the layout's `sq8`).
     #[allow(clippy::too_many_arguments)]
-    fn build_inserted(
+    fn build_inserted<V: RowVector + Sync>(
         &self,
-        largest: &SealedPart,
+        base: &SealedPart,
         seen: &[u64],
-        others: &[RowRef<'_>],
+        others: &[(i64, u64, V)],
         params: GraphParams,
         how: Layout,
         rate: u32,
         threads: usize,
         beside: Option<&merge::Beside>,
+        records: bool,
     ) -> Result<Built, Error> {
-        let seg = &largest.segment;
-        let mut b = GraphBuilder::from_segment(self.dim, self.metric, self.kernel, &params, seg)?;
-        let mut vers: std::collections::HashMap<i64, i64> = std::collections::HashMap::new();
-        for row in 0..largest.rows() {
-            if seen[row >> 6] >> (row & 63) & 1 != 0 {
-                b.delete(seg.ids[row]); // before the inserts: another input may hold the newer vector of the id
-            } else {
-                vers.insert(seg.ids[row], seg.versions.as_ref().map_or(0, |v| v[row]));
+        let seg = &base.segment;
+        let mut b = match packed_params(&params) {
+            Some(p) => {
+                GraphBuilder::from_segment_packed(self.dim, self.metric, self.kernel, &p, seg)?
             }
+            None => GraphBuilder::from_segment(self.dim, self.metric, self.kernel, &params, seg)?,
+        };
+        let removed = seen.iter().map(|b| b.count_ones() as usize).sum();
+        let carried = Carried::over(seg.info(), removed, others.len());
+        b.delete_rows(seen); // before the inserts: another input may hold the newer vector of the id
+        // the versions of the result in the order of its rows, which is the one that `finish` keeps: the visible rows of the base, then the
+        // others
+        let visible = |row: usize| seen[row >> 6] >> (row & 63) & 1 == 0;
+        let mut by_row = Vec::with_capacity(base.rows() + others.len());
+        for row in (0..base.rows()).filter(|&row| visible(row)) {
+            by_row.push(seg.versions.as_ref().map_or(0, |v| v[row]));
         }
-        for (id, ver, _) in others {
-            if vers.contains_key(id) {
+        let mut added = HashSet::with_capacity(others.len());
+        for &(id, ver, _) in others {
+            if !added.insert(id) || seg.row_of(id).is_some_and(visible) {
                 // ordinary writes hide the older copy of an id, so this is a directory that is not consistent: the rebuild would keep the newer one
                 return Err(Error::corrupt(
                     "VERS",
                     format!("id {id} is visible in two inputs"),
                 ));
             }
-            vers.insert(*id, *ver as i64);
+            by_row.push(ver as i64);
         }
+        drop(added);
         b.add_many(
             others.len(),
-            &|i| (others[i].0, others[i].2),
+            &|i| (others[i].0, others[i].2.vector()),
             true,
             threads,
             &mut Pace::new(),
             &|p, th| self.tick_of_build(beside, p.started, p.inserted, Self::share_of(rate, th)),
         )?;
-        let built = b.finish();
-        let by_row: Vec<i64> = built.ids.iter().map(|id| vers[id]).collect();
+        let mut built = b.finish();
+        if !params.sq8 {
+            built.sq8 = None; // the temporary codes of a build for a RaBitQ index
+        }
+        let base = seg.one_bit.load().as_ref().clone();
+        built.one_bit = self.one_bit_plan(
+            records,
+            &params,
+            built.ids.len(),
+            threads,
+            base.map(|b| (b, seen.to_vec())),
+        );
+        debug_assert_eq!(by_row.len(), built.ids.len());
         let spill = if how.mapped {
             {
                 let w = lock(&self.write);
@@ -1418,17 +1581,35 @@ impl TieredIndex {
         } else {
             None
         };
+        let segment = measured_segment(
+            built,
+            self.dim,
+            self.metric,
+            params,
+            &by_row,
+            false,
+            self.order,
+            threads,
+            Some(carried),
+            &|| self.closed.load(Ordering::Acquire),
+        )?;
         let Some(spill) = &spill else {
-            let segment = segment_of(built, self.dim, self.metric, params, &by_row, self.order)?;
             return Ok((segment, None));
         };
-        let bytes = built_image(built, self.dim, self.metric, params, &by_row);
-        self.spill_image(spill, &bytes)
+        let bytes = segment.to_image();
+        drop(segment);
+        let mapping = mapping_of(&lock(&self.write).cfg);
+        self.spill_image(spill, &bytes, mapping)
     }
 
     /// writes the bytes of a segment file to a new file of the directory, as the next id, and maps it; the file is removed again when the segment is
     /// dropped before a manifest names it
-    fn spill_image(&self, spill: &(PathBuf, i64), bytes: &[u8]) -> Result<Built, Error> {
+    fn spill_image(
+        &self,
+        spill: &(PathBuf, i64),
+        bytes: &[u8],
+        mapping: Mapping,
+    ) -> Result<Built, Error> {
         let (dir, floor) = spill;
         self.check_open()?; // after a close the directory may belong to another process
         let id = pending::reserve(dir, *floor)?;
@@ -1441,7 +1622,7 @@ impl TieredIndex {
         };
         StdFs.write_file(&path, bytes, true).map_err(io)?;
         StdFs.sync_file(&path).map_err(io)?;
-        let segment = Segment::load_mapped(&path, self.order)?;
+        let segment = Segment::load_mapped(&path, self.order, mapping)?;
         Ok((segment, Some(file)))
     }
 
@@ -1453,11 +1634,13 @@ impl TieredIndex {
     /// other process can name a segment of the number of a file that the build still removes.
     pub fn close(&self) {
         self.closed.store(true, Ordering::Release);
+        self.maint.release_refs();
         let in_build = self.owns_work();
         let _turn = (!in_build).then(|| self.lock_work());
         let mut w = lock(&self.write);
         // under the write lock: a writer that passed the check of `closed` has reported before this point, and none reports after it
         self.share.drop_part(); // a closed tier holds no room that the others must leave
+        self.records.drop_part();
         if in_build {
             // the build that is the caller still holds files that no manifest names, and removes them when it stops: the directory stays
             // locked until its turn ends, or another process could name a segment of the same number and the build would remove that file
@@ -1550,117 +1733,149 @@ mod tests {
         Config::defaults()
     }
 
-    /// a merge is charged the fp32 rows that it widens from fp16 segments (`4 * dim` a row), a seal and an fp32 tier are not
+    /// issue #746: a segment of at least `MEASURE_MIN_ROWS` rows that walks on codes keeps the effort that its build measured, one below it
+    /// keeps none, and after a merge the number is the one of the new segment (the measurement of its rows), not of an input
     #[test]
     #[cfg_attr(miri, ignore = "builds graphs")]
-    fn a_merge_permit_covers_the_rows_widened_from_the_fp16_copy() {
-        let dim = 8usize;
-        for fp16 in [false, true] {
-            let mut c = cfg();
-            c.graph.fp16 = fp16;
-            c.graph.sq8 = true;
-            c.build_threads = 1;
-            let t = TieredIndex::create_with(dim, Metric::L2, c.clone(), SumOrder::Scalar).unwrap();
-            for id in 0..200i64 {
-                t.add(id, &vec![id as f32 / 200.0; dim]).unwrap();
-            }
-            assert!(t.seal_now().unwrap());
-            let w = lock(&t.write);
-            let want = if fp16 { 200 * 4 * dim as u64 } else { 0 };
-            let fp16_rows = w
-                .segs
-                .iter()
-                .filter(|p| p.segment.info().fp16)
-                .map(|p| p.rows())
-                .sum();
-            let merge = Build::Merge {
-                force: false,
-                whole: false,
-                widened: fp16_rows,
-            };
-            assert_eq!(merge_widened_bytes(dim as u64, merge), want);
-            assert_eq!(merge_widened_bytes(dim as u64, Build::Seal), 0);
-        }
-    }
-
-    /// a forced AUTO merge that fits its smallest layout, but not beside the fp16 rows that it widens, is refused: the widened rows are held
-    /// whole in any layout (CodeRabbit on #574)
-    #[test]
-    #[cfg_attr(miri, ignore = "builds graphs")]
-    fn a_forced_automatic_merge_counts_the_widened_rows_in_its_smallest_layout() {
+    fn a_seal_and_a_merge_measure_their_own_segment() {
         let dim = 8usize;
         let mut c = cfg();
-        c.graph.fp16 = true;
-        c.vector_storage = crate::config::VectorStorage::Auto;
-        c.build_threads = 1;
-        let t = TieredIndex::create_with(dim, Metric::L2, c.clone(), SumOrder::Scalar).unwrap();
-        for id in 0..200i64 {
-            t.add(id, &vec![id as f32 / 200.0; dim]).unwrap();
+        c.graph.sq8 = true;
+        c.build_threads = 2;
+        c.tail_limit = 200_000;
+        c.vector_storage = VectorStorage::Heap;
+        let t = TieredIndex::create_with(dim, Metric::L2, c, SumOrder::Scalar).unwrap();
+        let mut state = 5u64;
+        let mut v = |id: i64| -> Vec<f32> {
+            (0..dim)
+                .map(|j| {
+                    state = state
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407 + id as u64 + j as u64);
+                    (state >> 40) as f32 / (1u64 << 24) as f32
+                })
+                .collect()
+        };
+        for id in 0..30_000i64 {
+            t.add(id, &v(id)).unwrap();
         }
         assert!(t.seal_now().unwrap());
-        let force = Build::Merge {
-            force: true,
-            whole: false,
-            widened: 200,
-        };
-        let w = lock(&t.write);
-        let how = t.layout_of(&w);
-        let smallest = t.smallest_bytes(&w, 200, false);
-        let widened = merge_widened_bytes(dim as u64, force);
-        assert_eq!(widened, 200 * 4 * dim as u64);
-        t.set_memory_budget(smallest + widened / 2);
-        let err = t
-            .check_budget(&w, 200, &c, how, "a merge", force)
-            .unwrap_err();
-        assert!(
-            matches!(err, Error::BuildRefused { needed, .. } if needed == smallest + widened),
-            "{err:?}"
+        for id in 30_000..60_000i64 {
+            t.add(id, &v(id)).unwrap();
+        }
+        assert!(t.seal_now().unwrap());
+        assert_eq!(
+            t.segments_measured(),
+            [(30_000, 0), (30_000, 0)],
+            "below the least rows nothing is measured"
         );
-        t.set_memory_budget(smallest + widened);
-        assert!(t.check_budget(&w, 200, &c, how, "a merge", force).is_ok());
+        assert!(t.merge_now().unwrap());
+        let seen = t.segments_measured();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].0, 60_000);
+        assert!(
+            crate::effort::EFFORTS.contains(&(seen[0].1 as usize)),
+            "{seen:?}"
+        );
+        let w = lock(&t.write);
+        let mut copy = Segment::from_image(
+            w.segs[0].segment.to_image(),
+            Path::new("<copy>"),
+            SumOrder::Scalar,
+        )
+        .unwrap();
+        copy.set_measured(0, 0);
+        assert_eq!(crate::effort::chosen_for(&copy, 2) as u32, seen[0].1);
     }
 
-    /// a forced merge that selects only fp32 segments is not charged for a clean fp16 segment that it leaves alone, so at a fixed HEAP budget
-    /// that holds its build it runs (CodeRabbit on #574, issue #580)
+    /// issue #810: a merge that copies a graph keeps its effort over a small change and counts the changed rows, the count survives a
+    /// checkpoint and an open, and past the share the segment is measured again
     #[test]
     #[cfg_attr(miri, ignore = "builds graphs")]
-    fn a_forced_merge_is_charged_the_widening_of_selected_fp16_segments_only() {
+    fn an_insert_merge_keeps_the_effort_until_enough_rows_changed() {
         let dim = 8usize;
         let mut c = cfg();
-        c.graph.fp16 = true;
-        c.vector_storage = crate::config::VectorStorage::Heap;
-        c.max_segment_rows = 100;
-        c.build_threads = 1;
+        c.graph.sq8 = true;
+        c.build_threads = 2;
+        c.tail_limit = 200_000;
+        c.vector_storage = VectorStorage::Heap;
+        c.merge_mode = crate::config::MergeMode::Insert;
         let t = TieredIndex::create_with(dim, Metric::L2, c.clone(), SumOrder::Scalar).unwrap();
-        let fill = |from: i64, n: i64| {
-            for id in from..from + n {
-                t.add(id, &vec![id as f32 / 200.0; dim]).unwrap();
+        let v = |id: i64| -> Vec<f32> {
+            let mut state = id as u64 + 5;
+            (0..dim)
+                .map(|_| {
+                    state = state
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    (state >> 40) as f32 / (1u64 << 24) as f32
+                })
+                .collect()
+        };
+        let add = |t: &TieredIndex, ids: std::ops::Range<i64>| {
+            for id in ids {
+                t.add(id, &v(id)).unwrap();
             }
-        };
-        fill(0, 100);
-        assert!(t.seal_now().unwrap()); // a full fp16 segment: a forced merge leaves it alone
-        lock(&t.write).cfg.graph.fp16 = false;
-        for from in [100, 130] {
-            fill(from, 30);
             assert!(t.seal_now().unwrap());
-        }
-        assert_eq!(t.segment_count(), 3);
-        let budget = {
-            let w = lock(&t.write);
-            assert_eq!(
-                w.segs
-                    .iter()
-                    .map(|p| p.segment.info().fp16)
-                    .collect::<Vec<_>>(),
-                [true, false, false]
-            );
-            let how = t.layout_of(&w);
-            let pinned = t.pinned(&w.cfg, how);
-            TieredIndex::held_by(&w) + t.estimate_in(60, &pinned, how)
         };
-        t.set_memory_budget(budget);
+        // rows, effort, and changed rows of the one segment
+        let one = |t: &TieredIndex| {
+            let w = lock(&t.write);
+            assert_eq!(w.segs.len(), 1);
+            let i = w.segs[0].segment.info();
+            (i.n, i.measured_effort, i.changed_since_measured)
+        };
+        add(&t, 0..60_000);
+        let (_, effort, changed) = one(&t);
+        assert!(crate::effort::EFFORTS.contains(&(effort as usize)));
+        assert_eq!(changed, 0);
+
+        for id in 0..500 {
+            assert!(t.delete(id).unwrap());
+        }
+        add(&t, 60_000..62_000);
         assert!(t.merge_now().unwrap());
-        assert_eq!(t.segment_count(), 2);
+        assert_eq!(one(&t), (61_500, effort, 2_500));
+
+        let dir = std::env::temp_dir().join(format!("tv810-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        t.checkpoint(&dir).unwrap();
+        t.close();
+        let t = TieredIndex::open_with(&dir, c, SumOrder::Scalar).unwrap();
+        assert_eq!(one(&t), (61_500, effort, 2_500));
+        add(&t, 62_000..63_000);
+        assert!(t.merge_now().unwrap());
+        assert_eq!(one(&t), (62_500, effort, 3_500));
+
+        // the rows that take the changed share of the segment past `REMEASURE_SHARE`: 62,500 rows now, of which 3,500 changed
+        let more = ((crate::effort::REMEASURE_SHARE * 62_500.0 - 3_500.0)
+            / (1.0 - crate::effort::REMEASURE_SHARE)) as i64
+            + 1_000;
+        add(&t, 63_000..63_000 + more);
+        assert!(t.merge_now().unwrap());
+        let (rows, again, changed) = one(&t);
+        assert_eq!((rows, changed), (62_500 + more as usize, 0));
+        assert!(crate::effort::EFFORTS.contains(&(again as usize)));
+        let mut scratch = Scratch::new();
+        let mut found = 0;
+        for q in 0..100 {
+            let q: Vec<f32> = v(1_000 + q * 601).iter().map(|x| x + 0.01).collect();
+            let mut near: Vec<(f32, i64)> = (500..63_000 + more)
+                .map(|id| {
+                    let d = v(id).iter().zip(&q).map(|(a, b)| (a - b) * (a - b)).sum();
+                    (d, id)
+                })
+                .collect();
+            near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            let hits = t.search(&q, &t.default_params(10), &mut scratch).unwrap();
+            found += hits
+                .iter()
+                .filter(|h| near[..10].iter().any(|n| n.1 == h.id))
+                .count();
+        }
+        assert!(found >= 950, "{found} of 1,000");
+        t.close();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// issue #542: with the outside slot on a layer 0 row holds `2 * M + 1` links, and the segment row cap counts that one
@@ -1970,7 +2185,7 @@ mod tests {
         assert!(t.search(&[1.0], &SearchParams::new(1, 1), &mut s).is_err());
         assert!(TieredIndex::create(0, Metric::L2, cfg()).is_err());
         let mut bin = cfg();
-        bin.tail_quant = Quant::Binary;
+        bin.tail_quant = Some(Quant::Binary);
         assert!(matches!(
             TieredIndex::create(2, Metric::L2, bin),
             Err(Error::Argument(_))
@@ -2088,7 +2303,16 @@ mod tests {
         t.add(20, &[20.0, 0.0]).unwrap();
         assert_eq!(t.len(), 10);
         let parts = t
-            .build_segments(&refs(&rows), &cfg, Layout::on_heap(&cfg), 0, false, None)
+            .build_segments(
+                &rows.refs(),
+                &cfg,
+                Layout::on_heap(&cfg),
+                0,
+                false,
+                None,
+                None,
+                &[],
+            )
             .unwrap(); // the build sees the rows as frozen, with 3 and 4 in it
         assert_eq!(parts[0].0.info().n, 10);
         t.publish_sealed(parts).unwrap();

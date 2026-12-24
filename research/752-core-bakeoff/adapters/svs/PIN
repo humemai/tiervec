@@ -1,0 +1,7 @@
+# name commit tag url; fetch.sh clones each at its commit, the Makefile checks them. SVS is the release v0.5.1; the other five are the versions that its CMake (cmake/*.cmake) fetches.
+svs 919925a56218da10ee4ae0cb8a2124ee96fdf3fd v0.5.1 https://github.com/intel/ScalableVectorSearch
+eve 3d5821fe770a62c01328b78bb55880b39b8a0a26 v2023.02.15 https://github.com/jfalcou/eve
+robin-map 4ec1bf19c6a96125ea22062f38c2cf5b958e448e v1.4.0 https://github.com/Tessil/robin-map
+fmt 407c905e45ad75fc29bf0f9bb7c5c2fd3475976f 12.1.0 https://github.com/fmtlib/fmt
+spdlog 6fa36017cfd5731d617e1a934f0e5ea9c4445b13 v1.15.3 https://github.com/gabime/spdlog
+tomlplusplus c635f218c0aefc801d9748841930365e54fe3089 v3.3.0 https://github.com/marzer/tomlplusplus

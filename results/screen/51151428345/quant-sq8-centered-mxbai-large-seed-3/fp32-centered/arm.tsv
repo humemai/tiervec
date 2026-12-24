@@ -1,0 +1,2 @@
+arm	rows	dim	seed	buildSeconds	constructionReadBytesPerVector	heapAfterBuild	heapPeakDuringBuild	name	arch	kernel	cpu
+fp32-centered	100000	1024	3	103.81	4096.0	554082304	1928720384	mxbai-large	x86_64	avx2-fma	AMD EPYC 7763 64-Core Processor

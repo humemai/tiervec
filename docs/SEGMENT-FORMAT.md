@@ -97,12 +97,13 @@ Every section is a plain array of one fixed-width type. Each starts at a multipl
 | 14 | `RABITQ_CODES` | u8 | `n * code_bytes` | The RaBitQ codes of the rows (see "RaBitQ codes"). Required, and present only with sections 15 and 16. |
 | 15 | `RABITQ_FACTORS` | f32 | `5 * n` | The five factors of each row. Required. |
 | 16 | `RABITQ_CENTROID` | f32 | `dim` | The centre that the residuals were taken from. Required. |
+| 17 | `SQ8_MEAN` | f32 | `dim` | The mean that the SQ8 codes are taken about (`graph.sq8Centered`). Required when present. See "Centered SQ8 codes" below. |
 
 Section ids are never reused. The `REQUIRED` flag (bit 0 of the section flags) is set on the sections a reader cannot do without, and matters only for ids a reader does not know.
 
 ### Footer
 
-The footer starts with 64 bytes of metadata, then one 40-byte entry per section.
+The footer starts with 64 bytes of metadata (72 when it holds the count at offset 64), then one 40-byte entry per section.
 
 | Offset | Size | Field |
 |---|---|---|
@@ -117,8 +118,10 @@ The footer starts with 64 bytes of metadata, then one 40-byte entry per section.
 | 40 | 8 | largest row version |
 | 48 | 4 | flags: bit 0 is the SQ8 parameter flag, bit 1 is the fp16 copy flag (set exactly when the file has `VEC16`), bit 2 is the external vectors flag (see "External vectors"), bit 3 is the codes-only flag (see "Codes only"), bits 4 to 7 are the width of the RaBitQ codes (0, 1, 2 or 4; see "RaBitQ codes") |
 | 52 | 4 | number of sections |
-| 56 | 4 | offset of the first section entry (64 in this version) |
-| 60 | 4 | reserved |
+| 56 | 4 | offset of the first section entry: 64, or 72 when the metadata holds the count at offset 64. A reader takes the offset from here |
+| 60 | 4 | measured effort: the search beam that the build found this graph needs on its SQ8 codes (see "Measured effort" in DESIGN.md), or 0 when none was measured (a segment under 50,000 rows, a walk on fp32 or RaBitQ codes, and every file that an older library wrote). Older readers ignore it (it was reserved and written as 0); the footer CRC covers it. A file with 0 here is byte for byte what it was before |
+| 64 | 4 | present only when the offset at 56 is at least 72: the rows added to and removed from the segment since the effort at offset 60 was measured, by merges that copied its graph and kept that number ([#810](https://github.com/humemai/tiervec/issues/810)); `0xFFFFFFFF` when the measurement of this segment could not be made. A writer leaves it out when it is 0, so a file without it is byte for byte what it was before, and an older library reads a file with it and ignores it |
+| 68 | 4 | zero, present with offset 64 |
 
 A section entry is: id u16, flags u16, element width u32, element count u64, offset u64, length u64, CRC32C u32, reserved u32. The CRC covers exactly the section bytes.
 
@@ -139,7 +142,7 @@ A segment keeps its full-precision vectors in one of two forms, chosen when the 
 - The SQ8 codes and their parameters are made from the fp32 vectors that the build was given, before they are rounded. A file records them as they are, and a reader does not make them again.
 - The footer flag bit 1 and the section agree. A file with both `VEC` and `VEC16`, with neither, or with the flag set and no `VEC16` (or the section and no flag) is `Error::Corrupt`.
 - A file with `VEC16` has minor version 1. A file with `VEC` is written with minor 0 as before, byte for byte. A reader that does not know section 13 refuses the file, because the section is marked required (`Error::Unsupported`).
-- Mapped vectors are for `VEC` only. A `VEC16` section is read into memory whatever `vectorStorage` says: an array of fp16 values (2 * dim bytes a row in memory, a row widened when a distance reads it).
+- With `vectorStorage` `MAPPED` a `VEC16` section stays in the file, as `VEC` does ([Mapped vectors](#mapped-vectors), [#646](https://github.com/humemai/tiervec/issues/646)). With `HEAP`, and under `AUTO` in either layout, it is read into an array of fp16 values (2 * dim bytes a row in memory). Both forms widen a row when a distance reads it.
 - Old segments: a file without `VEC16` is read as it always was, and an index opened with `graph.fp16=true` keeps such a segment as it is. A merge or a rebuild writes the form that the configuration of that moment asks for, as it does for `graph.sq8`.
 
 ### External vectors
@@ -162,6 +165,15 @@ A fourth state of the vectors ([#562](https://github.com/humemai/tiervec/issues/
 - The distance of a walk, an exact scan of the segment, and the last step of a search are all computed from the decoded row, so they agree: a hit carries the code score and the search does no rerank.
 - The manifest records the mode as bit 1 of its SQ8 byte (bit 0 is the SQ8 flag; bit 1 without bit 0 is damage), so a checkpoint that holds only a tail, with no sealed segment to say it, still carries it. The fingerprint text of the configuration carries `;graph.sq8Only=true`. `open` refuses a manifest whose mode differs from the configuration, and a directory in which a segment is codes-only and the configuration is not, or the other way round, with a `Error::Mismatch` that names the stored mode: open with the stored setting, or rebuild. The fp32 vectors cannot be made back from the codes, and a seal under the wrong mode would drop the exact vectors of the tail.
 
+### Centered SQ8 codes
+
+With `graph.sq8Centered` ([#779](https://github.com/humemai/tiervec/issues/779); `true`, or `AUTO` where it decides so, see [DESIGN.md](DESIGN.md)) the codes of a segment are of `x - m`, where `m` is one vector of the segment, the mean of its rows when it was built from all of them (a merge under `graph.sq8Only` keeps the mean of its largest input instead, and an `INSERT` merge that of the graph it copies).
+
+- The file has section 17, `SQ8_MEAN`, `dim` f32, marked required, and **minor version 4** (also when it has RaBitQ codes or external vectors, which would give it 3 or 2; those are told apart by their flags and sections). A reader that does not know the section refuses the file (`Error::Unsupported`), so it never decodes the codes as codes of the rows. `SQ8_MEAN` without `SQ8_CODES`, or with another count than `dim`, is `Error::Corrupt`. A file without the flag has no section 17 and is byte for byte what it was.
+- A row decodes as `base + delta * code + m` in fp32, in that order.
+- The third number of `SQ8_PARAMS` (`qnorm`) is the squared norm of `base + delta * code` under L2, which is what the distance to `q - m` reads, and the squared norm of the reconstructed row (with `m`) under cosine and dot.
+- Scores on the codes: L2 is `|q - m|^2 - 2 (q - m).x' + qnorm` with `x' = base + delta * code`; cosine and dot take `q.x' + q.m` as the dot.
+
 ### RaBitQ codes
 
 A segment can carry RaBitQ codes of 1, 2 or 4 bits per dimension ([#74](https://github.com/humemai/tiervec/issues/74), configuration key `graph.codes` = `rabitq1`, `rabitq2` or `rabitq4`; the default `none` writes the file of before, byte for byte). The walk of the segment, and an exact scan of its passing rows, run on the RaBitQ estimates, and the search ranks the answer on the full vectors of the segment, as it does for SQ8 codes: the vectors stay in the file (`VEC` or `VEC16`), and the scores that a search returns are exact. The code, the estimator and the error bound are `src/rabitq.rs`, which a segment calls and does not contain, so that an IVF list can call it too.
@@ -175,7 +187,7 @@ A segment can carry RaBitQ codes of 1, 2 or 4 bits per dimension ([#74](https://
 
 - A reader reads the header block, the locator and the footer first, and checks the magic, the header CRC, the version, the byte-order probe, the locator against the real file length, and the footer CRC. This costs the same for a file of any size and happens before any section is read.
 - The section table is checked: offsets aligned, ascending, inside the file, element width times count equal to the length, the width and count of every known section as expected, all required sections present.
-- `Segment::load` checks the CRC32C of every section and names the section that failed (`Error::Corrupt { section, .. }`), and so does `TieredIndex::open`. `SegmentInfo::inspect(path)` reads the header and the section table without the section CRCs and is meant for inspection.
+- `Segment::load` checks the CRC32C of every section and names the section that failed (`Error::Corrupt { section, .. }`). `TieredIndex::open` does the same for every section that it reads into memory, and for a `VEC` or `VEC16` section that it maps it checks the bounds and the length only (the file length and the footer are checked for every segment): the CRC32C of a mapped section is checked by a merge or a change of layout that reads the segment, by a checkpoint that copies it into a new file, and by `TieredIndex::verify` ([Mapped vectors](#mapped-vectors)). `SegmentInfo::inspect(path)` reads the header and the section table without the section CRCs and is meant for inspection.
 - The stored id order is checked while it is used (rows in range, ids strictly increasing), and the layer 0 offsets are checked against the edge count.
 - A magic that is not `TVSEG001` is damage. The magic is the same in every version (the version is the major and minor fields after it), so a file that does not start with it is refused with `Error::Corrupt` (section `HEADER`), and the message names the file and the field. `TieredIndex::open` treats such a segment like any other damaged one: see "Open".
 - A CRC32C detects accidental damage. It is not protection against tampering.
@@ -319,7 +331,7 @@ The claim stays a process kill. The recording file system is a model: it shows t
 
 1. `read_latest`: list the manifests, newest first. For each, check magic, version, CRC, that every named file exists with the recorded length and a valid header (for a segment also footer and locator), and that the file has the length that its body says and the tombstone section matches. The first that passes is current. A candidate that fails is skipped; a segment whose first eight bytes are not the magic fails like one with a bad header CRC. If none passes it returns `Error::Corrupt`; an empty directory returns `Error::NoManifest`; a manifest in a newer format returns `Error::Unsupported` at once.
 2. Compare the fingerprint with the configuration: the dimension and the metric, and `M` and `efConstruction` when the configuration holds another value than the library's default. A difference returns `Error::Mismatch`. The SQ8 flag is not compared, because each segment file records its own codes ([#325](https://github.com/humemai/tiervec/issues/325)); the codes-only mode is compared, because it cannot be changed after the index is created.
-3. Read the tail section and compare its row checksum with the manifest, then read every segment with every section checksummed and compare it with its manifest entry. With `vector_storage` set to `Mapped` the `VEC` section is checksummed and then mapped instead of copied ([Mapped vectors](#mapped-vectors)).
+3. Read the tail section and compare its row checksum with the manifest, then read every segment with every section checksummed and compare it with its manifest entry. With `vector_storage` set to `Mapped` the `VEC` or `VEC16` section is mapped instead of copied, and its bounds and length are checked but not its CRC32C ([Mapped vectors](#mapped-vectors)).
 4. Delete the files that the manifest does not name (orphans of a crashed publish, older generations).
 5. Restore the version counter and the epoch, mark the rows of the tombstone section as hidden, and start the tier with the segments and with the tail rows back in the tail.
 
@@ -331,23 +343,26 @@ Any failure returns an error. `TieredIndex::open_records(dir, dim, metric, confi
 
 ## Mapped vectors
 
-Every section of a segment can be in memory. With `Config::vector_storage` set to `Mapped`, or under the default `Auto` when fp32 vectors do not fit in the memory budget ([DESIGN.md](DESIGN.md#memory-budget-and-layout)), the fp32 vectors (section `VEC`) stay in the segment file, which is mapped read-only ([#27](https://github.com/humemai/tiervec/issues/27)): in the segments that `open` reads, and in those that a tier with a directory builds ([#327](https://github.com/humemai/tiervec/issues/327)). The file format does not change. The code is `rust/src/mapped.rs` (the `Vectors` enum).
+Every section of a segment can be in memory. With `Config::vector_storage` set to `Mapped`, or under the default `Auto` when fp32 vectors do not fit in the memory budget ([DESIGN.md](DESIGN.md#memory-budget-and-layout)), the fp32 vectors (section `VEC`) stay in the segment file, which is mapped read-only ([#27](https://github.com/humemai/tiervec/issues/27)): in the segments that `open` reads, and in those that a tier with a directory builds ([#327](https://github.com/humemai/tiervec/issues/327)). `Mapped` does the same for the fp16 copy (section `VEC16`, [The fp16 copy](#the-fp16-copy), [#646](https://github.com/humemai/tiervec/issues/646)); `Auto` does not map that copy. What this section says of `VEC` holds for a mapped `VEC16`, with 2 bytes an element instead of 4. The file format does not change. The code is `rust/src/mapped.rs` (the `Vectors` enum).
 
 The key of the configuration map is `vectorStorage`. It is not in the fingerprint, and `reconfigure` does not change it.
 
 | | `HEAP` | `MAPPED` |
 |---|---|---|
-| fp32 vectors of a segment | one array, `4 * n * dim` bytes in all; the file is one section | the mapped file |
-| Ids, versions, graph, SQ8 codes and parameters | heap | heap |
-| Checks at `open` | every section CRC32C | the same, `VEC` included |
+| fp32 vectors of a segment, or the fp16 copy | one array, `4 * n * dim` bytes in all (fp16: `2 * n * dim`); the file is one section | the mapped file |
+| Ids, versions, graph, SQ8 or RaBitQ codes and their parameters | heap | heap |
+| Checks at `open` | every section CRC32C | every section CRC32C except `VEC` or `VEC16`, which gets its bounds and length checked; it is checksummed by a merge, a change of layout, a copy into a new file, and `verify` |
+| Bytes read at `open` | the whole file | the file without the vectors |
 | Hits and scores | | the same |
 | A distance to a vector | reads the array | reads the mapping, with no copy |
 
-**What it saves and costs.** The vectors leave the heap, and the pages in use are in the page cache of the operating system. The section has the alignment of the format (4096), so the rows are aligned for `f32`. The cost of a distance on a mapped row, and the memory per row of each layout on Rust, are not measured yet ([#164](https://github.com/humemai/tiervec/issues/164), [#646](https://github.com/humemai/tiervec/issues/646)). The heap and mapped numbers that the Java implementation measured are in `results/` as the record. The default keeps fp32 on the heap while it fits in the memory budget.
+**What it saves and costs.** The vectors leave the heap, and the pages in use are in the page cache of the operating system. The section has the alignment of the format (4096), so the rows are aligned for `f32` and for fp16. The cost of a distance on a mapped row, and the memory per row of each layout on Rust, are not measured yet ([#164](https://github.com/humemai/tiervec/issues/164), [#646](https://github.com/humemai/tiervec/issues/646)). The heap and mapped numbers that the Java implementation measured are in `results/` as the record. The default keeps fp32 on the heap while it fits in the memory budget.
 
 **What it covers.** The segments that `open` reads, and the ones that a tier builds once it has a directory (next section). A segment that was built without a directory is in memory, also after a `checkpoint` has written it; a later `open` maps it. The memory held that `HostEnv` compares with its budget leaves the mapped vectors out.
 
-**Checks.** `open` reads the `VEC` section once to check its CRC32C, so the open still reads every byte. It maps the section only after every check of the segment has passed: a segment that is refused is not mapped. The first searches can have to fault the pages of the mapping in.
+**Checks.** `open` does not read a mapped `VEC` or `VEC16` section: it checks that the section lies inside the file, that its length is rows times dimensions times 4 (fp16: times 2), and, as for every segment, the header, the footer, the file length and the CRC32C of every other section. It maps the section only after every check of the segment has passed: a segment that is refused is not mapped. The first searches fault the pages of the mapping in. This is the split that Lucene makes for its flat vector files: a length and footer check at open, the whole checksum when the segment is merged or when the user asks (`checkIntegrity`). Opening a collection of 2,000 rows of 1,536 dimensions no longer reads its 12.3 MB of vectors, and opening 100 million rows of 768 dimensions no longer reads 307 GB ([#716](https://github.com/humemai/tiervec/issues/716)).
+
+What checks the vectors, and when: a merge and a change of layout check the CRC32C of every input before they read it, so a damaged vector is never copied into a new segment that would carry a valid checksum of its own; a checkpoint that writes a mapped segment into a new file checks it first; `TieredIndex::verify()` returns a line for each problem and never fails for a damaged file. A damaged vector page is therefore found by the next merge or by `verify`, not by `open`, and it can no longer make `open` fall back to an older generation. A file that was cut short or whose footer was not written fails the length and footer checks at `open` as before. Pages of the section that never reached the disk are excluded by the order of the writes: the file is flushed before the manifest that names it is renamed into place ([Publish](#publish)), so a generation that `open` accepts names only files that were complete on disk.
 
 **Sections above 2 GiB.** The limit of the format, `n * dim` at most 2^31 - 9, holds for the heap and the mapped reader.
 
@@ -355,7 +370,7 @@ The key of the configuration map is `vectorStorage`. It is not in the fingerprin
 
 **Deleting a mapped file.** A `checkpoint` or an `open` can retire a segment whose file is still mapped. The file is removed after the last view is gone, so the delete never meets a live mapping on any platform, Windows included.
 
-**The files must not change.** Nothing may modify, truncate, or overwrite a file that is mapped; the library itself never modifies a segment file. The CRC32C is checked before the mapping only (at `open`, or right after the build wrote the file), so a later change reaches searches unnoticed, and a page that cannot be loaded (a file that was cut short, a read error of the device) ends the process with a signal. A tier with the heap reader does not depend on its segment files after `open`. Use `Heap` for a directory on a network file system.
+**The files must not change.** Nothing may modify, truncate, or overwrite a file that is mapped; the library itself never modifies a segment file. The CRC32C of the vectors is checked by a merge, a change of layout, a copying checkpoint, and `verify`, not at `open`, so a change of the file reaches searches unnoticed until one of those, and a page that cannot be loaded (a file that was cut short, a read error of the device) ends the process with a signal. A tier with the heap reader does not depend on its segment files after `open`. Use `Heap` for a directory on a network file system.
 
 ### Segment files written at build time
 
@@ -369,7 +384,7 @@ A mapped tier has a directory once an `open` has returned it, or after its first
 - **Rebuild.** `rebuild_from` reads one segment of records, reserves their versions, builds and writes the segment, and drops the vectors before it reads on; it keeps ids and graphs. An id that comes again in a later segment hides the earlier row, which stays in its file until a merge.
 - **Moving a heap segment** into the mapped layout needs no reopen: under `Auto` the maintenance writes a compact segment file for one segment at a time ([DESIGN.md](DESIGN.md#memory-budget-and-layout), [#325](https://github.com/humemai/tiervec/issues/325)).
 
-`rust/tests/mapped.rs` covers each of these with small segment limits: a tier that answers and writes as a heap tier, the file of a build that waits for a checkpoint and goes with its segment, a tier without a directory that keeps its segments in memory until it has one, a checkpoint into another directory, a damaged vector section that is refused and not mapped, and searches and writes that go on while a mapped tier seals and merges. The memory of a build in this layout is not measured.
+`rust/tests/mapped.rs` covers each of these with small segment limits: a tier that answers and writes as a heap tier, the file of a build that waits for a checkpoint and goes with its segment, a tier without a directory that keeps its segments in memory until it has one, a checkpoint into another directory, a damaged vector section that is refused and not mapped, and searches and writes that go on while a mapped tier seals and merges. `rust/tests/mapped_fp16.rs` covers the fp16 copy: the same hits, score bits, and files as a heap tier for SQ8 and RaBitQ codes, and a damaged or cut `VEC16` section. The memory of a build in this layout is not measured.
 
 ### SQ8 codes with mapped vectors: not measured yet
 
@@ -383,7 +398,7 @@ This is the compact layout that the default `Auto` takes when fp32 vectors do no
 
 ## What the first cut leaves out
 
-- Memory mapping of anything but the vectors. Only `VEC` can be mapped ([Mapped vectors](#mapped-vectors)); the other sections are in memory.
+- Memory mapping of anything but the vectors. Only `VEC` and `VEC16` can be mapped ([Mapped vectors](#mapped-vectors)); the other sections are in memory.
 - A log of the writes between two checkpoints. The library writes at `checkpoint` only; the host replays what a generation lacks through `RecordSource`.
 - An incremental tail: every `checkpoint` writes all of it.
 - Soft-deleted rows inside a segment file: `Segment::write` refuses a graph that has them. The tier does not make such graphs; it records hidden rows in the tombstone section.

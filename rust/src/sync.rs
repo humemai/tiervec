@@ -45,6 +45,10 @@ impl<T> Clone for NoWeak<T> {
 
 #[cfg(any(loom, shuttle))]
 impl<T> NoWeak<T> {
+    pub(crate) fn new() -> Self {
+        NoWeak(std::marker::PhantomData)
+    }
+
     pub(crate) fn upgrade(&self) -> Option<Arc<T>> {
         None
     }
@@ -89,6 +93,11 @@ impl<T> Cell<T> {
         }
     }
 
+    /// `load` for a short look, without a count of the reference
+    pub(crate) fn guard(&self) -> arc_swap::Guard<Arc<T>> {
+        self.inner.load()
+    }
+
     pub(crate) fn load(&self) -> Arc<T> {
         self.inner.load_full()
     }
@@ -104,6 +113,10 @@ impl<T> Cell<T> {
         Cell {
             inner: Mutex::new(value),
         }
+    }
+
+    pub(crate) fn guard(&self) -> Arc<T> {
+        self.load()
     }
 
     pub(crate) fn load(&self) -> Arc<T> {

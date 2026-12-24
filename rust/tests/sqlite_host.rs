@@ -155,7 +155,14 @@ fn no_table_of_the_index_holds_a_vector_and_the_segment_says_so() {
         .unwrap();
     assert_eq!(
         tables,
-        ["h", "x_tv_del", "x_tv_img", "x_tv_manifest", "x_tv_seg"]
+        [
+            "h",
+            "x_tv_del",
+            "x_tv_img",
+            "x_tv_log",
+            "x_tv_manifest",
+            "x_tv_seg"
+        ]
     );
     let image: Vec<u8> = c
         .query_row("SELECT bytes FROM x_tv_img", [], |r| r.get(0))
@@ -191,9 +198,11 @@ fn a_rescore_reads_the_host_column() {
     let ix = SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, config()).unwrap();
     assert!(ix.seal(&c).unwrap());
     // the triggers are what tells the index about a change: without them the row 42 stays a plain candidate of the segment, with the
-    // codes of its old vector, and only the rescore can see the new value that the host column holds
+    // codes of its old vector, and only the rescore can see the new value that the host column holds. The new value is near the old one:
+    // a search reads only the rows whose codes say that they can be among the nearest (issue #723)
     c.execute_batch("DROP TRIGGER x_tv_upd").unwrap();
-    let q = vector(77_777);
+    let mut q = vector(42);
+    q[0] += 0.01;
     c.execute(
         "UPDATE h SET v = ?1 WHERE id = 42",
         rusqlite::params![blob(&q)],
@@ -660,8 +669,11 @@ fn a_seal_writes_marks_only_for_segments_that_hold_the_id() {
         put(&c, i, &vector(i as u64));
         assert!(ix.seal(&c).unwrap());
     }
+    // the row `seg = -2` is the token of the marks (issue #742), not a mark
     let marks: i64 = c
-        .query_row("SELECT count(*) FROM x_tv_del", [], |r| r.get(0))
+        .query_row("SELECT count(*) FROM x_tv_del WHERE seg <> -2", [], |r| {
+            r.get(0)
+        })
         .unwrap();
     assert_eq!(marks, 0, "no older segment holds any of these ids");
     // an update still hides the old copy in every segment that has it
@@ -669,7 +681,7 @@ fn a_seal_writes_marks_only_for_segments_that_hold_the_id() {
     assert!(ix.seal(&c).unwrap());
     // the older segment that held id 3 (the 5th, after the one of id 1000 and the ids 0, 1, 2) has its tombstone, and no other one has any
     let tombstones: Vec<(i64, i64)> = c
-        .prepare("SELECT seg, id FROM x_tv_del ORDER BY seg, id")
+        .prepare("SELECT seg, id FROM x_tv_del WHERE seg <> -2 ORDER BY seg, id")
         .unwrap()
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
         .unwrap()
@@ -1300,7 +1312,7 @@ fn drop_index_refuses_triggers_that_are_not_its_text_and_unreadable_fields() {
         )
         .unwrap()
     };
-    assert_eq!((n(&c, "trigger"), n(&c, "table")), (4, 4));
+    assert_eq!((n(&c, "trigger"), n(&c, "table")), (4, 5));
     c.execute_batch(
         "DROP TRIGGER x_tv_ins; DROP TRIGGER x_tv_upd; DROP TRIGGER x_tv_del; DROP TRIGGER x_tv_nul",
     )
@@ -1325,7 +1337,7 @@ fn drop_index_refuses_triggers_that_are_not_its_text_and_unreadable_fields() {
         e.contains("x_tv_manifest") && e.contains("nothing was dropped"),
         "{e}"
     );
-    assert_eq!((n(&c, "trigger"), n(&c, "table")), (4, 4));
+    assert_eq!((n(&c, "trigger"), n(&c, "table")), (4, 5));
     // a stray table of the name of the vector table does not turn a host-column index into an own-vector one
     let c = host_db();
     SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, only_config()).unwrap();
@@ -1335,7 +1347,7 @@ fn drop_index_refuses_triggers_that_are_not_its_text_and_unreadable_fields() {
         e.contains("`_tv_vec`") && e.contains("nothing was dropped"),
         "{e}"
     );
-    assert_eq!((n(&c, "trigger"), n(&c, "table")), (4, 5));
+    assert_eq!((n(&c, "trigger"), n(&c, "table")), (4, 6));
     c.execute_batch("DROP TABLE x_tv_vec").unwrap();
     SqliteIndex::drop_index(&c, "x").unwrap();
     assert_eq!((n(&c, "trigger"), n(&c, "table")), (0, 0));
@@ -1358,7 +1370,7 @@ fn drop_index_refuses_a_masked_table_info() {
         .unwrap()
     };
     let before = count(&c);
-    assert_eq!(before, 8);
+    assert_eq!(before, 9);
     c.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
         AuthAction::Read {
             table_name: "pragma_table_info",

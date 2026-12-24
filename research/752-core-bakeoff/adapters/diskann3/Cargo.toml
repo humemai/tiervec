@@ -1,0 +1,29 @@
+[package]
+name = "bk-diskann3"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.98"
+license = "Apache-2.0"
+publish = false
+description = "DiskANN3 (Microsoft, MIT): the in-memory index of the crate diskann-inmem behind the C interface of the core bake-off (humemai/tiervec#752)"
+
+# its own workspace: not a member of rust/
+[workspace]
+
+[lib]
+name = "bk_diskann3"
+crate-type = ["cdylib"]
+
+# Pinned by commit (the file PIN, checked by build.rs). The sources are fetched by cargo, never copied into this repository.
+# `main` changed its interface after the release 0.64.0 while the version number stayed 0.64.0, so a version is not a pin.
+[dependencies]
+diskann = { git = "https://github.com/microsoft/DiskANN", rev = "b5030451cabbba0bd66cc3f7155a0d99051317ce" }
+diskann-inmem = { git = "https://github.com/microsoft/DiskANN", rev = "b5030451cabbba0bd66cc3f7155a0d99051317ce", features = ["quantization"] }
+diskann-quantization = { git = "https://github.com/microsoft/DiskANN", rev = "b5030451cabbba0bd66cc3f7155a0d99051317ce", default-features = false }
+diskann-utils = { git = "https://github.com/microsoft/DiskANN", rev = "b5030451cabbba0bd66cc3f7155a0d99051317ce", default-features = false }
+diskann-vector = { git = "https://github.com/microsoft/DiskANN", rev = "b5030451cabbba0bd66cc3f7155a0d99051317ce" }
+rand = "0.9.5"
+serde_json = "1.0.149"
+
+[profile.release]
+debug = "line-tables-only"

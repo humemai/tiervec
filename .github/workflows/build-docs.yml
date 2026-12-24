@@ -1,6 +1,6 @@
 # Builds the documentation site with `mkdocs build --strict`, so a link that points nowhere (a renamed page, a missing heading, a
 # file that moved) fails the pull request that did it. It also checks the vendored design system copy in docs/brand, the index of
-# the cited runs in results/screen, that the tables of docs/EVIDENCE.md and the scale row of the README are what the result files say (issue #67), and that the experimental banner is on every page. Nothing is published here: deploy-docs.yml publishes, and only from main. Actions are
+# the cited runs in results/screen, that the tables of docs/EVIDENCE.md and the scale row of the README are what the result files say (issue #67), and that the experimental banner is on every page. Nothing is published here: deploy-docs.yml publishes, and only from a version tag. Actions are
 # pinned to full commit SHAs (see lint-workflows.yml).
 name: Build docs
 

@@ -1,0 +1,4 @@
+fair-752-tune-100k-20261224c (humemai/tiervec#752): the tuning of the fair round again, for tiervec alone, at the commit of the final. tiervec's six settings (the rows tiervec-s1 to tiervec-s6 of settings.tsv, which is the file of fair-752-tune-100k-20261224b), 100,000 vectors, 60,000 operations of the write stream with seed 2, 8-bit codes only, at most 32 links at the bottom level, 3 build threads.
+run_ab.sh is the final's. It runs a setting as the script of fair-752-tune-100k-20261224b does; only the label pick differs, which this kit does not use.
+Claim: core_type performance, 4 cpu, no core numbers. Labels: build, truth, smoke, then tiervec-s1-write to tiervec-s6-write, summary. At most two of them at once; load.tsv keeps what else ran.
+Set the pins in config.env, then: sha256sum README.txt config.env run_ab.sh settings.tsv > SHA256SUMS

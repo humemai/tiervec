@@ -30,7 +30,7 @@ pub enum Error {
         room: u64,
     },
     /// A search stopped because its `SearchContext` said so (`SearchCancelledException`). The search has no result and changed nothing. A
-    /// context that asked for it (`partial_wanted`) finds in `partial` the best hits, at most `k`, of the sources that were read to the end
+    /// context that asked for it (`partial_wanted`) finds in `partial` the best hits, at most `k`, of the sources that were read to the end (over a host column of the SQLite adapter the sealed segments are one source)
     /// (empty otherwise); a vector of a source that was not read to the end can be better than every hit there.
     SearchCancelled { partial: Vec<crate::graph::Hit> },
 }

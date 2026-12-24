@@ -252,7 +252,7 @@ fn a_checkpoint_into_another_directory_writes_the_mapped_segments_there() {
 }
 
 #[test]
-fn a_damaged_vector_section_is_refused_at_the_open_and_not_mapped() {
+fn a_damaged_vector_is_found_by_verify_merge_and_copy_not_by_open() {
     let dir = temp("damage");
     let t = tier(VectorStorage::Mapped, Metric::L2);
     run(&t, &dir);
@@ -266,12 +266,33 @@ fn a_damaged_vector_section_is_refused_at_the_open_and_not_mapped() {
     let at = vec.offset as usize + vec.length as usize / 2;
     bytes[at] ^= 0xFF;
     fs::write(dir.join(&name), &bytes).unwrap();
-    match TieredIndex::open_with(&dir, config(VectorStorage::Mapped), SumOrder::Scalar) {
+    // heap storage reads every byte of the vectors at open, so it checks them there
+    match TieredIndex::open_with(&dir, config(VectorStorage::Heap), SumOrder::Scalar) {
         Err(Error::Corrupt { .. }) => {}
         Err(other) => panic!("{other}"),
-        Ok(_) => panic!("a damaged file was opened"),
+        Ok(_) => panic!("a damaged file was opened with the heap reader"),
     }
+    // mapped storage reads no vector byte at open (#716): the open works, and the damage is found by `verify` ...
+    let t = TieredIndex::open_with(&dir, config(VectorStorage::Mapped), SumOrder::Scalar).unwrap();
+    assert_eq!(t.segments_mapped(), [true, true]);
+    let problems = t.verify();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("VEC"), "{problems:?}");
+    // ... by a merge, which refuses to copy it into a new segment with a checksum of its own ...
+    match t.merge_now() {
+        Err(Error::Corrupt { .. }) => {}
+        other => panic!("the merge must refuse a damaged vector: {other:?}"),
+    }
+    assert_eq!(t.segments_mapped(), [true, true], "nothing was published");
+    // ... and by a checkpoint into a new directory, which would write a new file around it
+    let other_dir = temp("damage-copy");
+    match t.checkpoint(&other_dir) {
+        Err(Error::Corrupt { .. }) => {}
+        other => panic!("the copy must refuse a damaged vector: {other:?}"),
+    }
+    t.close();
     let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&other_dir);
 }
 
 #[test]

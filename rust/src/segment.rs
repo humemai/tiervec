@@ -1,17 +1,23 @@
-//! The reader of a segment file (`docs/SEGMENT-FORMAT.md`). Every section is checksummed and copied to the heap.
+//! The reader of a segment file (`docs/SEGMENT-FORMAT.md`). Every section is checksummed and copied to the heap, except the vectors that a load maps.
 //!
-//! The checks are those of the Java `SegmentReader`, and a few more on the row numbers inside the graph sections: Java would throw out of a
-//! search on a row number that is out of range, and this reader refuses the file instead, so that a search cannot panic.
+//! The checks are those of the Java `SegmentReader`, and a few more on the row numbers inside the graph sections: the Java reader would throw
+//! out of a search on a row number that is out of range, and this reader refuses the file instead, so that a search cannot panic.
 
+use crate::sync::Arc;
 use std::fs::File;
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::OnceLock;
 
 use crate::crc32c::{Crc32c, crc32c};
 use crate::error::Error;
 use crate::graph::{self, Hit, Scratch, SearchParams};
 use crate::kernel::{Kernel, SumOrder};
-use crate::mapped::{Map, Vectors};
+use crate::mapped::{HalfWords, Map, Mapping, Vectors};
+use crate::quantkernel::{QuantKernel, Widen};
+use crate::rabitq::records::OneBit;
+use crate::rows::Rows;
+use crate::sync::Cell;
 
 pub(crate) const MAGIC: &[u8; 8] = b"TVSEG001";
 pub(crate) const LOCATOR_MAGIC: &[u8; 8] = b"TVSEGEND";
@@ -24,6 +30,17 @@ pub(crate) const HEADER_LEN: u32 = 52;
 pub(crate) const LOCATOR_LEN: u64 = 32;
 pub(crate) const ENDIAN_PROBE: u32 = 0x0102_0304;
 pub(crate) const META_LEN: u64 = 64;
+/// The metadata of a footer that holds `changed_since_measured` (offset 64, then 4 bytes of zero): written only when that number is not 0.
+pub(crate) const META_LEN_CHANGED: u64 = 72;
+
+/// the length of the metadata of a footer whose count of changed rows is `changed`
+pub(crate) fn meta_len(changed: u32) -> u64 {
+    if changed == 0 {
+        META_LEN
+    } else {
+        META_LEN_CHANGED
+    }
+}
 pub(crate) const ENTRY_LEN: u64 = 40;
 const MAX_FOOTER: u64 = 1 << 20;
 const MAX_ELEMENTS: u64 = i32::MAX as u64 - 8;
@@ -47,6 +64,9 @@ pub(crate) const VEC16: u16 = 13;
 pub(crate) const RABITQ_CODES: u16 = 14;
 pub(crate) const RABITQ_FACTORS: u16 = 15;
 pub(crate) const RABITQ_CENTROID: u16 = 16;
+/// the mean vector that the SQ8 codes are taken about (`dim` floats, `graph.sq8Centered`, issue #779): required, because a reader that ignored
+/// it would decode other rows (docs/SEGMENT-FORMAT.md, "Centered SQ8 codes")
+pub(crate) const SQ8_MEAN: u16 = 17;
 /// the seed of the rotation of the RaBitQ codes of a segment; fixed, so a file need not record it
 pub(crate) const RABITQ_SEED: u64 = 0x5242_5154_0001;
 const REQUIRED: [u16; 9] = [
@@ -54,7 +74,7 @@ const REQUIRED: [u16; 9] = [
 ];
 
 fn section_name(id: u16) -> String {
-    const NAMES: [&str; 16] = [
+    const NAMES: [&str; 17] = [
         "IDS",
         "VERS",
         "BYID",
@@ -71,6 +91,7 @@ fn section_name(id: u16) -> String {
         "RABITQ_CODES",
         "RABITQ_FACTORS",
         "RABITQ_CENTROID",
+        "SQ8_MEAN",
     ];
     match NAMES.get(usize::from(id).wrapping_sub(1)) {
         Some(name) => (*name).to_string(),
@@ -83,7 +104,7 @@ fn width_of(id: u16) -> Option<u32> {
     match id {
         IDS | VERS => Some(8),
         BYID | VEC | L0_OFF | L0_EDGES | UP_IDX | UP_OFF | UP_EDGES | SQ8_PARAMS
-        | RABITQ_FACTORS | RABITQ_CENTROID => Some(4),
+        | RABITQ_FACTORS | RABITQ_CENTROID | SQ8_MEAN => Some(4),
         LEVEL | SQ8_CODES | RABITQ_CODES => Some(1),
         VEC16 => Some(2),
         _ => None,
@@ -200,6 +221,12 @@ pub struct SegmentInfo {
     pub ef_construction: u32,
     /// a default for searches that the writer recorded; the searches of this crate take `ef` from the caller
     pub ef_search: u32,
+    /// the beam that the build measured for a search of this graph on its codes that names none (footer offset 60, which older files keep at
+    /// 0), or 0 when none was measured: a segment under `MEASURE_MIN_ROWS` rows, a walk on fp32 or RaBitQ, or a file of an older version
+    pub measured_effort: u32,
+    /// the rows added to and removed from the segment since `measured_effort` was measured, by merges that copied its graph and kept the
+    /// number (issue #810); 0 for a segment that was measured itself, and `u32::MAX` for one whose measurement could not be made
+    pub changed_since_measured: u32,
     pub alpha: f32,
     pub seed: i64,
     /// the graph walks the SQ8 codes
@@ -219,11 +246,6 @@ pub struct SegmentInfo {
 }
 
 impl SegmentInfo {
-    /// a merge reads this segment's rows widened or decoded into fp32 rows: the fp16 copy, or the codes of a codes-only segment
-    pub(crate) fn widens(&self) -> bool {
-        self.fp16 || self.sq8_only
-    }
-
     pub fn section(&self, id: u16) -> Option<&Section> {
         self.sections.iter().find(|s| s.id == id)
     }
@@ -246,6 +268,49 @@ pub(crate) fn le_u32(b: &[u8], at: usize) -> u32 {
 
 pub(crate) fn le_u64(b: &[u8], at: usize) -> u64 {
     u64::from(le_u32(b, at)) | u64::from(le_u32(b, at + 4)) << 32
+}
+
+/// a file of which the start and the end are held, and which reads as zeros between them: what `inspect` reads
+struct Framed {
+    frame: crate::writer::Frame,
+    at: u64,
+}
+
+impl Read for Framed {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let f = &self.frame;
+        let n = (out.len() as u64).min(f.len.saturating_sub(self.at)) as usize;
+        let tail_at = f.len - f.tail.len() as u64;
+        for (k, b) in out[..n].iter_mut().enumerate() {
+            let at = self.at + k as u64;
+            *b = if at >= tail_at {
+                f.tail[(at - tail_at) as usize]
+            } else {
+                f.head.get(at as usize).copied().unwrap_or(0)
+            };
+        }
+        self.at += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for Framed {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        let at = match to {
+            SeekFrom::Start(at) => Some(at),
+            SeekFrom::End(d) => self.frame.len.checked_add_signed(d),
+            SeekFrom::Current(d) => self.at.checked_add_signed(d),
+        };
+        self.at = at.ok_or(std::io::ErrorKind::InvalidInput)?;
+        Ok(self.at)
+    }
+}
+
+impl SegmentInfo {
+    /// what `inspect` says of the file that `frame` is the start and the end of
+    pub(crate) fn of_frame(frame: crate::writer::Frame, path: &Path) -> Result<SegmentInfo, Error> {
+        inspect(&mut Framed { frame, at: 0 }, path)
+    }
 }
 
 fn read_at<R: Read + Seek>(
@@ -441,7 +506,7 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
                     L0_OFF => Some(n + 1),
                     SQ8_PARAMS => Some(3 * n),
                     RABITQ_FACTORS => Some(5 * n),
-                    RABITQ_CENTROID => Some(dim),
+                    RABITQ_CENTROID | SQ8_MEAN => Some(dim),
                     _ => None,
                 };
                 if expected.is_some_and(|e| e != s.count) {
@@ -551,6 +616,12 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
             "SQ8 codes and SQ8 parameters must both be present or both absent",
         ));
     }
+    if has(SQ8_MEAN) && !has(SQ8_CODES) {
+        return Err(Error::corrupt(
+            "SQ8_MEAN",
+            "a mean of SQ8 codes without the codes",
+        ));
+    }
     Ok(SegmentInfo {
         major,
         minor,
@@ -562,6 +633,13 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
         m: le_u32(&f, 8),
         ef_construction: le_u32(&f, 12),
         ef_search: le_u32(&f, 16),
+        measured_effort: le_u32(&f, 60),
+        // the metadata is longer than `META_LEN` when it holds this: the section entries start where offset 56 says
+        changed_since_measured: if entries_off >= META_LEN_CHANGED {
+            le_u32(&f, 64)
+        } else {
+            0
+        },
         alpha: f32::from_bits(le_u32(&f, 20)),
         seed: le_u64(&f, 24) as i64,
         ver_min: le_u64(&f, 32) as i64,
@@ -575,27 +653,6 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
         max_level: max_level.max(0) as usize,
         sections,
     })
-}
-
-/// Reads a section a chunk at a time and compares its CRC32C, keeping nothing (the vectors of a mapped segment).
-fn check_section<R: Read + Seek>(file: &mut R, path: &Path, s: &Section) -> Result<(), Error> {
-    let mut crc = Crc32c::new();
-    // a chunk is never larger than the section, so that a build of a few rows does not hold a megabyte that its estimate does not count
-    let mut chunk = vec![0u8; (s.length as usize).min(1 << 20)];
-    let mut left = s.length as usize;
-    file.seek(SeekFrom::Start(s.offset))
-        .map_err(Error::io(path))?;
-    while left > 0 {
-        let len = left.min(chunk.len());
-        file.read_exact(&mut chunk[..len])
-            .map_err(Error::io(path))?;
-        crc.update(&chunk[..len]);
-        left -= len;
-    }
-    if crc.value() != s.crc {
-        return Err(Error::corrupt(&section_name(s.id), "CRC32C mismatch"));
-    }
-    Ok(())
 }
 
 /// Reads a section into a typed array, a chunk at a time, and compares its CRC32C.
@@ -627,10 +684,13 @@ fn read_array<R: Read + Seek, T, const W: usize>(
 }
 
 pub(crate) struct Sq8 {
-    pub(crate) codes: Vec<i8>,
+    /// `dim` codes a row, in chunks that a merge by insertion shares with the segment that it copied (`rows.rs`)
+    pub(crate) codes: Rows<i8>,
     pub(crate) base: Vec<f32>,
     pub(crate) delta: Vec<f32>,
     pub(crate) norm: Vec<f32>,
+    /// the mean that the codes are taken about (`sq8mean.rs`), empty when they are of the rows themselves
+    pub(crate) mean: Vec<f32>,
 }
 
 /// The RaBitQ codes of the rows of a segment and the quantizer that made them.
@@ -678,6 +738,9 @@ pub struct Segment {
     pub(crate) sq8: Option<Sq8>,
     /// the RaBitQ codes, when the segment has them (`info.rabitq_bits`): the walk runs on them instead of on the SQ8 codes
     pub(crate) rabitq: Option<RabitqSeg>,
+    /// the 1-bit records that the walk of a codes-only segment runs on (issue #803): derived from the SQ8 codes, in memory only, and set
+    /// and dropped while searches run
+    pub(crate) one_bit: Cell<Option<Arc<OneBit>>>,
     /// the bytes of the SQ8 sections that an open dropped from the file's segment in place: the file still holds them, the segment does not
     pub(crate) dropped_code_bytes: u64,
 }
@@ -711,23 +774,27 @@ impl Segment {
     pub fn load_with(path: impl AsRef<Path>, order: SumOrder) -> Result<Segment, Error> {
         let path = path.as_ref();
         let mut file = File::open(path).map_err(Error::io(path))?;
-        Segment::read_from(&mut file, path, order, false, false)
+        Segment::read_from(&mut file, path, order, Mapping::Heap, false, false)
     }
 
-    /// Loads a segment file with its fp32 vectors mapped from the file, not read into memory (`vectorStorage MAPPED`). Every section is
-    /// checked first, the vectors included (read once through the file), and the section is mapped only after every check has passed. Read
-    /// the module `mapped` for what the caller may not do to the file while the segment lives.
-    pub(crate) fn load_mapped(path: impl AsRef<Path>, order: SumOrder) -> Result<Segment, Error> {
+    /// Loads a segment file with its full-precision vectors mapped from the file, not read into memory, as far as `mapping` says. Every
+    /// other section is checked first, and the vectors are mapped only after every check has passed. Read the module `mapped` for what the
+    /// caller may not do to the file while the segment lives.
+    pub(crate) fn load_mapped(
+        path: impl AsRef<Path>,
+        order: SumOrder,
+        mapping: Mapping,
+    ) -> Result<Segment, Error> {
         let path = path.as_ref();
         let mut file = File::open(path).map_err(Error::io(path))?;
-        Segment::read_from(&mut file, path, order, true, false)
+        Segment::read_from(&mut file, path, order, mapping, false, false)
     }
 
     /// The bytes that this segment owns: the length of every array that it holds (the vectors only when they are on the heap). With the
     /// vectors on the heap this is the sum of the lengths of the sections of its file.
     pub(crate) fn heap_bytes(&self) -> usize {
         let sq8 = self.sq8.as_ref().map_or(0, |q| {
-            q.codes.len() + 4 * (q.base.len() + q.delta.len() + q.norm.len())
+            q.codes.held_bytes() + 4 * (q.base.len() + q.delta.len() + q.norm.len() + q.mean.len())
         });
         8 * self.ids.len()
             + 8 * self.versions.as_ref().map_or(0, Vec::len)
@@ -740,9 +807,41 @@ impl Segment {
             + self.rabitq.as_ref().map_or(0, |r| {
                 r.codes.code_bytes().len() + 4 * (5 * r.codes.len() + r.rq.centroid().len())
             })
+            + self.one_bit_bytes()
     }
 
-    /// whether the fp32 vectors are read from a mapped file
+    /// the bytes of the 1-bit records, 0 when the segment has none
+    pub(crate) fn one_bit_bytes(&self) -> usize {
+        self.one_bit
+            .load()
+            .as_ref()
+            .as_ref()
+            .map_or(0, |r| r.held_bytes())
+    }
+
+    /// Checks the CRC32C of the mapped vectors (`VEC` or `VEC16`) against the file's section table. A segment whose vectors are on the heap checked it when it was
+    /// read; a mapped one did not (`open` reads no vector byte, issue #716), so this reads the mapping once. A damaged page is an
+    /// `Error::Corrupt` naming the section.
+    pub(crate) fn verify_vectors(&self) -> Result<(), Error> {
+        let (m, id) = match &self.vectors {
+            Vectors::Mapped(m) => (m, VEC),
+            Vectors::Half(HalfWords::Mapped(m)) => (m, VEC16),
+            _ => return Ok(()),
+        };
+        let Some(s) = self.info.section(id) else {
+            return Ok(());
+        };
+        let mut crc = Crc32c::new();
+        for chunk in m.bytes().chunks(1 << 20) {
+            crc.update(chunk);
+        }
+        if crc.value() != s.crc {
+            return Err(Error::corrupt(&section_name(id), "CRC32C mismatch"));
+        }
+        Ok(())
+    }
+
+    /// whether the full-precision vectors (fp32, or the fp16 copy) are read from a mapped file
     pub fn is_mapped(&self) -> bool {
         self.vectors.is_mapped()
     }
@@ -753,7 +852,49 @@ impl Segment {
         path: &Path,
         order: SumOrder,
     ) -> Result<Segment, Error> {
-        Segment::read_from(&mut Cursor::new(image), path, order, false, false)
+        Segment::read_from(
+            &mut Cursor::new(image),
+            path,
+            order,
+            Mapping::Heap,
+            false,
+            false,
+        )
+    }
+
+    /// `from_image_ref` without reading the rows: the segment is as one with external vectors, and a search of it needs a `VectorSource`
+    /// (`effort::measure_relayout` rescores from the segment that the image was made of, and holds no second copy of the rows)
+    pub(crate) fn from_image_without_rows(
+        image: &[u8],
+        path: &Path,
+        order: SumOrder,
+    ) -> Result<Segment, Error> {
+        Segment::read_from(
+            &mut Cursor::new(image),
+            path,
+            order,
+            Mapping::Heap,
+            false,
+            true,
+        )
+    }
+
+    /// `from_image` over borrowed bytes (the tests read a segment from bytes that they keep), with external vectors when `hosted`
+    #[cfg(test)]
+    pub(crate) fn from_image_ref(
+        image: &[u8],
+        path: &Path,
+        order: SumOrder,
+        hosted: bool,
+    ) -> Result<Segment, Error> {
+        Segment::read_from(
+            &mut Cursor::new(image),
+            path,
+            order,
+            Mapping::Heap,
+            hosted,
+            false,
+        )
     }
 
     /// Like `from_image`, and accepts a segment with external vectors (issue #577): a host that keeps the image in its own storage and the
@@ -764,17 +905,25 @@ impl Segment {
         path: &Path,
         order: SumOrder,
     ) -> Result<Segment, Error> {
-        Segment::read_from(&mut Cursor::new(image), path, order, false, true)
+        Segment::read_from(
+            &mut Cursor::new(image),
+            path,
+            order,
+            Mapping::Heap,
+            true,
+            false,
+        )
     }
 
     fn read_from<R: Read + Seek>(
         file: &mut R,
         path: &Path,
         order: SumOrder,
-        mapped: bool,
+        mapping: Mapping,
         hosted: bool,
+        skip_vectors: bool,
     ) -> Result<Segment, Error> {
-        let info = inspect(file, path)?;
+        let mut info = inspect(file, path)?;
         if info.external && !hosted {
             return Err(Error::Unsupported(format!(
                 "{} holds a segment with external vectors (the host keeps them), which only a host that supplies a VectorSource can read",
@@ -795,23 +944,50 @@ impl Segment {
             .map(|s| read_array(f, path, s, i64::from_le_bytes))
             .transpose()?;
         let by_id = read_array(f, path, need(BYID)?, u32::from_le_bytes)?;
-        // the fp16 copy (`VEC16`) is read onto the heap whatever `mapped` says, and stays as half words (2 * dim bytes a row, as `SealedVectors.Half`
-        // of Java); a row is widened when a distance reads it
+        // the fp16 copy (`VEC16`) stays as half words (2 * dim bytes a row, as `SealedVectors.Half` of Java), on the heap or mapped
+        // (`Mapping::Full`); a row is widened when a distance reads it
         let vec_section = section(VEC).copied();
         let vec_offset = vec_section.map_or(0, |s| s.offset);
-        let mapped = mapped && vec_section.is_some();
+        let mapped = mapping != Mapping::Heap && vec_section.is_some();
+        // `skip_vectors`: the rows are not read, and the segment is as one with external vectors (a caller that supplies them)
+        info.external |= skip_vectors;
+        let (vec_section, vec16_section) = if skip_vectors {
+            (None, None)
+        } else {
+            (vec_section, section(VEC16).copied())
+        };
+        let half_section = vec16_section.filter(|_| mapping == Mapping::Full);
         let mut half: Vec<u16> = Vec::new();
-        let vectors = match (&vec_section, section(VEC16)) {
+        let vectors = match (&vec_section, vec16_section.as_ref()) {
             (Some(s), _) if mapped => {
-                check_section(f, path, s)?;
+                // Only the bounds and the length: the CRC32C of a mapped `VEC` section is not read at open (that would read every vector byte,
+                // issue #716). A merge and `verify` check it (`Segment::verify_vectors`), as Lucene checks the whole checksum of a flat vector
+                // file when it merges and when the user asks. `inspect` has checked that the section lies inside the file and that its length is
+                // its count times its width; the footer and the file length are checked there too.
+                if Some(s.length) != (n as u64 * dim as u64).checked_mul(4) {
+                    return Err(Error::corrupt(
+                        "VEC",
+                        "the length of the section is not rows * dimensions * 4",
+                    ));
+                }
                 Vec::new()
             }
             (Some(s), _) => read_array(f, path, s, f32::from_le_bytes)?,
+            (None, Some(s)) if half_section.is_some() => {
+                // as for `VEC`: the bounds and the length only, the CRC32C is checked by `verify_vectors`
+                if Some(s.length) != (n as u64 * dim as u64).checked_mul(2) {
+                    return Err(Error::corrupt(
+                        "VEC16",
+                        "the length of the section is not rows * dimensions * 2",
+                    ));
+                }
+                Vec::new()
+            }
             (None, Some(s)) => {
                 half = read_array(f, path, s, u16::from_le_bytes)?;
                 Vec::new()
             }
-            (None, None) if info.external || info.sq8_only => Vec::new(),
+            (None, None) if info.external || info.sq8_only || skip_vectors => Vec::new(),
             (None, None) => return Err(Error::corrupt("VEC", "required section is missing")),
         };
         let level = read_array(f, path, need(LEVEL)?, |b: [u8; 1]| b[0])?;
@@ -826,8 +1002,13 @@ impl Segment {
                 let mut base = read_array(f, path, params, f32::from_le_bytes)?;
                 let mut delta = base.split_off(n);
                 let norm = delta.split_off(n);
+                let mean = match section(SQ8_MEAN) {
+                    Some(s) => read_array(f, path, s, f32::from_le_bytes)?,
+                    None => Vec::new(),
+                };
                 Some(Sq8 {
-                    codes,
+                    mean,
+                    codes: Rows::from_vec(dim, codes),
                     base,
                     delta,
                     norm,
@@ -878,7 +1059,17 @@ impl Segment {
         }
         let up_off = below(up_off, up_edges.len() + 1, "UP_OFF")?;
         let up_edges = below(up_edges, n, "UP_EDGES")?;
-        let vectors = if mapped && n * dim > 0 {
+        let vectors = if let Some(s) = half_section.filter(|_| n * dim > 0) {
+            let again = File::open(path).map_err(Error::io(path))?;
+            Vectors::Half(HalfWords::Mapped(Map::new(
+                &again,
+                path,
+                s.offset,
+                n * dim,
+                2,
+                info.file_length,
+            )?))
+        } else if mapped && n * dim > 0 {
             // after every check: a segment that is refused is not mapped
             let again = File::open(path).map_err(Error::io(path))?;
             Vectors::Mapped(Map::new(
@@ -886,19 +1077,20 @@ impl Segment {
                 path,
                 vec_offset,
                 n * dim,
+                4,
                 info.file_length,
             )?)
-        } else if info.external {
+        } else if info.external || skip_vectors {
             Vectors::External
         } else if info.sq8_only {
             Vectors::Codes
         } else if info.fp16 {
-            Vectors::Half(half)
+            Vectors::Half(HalfWords::Heap(Rows::from_vec(dim, half)))
         } else {
             Vectors::Heap(vectors)
         };
         debug_assert!(match &vectors {
-            Vectors::Half(h) => h.len() == n * dim,
+            Vectors::Half(h) => h.rows(dim) == n,
             Vectors::External | Vectors::Codes => true,
             v => mapped || v.as_f32().is_some_and(|s| s.len() == n * dim),
         });
@@ -917,8 +1109,19 @@ impl Segment {
             up_edges,
             sq8,
             rabitq,
+            one_bit: Cell::new(Arc::new(None)),
             dropped_code_bytes: 0,
         })
+    }
+
+    /// Sets the measured effort of the footer and the rows changed since it was measured (issue #810), with the `file_length` that goes with
+    /// them: the count lengthens the footer, and a staged write compares that length with the bytes that it wrote. The only way to set them.
+    pub(crate) fn set_measured(&mut self, effort: u32, changed: u32) {
+        let info = &mut self.info;
+        info.file_length =
+            info.file_length - meta_len(info.changed_since_measured) + meta_len(changed);
+        info.measured_effort = effort;
+        info.changed_since_measured = changed;
     }
 
     pub fn info(&self) -> &SegmentInfo {
@@ -928,11 +1131,13 @@ impl Segment {
     /// the fp32 row, in `buf` when it is widened from the fp16 copy (a widened element is exact, so a distance is the one of the widened path)
     pub(crate) fn row_into<'a>(&'a self, row: usize, buf: &'a mut Vec<f32>) -> &'a [f32] {
         let dim = self.info.dim;
-        let at = row * dim..(row + 1) * dim;
         match &self.vectors {
             Vectors::Half(h) => {
-                buf.clear();
-                buf.extend(h[at].iter().map(|&w| f16_to_f32(w)));
+                // exact, with the same bits on every CPU (F16C where it is there)
+                static WIDEN: OnceLock<Widen> = OnceLock::new();
+                let widen = *WIDEN.get_or_init(|| QuantKernel::detect().widen_f16);
+                buf.resize(dim, 0.0);
+                widen(h.row(row, dim), buf);
                 buf
             }
             Vectors::External => {
@@ -943,10 +1148,13 @@ impl Segment {
                 let q = self.sq8.as_ref().expect("a codes-only segment has codes");
                 let (b, d) = (q.base[row], q.delta[row]);
                 buf.clear();
-                buf.extend(q.codes[at].iter().map(|&c| b + d * f32::from(c)));
+                buf.extend(q.codes.row(row).iter().map(|&c| b + d * f32::from(c)));
+                for (x, &m) in buf.iter_mut().zip(&q.mean) {
+                    *x += m;
+                }
                 buf
             }
-            v => &v.as_f32().unwrap_or_default()[at],
+            v => &v.as_f32().unwrap_or_default()[row * dim..(row + 1) * dim],
         }
     }
 
@@ -999,7 +1207,7 @@ impl Segment {
         }
         // a segment that walks on codes takes the compact beam when the call names one
         let ef = if graph::walks_on_codes(self) {
-            params.ef_compact.unwrap_or(params.ef)
+            params.beam_of(self)
         } else {
             params.ef
         };
@@ -1102,7 +1310,7 @@ mod tests {
             panic!("the fp16 copy is not held as half words");
         };
         let (n, dim) = (seg.info().n, seg.info().dim);
-        assert_eq!(words.len(), n * dim);
+        assert_eq!(words.rows(dim), n);
         assert_eq!(seg.vectors.heap_bytes(), 2 * n * dim);
         let layout = crate::tiered::layout::Layout::compact(true, true);
         assert_eq!(
@@ -1119,11 +1327,11 @@ mod tests {
             .iter()
             .map(|b| u16::from_le_bytes(*b))
             .collect();
-        assert_eq!(&on_disk, words);
+        assert_eq!(on_disk, words.to_vec(dim));
         // a row widens exactly
         for row in [0, 17, n - 1] {
             let wide = seg.row_vector(row);
-            for (x, w) in wide.iter().zip(&words[row * dim..(row + 1) * dim]) {
+            for (x, w) in wide.iter().zip(words.row(row, dim)) {
                 assert_eq!(x.to_bits(), f16_to_f32(*w).to_bits());
             }
         }
@@ -1146,7 +1354,8 @@ mod tests {
         let Vectors::Half(words) = &half.vectors else {
             panic!("the fp16 copy is not held as half words");
         };
-        wide.vectors = Vectors::Heap(words.iter().map(|&w| f16_to_f32(w)).collect());
+        let dim = half.info().dim;
+        wide.vectors = Vectors::Heap(words.to_vec(dim).iter().map(|&w| f16_to_f32(w)).collect());
         let mut checked = 0;
         for qid in 1000..1040 {
             let q = vector(qid);

@@ -2,16 +2,22 @@
 //! from what the other tiers leave free.
 //!
 //! Each tier reports its own figure when its segments change and when its tail has grown or shrunk by a step; the figure of a tier that is closed
-//! or dropped leaves the sum at once (Java frees it when the garbage collector has freed the tier). Nothing here starts a thread.
+//! or dropped leaves the sum at once (the Java build freed it when the garbage collector had freed the tier). Nothing here starts a thread.
 //!
-//! Java takes the free room from `Runtime.maxMemory()`, the maximum heap of the JVM. A Rust process has no such number, so the limit of the process
-//! is `u64::MAX` (none) until a host sets it with [`set_process_limit`], and the room of a tier is then the smaller of the budget of its host and
-//! what the limit leaves beside the other tiers, the same arithmetic as `roomBeside` of Java.
+//! The Java build took the free room from `Runtime.maxMemory()`, the maximum heap of the JVM. A Rust process has no such number, so the limit of
+//! the process is `u64::MAX` (none) until a host sets it with [`set_process_limit`], and the room of a tier is then the smaller of the budget of
+//! its host and what the limit leaves beside the other tiers, the same arithmetic as `roomBeside` of Java.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static TOTAL: AtomicU64 = AtomicU64::new(0);
 static LIMIT: AtomicU64 = AtomicU64::new(u64::MAX);
+/// the 1-bit records of all tiers (issue #803), apart from `TOTAL`: they are dropped on demand, so no other tier makes room for them
+static RECORDS: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn records_total() -> u64 {
+    RECORDS.load(Ordering::Acquire)
+}
 
 /// the change of the figure of one tier that is reported (`SHARE_STEP` of Java): a smaller change is not reported
 pub(crate) const SHARE_STEP: u64 = 16 << 10;
@@ -41,15 +47,24 @@ pub(crate) fn room_beside(budget: u64, others: u64) -> u64 {
     budget.min(limit.saturating_sub(others))
 }
 
-/// the part of one tier in the sum
+/// the part of one tier in one of the sums
 pub(crate) struct Part {
     bytes: AtomicU64,
+    total: &'static AtomicU64,
 }
 
 impl Part {
     pub(crate) fn new() -> Part {
         Part {
             bytes: AtomicU64::new(0),
+            total: &TOTAL,
+        }
+    }
+
+    pub(crate) fn records() -> Part {
+        Part {
+            bytes: AtomicU64::new(0),
+            total: &RECORDS,
         }
     }
 
@@ -62,9 +77,9 @@ impl Part {
     pub(crate) fn report(&self, now: u64) {
         let was = self.bytes.swap(now, Ordering::AcqRel);
         if now >= was {
-            TOTAL.fetch_add(now - was, Ordering::AcqRel);
+            self.total.fetch_add(now - was, Ordering::AcqRel);
         } else {
-            TOTAL.fetch_sub(was - now, Ordering::AcqRel);
+            self.total.fetch_sub(was - now, Ordering::AcqRel);
         }
     }
 

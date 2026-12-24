@@ -28,7 +28,9 @@ memmap2 = "0.9.12"
 sha2 = "0.11.3"
 # the SQLite adapter (src/sqlite.rs, issue #499): the host's own connection, so the feature links the SQLite that the host links; the
 # feature `sqlite-bundled` compiles one, for the tests and for a host that has none
-rusqlite = { version = "0.44.0", optional = true }
+# A range, because a host links one SQLite and picks the release of rusqlite for all of it. Cargo.lock has the newest; the job "sqlite" of rust.yml
+# also compiles with the oldest.
+rusqlite = { version = ">=0.43.0, <0.45", optional = true }
 
 [features]
 default = []
@@ -40,8 +42,12 @@ sqlite-bundled = ["sqlite", "rusqlite/bundled", "rusqlite/hooks"]
 vtab = ["sqlite", "rusqlite/vtab", "rusqlite/functions"]
 # tests only: named kill points inside a publish (src/sqlite.rs, `kill_point!`); no host enables it
 kill-points = ["sqlite"]
+# measurements only: graph construction counts its distances (src/build.rs, `distances`)
+dist-count = []
 # the example mem164 (issue #164) counts the host rows that a search fetches with SQLite's row trace; no library user pays for it
 bench-trace = ["sqlite-bundled", "rusqlite/trace"]
+# the time of the parts of a search (sqlite.rs `profile`), for the test of issue #735; no library user pays for it
+search-profile = ["sqlite-bundled"]
 
 # loom and shuttle replace the synchronization primitives of src/sync.rs; see tests/loom.rs and tests/shuttle.rs
 [lints.rust]
@@ -74,6 +80,11 @@ proptest = "1.12.0"
 name = "mem164"
 required-features = ["bench-trace"]
 
+# the load of a large host column into the SQLite adapter (issue #747, examples/load747.rs)
+[[example]]
+name = "load747"
+required-features = ["sqlite-bundled"]
+
 # the release gates of issue #321 for the Rust build (examples/scale_gate.rs); its tests run the gates at tiny scale
 [[example]]
 name = "scale_gate"
@@ -87,3 +98,18 @@ name = "churn645"
 [[example]]
 name = "small_gate"
 test = true
+
+# merges of the SQLite adapter, rebuild against insert (tiervec#752): counts and memory
+[[example]]
+name = "insert_merge"
+required-features = ["sqlite-bundled", "dist-count"]
+
+# peak memory of the builds with an fp16 copy and codes (tiervec#642, examples/build_mem.rs)
+[[example]]
+name = "build_mem"
+required-features = ["dist-count"]
+
+# what a search costs right after one write, by the size of the tail (examples/tail_reread.rs)
+[[example]]
+name = "tail_reread"
+required-features = ["search-profile"]

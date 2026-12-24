@@ -112,12 +112,14 @@ fn check(path: &PathBuf, reported: i64) -> i64 {
     let live = expected(steps);
     let segments = ix.segment_count(&c).unwrap();
     let images: i64 = c
-        .query_row("SELECT count(DISTINCT seg) FROM v_tv_img", [], |r| r.get(0))
+        .query_row(
+            "SELECT count(DISTINCT seg) FROM v_tv_img WHERE seg IN (SELECT id FROM v_tv_seg)",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
-    assert_eq!(
-        segments as i64, images,
-        "a segment row without an image, or an image without a row"
-    );
+    // an image that no segment names is a staged one that a kill left (`maintain` stages before it publishes): it is never read
+    assert_eq!(segments as i64, images, "a segment row without an image");
     let mut found = 0;
     for &id in &live {
         let hits = ix
@@ -189,7 +191,7 @@ fn kills_leave_a_database_that_a_commit_or_nothing_host_would_hold() {
 
 // ---- kills at each named step of a publish (slice 2) ----------------------------------------------------------------------------------
 //
-// The library, built with the feature `kill-points`, ends the process with SIGKILL at a step that the variable `TIERVEC_KILL_AT` names
+// The library, built with the feature `kill-points`, ends the process (SIGKILL on Unix, exit code 86 elsewhere) at a step that the variable `TIERVEC_KILL_AT` names
 // (`kill_point!` in `src/sqlite.rs`). The parent makes a database with three segments and a tail, a child runs one seal or one merge and is
 // killed at step k, and the parent checks that the reopened database is exactly the one before the call (the transaction was open, so
 // SQLite's log undoes all of it), with the invariants of the loop above, and that the same call then runs to its end.
@@ -198,7 +200,6 @@ fn kills_leave_a_database_that_a_commit_or_nothing_host_would_hold() {
 mod steps {
     use super::*;
     use rusqlite::limits::Limit;
-    use std::os::unix::process::ExitStatusExt;
 
     /// a connection that limits a value to 2048 bytes, so that an image of a few KB is several parts (the parent writes, the child and the
     /// checks read with the same limit: a value longer than it cannot be read back)
@@ -264,7 +265,11 @@ mod steps {
         let host = std::env::var("TIERVEC_CHILD_HOST").unwrap() == "1";
         let op = std::env::var("TIERVEC_CHILD_OP").unwrap();
         let mut c = open_small(&path);
-        let ix = SqliteIndex::open(&c, "v", cfg(host)).unwrap();
+        let mut config = cfg(host);
+        if op.ends_with("_insert") {
+            config.merge_mode = tiervec::MergeMode::Insert;
+        }
+        let ix = SqliteIndex::open(&c, "v", config).unwrap();
         match op.as_str() {
             "seal" => assert!(ix.seal(&c).unwrap()),
             "seal_in_transaction" => {
@@ -273,6 +278,24 @@ mod steps {
                 tx.commit().unwrap();
             }
             "merge" => assert!(ix.merge_now(&c).unwrap()),
+            "merge_insert" => {
+                let plan = ix.prepare_merge(&c, true).unwrap().unwrap();
+                assert!(plan.inserted().is_some(), "not an insert merge");
+                assert!(ix.publish_merge(&c, &plan).unwrap());
+            }
+            // the staged publish (issue #735): the image is written first, in small transactions, then the publish flips the metadata
+            "stage_seal" => {
+                let mut plan = ix.prepare_seal(&c).unwrap().unwrap();
+                assert!(ix.stage_seal(&c, &mut plan).unwrap());
+                assert!(ix.publish(&c, &plan).unwrap());
+            }
+            // the settle publish (issue #742): the marks of deleted rows become marks on the segments
+            "settle" => assert!(ix.settle(&c).unwrap()),
+            "stage_merge" => {
+                let mut plan = ix.prepare_merge(&c, true).unwrap().unwrap();
+                assert!(ix.stage_merge(&c, &mut plan).unwrap());
+                assert!(ix.publish_merge(&c, &plan).unwrap());
+            }
             other => panic!("{other}"),
         }
     }
@@ -316,8 +339,17 @@ mod steps {
                     .collect::<Vec<_>>()
             ));
         }
+        // the marks that hide a deleted row in every segment (host-column mode), which a settle turns into marks on the segments
+        let marks0: i64 = c
+            .query_row("SELECT count(*) FROM v_tv_del WHERE seg = 0", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let log: i64 = c
+            .query_row("SELECT count(*) FROM v_tv_log", [], |r| r.get(0))
+            .unwrap();
         format!(
-            "len {} segments {segments} parts {parts} tail {} version {version} next_seg {next_seg} {}",
+            "len {} segments {segments} parts {parts} tail {} version {version} next_seg {next_seg} log {log} marks0 {marks0} {}",
             ix.len(&c).unwrap(),
             ix.tail_rows(&c).unwrap(),
             answers.join(";")
@@ -341,17 +373,25 @@ mod steps {
             .stderr(Stdio::inherit())
             .status()
             .unwrap();
-        match status.signal() {
-            Some(libc::SIGKILL) => true,
-            Some(s) => panic!("{op} at {point}: killed by signal {s}"),
-            None => {
-                assert!(
-                    status.success(),
-                    "{op} at {point}: the child failed: {status}"
-                );
-                false
-            }
-        }
+        let killed = died_at_kill_point(status);
+        assert!(
+            killed || status.success(),
+            "{op} at {point}: the child failed: {status}"
+        );
+        killed
+    }
+
+    /// `kill_point!` raises SIGKILL on Unix
+    #[cfg(unix)]
+    fn died_at_kill_point(status: std::process::ExitStatus) -> bool {
+        use std::os::unix::process::ExitStatusExt;
+        status.signal() == Some(libc::SIGKILL)
+    }
+
+    /// elsewhere it exits with a code of its own, which neither a crash nor a failed test gives
+    #[cfg(not(unix))]
+    fn died_at_kill_point(status: std::process::ExitStatus) -> bool {
+        status.code() == Some(86)
     }
 
     fn clean(path: &std::path::Path) {
@@ -363,20 +403,30 @@ mod steps {
     }
 
     /// the steps of a publish that the kill covers; `image_part.N` runs on while the image has an N-th part
-    fn points(op: &str) -> Vec<String> {
-        let kind = if op == "merge" { "merge" } else { "seal" };
-        let fixed: &[&str] = if kind == "merge" {
-            &[
+    fn points(op: &str, host: bool) -> Vec<String> {
+        let kind = match op {
+            "merge" | "merge_insert" => "merge",
+            "settle" => "settle",
+            _ => "seal",
+        };
+        let fixed: &[&str] = match kind {
+            "merge" => &[
                 "bumped",
                 "inputs_removed",
                 "segment_row.0",
                 "rows_moved",
+                "marks_settled",
                 "end",
-            ]
-        } else {
-            &["bumped", "segment_row", "end"]
+            ],
+            "settle" => &["end"],
+            // host-column mode only: the point is not on the path of an index over its own vectors
+            _ => &["bumped", "segment_row", "marks_settled", "end"],
         };
-        let mut v: Vec<String> = fixed.iter().map(|p| format!("{kind}.{p}")).collect();
+        let mut v: Vec<String> = fixed
+            .iter()
+            .filter(|p| host || **p != "marks_settled")
+            .map(|p| format!("{kind}.{p}"))
+            .collect();
         v.extend((0..4).map(|k| format!("{kind}.image_part.{k}")));
         v
     }
@@ -386,7 +436,7 @@ mod steps {
     fn a_kill_at_each_step_of_a_publish_leaves_the_state_before_the_call() {
         let mut covered = Vec::new();
         for host in [false, true] {
-            for op in ["seal", "seal_in_transaction", "merge"] {
+            for op in ["seal", "seal_in_transaction", "merge", "merge_insert"] {
                 let path = std::env::temp_dir().join(format!(
                     "tiervec-sqlite-steps-{}-{host}-{op}.db",
                     std::process::id()
@@ -395,7 +445,7 @@ mod steps {
                 setup(&path, host);
                 let before = state(&path, host);
                 let mut killed = 0;
-                for point in points(op) {
+                for point in points(op, host) {
                     let reached = kill_at(&path, host, op, &point);
                     if !point.contains("image_part") {
                         assert!(reached, "{op} (host {host}) never reached {point}");
@@ -421,5 +471,208 @@ mod steps {
         assert!(covered.iter().any(|p| p.contains("seal.image_part.1")));
         assert!(covered.iter().any(|p| p.contains("merge.image_part.1")));
         println!("steps covered: {}", covered.join(" "));
+    }
+
+    /// a kill inside a settle (issue #742) leaves the state before the call; a settle that runs to its end changes the marks and nothing a
+    /// search returns
+    #[test]
+    #[cfg_attr(miri, ignore = "starts a process")]
+    fn a_kill_in_a_settle_leaves_the_state_before_the_call() {
+        let path =
+            std::env::temp_dir().join(format!("tiervec-sqlite-settle-{}.db", std::process::id()));
+        clean(&path);
+        setup(&path, true);
+        // two changes of one tail row: the settle also removes the log entries that a later one supersedes
+        {
+            let c = open_small(&path);
+            put(&c, 200);
+            c.execute("UPDATE h SET v = ?1 WHERE id = 200", [blob(&vector(201))])
+                .unwrap();
+        }
+        let before = state(&path, true);
+        let point = "settle.end";
+        assert!(kill_at(&path, true, "settle", point), "{point} not reached");
+        assert_eq!(state(&path, true), before, "killed at {point}");
+        assert!(!kill_at(&path, true, "settle", "none"));
+        let after = state(&path, true);
+        assert_ne!(after, before);
+        // the mark of the deleted row went (that of the updated row stays), and so did the superseded entries of the log
+        assert!(before.contains("marks0 2"), "{before}");
+        assert!(after.contains("marks0 1"), "{after}");
+        let log = |s: &str| {
+            let rest = s.split_once(" log ").unwrap().1;
+            rest.split_once(' ').unwrap().0.parse::<i64>().unwrap()
+        };
+        assert!(log(&after) < log(&before), "{after}");
+        // answers are the same bits as before
+        let strip = |s: &str| {
+            s.split_once("marks0 ")
+                .unwrap()
+                .1
+                .split_once(' ')
+                .unwrap()
+                .1
+                .to_string()
+        };
+        assert_eq!(strip(&after), strip(&before));
+        clean(&path);
+    }
+
+    /// what a reader of the reopened database sees of the index (not the rows that no segment names): `state` without the part and id counters
+    fn visible(path: &PathBuf, host: bool) -> String {
+        let c = open_small(path);
+        let ok: String = c
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ok, "ok");
+        let ix = SqliteIndex::open(&c, "v", cfg(host)).unwrap();
+        let segments = ix.segment_count(&c).unwrap();
+        // every segment has its whole image, and no part of a segment is missing: the parts of a named segment count from 0 without a gap
+        let named: i64 = c
+            .query_row(
+                "SELECT count(DISTINCT seg) FROM v_tv_img WHERE seg IN (SELECT id FROM v_tv_seg)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(segments as i64, named, "a segment without an image");
+        let gaps: i64 = c
+            .query_row(
+                "SELECT count(*) FROM (SELECT seg FROM v_tv_img GROUP BY seg HAVING max(part) + 1 <> count(*))",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(gaps, 0, "an image with a missing part");
+        let mut answers = Vec::new();
+        for q in 0..100u64 {
+            let hits = ix
+                .search(
+                    &c,
+                    &vector(q),
+                    &SearchParams::new(5, 200),
+                    &mut Scratch::new(),
+                )
+                .unwrap();
+            answers.push(format!(
+                "{:?}",
+                hits.iter()
+                    .map(|h| (h.id, h.score.to_bits()))
+                    .collect::<Vec<_>>()
+            ));
+        }
+        format!(
+            "len {} segments {segments} tail {} {}",
+            ix.len(&c).unwrap(),
+            ix.tail_rows(&c).unwrap(),
+            answers.join(";")
+        )
+    }
+
+    /// the rows of images that no segment names
+    fn unnamed(path: &PathBuf) -> i64 {
+        open_small(path)
+            .query_row(
+                "SELECT count(*) FROM v_tv_img WHERE seg NOT IN (SELECT id FROM v_tv_seg)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    /// a kill after the commit of a merge and before the cleanup of its input images (issue #745): the merge is published and correct,
+    /// the images of the inputs are rows that no segment names, and the next staging deletes them
+    #[test]
+    #[cfg_attr(miri, ignore = "starts a process")]
+    fn a_kill_between_the_merge_and_the_cleanup_of_its_images_leaves_a_correct_index() {
+        for host in [false, true] {
+            for op in ["merge", "stage_merge"] {
+                let path = std::env::temp_dir().join(format!(
+                    "tiervec-sqlite-cleanup-{}-{host}-{op}.db",
+                    std::process::id()
+                ));
+                clean(&path);
+                setup(&path, host);
+                let before = visible(&path, host);
+                assert!(
+                    kill_at(&path, host, op, "merge.published"),
+                    "{op} (host {host}) never reached the point"
+                );
+                let killed = visible(&path, host);
+                assert_ne!(killed, before, "the merge was committed");
+                assert!(unnamed(&path) > 0, "{op} (host {host}): no image left");
+                // the same call without a kill gives the same answers
+                let twin = std::env::temp_dir().join(format!(
+                    "tiervec-sqlite-cleanup-twin-{}-{host}-{op}.db",
+                    std::process::id()
+                ));
+                clean(&twin);
+                setup(&twin, host);
+                assert!(!kill_at(&twin, host, op, "none"));
+                assert_eq!(visible(&twin, host), killed, "{op} (host {host})");
+                assert_eq!(unnamed(&twin), 0);
+                // the next staging deletes what the kill left
+                assert!(!kill_at(&path, host, "stage_seal", "none"));
+                assert_eq!(unnamed(&path), 0, "{op} (host {host}): rows left behind");
+                clean(&path);
+                clean(&twin);
+            }
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "starts a process")]
+    fn a_kill_between_the_staging_and_the_publish_leaves_unnamed_rows_and_no_visible_change() {
+        let mut leftovers = 0;
+        for host in [false, true] {
+            for op in ["stage_seal", "stage_merge"] {
+                let path = std::env::temp_dir().join(format!(
+                    "tiervec-sqlite-stage-{}-{host}-{op}.db",
+                    std::process::id()
+                ));
+                clean(&path);
+                setup(&path, host);
+                let before = visible(&path, host);
+                assert_eq!(unnamed(&path), 0);
+                let kind = if op == "stage_merge" { "merge" } else { "seal" };
+                let mut points: Vec<String> = ["stage.reserved", "stage.done"]
+                    .iter()
+                    .map(|p| p.to_string())
+                    .collect();
+                points.extend((0..4).map(|k| format!("stage.image_part.{k}")));
+                // the publish itself, after a complete staging: the kill leaves the staged rows and the old state
+                points.push(format!("{kind}.bumped"));
+                points.push(format!(
+                    "{kind}.segment_row{}",
+                    if kind == "merge" { ".0" } else { "" }
+                ));
+                let mut reached_any = 0;
+                for point in points {
+                    let reached = kill_at(&path, host, op, &point);
+                    if !point.contains("image_part") {
+                        assert!(reached, "{op} (host {host}) never reached {point}");
+                    }
+                    if reached {
+                        reached_any += 1;
+                        if point != "stage.reserved" {
+                            leftovers += 1;
+                            assert!(unnamed(&path) > 0, "{op} killed at {point}: no staged rows");
+                        }
+                    }
+                    assert_eq!(
+                        visible(&path, host),
+                        before,
+                        "{op} (host {host}) killed at {point}"
+                    );
+                }
+                assert!(reached_any >= 4);
+                // the call that runs to its end publishes, and deletes the rows that the kills left (their ids are below the new segment)
+                assert!(!kill_at(&path, host, op, "none"));
+                assert_ne!(visible(&path, host), before, "{op} (host {host})");
+                assert_eq!(unnamed(&path), 0, "{op} (host {host}): rows left behind");
+                clean(&path);
+            }
+        }
+        assert!(leftovers > 0);
     }
 }

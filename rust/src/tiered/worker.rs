@@ -1,4 +1,4 @@
-//! The background merge worker: the thread that Java's worker is for merges (`TieredIndex` worker, "one worker" in `docs/DESIGN.md`).
+//! The background merge worker: the Rust form of the Java build's merge worker (`TieredIndex` worker, "one worker" in `docs/DESIGN.md`).
 //!
 //! It wakes every `period`, or at once when the host calls [`MergeWorker::wake`] (after a seal), and runs [`TieredIndex::merge_if_due`], then
 //! asks again while a merge ran, so a list that needs several merges gets them one after the other. A merge that is due and does not fit the
@@ -51,7 +51,8 @@ impl TieredIndex {
         start: impl FnOnce(&str, Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>>,
     ) -> std::io::Result<MergeWorker> {
         let shared = Arc::new(Shared {
-            state: Mutex::new((false, false)),
+            // a tier that was just opened gets its 1-bit records now, not after the first period
+            state: Mutex::new((false, self.one_bit_due())),
             signal: Condvar::new(),
             merges: AtomicU64::new(0),
             last_error: Mutex::new(None),

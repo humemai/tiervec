@@ -1,10 +1,6 @@
 //! `TieredIndex.Config` of the Java build, its text form (`Config.toMap`, `Config.fromMap`, `Config.fromStoredMap`) and the rule of
 //! `TieredIndex.reconfigure`. The names are the Java ones in snake case; the keys of the text form are the Java ones unchanged, so that a
-//! configuration that one build wrote is read by the other.
-//!
-//! In this phase the tier keeps everything in memory, so only the settings of the tail and the search-time knobs act:
-//! `tail_quant` (NONE or SQ8), `split_beam`, `compact_ef_search`, `graph.ef_search` (the beam of a search that names none). The
-//! rest is held, validated and written out, for the phases that seal, merge and checkpoint.
+//! configuration that the Java build wrote can be read.
 
 use std::collections::BTreeMap;
 
@@ -16,13 +12,14 @@ use crate::segment::Metric;
 pub enum Quant {
     /// no codes: every search is an exact fp32 scan
     None,
-    /// symmetric int8 codes, scanned and then reranked in fp32 (not in the write path yet)
+    /// symmetric int8 codes, scanned and then reranked in fp32
     Sq8,
     /// one sign bit per dimension (flat index only)
     Binary,
 }
 
-/// How a merge that takes the largest segment builds its result (`TieredIndex.MergeMode`).
+/// How a merge builds its result (`TieredIndex.MergeMode`). `Insert` copies the graph of the base, the largest segment that the merge takes,
+/// and inserts the rows of the other segments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MergeMode {
     Rebuild,
@@ -43,7 +40,7 @@ pub enum VectorStorage {
 /// fingerprint.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BuildPrecision {
-    /// the fp32 vectors, as before (the default)
+    /// the fp32 vectors, as before (what an in-memory tier reads when `GraphParams::build_precision` is `None`)
     #[default]
     Fp32,
     /// a copy rounded to fp16, widened per distance (F16C where the CPU has it)
@@ -74,8 +71,15 @@ pub struct GraphParams {
     /// RaBitQ estimates instead of the SQ8 codes, with the rerank from the full vectors as for SQ8 (`graph.codes` = `rabitq1`, `rabitq2`,
     /// `rabitq4`; docs/SEGMENT-FORMAT.md, "RaBitQ codes"). The vectors stay in the segment: it excludes `sq8Only`
     pub rabitq_bits: u8,
-    /// the vectors that construction reads (not stored, not in the fingerprint)
-    pub build_precision: BuildPrecision,
+    /// the SQ8 codes of a sealed segment are taken after one mean vector of the segment is subtracted from each row (`graph.sq8Centered`,
+    /// issue #779, docs/SEGMENT-FORMAT.md, "Centered SQ8 codes"). `None` (`AUTO`), the default, lets the library choose: an index that
+    /// exists keeps what it was made with, and a new one is centered when the metric is cosine and it keeps the codes alone (`sq8_only`).
+    /// A named value is used as named. `true` needs `sq8`. The configuration of an open tier holds the decided value
+    pub sq8_centered: Option<bool>,
+    /// the vectors that construction reads (not stored, not in the fingerprint). `None` lets the library choose: the in-memory tiers read fp32,
+    /// except an index with an fp16 copy and codes (issue #642) or with `sq8_only` (issue #784), which reads the SQ8 codes of both sides
+    /// (`Sq8Sym`) and holds no fp32 rows while it builds; the SQLite adapter reads them when the index has codes (issue #747). `Some(Fp32)` is fp32 everywhere
+    pub build_precision: Option<BuildPrecision>,
 }
 
 impl GraphParams {
@@ -94,7 +98,8 @@ impl GraphParams {
             fp16: false,
             sq8_only: false,
             rabitq_bits: 0,
-            build_precision: BuildPrecision::Fp32,
+            sq8_centered: None,
+            build_precision: None,
         }
     }
 
@@ -107,6 +112,28 @@ impl GraphParams {
             return Err("graph.sq8Only keeps no vector copy, so it excludes graph.fp16".into());
         }
         Ok(())
+    }
+
+    /// centering is a way to make the SQ8 codes, so it needs them
+    pub fn check_sq8_centered(&self) -> Result<(), String> {
+        if self.centered() && !self.sq8 {
+            return Err("graph.sq8Centered changes the SQ8 codes: set graph.sq8 as well".into());
+        }
+        Ok(())
+    }
+
+    /// Whether the SQ8 codes are centered, for a build: false while the choice is open, which [`GraphParams::decide_centered`] closes
+    /// before a tier or a SQLite index builds anything.
+    pub(crate) fn centered(&self) -> bool {
+        self.sq8_centered == Some(true)
+    }
+
+    /// The one place that decides `sq8_centered` (issue #779). `held` is what an index that exists was made with, `None` when nothing
+    /// of it says (a new index, or one that has no codes yet). A named value wins over it.
+    pub(crate) fn decide_centered(&self, metric: Metric, held: Option<bool>) -> bool {
+        self.sq8_centered.unwrap_or_else(|| {
+            self.sq8 && held.unwrap_or(self.sq8_only && metric == Metric::Cosine)
+        })
     }
 
     /// RaBitQ codes are 1, 2 or 4 bits, and they walk beside the vectors of the segment: no codes-only mode
@@ -130,7 +157,7 @@ impl GraphParams {
     pub fn check_build_precision(&self) -> Result<(), String> {
         if matches!(
             self.build_precision,
-            BuildPrecision::Sq8 | BuildPrecision::Sq8Sym
+            Some(BuildPrecision::Sq8 | BuildPrecision::Sq8Sym)
         ) && !self.sq8
         {
             return Err("construction from SQ8 codes needs graph.sq8".into());
@@ -156,7 +183,9 @@ pub struct Config {
     /// merge builder insert rate cap; 0 and below: unlimited
     pub merge_rate_per_sec: i32,
     pub hard_tail_factor: u32,
-    pub tail_quant: Quant,
+    /// `None` (`AUTO`), the default, lets the exact list of new rows choose: SQ8 from a size on when the index has `graph.sq8`, fp32
+    /// otherwise (`tail.rs`, issue #722). A named quantization is used as named.
+    pub tail_quant: Option<Quant>,
     pub graph: GraphParams,
     pub build_threads: u32,
     /// the beam of a segment is `max(k, ceil(ef * rows / rows of all searched segments))`; off: the full beam in every segment
@@ -169,14 +198,21 @@ pub struct Config {
     pub max_segment_rows: u32,
     /// the beam of a segment that walks on SQ8 codes when a search names none
     pub compact_ef_search: u32,
+    /// Whether a segment that holds SQ8 codes alone (`graph.sq8Only`) is walked on 1-bit records derived from them (`oneBitWalk`, issue
+    /// #803): `true` is `AUTO`, the default, which does it for a large enough segment when the memory budget has room for the records;
+    /// `false` never does. It changes no file format and is not part of the fingerprint; the effort that a segment file keeps is measured on the
+    /// walk that the segment has, so that number can differ
+    pub one_bit_walk: bool,
 }
 
 /// the beam of a segment that walks on SQ8 codes when a search names none
-pub const DEFAULT_COMPACT_EF_SEARCH: u32 = 70;
+pub const DEFAULT_COMPACT_EF_SEARCH: u32 = 80;
 
 const EF_SEARCH: &str = "graph.efSearch";
+const SQ8_CENTERED: &str = "graph.sq8Centered";
 const SPLIT_BEAM: &str = "splitBeam";
 const COMPACT_EF: &str = "compactEfSearch";
+const ONE_BIT_WALK: &str = "oneBitWalk";
 
 impl Default for Config {
     fn default() -> Config {
@@ -197,7 +233,7 @@ impl Config {
             dead_fraction: 0.3,
             merge_rate_per_sec: 50_000,
             hard_tail_factor: 4,
-            tail_quant: Quant::None,
+            tail_quant: None,
             graph: GraphParams::defaults(),
             build_threads: cpus.saturating_sub(1).clamp(1, 4) as u32,
             split_beam: true,
@@ -206,6 +242,7 @@ impl Config {
             vector_storage: VectorStorage::Auto,
             max_segment_rows: 0,
             compact_ef_search: DEFAULT_COMPACT_EF_SEARCH,
+            one_bit_walk: true,
         }
     }
 
@@ -220,6 +257,7 @@ impl Config {
             )));
         }
         self.graph.check_sq8_only().map_err(Error::Argument)?;
+        self.graph.check_sq8_centered().map_err(Error::Argument)?;
         self.graph.check_rabitq().map_err(Error::Argument)?;
         self.graph
             .check_build_precision()
@@ -251,8 +289,10 @@ impl Config {
         if !ok {
             return Err(Error::Argument("bad config".into()));
         }
-        if self.tail_quant == Quant::Binary {
-            return Err(Error::Argument("tail quant must be NONE or SQ8".into()));
+        if self.tail_quant == Some(Quant::Binary) {
+            return Err(Error::Argument(
+                "tail quant must be AUTO (unset), NONE or SQ8".into(),
+            ));
         }
         Ok(())
     }
@@ -273,9 +313,10 @@ impl Config {
         put(
             "tailQuant",
             match self.tail_quant {
-                Quant::None => "NONE",
-                Quant::Sq8 => "SQ8",
-                Quant::Binary => "BINARY",
+                None => "AUTO",
+                Some(Quant::None) => "NONE",
+                Some(Quant::Sq8) => "SQ8",
+                Some(Quant::Binary) => "BINARY",
             }
             .into(),
         );
@@ -288,6 +329,11 @@ impl Config {
         put("graph.outsideDraws", g.outside_draws.to_string());
         put("graph.fp16", g.fp16.to_string());
         put("graph.sq8Only", g.sq8_only.to_string());
+        put(
+            SQ8_CENTERED,
+            g.sq8_centered
+                .map_or_else(|| "AUTO".into(), |c| c.to_string()),
+        );
         put(
             "graph.codes",
             match g.rabitq_bits {
@@ -317,6 +363,10 @@ impl Config {
         );
         put("maxSegmentRows", self.max_segment_rows.to_string());
         put(COMPACT_EF, self.compact_ef_search.to_string());
+        put(
+            ONE_BIT_WALK,
+            if self.one_bit_walk { "AUTO" } else { "false" }.into(),
+        );
         m
     }
 
@@ -329,7 +379,7 @@ impl Config {
         }
         let g = &self.graph;
         let text = format!(
-            "tiervec-fingerprint=1;dim={dim};metric={};idBytes={ID_WIDTH};graph.M={};graph.efConstruction={};graph.alpha={};graph.sq8={}{}{}{}{};layer0=csr",
+            "tiervec-fingerprint=1;dim={dim};metric={};idBytes={ID_WIDTH};graph.M={};graph.efConstruction={};graph.alpha={};graph.sq8={}{}{}{}{}{};layer0=csr",
             metric_name(metric),
             g.m,
             g.ef_construction,
@@ -350,6 +400,11 @@ impl Config {
                 String::new()
             } else {
                 format!(";graph.codes=rabitq{}", g.rabitq_bits)
+            },
+            if g.centered() {
+                ";graph.sq8Centered=true"
+            } else {
+                ""
             },
         );
         let sha256 = {
@@ -412,7 +467,8 @@ impl Config {
             let Some(current) = now.get(k.as_str()) else {
                 return Err(Error::Argument(format!("unknown configuration key '{k}'")));
             };
-            if current != v {
+            // `AUTO` asks for what the open tier has: a host passes the map that it created the tier with
+            if current != v && !(k == SQ8_CENTERED && v == "AUTO") {
                 next = next.reconfigured(k, v)?;
             }
         }
@@ -476,16 +532,29 @@ fn read<K: AsRef<str>, V: AsRef<str>>(
                 ));
             }
         },
-        build_precision: BuildPrecision::Fp32,
+        sq8_centered: match m[SQ8_CENTERED].as_str() {
+            "AUTO" => None,
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => return Err(bad(&m, SQ8_CENTERED, "AUTO, true or false")),
+        },
+        build_precision: None,
     };
     let tail_quant = match m["tailQuant"].as_str() {
-        "NONE" => Quant::None,
-        "SQ8" => Quant::Sq8,
-        "BINARY" => return Err(bad(&m, "tailQuant", "NONE or SQ8")),
-        _ => return Err(bad(&m, "tailQuant", "one of [NONE, SQ8, BINARY]")),
+        "AUTO" => None,
+        "NONE" => Some(Quant::None),
+        "SQ8" => Some(Quant::Sq8),
+        "BINARY" => return Err(bad(&m, "tailQuant", "AUTO, NONE or SQ8")),
+        _ => return Err(bad(&m, "tailQuant", "one of [AUTO, NONE, SQ8, BINARY]")),
     };
     let int = i32::MAX as i64;
+    let one_bit_walk = match m[ONE_BIT_WALK].as_str() {
+        "AUTO" => true,
+        "false" => false,
+        _ => return Err(bad(&m, ONE_BIT_WALK, "AUTO or false")),
+    };
     let config = Config {
+        one_bit_walk,
         tail_limit: whole(&m, "tailLimit", 1, int)? as u32,
         // tailAgeMs and mergeRatePerSec take any number: 0 and below mean "never by age" and "no cap"
         tail_age_ms: whole(&m, "tailAgeMs", i64::MIN, i64::MAX)?,
@@ -729,7 +798,7 @@ mod tests {
         assert!(c.split_beam && c.merge_trigger_ratio == 0.10);
         assert_eq!(
             (c.merge_mode, c.vector_storage, c.compact_ef_search),
-            (MergeMode::Rebuild, VectorStorage::Auto, 70)
+            (MergeMode::Rebuild, VectorStorage::Auto, 80)
         );
         c.validate().expect("the defaults are valid");
     }
@@ -744,11 +813,11 @@ mod tests {
             "the order of Java, not a sorted one"
         );
         let m: BTreeMap<&str, String> = ordered.into_iter().collect();
-        assert_eq!(m.len(), 26, "the 17 components, the graph as 10 keys");
+        assert_eq!(m.len(), 28, "the 18 components, the graph as 11 keys");
         assert_eq!(m["graph.M"], "16");
         assert_eq!(m["deadFraction"], "0.3");
         assert_eq!(m["graph.alpha"], "1.0");
-        assert_eq!(m["tailQuant"], "NONE");
+        assert_eq!(m["tailQuant"], "AUTO");
         assert_eq!(m["vectorStorage"], "AUTO");
         assert_eq!(Config::from_map(&m).unwrap(), c);
         let none: [(&str, &str); 0] = [];

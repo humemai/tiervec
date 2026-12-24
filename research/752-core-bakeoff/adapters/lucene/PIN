@@ -1,0 +1,7 @@
+# Pins of the Lucene adapter: fetch.sh downloads these and checks the hashes. Nothing is vendored.
+LUCENE_VERSION=10.6.1
+LUCENE_CORE_SHA1=2783037c870ac9d35f5cfdd6192115e303304c2c
+LUCENE_SOURCE_COMMIT=e9bf7d4ff571ccd9271c8c7d24943418f5c2ad52
+TEMURIN_RELEASE=jdk-25.0.5.1+2
+TEMURIN_FILE=OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz
+TEMURIN_SHA256=760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0

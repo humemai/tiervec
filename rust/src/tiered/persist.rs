@@ -94,20 +94,26 @@ impl Writer {
 
     /// the rows of the tails (the frozen one that a failed seal left behind, and the active one) in the order of their versions
     pub(super) fn tail_rows(&self) -> TailRows {
-        let mut rows = self
-            .frozen
-            .as_ref()
-            .map_or_else(Vec::new, TailWriter::live_rows);
-        rows.extend(self.tail.live_rows());
-        rows.sort_by_key(|r| r.1);
+        let mut parts = Vec::new();
+        parts.extend(self.frozen.as_ref().map(TailWriter::live_rows));
+        parts.push(self.tail.live_rows());
+        // the order of the versions, over the frozen tail and the active one: (part, row) sorted by version
+        let mut order: Vec<(u64, usize, usize)> = parts
+            .iter()
+            .enumerate()
+            .flat_map(|(p, r)| r.vers.iter().enumerate().map(move |(i, &v)| (v, p, i)))
+            .collect();
+        order.sort_by_key(|o| o.0); // stable: a tie stays in the order of the tails
         let mut out = TailRows {
             held: true,
             ..TailRows::default()
         };
-        for (id, ver, v) in rows {
-            out.ids.push(id);
+        for (ver, p, i) in order {
+            let r = &parts[p];
+            let dim = r.vecs.len() / r.ids.len();
+            out.ids.push(r.ids[i]);
             out.vers.push(ver as i64);
-            out.vecs.extend(v);
+            out.vecs.extend_from_slice(&r.vecs[i * dim..(i + 1) * dim]);
         }
         out
     }
@@ -160,6 +166,22 @@ fn create_dirs_durably(fs: &dyn Fs, dir: &Path) -> Result<(), Error> {
 }
 
 impl TieredIndex {
+    /// Checks what `open` does not read: the CRC32C of the vectors of every segment that is mapped (`open` reads no vector byte of a mapped
+    /// segment, issue #716; a segment with its vectors on the heap checked them when it was read). Returns one line for each problem, and an
+    /// empty list when there is none. It never fails for a damaged file. It reads every mapped vector once, so the cost follows the size of the
+    /// vectors; a merge makes the same check of its inputs before it builds.
+    pub fn verify(&self) -> Vec<String> {
+        let segs = lock(&self.write).segs.clone();
+        segs.iter()
+            .filter_map(|p| {
+                p.segment
+                    .verify_vectors()
+                    .err()
+                    .map(|e| format!("segment of file {}: {e}", p.file_id()))
+            })
+            .collect()
+    }
+
     /// Writes the tier to a directory as a generation (`TieredIndex.checkpoint`): one file per segment (a segment that the last checkpoint or
     /// `open` of this tier put in the directory is named again, not written again), and one generation file that holds the manifest, the
     /// tombstones (the rows that deletes and replaces hid) and the tail rows, written under a temporary name, flushed, renamed and followed by a
@@ -335,6 +357,8 @@ fn publish_generation(
             None => {
                 let id = next_seg;
                 let path = dir.join(manifest::segment_name(id));
+                // a segment that was opened with mapped vectors did not check them (issue #716), and the new file gets a checksum of its own
+                part.segment.verify_vectors()?;
                 fs.write_file(&path, &part.segment.to_image(), true)
                     .map_err(io_error(&path))?;
                 fs.sync_file(&path).map_err(io_error(&path))?;

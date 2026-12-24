@@ -25,7 +25,6 @@
 // with few rows needs a large efSearch.
 // Training. IVF centroids, PQ codebooks and SQ8 ranges are trained inside bk_build on `train_n` rows (default 64 * nlist, spread over the
 // build rows), so `add_before_build` is false. Cosine: the adapter normalizes and uses L2 on unit vectors (distance / 2 = 1 - cosine).
-// HNSW kinds take "keep_max_size_level0":true (off by default, as in FAISS).
 // Threads: bk_build and the graph rebuild in bk_maintain use `threads` OpenMP threads; every other call uses one (OMP_NUM_THREADS of the process is not read).
 // No "search_beside_write": the FAISS wiki ("Threads and asynchronous calls") says "Faiss CPU indices are thread-safe for concurrent searches,
 // and other operations that do not change the index. A multithreaded use of functions that change the index needs to implement mutual
@@ -39,6 +38,11 @@
 //   RaBitQ 1 bit  {"index":"ivfrabitqfs","rerank_k":400}                     1 bit per component plus factors (about 104 bytes a row)
 //   float32 graph {"index":"hnswflat","M":32,"ef_construction":200}          dead rows excluded by a selector, rebuilt at 10 percent dead
 //   8-bit graph   {"index":"hnswsq","rerank_k":0}                            codes only, no fp32 copy
+//   RaBitQ graph  {"index":"hnswrabitq","nb_bits":8,"rerank_k":0}            IndexHNSWRaBitQ: a 1-bit estimate first, the 8-bit distance only where
+//   HNSW kinds also take "keep_max_size_level0":true (off by default, as in FAISS).
+//                 the bound cannot rule the row out (SM_RABITQ, nb_bits >= 2). 788 bytes a row at 768 dimensions. L2 only, so cosine is L2 on
+//                 unit rows. FAISS prunes the graph's links by 1-bit distances, and its reconstruct() gives only the 1-bit part: the rebuild
+//                 decodes the whole code itself for the link search and copies the stored codes unchanged.
 // Each code kind also runs with "rerank_k":0 to show the memory of the codes alone (the fp32 rerank copy is 3.07 GB at 1,000,000 rows).
 // Conformance runs on 2,000 rows of 32 dimensions, where codes rank poorly: run the code kinds with "rerank_k":2000 there (the other kinds with defaults).
 #include <algorithm>
@@ -71,6 +75,7 @@
 #include <faiss/IndexIVFPQFastScan.h>
 #include <faiss/IndexIVFRaBitQ.h>
 #include <faiss/IndexIVFRaBitQFastScan.h>
+#include <faiss/IndexRaBitQ.h>
 #include <faiss/IndexScalarQuantizer.h>
 #include <faiss/impl/IDSelector.h>
 #include <faiss/index_io.h>
@@ -93,7 +98,7 @@ thread_local std::string tls_error;
 using faiss::idx_t;
 constexpr uint32_t NOSLOT = 0xFFFFFFFFu;
 
-enum class Kind { IVFFlat, IVFPQ, IVFPQFS, IVFRaBitQ, IVFRaBitQFS, HNSWFlat, HNSWSQ };
+enum class Kind { IVFFlat, IVFPQ, IVFPQFS, IVFRaBitQ, IVFRaBitQFS, HNSWFlat, HNSWSQ, HNSWRaBitQ };
 
 struct Params {
   Kind kind = Kind::IVFFlat;
@@ -105,6 +110,7 @@ struct Params {
   size_t pq_m = 0;            // 0: d/4 for 4-bit, d/8 for 8-bit (largest divisor of d not above that)
   size_t pq_nbits = 0;        // 0: 4 for ivfpqfs, 8 for ivfpq
   size_t rabitq_bits = 1;
+  size_t nb_bits = 8;         // hnswrabitq: bits a dimension of the stored code, 2 to 9
   size_t rabitq_qb = 0;       // query bits. 0: the library's default of the index (4 for ivfrabitq, 8 for ivfrabitqfs)
   size_t rerank_k = 100;      // 0: no rerank
   size_t M = 32, ef_construction = 200;
@@ -197,7 +203,8 @@ struct Json {
           out->quantizer_hnsw = v == "hnsw";
         } else {
           static const std::pair<const char*, Kind> kinds[] = {{"ivfflat", Kind::IVFFlat}, {"ivfpq", Kind::IVFPQ}, {"ivfpqfs", Kind::IVFPQFS},
-              {"ivfrabitq", Kind::IVFRaBitQ}, {"ivfrabitqfs", Kind::IVFRaBitQFS}, {"hnswflat", Kind::HNSWFlat}, {"hnswsq", Kind::HNSWSQ}};
+              {"ivfrabitq", Kind::IVFRaBitQ}, {"ivfrabitqfs", Kind::IVFRaBitQFS}, {"hnswflat", Kind::HNSWFlat}, {"hnswsq", Kind::HNSWSQ},
+              {"hnswrabitq", Kind::HNSWRaBitQ}};
           bool ok = false;
           for (auto& k : kinds) if (v == k.first) { out->kind = k.second; out->kind_name = v; ok = true; }
           if (!ok) { *why = "unknown index kind " + v; return false; }
@@ -208,7 +215,7 @@ struct Json {
         bool is_num = e && *e == 0 && !raw.empty();
         struct Num { const char* name; size_t Params::*sz; };
         static const Num nums[] = {{"nlist", &Params::nlist}, {"train_n", &Params::train_n}, {"pq_m", &Params::pq_m}, {"pq_nbits", &Params::pq_nbits},
-            {"rabitq_bits", &Params::rabitq_bits}, {"rabitq_qb", &Params::rabitq_qb}, {"rerank_k", &Params::rerank_k}, {"M", &Params::M},
+            {"rabitq_bits", &Params::rabitq_bits}, {"rabitq_qb", &Params::rabitq_qb}, {"nb_bits", &Params::nb_bits}, {"rerank_k", &Params::rerank_k}, {"M", &Params::M},
             {"ef_construction", &Params::ef_construction}, {"capacity_hint", &Params::capacity}};
         bool known = false;
         for (auto& n : nums) if (key == n.name) {
@@ -339,7 +346,7 @@ bool prepare(const bk_index* h, const float* v, float* out) {
   return true;
 }
 
-bool is_hnsw(const bk_index* h) { return h->prm.kind == Kind::HNSWFlat || h->prm.kind == Kind::HNSWSQ; }
+bool is_hnsw(const bk_index* h) { return h->prm.kind == Kind::HNSWFlat || h->prm.kind == Kind::HNSWSQ || h->prm.kind == Kind::HNSWRaBitQ; }
 bool uses_store(const bk_index* h) {
   switch (h->prm.kind) {
     case Kind::IVFFlat: case Kind::HNSWFlat: return false;
@@ -419,6 +426,12 @@ void make_index(bk_index* h, size_t n) {
       break;
     case Kind::HNSWFlat: h->hnsw = new faiss::IndexHNSWFlat(d, (int)p.M, faiss::METRIC_L2); break;
     case Kind::HNSWSQ: h->hnsw = new faiss::IndexHNSWSQ(d, faiss::ScalarQuantizer::QT_8bit, (int)p.M, faiss::METRIC_L2); break;
+    case Kind::HNSWRaBitQ: {
+      if (p.nb_bits < 2 || p.nb_bits > 9) throw std::invalid_argument("hnswrabitq: nb_bits must be 2 to 9");
+      h->hnsw = new faiss::IndexHNSWRaBitQ(d, (int)p.M, (uint8_t)p.nb_bits, faiss::METRIC_L2);
+      if (p.rabitq_qb > 0) dynamic_cast<faiss::IndexRaBitQ*>(h->hnsw->storage)->qb = (uint8_t)p.rabitq_qb;
+      break;
+    }
   }
   if (ivf) {
     ivf->own_fields = true;
@@ -510,7 +523,7 @@ const char* bk_capabilities(void) {
       "\"name\":\"faiss\",\"version\":\"" FAISS_TAG "\",\"commit\":\"" FAISS_COMMIT "\",\"license\":\"MIT\",\"language\":\"c++\","
       "\"metrics\":[\"l2\",\"cosine\"],"
       "\"code_widths\":[32,8,4,1],"
-      "\"code_note\":\"by params.index: ivfflat and hnswflat 32 bits; hnswsq 8 bits; ivfpq 8-bit PQ (bits per sub-quantizer, 96 bytes a row at d=768); "
+      "\"code_note\":\"by params.index: ivfflat and hnswflat 32 bits; hnswsq 8 bits; hnswrabitq 8 bits (nb_bits) with a 1-bit estimate first, 788 bytes a row at d=768; ivfpq 8-bit PQ (bits per sub-quantizer, 96 bytes a row at d=768); "
       "ivfpqfs 4-bit PQ FastScan (96 bytes at d=768 with pq_m 192); ivfrabitq and ivfrabitqfs rabitq_bits per component (1 by default)\","
       "\"rerank\":\"fp32 in ram (rerank_k candidates, adapter-side copy) for the code-based kinds; none for ivfflat and hnswflat\","
       "\"vectors\":\"ram\",\"borrows_vectors\":false,"
@@ -570,21 +583,27 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors)
   train_n = std::min<size_t>(train_n, n);
   auto train_row = [&](size_t i) { return (size_t)((double)i * (double)n / (double)train_n); };
   // a tiny sample is padded to 256 rows by repeating rows, on both paths below
-  const bool minmax = h->prm.kind == Kind::HNSWSQ;
-  if (!h->index->is_trained && minmax) {
-    // SQ8 keeps only the range of each dimension (RS_minmax), so the same rows are read one at a time and train() is given two rows, their
-    // minimum and maximum: no copy of the whole sample
-    std::vector<float> one(d), lo(d), hi(d);
+  const bool minmax = h->prm.kind == Kind::HNSWSQ, mean = h->prm.kind == Kind::HNSWRaBitQ;
+  if (!h->index->is_trained && (minmax || mean)) {
+    // SQ8 keeps only the range of each dimension (RS_minmax) and RaBitQ only the centre, so the same rows are read one at a time and given to
+    // train() as two rows (minimum, maximum) or one (mean, summed in float as IndexRaBitQ::train does): no copy of the whole sample
+    std::vector<float> one(d), lo(d), hi(d), sum(d, 0.0f);
     const size_t pad = std::max<size_t>(train_n, std::max<size_t>(h->nlist_used, 256));
     for (size_t i = 0; i < pad; ++i) {
       prepare(h, vectors + (i < train_n ? train_row(i) : i % n) * d, one.data());
       for (uint32_t c = 0; c < d; ++c) {
         lo[c] = i ? std::min(lo[c], one[c]) : one[c];
         hi[c] = i ? std::max(hi[c], one[c]) : one[c];
+        sum[c] += one[c];
       }
     }
-    lo.insert(lo.end(), hi.begin(), hi.end());
-    h->index->train(2, lo.data());
+    if (mean) {
+      for (uint32_t c = 0; c < d; ++c) sum[c] /= (float)pad;
+      h->index->train(1, sum.data());
+    } else {
+      lo.insert(lo.end(), hi.begin(), hi.end());
+      h->index->train(2, lo.data());
+    }
   } else if (!h->index->is_trained) {
     // k-means and PQ need at least as many points as centroids (256 for 8-bit PQ): a tiny build repeats its rows to reach that
     size_t pad_n = std::max<size_t>(train_n, std::max<size_t>(h->nlist_used, 256));
@@ -797,9 +816,28 @@ static void rebuild_reset(bk_index* h) {
 
 struct Gathered {
   std::vector<float> rows;
+  std::vector<uint8_t> codes;  // hnswrabitq: the stored codes of the rows
   std::vector<uint64_t> ext;
   std::vector<uint32_t> src;
 };
+
+// The whole code of one row as floats, which IndexRaBitQ::reconstruct does not give (it reads the sign bits only). The value of a component is
+// the one FAISS's own full distance uses (compute_full_multibit_distance): centroid - f_rescale_ex / 2 * (sign, extra bits) + cb.
+static void rabitq_decode_full(const faiss::IndexRaBitQ& s, size_t i, float* out) {
+  const size_t d = (size_t)s.d, ex = (size_t)s.rabitq.nb_bits - 1;
+  const uint8_t* sign = s.codes.data() + i * s.code_size;
+  const uint8_t* extra = sign + (d + 7) / 8 + 12;  // the sign bits, then three float factors
+  float rescale;
+  std::memcpy(&rescale, sign + s.code_size - sizeof(float), sizeof(float));  // the last float of the code: f_rescale_ex
+  const float scale = -rescale / 2, cb = -((float)(1u << ex) - 0.5f);
+  size_t bit = 0;
+  for (size_t j = 0; j < d; ++j) {
+    uint32_t v = (sign[j / 8] >> (j % 8)) & 1u;
+    v <<= ex;
+    for (size_t b = 0; b < ex; ++b, ++bit) v |= ((extra[bit / 8] >> (bit % 8)) & 1u) << b;
+    out[j] = s.center[j] + scale * ((float)v + cb);
+  }
+}
 
 // caller holds at least the shared lock: appends the live rows lo..hi of the old index
 static void rebuild_gather(bk_index* h, size_t lo, size_t hi, Gathered& g) {
@@ -811,7 +849,15 @@ static void rebuild_gather(bk_index* h, size_t lo, size_t hi, Gathered& g) {
   for (size_t i = lo; i < hi; ++i) {
     if (h->dead[i]) continue;
     if (uses_store(h)) { buf.insert(buf.end(), h->store.row(i), h->store.row(i) + d); }
-    else { h->hnsw->reconstruct((idx_t)i, one.data()); buf.insert(buf.end(), one.begin(), one.end()); }
+    else if (h->prm.kind == Kind::HNSWRaBitQ) {
+      const auto& s = *static_cast<const faiss::IndexRaBitQ*>(h->hnsw->storage);
+      rabitq_decode_full(s, i, one.data());
+      buf.insert(buf.end(), one.begin(), one.end());
+    } else { h->hnsw->reconstruct((idx_t)i, one.data()); buf.insert(buf.end(), one.begin(), one.end()); }
+    if (h->prm.kind == Kind::HNSWRaBitQ) {
+      const auto& s = *static_cast<const faiss::IndexRaBitQ*>(h->hnsw->storage);
+      g.codes.insert(g.codes.end(), s.codes.data() + i * s.code_size, s.codes.data() + (i + 1) * s.code_size);
+    }
     ext.push_back(h->int2ext[i]);
     src.push_back((uint32_t)i);
   }
@@ -824,6 +870,10 @@ static void rebuild_apply(bk_index* h, Gathered& g) {
   std::vector<uint64_t>& ext = g.ext;
   if (ext.empty()) return;
   h->rb_index->add((idx_t)ext.size(), buf.data());
+  if (h->prm.kind == Kind::HNSWRaBitQ) {  // the codes encoded anew from the decoded floats give way to the stored ones: rebuilds add no error
+    auto& s = *static_cast<faiss::IndexRaBitQ*>(h->rb_index->storage);
+    std::memcpy(s.codes.data() + s.codes.size() - g.codes.size(), g.codes.data(), g.codes.size());
+  }
   if (uses_store(h)) for (size_t r = 0; r < ext.size(); ++r) h->rb_store.append(buf.data() + r * d);
 }
 
@@ -877,7 +927,16 @@ int bk_maintain(bk_index* h, uint64_t budget_us, uint32_t* did_work) {
     size_t total = h->hnsw->ntotal;
     if (total < 1000 || (double)h->n_dead < h->prm.rebuild_dead_frac * (double)total) return BK_OK;
     if (h->prm.kind == Kind::HNSWFlat) h->rb_index.reset(new faiss::IndexHNSWFlat((int)h->dim, (int)h->prm.M, faiss::METRIC_L2));
-    else {
+    else if (h->prm.kind == Kind::HNSWRaBitQ) {
+      auto* n = new faiss::IndexHNSWRaBitQ((int)h->dim, (int)h->prm.M, (uint8_t)h->prm.nb_bits, faiss::METRIC_L2);
+      auto* os = static_cast<faiss::IndexRaBitQ*>(h->hnsw->storage);
+      auto* ns = static_cast<faiss::IndexRaBitQ*>(n->storage);
+      ns->center = os->center;  // the trained centroid is kept, so the copied codes mean the same
+      ns->qb = os->qb;
+      ns->is_trained = true;
+      n->is_trained = true;
+      h->rb_index.reset(n);
+    } else {
       auto* n = new faiss::IndexHNSWSQ((int)h->dim, faiss::ScalarQuantizer::QT_8bit, (int)h->prm.M, faiss::METRIC_L2);
       auto* os = dynamic_cast<faiss::IndexScalarQuantizer*>(h->hnsw->storage);
       auto* ns = dynamic_cast<faiss::IndexScalarQuantizer*>(n->storage);
@@ -900,7 +959,7 @@ int bk_maintain(bk_index* h, uint64_t budget_us, uint32_t* did_work) {
   Gathered g;
   bool caught_up = false;
   while (!caught_up && !over()) {
-    g.rows.clear(); g.ext.clear(); g.src.clear();
+    g.rows.clear(); g.codes.clear(); g.ext.clear(); g.src.clear();
     size_t hi = h->rb_next;
     while (!caught_up && g.ext.size() < REBUILD_BATCH) {  // one short shared lock per REBUILD_STEP rows
       while (h->writers_waiting.load() > 0) std::this_thread::sleep_for(std::chrono::microseconds(100));
@@ -1050,6 +1109,7 @@ int bk_load(const char* path, uint32_t dim, int metric, const char* params_json,
     if (!h->ivf && !h->hnsw) return fail(nullptr, BK_E_IO, "unknown index type in the file");
     // the params must name the same kind as the file
     if ((h->hnsw != nullptr) != is_hnsw(h.get())) return fail(nullptr, BK_E_ARG, "params.index does not match the saved index");
+    if (h->hnsw && (dynamic_cast<faiss::IndexHNSWRaBitQ*>(h->hnsw) != nullptr) != (h->prm.kind == Kind::HNSWRaBitQ)) return fail(nullptr, BK_E_ARG, "params.index does not match the saved index");
     if (h->hnsw) { h->hnsw->use_visited_hashset = true; h->hnsw->hnsw.efConstruction = (int)h->prm.ef_construction; h->hnsw->keep_max_size_level0 = h->prm.keep_max_size_level0; }
     h->live.reserve(nlive + nlive / 8);
     std::vector<std::pair<uint64_t, uint32_t>> rows;

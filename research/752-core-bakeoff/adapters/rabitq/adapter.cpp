@@ -7,7 +7,8 @@
 // zeros, which changes neither squared L2 nor cosine.
 //
 // The first add into an empty graph trains the centroids and links the rows by exact distances from the caller's buffer; every later add links
-// through the stored codes (the library's "How added points are linked"). bk_build is that first add, so `add_before_build` is false.
+// through the stored codes (the library's "How added points are linked"). bk_build of up to "build_batch" rows is that first add; a larger one
+// trains on a sample and adds in batches (below). `add_before_build` is false.
 //
 // Deletes. `remove` only marks: the row keeps its codes, links and slot, the search walks through it and never returns it, and a later add
 // does not reuse the slot. The adapter adds no filter. Space comes back only by building the graph again from the live rows, which bk_maintain
@@ -161,7 +162,8 @@ struct bk_index {
   Graph g;
   bool built = false;
   mutable std::shared_mutex mu;
-  bool rebuilding = false;   // under mu
+  bool rebuilding = false;   // under mu: from the list of rows until the rebuild is counted
+  bool logging = false;      // under mu: until the swap, writes are logged for the new graph
   std::vector<LogOp> log;    // under mu: the writes made during a rebuild
   uint64_t rebuilds = 0, rows_rebuilt = 0;            // under mu
   double cleanup_ms = 0, cleanup_cpu_ms = 0;          // under mu
@@ -290,41 +292,45 @@ void graph_fill(const bk_index* h, Graph& g, size_t n, At at, const float* conti
   rabitqlib::AddOptions a;
   a.num_threads = threads;
   size_t room = room_for(h, n);
-  // training needs at least a row a centroid; one block trains one centroid a row when there are fewer
-  if (batch == 0 || n <= batch || n < h->prm.num_clusters) {
-    if (!contiguous || h->pdim != h->dim) {
-      copy(n, [](size_t i) { return i; });
-      contiguous = block.data();
-    }
-    g.ix->add(contiguous, n, a);
-    std::vector<float>().swap(block);  // freed before the reserve below
-    // Room for the marked rows and the adds. After the add, never before it: the first add into an untrained index builds a second index of
-    // the same capacity and moves it in, so a block reserved first would be held, zero-filled, beside the new one and then thrown away.
-    // The library zero-fills what it reserves. Without the memory for it the index stands as it is, with no room (a failed reserve leaves it
-    // unchanged): a failed build here would leave rows in the library and none in the tables.
+  // Without the memory for the room the index stands as it is, with none (a failed reserve leaves it unchanged).
+  auto make_room = [&] {
     try {
       g.ix->reserve(room);
     } catch (const std::bad_alloc&) {
       room = n;
     }
-  } else {
-    const size_t sample = std::min(n, std::max({n / 10, size_t{10000}, 256 * h->prm.num_clusters}));
-    try {
+  };
+  try {
+    // training needs at least a row a centroid; one block trains one centroid a row when there are fewer
+    if (batch == 0 || n <= batch || n < h->prm.num_clusters) {
+      if (!contiguous || h->pdim != h->dim) {
+        copy(n, [](size_t i) { return i; });
+        contiguous = block.data();
+      }
+      g.ix->add(contiguous, n, a);
+      std::vector<float>().swap(block);  // freed before the reserve below
+      // Room for the marked rows and the adds. After the add, never before it: the first add into an untrained index builds a second index
+      // of the same capacity and moves it in, so a block reserved first would be held, zero-filled, beside the new one and then thrown away.
+      // The library zero-fills what it reserves.
+      make_room();
+    } else {
+      const size_t sample = std::min(n, std::max({n / 10, size_t{10000}, 256 * h->prm.num_clusters}));
       copy(sample, [&](size_t i) { return i * n / sample; });  // evenly over the whole list, the latest rows too
       g.ix->train(block.data(), sample, threads);
       std::vector<float>().swap(block);
-      g.ix->reserve(room);  // trained: the adds go into this index
+      make_room();  // trained: the adds go into this index
       for (size_t first = 0; first < n; first += batch) {
         const size_t count = std::min(batch, n - first);
         copy(count, [&](size_t i) { return first + i; });
         g.ix->add(block.data(), count, a);
       }
-    } catch (...) {
-      g.ix = new_index(h);  // no rows in the library without the tables: a build can be tried again
-      throw;
     }
+    graph_tables(g, n, room, at);
+  } catch (...) {
+    g = Graph();  // no rows in the library without the tables: a build can be tried again
+    g.ix = new_index(h);
+    throw;
   }
-  graph_tables(g, n, room, at);
 }
 
 // Logged writes a rebuild replays under the exclusive lock at a time. An add through the codes costs 1 to 2 ms, so a step holds searches back
@@ -456,17 +462,23 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors)
   if (n && (!ids || !vectors)) return fail(h, BK_E_ARG, "ids or vectors is NULL");
   Lock lk(h->mu);
   if (!h->g.ext.empty()) return fail(h, BK_E_STATE, "bk_build needs an empty index");
+  {
   std::unordered_set<uint64_t> seen;
   seen.reserve(n * 2);
   for (uint64_t i = 0; i < n; ++i) {
     if (!seen.insert(ids[i]).second || ids[i] >= (1ull << 63)) return fail(h, BK_E_ARG, "duplicate or too large id in bk_build");
     if (const char* why = bad_vector(h, vectors + i * h->dim)) return fail(h, BK_E_ARG, why);
   }
-  h->built = true;
+  }  // the set of ids is freed here, before the trim below
   note_owner(h);
-  if (n == 0) return BK_OK;
+  if (n == 0) {
+    h->built = true;
+    return BK_OK;
+  }
   auto at = [&](size_t i) { return std::pair<uint64_t, const float*>(ids[i], vectors + i * h->dim); };
   graph_fill(h, h->g, n, at, vectors, h->prm.build_batch, h->threads);
+  h->built = true;
+  lk.unlock();
   malloc_trim(0);  // the sample and the batches go back to the system
   return BK_OK;
   GUARD_END(h)
@@ -481,7 +493,7 @@ int bk_add(bk_index* h, uint64_t id, const float* vector) {
   if (!h->built) return fail(h, BK_E_STATE, "bk_add before bk_build: the library trains on the first add");
   if (h->g.live.count(id)) return fail(h, BK_E_EXISTS, "id is live");
   graph_add(h, h->g, id, vector);
-  if (h->rebuilding) h->log.push_back({id, vector});
+  if (h->logging) h->log.push_back({id, vector});
   return BK_OK;
   GUARD_END(h)
 }
@@ -497,7 +509,7 @@ int bk_remove(bk_index* h, uint64_t id) {
   Lock lk(h->mu);
   if (!h->g.live.count(id)) return fail(h, BK_E_NOT_FOUND, "id is not live");
   graph_remove(h->g, id);
-  if (h->rebuilding) h->log.push_back({id, nullptr});
+  if (h->logging) h->log.push_back({id, nullptr});
   return BK_OK;
   GUARD_END(h)
 }
@@ -556,7 +568,7 @@ int bk_maintain(bk_index* h, uint64_t, uint32_t* did_work) {
       if (!g.ptr[i]) return BK_OK;  // a loaded index has no vectors to rebuild from
       rows.emplace_back(g.ext[i], g.ptr[i]);
     }
-    h->rebuilding = true;
+    h->rebuilding = h->logging = true;
     h->log.clear();
   }
   Graph fresh, old;  // the old graph is freed below, after the locks are released
@@ -576,7 +588,7 @@ int bk_maintain(bk_index* h, uint64_t, uint32_t* did_work) {
         if (h->log.size() <= kReplayStep || round >= kMaxRounds) {
           apply(h, fresh, h->log);
           h->log.clear();
-          h->rebuilding = false;
+          h->logging = false;
           old = std::move(h->g);
           h->g = std::move(fresh);
           break;
@@ -587,7 +599,7 @@ int bk_maintain(bk_index* h, uint64_t, uint32_t* did_work) {
     }
   } catch (...) {
     Lock lk(h->mu);
-    h->rebuilding = false;
+    h->rebuilding = h->logging = false;
     h->log.clear();
     throw;
   }
@@ -598,6 +610,7 @@ int bk_maintain(bk_index* h, uint64_t, uint32_t* did_work) {
   malloc_trim(0);
   {
     Lock lk(h->mu);
+    h->rebuilding = false;
     ++h->rebuilds;
     h->rows_rebuilt += n_rows;
     h->cleanup_ms += clock_ms(CLOCK_MONOTONIC) - wall0;

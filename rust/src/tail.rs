@@ -693,6 +693,19 @@ impl TailRef {
         // a row whose upper end is below k lower ends is not among the k best; every other one is scored in fp32
         let least = floor.least().unwrap_or(f32::NEG_INFINITY);
         kept.retain(|&(upper, ..)| upper >= least);
+        let first = (2 * floor.cap).min(kept.len());
+        if self.one.is_some() && first < kept.len() {
+            kept.select_nth_unstable_by(first, |a, b| b.0.total_cmp(&a.0));
+            let mut exact = TopK::new(floor.cap);
+            let mut buf = Vec::new();
+            for &(_, slot, id) in &kept[..first] {
+                let (c, start) = locate(slot, self.max);
+                let row = self.chunks[c].row(slot - start, scan.dim, &mut buf);
+                exact.offer(scan.exact(query, row), id, slot);
+            }
+            let kth = exact.least().unwrap_or(f32::NEG_INFINITY);
+            kept.retain(|&(upper, ..)| upper >= kth);
+        }
         let mut top = TopK::new(floor.cap);
         let mut bufs: [Vec<f32>; 4] = Default::default();
         let at = |slot: usize| {
@@ -798,6 +811,7 @@ impl TailRef {
                         return Scanned::Stopped;
                     }
                     if let Some(kept) = kept.as_deref_mut()
+                        && one.is_none()
                         && kept.len() >= judge_from
                         && offered >= GIVE_UP_HITS.saturating_mul(top.cap)
                         && 2 * kept.len() > offered

@@ -10,8 +10,9 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 use std::task::{Context as TaskCx, Poll, Waker};
 
 use diskann::error::Infallible;
+use diskann::graph::ext::labeled::{Filtered, QueryLabelProvider};
 use diskann::graph::glue::{self, DefaultPostProcessor};
-use diskann::graph::search::Knn;
+use diskann::graph::search::{AdaptiveL, InlineFilterSearch, Knn, MultihopFilterSearch};
 use diskann::graph::workingset;
 use diskann::graph::{AdjacencyList, DiskANNIndex, InplaceDeleteMethod, config};
 use diskann::neighbor::{BackInserter, Neighbor};
@@ -367,6 +368,37 @@ fn units_to_code_any(u: &[f32], code: &[u8]) -> f32 {
     sum.iter().sum::<f32>() + rest
 }
 
+/// How a filtered search walks the graph, both DiskANN3's own.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Walk {
+    /// the walk goes through every row and keeps the allowed ones; the list grows when few of the first `sample` rows are allowed, at
+    /// most `most` times
+    Inline { sample: usize, most: f64 },
+    /// the walk goes through allowed rows only, and looks two links far past the others
+    Multihop,
+}
+
+/// The allowed rows as the library asks for them: by slot.
+struct Allowed<'a> {
+    mem: &'a Mem,
+    /// row ids, ascending
+    ids: &'a [i64],
+}
+impl std::fmt::Debug for Allowed<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::write!(f, "{} allowed rows", self.ids.len())
+    }
+}
+impl QueryLabelProvider<u32> for Allowed<'_> {
+    fn is_match(&self, slot: u32) -> bool {
+        slot != START
+            && self
+                .ids
+                .binary_search(&self.mem.slot(slot).row.load(Relaxed))
+                .is_ok()
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Build {
     pub degree: usize,
@@ -512,8 +544,39 @@ impl Graph {
 
     /// The rows of the `l` nearest codes that the search list of size `l` finds, nearest first by the distance of the codes. With
     /// `estimate`, each comes with the squared L2 distance from `q` itself (not from its code) to the decoded code of the row.
-    pub fn search(&self, q: &[f32], l: usize, estimate: bool) -> ANNResult<Vec<(i64, f32)>> {
+    /// `only` leaves rows out by id (ids ascending), with DiskANN3's filtered search.
+    pub fn search(
+        &self,
+        q: &[f32],
+        l: usize,
+        estimate: bool,
+        only: Option<(&[i64], Walk)>,
+    ) -> ANNResult<Vec<(i64, f32)>> {
         let code = self.encode(q)?;
+        let mem = self.mem();
+        let mut out = vec![Neighbor::<u32>::default(); l];
+        let params = Knn::new(l, None).map_err(|e| ANNError::message(format!("{e:?}")))?;
+        let mut buffer = BackInserter::new(out.as_mut_slice());
+        let st = match only {
+            None => block_on(self.ix.search(params, &Strategy, &Ctx, &*code, &mut buffer))?,
+            Some((ids, walk)) => {
+                let allowed = Allowed { mem, ids };
+                let strategy = Filtered::new(Strategy, &allowed);
+                match walk {
+                    Walk::Inline { sample, most } => {
+                        let adaptive = AdaptiveL::new(sample, most)
+                            .map_err(|e| ANNError::message(format!("{e}")))?;
+                        let p = InlineFilterSearch::new(params, Some(adaptive));
+                        block_on(self.ix.search(p, &strategy, &Ctx, &*code, &mut buffer))?
+                    }
+                    Walk::Multihop => {
+                        let p = MultihopFilterSearch::new(params);
+                        block_on(self.ix.search(p, &strategy, &Ctx, &*code, &mut buffer))?
+                    }
+                }
+            }
+        };
+        let n = st.result_count.into_usize().min(l);
         // the query in the units of the codes
         let inverse = 1.0 / self.step_size();
         let units: Vec<f32> = if estimate {
@@ -525,17 +588,6 @@ impl Graph {
             Vec::new()
         };
         let square = self.step_size() * self.step_size();
-        let mut out = vec![Neighbor::<u32>::default(); l];
-        let params = Knn::new(l, None).map_err(|e| ANNError::message(format!("{e:?}")))?;
-        let st = block_on(self.ix.search(
-            params,
-            &Strategy,
-            &Ctx,
-            &*code,
-            &mut BackInserter::new(out.as_mut_slice()),
-        ))?;
-        let n = st.result_count.into_usize().min(l);
-        let mem = self.mem();
         Ok(out[..n]
             .iter()
             .filter(|x| !mem.dead(*x.id()))

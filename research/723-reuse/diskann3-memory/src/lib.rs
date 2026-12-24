@@ -37,7 +37,7 @@ use diskann_vector::DistanceFunction;
 use diskann_vector::distance::Metric;
 use rusqlite::{Connection, OptionalExtension, params};
 
-pub use graph::Build;
+pub use graph::{Build, Walk};
 use graph::{Graph, Slots};
 use snapshot::Anchor;
 
@@ -73,6 +73,11 @@ pub struct Options {
     /// below this many rows there is no graph, and a search compares every row of `base`
     pub min_rows: usize,
     pub apply: Apply,
+    /// how `search_filtered` walks the graph
+    pub walk: Walk,
+    /// `search_filtered` compares the allowed rows exactly, without the graph, when they are at most this many, or at most 2% of the
+    /// rows of the graph (below that share the walk's recall falls, and an exact comparison is about 2 us a row). 0 always walks.
+    pub filter_exact: usize,
     /// called at named points, so that a test can kill the process there
     pub hook: fn(&str),
 }
@@ -95,6 +100,8 @@ impl Options {
             threads: std::thread::available_parallelism().map_or(1, |n| n.get()),
             min_rows: 1000,
             apply: Apply::Background,
+            walk: Walk::Multihop,
+            filter_exact: 2000,
             hook: |_| {},
         }
     }
@@ -118,6 +125,10 @@ pub struct Stats {
     pub reloads: u64,
     /// searches that compared every row of `base` because the graph could not be related to their view
     pub full_scans: u64,
+    /// filtered searches that compared the allowed rows exactly because there were few
+    pub filter_exact: u64,
+    /// filtered searches that did the same after the graph walk met too few of them
+    pub filter_fallbacks: u64,
     pub errors: u64,
     pub last_error: String,
 }
@@ -213,6 +224,13 @@ struct Shared {
 pub struct Index {
     s: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
+}
+
+/// The `k` nearest of `hits`, nearest first.
+fn nearest(mut hits: Vec<(i64, f32)>, k: usize) -> Vec<(i64, f32)> {
+    hits.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+    hits.truncate(k);
+    hits
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -418,7 +436,21 @@ impl Index {
 
     /// The nearest `k` rows as this connection sees them, its own uncommitted writes included: (id, distance), nearest first.
     pub fn search(&self, c: &Connection, q: &[f32], k: usize) -> Res<Vec<(i64, f32)>> {
-        self.s.search(c, q, k)
+        self.s.search(c, q, k, None)
+    }
+    /// `search` over the rows of `allowed` only (row ids, ascending, each once). It answers for the view of `c` as `search` does, and
+    /// returns `k` rows whenever that many of `allowed` are in `base`. Ids that `base` does not hold are ignored.
+    pub fn search_filtered(
+        &self,
+        c: &Connection,
+        q: &[f32],
+        k: usize,
+        allowed: &[i64],
+    ) -> Res<Vec<(i64, f32)>> {
+        if !allowed.is_sorted_by(|a, b| a < b) {
+            return Err("the allowed ids are not ascending".into());
+        }
+        self.s.search(c, q, k, Some(allowed))
     }
     pub fn set_effort(&self, l_search: usize, rerank: usize) {
         self.s.l_search.store(l_search, Relaxed);
@@ -496,7 +528,7 @@ impl Index {
         let mut out = Vec::new();
         // a changed row still has the code of its old vector here; a search hides it and compares it exactly
         let tail = self.s.tail(c, self.s.applied())?;
-        for (id, est) in g.search(&q, self.s.l_search.load(Relaxed), true)? {
+        for (id, est) in g.search(&q, self.s.l_search.load(Relaxed), true, None)? {
             if !tail.contains_key(&id)
                 && let Some(v) = row_vector(o, c, id)?
             {
@@ -574,7 +606,29 @@ impl Shared {
         Ok(out)
     }
 
-    fn search(&self, c: &Connection, q: &[f32], k: usize) -> Res<Vec<(i64, f32)>> {
+    /// Every row of `ids` that this view holds, compared exactly.
+    fn compare(
+        &self,
+        c: &Connection,
+        ids: impl Iterator<Item = i64>,
+        hits: &mut Vec<(i64, f32)>,
+        d: &dyn Fn(&[f32]) -> f32,
+    ) -> Res<()> {
+        for id in ids {
+            if let Some(v) = row_vector(&self.o, c, id)? {
+                hits.push((id, d(&v)));
+            }
+        }
+        Ok(())
+    }
+
+    fn search(
+        &self,
+        c: &Connection,
+        q: &[f32],
+        k: usize,
+        allowed: Option<&[i64]>,
+    ) -> Res<Vec<(i64, f32)>> {
         if q.len() != self.o.dim {
             return Err("the query has another dimension".into());
         }
@@ -591,6 +645,19 @@ impl Shared {
             None
         };
         let g = self.graph.read().unwrap_or_else(PoisonError::into_inner);
+        let may = |id: i64| allowed.is_none_or(|a| a.binary_search(&id).is_ok());
+        // few allowed rows: reading them all is cheaper or better than the graph, and exact
+        if let Some(a) = allowed {
+            let few = match self.o.filter_exact {
+                0 => k,
+                n => n.max(g.as_ref().map_or(0, Graph::len) / 50).max(k),
+            };
+            if a.len() <= few {
+                lock(&self.stats).filter_exact += 1;
+                self.compare(c, a.iter().copied(), &mut hits, &d)?;
+                return Ok(nearest(hits, k));
+            }
+        }
         // The newest row of the view first, then `applied`: the log rows that a trim had removed before this view was taken are then
         // all at or below `applied`.
         let view = newest(c)?;
@@ -613,8 +680,11 @@ impl Shared {
                 let mut st = c.prepare_cached("SELECT id, v FROM base")?;
                 let mut rows = st.query([])?;
                 while let Some(r) = rows.next()? {
-                    let v = vector(&self.o, r.get_ref(1)?.as_blob()?)?;
-                    hits.push((r.get(0)?, d(&v)));
+                    let id = r.get(0)?;
+                    if may(id) {
+                        let v = vector(&self.o, r.get_ref(1)?.as_blob()?)?;
+                        hits.push((id, d(&v)));
+                    }
                 }
             }
             Some(g) => {
@@ -632,7 +702,7 @@ impl Shared {
                 if cache.rows.len() > 4 * tail.len() + 1024 {
                     cache.rows.clear();
                 }
-                for (&id, &(seq, tag)) in &tail {
+                for (&id, &(seq, tag)) in tail.iter().filter(|(id, _)| may(**id)) {
                     let v = match cache.rows.get(&tag) {
                         Some((_, v)) => v.clone(),
                         // absent from `base`: deleted
@@ -648,12 +718,19 @@ impl Shared {
                     hits.push((id, d(&v)));
                 }
                 drop(cache);
-                self.recheck(c, g, &q, k, view.seq, &tail, &mut hits, &d)?;
+                self.recheck(c, g, &q, k, view.seq, &tail, allowed, &mut hits, &d)?;
             }
         }
-        hits.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
-        hits.truncate(k);
-        Ok(hits)
+        // fewer than `k` of more than `filter_exact` allowed rows: the walk, or the hidden rows, left some out
+        if let Some(a) = allowed
+            && graph.is_some()
+            && hits.len() < k
+        {
+            lock(&self.stats).filter_fallbacks += 1;
+            hits.clear();
+            self.compare(c, a.iter().copied(), &mut hits, &d)?;
+        }
+        Ok(nearest(hits, k))
     }
 
     /// Adds to `hits` (which holds the changed rows, already compared exactly) the graph's candidates that can be among the `k` nearest.
@@ -679,6 +756,7 @@ impl Shared {
         k: usize,
         view: i64,
         tail: &HashMap<i64, (i64, i64)>,
+        allowed: Option<&[i64]>,
         hits: &mut Vec<(i64, f32)>,
         d: &dyn Fn(&[f32]) -> f32,
     ) -> Res<()> {
@@ -688,33 +766,36 @@ impl Shared {
         // The rows that the graph holds newer than this view: hidden in the graph, and compared as this view has them. They are read
         // from the history after the graph search, which names a row before it changes the graph.
         let mut newer = HashSet::new();
+        let only = allowed.map(|a| (a, self.o.walk));
         let found = loop {
-            let found = g.search(q, l, bounded)?;
+            let found = g.search(q, l, bounded, only)?;
+            // A walk that filled less than half of its list with allowed rows met too few of them to trust: the allowed rows lie
+            // away from where the query led it. Compare them all.
+            if let Some(a) = allowed
+                && found.len() * 2 < l.min(a.len())
+            {
+                lock(&self.stats).filter_fallbacks += 1;
+                hits.clear();
+                return self.compare(c, a.iter().copied(), hits, d);
+            }
             {
                 let h = lock(&self.history);
                 let from = h.changes.partition_point(|&(v, _)| v <= view);
-                newer.extend(
-                    h.changes
-                        .range(from..)
-                        .map(|&(_, id)| id)
-                        .filter(|id| !tail.contains_key(id)),
-                );
+                newer.extend(h.changes.range(from..).map(|&(_, id)| id).filter(|id| {
+                    !tail.contains_key(id) && allowed.is_none_or(|a| a.binary_search(id).is_ok())
+                }));
             }
             // hidden rows take places in the list: when a quarter of it is lost, search with a longer one
             let hidden = found
                 .iter()
                 .filter(|(id, _)| tail.contains_key(id) || newer.contains(id))
                 .count();
-            if hidden * 4 < l || found.len() * 2 < l || l >= g.len() {
+            if hidden * 4 < l || found.len() * 2 < l.min(g.len()) || l >= g.len() {
                 break found;
             }
             l *= 2;
         };
-        for &id in &newer {
-            if let Some(v) = row_vector(&self.o, c, id)? {
-                hits.push((id, d(&v)));
-            }
-        }
+        self.compare(c, newer.iter().copied(), hits, d)?;
         let mut seen = HashSet::new();
         let candidates = found
             .into_iter()

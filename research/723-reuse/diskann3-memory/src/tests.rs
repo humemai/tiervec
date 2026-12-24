@@ -683,6 +683,77 @@ impl T {
         self.state(&ix, &c, "after that restore")
     }
 
+    /// A filtered search returns only allowed rows and `k` of them, also for rows that the graph does not have yet or has newer than
+    /// the view.
+    fn filtered(&mut self) -> Res<()> {
+        let n = self.n;
+        let c = self.fresh(n)?;
+        for (exact, what) in [(0, "graph walk"), (usize::MAX, "exact")] {
+            let mut o = self.opts();
+            o.apply = Apply::Manual;
+            o.filter_exact = exact;
+            let ix = self.open(o)?;
+            let reader = self.conn()?;
+            reader.execute_batch("BEGIN")?;
+            let before = Self::base_ids(&reader)?;
+            // not in the graph: new rows, some allowed and some not; deleted and changed rows
+            let first = 1 + Self::base_ids(&c)?.last().copied().unwrap_or(0);
+            c.execute_batch("BEGIN")?;
+            for i in 0..200 {
+                self.put(&c, first + i, n + i as usize)?;
+            }
+            for &id in before.iter().step_by(7) {
+                self.del(&c, id)?;
+            }
+            c.execute_batch("COMMIT")?;
+            for settled in [false, true] {
+                if settled {
+                    Self::settle(&ix)?;
+                }
+                for (name, view) in [("the old view", &reader), ("now", &c)] {
+                    let ids = Self::base_ids(view)?;
+                    let allowed: Vec<i64> = ids.iter().copied().filter(|i| i % 3 == 0).collect();
+                    let (mut wrong, mut short, mut own) = (0, 0, 0);
+                    for i in 0..50 {
+                        // rows by their own vector: every third one is allowed
+                        let id = ids[i * ids.len() / 50];
+                        let b: Vec<u8> =
+                            view.query_row("SELECT v FROM base WHERE id = ?1", [id], |r| r.get(0))?;
+                        let q: Vec<f32> = b
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .map(|x| f32::from_le_bytes(*x))
+                            .collect();
+                        let got = ix
+                            .search_filtered(view, &q, 10, &allowed)
+                            .map_err(|e| e.to_string())?;
+                        short += usize::from(got.len() != 10);
+                        wrong += got
+                            .iter()
+                            .filter(|h| allowed.binary_search(&h.0).is_err())
+                            .count();
+                        own += usize::from(id % 3 == 0 && !got.iter().any(|h| h.1.abs() < 1e-4));
+                    }
+                    self.check(
+                        wrong == 0 && short == 0 && own <= 1,
+                        format!("filtered {what}, {name} (graph changed {settled}): {wrong} rows not allowed, {short} searches short of 10, {own} own rows missed"),
+                    );
+                }
+            }
+            reader.execute_batch("COMMIT")?;
+            let few: Vec<i64> = Self::base_ids(&c)?.into_iter().take(4).collect();
+            let got = ix
+                .search_filtered(&c, &self.bin.row(0), 10, &few)
+                .map_err(|e| e.to_string())?;
+            self.check(
+                got.len() == 4,
+                format!("filtered {what}: {} rows for 4 allowed", got.len()),
+            );
+        }
+        Ok(())
+    }
+
     fn growing_from_empty(&mut self) -> Res<()> {
         let c = self.fresh(0)?;
         let ix = self.manual()?;
@@ -827,6 +898,7 @@ pub fn test_cmd(a: &Args) -> Res<()> {
     t.old_reader()?;
     t.second_index()?;
     t.backup_older_than_the_saved_rows()?;
+    t.filtered()?;
     t.bounded_recheck()?;
     t.drifted_cluster()?;
     t.growing_from_empty()?;

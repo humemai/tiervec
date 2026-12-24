@@ -133,4 +133,4 @@ The stream, the pacing, and the scorer are the `run.rs` and `data.rs` of [`../di
 
 ## Filtered search inside SQLite
 
-[`src/filter.rs`](src/filter.rs) and the kit [`kit-sqlfilter/`](kit-sqlfilter/) measure a filtered search without writes: tiervec, vec1 (flat and IVF, with its metadata filter and with all rows in order), and exact comparison in SQL of the rows that the condition selects. DiskANN3 has no filtered search in this prototype yet. No results yet.
+[`src/filter.rs`](src/filter.rs) and the kit [`kit-sqlfilter/`](kit-sqlfilter/) measure a filtered search without writes: tiervec, DiskANN3, vec1 (flat and IVF, with its metadata filter and with all rows in order), and exact comparison in SQL of the rows that the condition selects. No results yet.

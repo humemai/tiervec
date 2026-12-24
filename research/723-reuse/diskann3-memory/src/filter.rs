@@ -1,7 +1,8 @@
 //! Filtered search inside SQLite, without writes: `filtertruth` (the filter columns and the exact filtered answers), `filterdb` (one
 //! database per engine, used by every case) and `filterrun` (every case, one search thread).
 //!
-//! The host table is `items(id, r, c, v)` with an index on `r` and on `c`. A case allows a share of the rows: `random` is `r < share`
+//! The host table is `items(id, r, c, v)` with an index on `r` and on `c` (for `dkm`, whose layer reads `base(id, v)`, the vectors are
+//! in `base` and `items` has no `v`). A case allows a share of the rows: `random` is `r < share`
 //! (rows spread at random), `near` is `c < share` (the rows most like one of a few center rows, so they lie close together). An engine
 //! gets the ids that the condition selects as a set, and the time to read that set from SQLite is part of its search time.
 use crate::arms::{self, bytes_of, tx};
@@ -10,6 +11,7 @@ use crate::vec1::{open_vec1, train};
 use crate::{Args, Res};
 use bakeoff_stream::proc::{cpu_s, status};
 use bakeoff_stream::score::{choose_effort, pct};
+use diskann3_memory_proto::{Apply, Index};
 use rusqlite::{Connection, params};
 use std::fmt::Write as _;
 use std::io::Write;
@@ -229,11 +231,17 @@ fn config() -> tiervec::Config {
 
 fn known(engine: &str) -> Res<()> {
     match engine {
-        "exact" | "tiervec" | "vec1-flat" | "vec1-ivf" => Ok(()),
-        // the place of DiskANN3: a filtered search of the layer (src/lib.rs) is made on branch research/diskann3-layer-723
-        "dkm" => Err("dkm: the layer has no filtered search yet".into()),
+        "exact" | "tiervec" | "vec1-flat" | "vec1-ivf" | "dkm" => Ok(()),
         _ => Err("--engine is exact, tiervec, vec1-flat, vec1-ivf or dkm".into()),
     }
+}
+
+/// The layer of the arm `dkm`, with its settings; nothing is written during the cases, so no background thread.
+fn open_layer(db: &Path, dim: usize) -> Res<Index> {
+    let mut o = arms::options(dim);
+    o.apply = Apply::Manual;
+    o.threads = 3;
+    Ok(Index::open(db, o).map_err(|e| e.to_string())?)
 }
 
 /// `filterdb --engine E --pool P --n N --dir D --db F`
@@ -244,7 +252,7 @@ pub fn db_cmd(a: &Args) -> Res<()> {
     let n: usize = a.num("n", None);
     let dir = PathBuf::from(a.req("dir"));
     let db = PathBuf::from(a.req("db"));
-    for e in ["", "-wal", "-shm"] {
+    for e in ["", "-wal", "-shm", ".dkindex", ".dkindex.lock"] {
         let _ = std::fs::remove_file(format!("{}{e}", db.display()));
     }
     let column = std::fs::read(dir.join("c.bin"))?;
@@ -254,19 +262,33 @@ pub fn db_cmd(a: &Args) -> Res<()> {
     let c = open_vec1(&db)?;
     let started = Instant::now();
     let is_vec1 = engine.starts_with("vec1");
-    c.execute_batch(
-        "CREATE TABLE items(id INTEGER PRIMARY KEY, r INTEGER NOT NULL, c INTEGER NOT NULL, v BLOB NOT NULL)",
-    )?;
+    let dkm = engine == "dkm";
+    c.execute_batch(if dkm {
+        "CREATE TABLE items(id INTEGER PRIMARY KEY, r INTEGER NOT NULL, c INTEGER NOT NULL);
+         CREATE TABLE base(id INTEGER PRIMARY KEY, v BLOB NOT NULL)"
+    } else {
+        "CREATE TABLE items(id INTEGER PRIMARY KEY, r INTEGER NOT NULL, c INTEGER NOT NULL, v BLOB NOT NULL)"
+    })?;
     if is_vec1 {
         // the filter columns are also metadata columns of vec1, so that its own filtered scan can be measured
         c.execute_batch("CREATE VIRTUAL TABLE v USING vec1(vector, r, c)")?;
     }
     tx(&c, || {
-        let mut st = c.prepare("INSERT INTO items(id, r, c, v) VALUES (?1, ?2, ?3, ?4)")?;
+        let mut st = c.prepare(if dkm {
+            "INSERT INTO items(id, r, c) VALUES (?1, ?2, ?3)"
+        } else {
+            "INSERT INTO items(id, r, c, v) VALUES (?1, ?2, ?3, ?4)"
+        })?;
         for i in 0..n {
             let id = i as u32 + 1;
             let near = u16::from_le_bytes([column[2 * i], column[2 * i + 1]]);
-            st.execute(params![id, random_column(id), near, bin.bytes(i)])?;
+            if dkm {
+                st.execute(params![id, random_column(id), near])?;
+                c.prepare_cached("INSERT INTO base(id, v) VALUES (?1, ?2)")?
+                    .execute(params![id, bin.bytes(i)])?;
+            } else {
+                st.execute(params![id, random_column(id), near, bin.bytes(i)])?;
+            }
         }
         if is_vec1 {
             c.execute_batch("INSERT INTO v(rowid, vector, r, c) SELECT id, v, r, c FROM items")?;
@@ -301,13 +323,19 @@ pub fn db_cmd(a: &Args) -> Res<()> {
             }
             ix.maintain(&c)?;
         }
+        "dkm" => {
+            // the graph is built at the first open and saved, so that a run loads it
+            let ix = open_layer(&db, bin.d)?;
+            ix.snapshot().map_err(|e| e.to_string())?;
+        }
         _ => {}
     }
     let build_s = started.elapsed().as_secs_f64();
     c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+    let saved = std::fs::metadata(format!("{}.dkindex", db.display())).map_or(0, |m| m.len());
     println!(
         "{{\"engine\":\"{engine}\",\"n\":{n},\"build_s\":{build_s:.1},\"db_bytes\":{},\"vmhwm_kib\":{}}}",
-        std::fs::metadata(&db)?.len(),
+        std::fs::metadata(&db)?.len() + saved,
         status("VmHWM:")
     );
     Ok(())
@@ -350,6 +378,7 @@ struct Engine {
     name: String,
     n: usize,
     ix: Option<SqliteIndex>,
+    layer: Option<Index>,
     scratch: Scratch,
 }
 impl Engine {
@@ -357,13 +386,13 @@ impl Engine {
     fn methods(&self) -> &'static [&'static str] {
         match self.name.as_str() {
             "exact" => &["sql"],
-            "tiervec" => &["filter"],
+            "tiervec" | "dkm" => &["filter"],
             // vec1's own filter in the scan, and what HumemDB does for a large selection: all rows in order, the first that pass
             _ => &["metadata", "all-rows"],
         }
     }
     fn has_effort(&self) -> bool {
-        self.name == "tiervec" || self.name == "vec1-ivf"
+        matches!(self.name.as_str(), "tiervec" | "dkm" | "vec1-ivf")
     }
     /// One search: the ids, and the microseconds that reading the row set took.
     fn search(
@@ -376,13 +405,26 @@ impl Engine {
         let blob = bytes_of(q);
         let ivf = self.name == "vec1-ivf";
         let started = Instant::now();
+        // the layer of `dkm` takes the ids ascending: the sort is part of building the set
+        let list = match condition {
+            Some(cond) if self.layer.is_some() => {
+                let mut st = self
+                    .c
+                    .prepare_cached(&format!("SELECT id FROM items WHERE {cond}"))?;
+                let rows = st.query_map([], |r| r.get::<_, i64>(0))?;
+                let mut list = rows.collect::<Result<Vec<_>, _>>()?;
+                list.sort_unstable();
+                Some(list)
+            }
+            _ => None,
+        };
         let set = match condition {
-            Some(cond) if method == "filter" || method == "all-rows" => {
+            Some(cond) if self.layer.is_none() && (method == "filter" || method == "all-rows") => {
                 Some(Set::read(&self.c, cond, self.n)?)
             }
             _ => None,
         };
-        let set_us = if set.is_some() {
+        let set_us = if set.is_some() || list.is_some() {
             started.elapsed().as_micros() as u64
         } else {
             0
@@ -392,7 +434,17 @@ impl Engine {
             let rows = st.query_map(p, |r| r.get(0))?;
             Ok(rows.collect::<Result<_, _>>()?)
         };
-        let found = if let Some(ix) = &self.ix {
+        let found = if let Some(layer) = &self.layer {
+            layer.set_effort(effort, arms::options(1).rerank.min(effort));
+            let hits = match &list {
+                Some(allowed) => layer.search_filtered(&self.c, q, K, allowed),
+                None => layer.search(&self.c, q, K),
+            };
+            hits.map_err(|e| e.to_string())?
+                .into_iter()
+                .map(|h| h.0 as u32)
+                .collect()
+        } else if let Some(ix) = &self.ix {
             let mut p = SearchParams::new(K, effort).compact_ef(effort);
             if let Some(set) = &set {
                 p = p.filter(set);
@@ -482,11 +534,17 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     } else {
         None
     };
+    let layer = if name == "dkm" {
+        Some(open_layer(&db, qs[0].len())?)
+    } else {
+        None
+    };
     let mut e = Engine {
         c,
         name: name.clone(),
         n,
         ix,
+        layer,
         scratch: Scratch::new(),
     };
     let tune = groups

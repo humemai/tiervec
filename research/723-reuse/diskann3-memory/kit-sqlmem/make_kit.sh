@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
-# Writes a kit folder for one pushed commit:  bash make_kit.sh <commit, 40 hex> <output dir> [kit name]
+# Writes a kit folder for one pushed commit:  bash make_kit.sh <commit, 40 hex> <output dir> [kit name] [dkm]
+# With `dkm` the kit runs the arm dkm alone, to replace that column of the kit sqlmem-723-20261224v: give the sha256 of that kit's truth
+# file in TRUTH_SHA256.
 set -euo pipefail
 SHA="${1:?commit}"; DEST="${2:?output dir}"; NAME="${3:-sqlmem-723-20261224v}"
 K="$(cd "$(dirname "$0")" && pwd)"
 [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "give the full commit" >&2; exit 2; }
 [ ! -e "$DEST" ] || { echo "$DEST exists: a change is a new kit" >&2; exit 2; }
+VARIANT="${4:-}"
+[[ -z "$VARIANT" || "$VARIANT" = dkm ]] || { echo "the only variant is dkm" >&2; exit 2; }
+[[ -z "$VARIANT" || "${TRUTH_SHA256:-}" =~ ^[0-9a-f]{64}$ ]] || { echo "give TRUTH_SHA256" >&2; exit 2; }
 mkdir -p "$DEST"
 cp "$K/run_ab.sh" "$K/settings.tsv" "$DEST/"
 cat > "$DEST/config.env" <<EOT
@@ -64,5 +69,30 @@ Start a pair when both runs of the pair before it are done. If the lanes run fre
 its start time. host.json counts the other lane's run in "cores that other programs used", and the disk stall is that of the whole host.
 One table beside kit e: kit-sqlmem/summarize.py with the run folders of both kits.
 EOT
+if [ "$VARIANT" = dkm ]; then
+    sed -i 's/sqlmem-723v-work/sqlmem-723w-work/g' "$DEST/config.env"
+    cat >> "$DEST/config.env" <<EOT
+ARMS_LIST=dkm
+LABELS="1m-dkm-r1-bulk 1m-dkm-r2-bulk 1m-dkm-r3-home"
+REUSE_BULK="\${KIT_REUSE_BULK:-/bulk/tk/sqlmem-723v-work}"
+REUSE_HOME="\${KIT_REUSE_HOME:-/home/tk/sqlmem-723v-work}"
+TRUTH_SHA256=$TRUTH_SHA256
+EARLIER=../sqlmem-723-20261224v
+EOT
+    cat > "$DEST/README.txt" <<EOT
+$NAME: the arm dkm of the kit sqlmem-723-20261224v again, with the improved DiskANN3 layer (humemai/tiervec#723).
+Commit $SHA. Kit v is at 17c3fba6b7ee928747060493e31e106cd7a66697.
+
+The same harness, stream, seed, rate, recall target, limits, SQLite settings, 4 cores and two disks as kit v (its README). For the arm
+dkm the program differs from kit v's only in the layer: src/lib.rs, src/graph.rs, src/snapshot.rs. Elsewhere it has new subcommands
+(filtered search) and changes to the vec1 arm and to the summary, which a run of dkm does not execute.
+
+Labels: build; smoke; truth-1m; 1m-dkm-r1-bulk; 1m-dkm-r2-bulk; 1m-dkm-r3-home; summary. Work folders: sqlmem-723w-work on each disk.
+Data copies and truth files of kit v are linked, not written again, after their checksums match (the pool against the first rows of the
+source pool, the queries byte for byte, the truth against TRUTH_SHA256 of config.env). So run build and truth-1m after those of kit v,
+and not beside a timed run: both read several GB. summary puts these runs beside kit v's tv-seg-rc, vec1-ivf and vec1-flat, leaving
+kit v's dkm out.
+EOT
+fi
 (cd "$DEST" && sha256sum run_ab.sh settings.tsv config.env README.txt > SHA256SUMS && bash -n run_ab.sh)
 echo "kit in $DEST"

@@ -2,13 +2,12 @@
 # Filtered search inside SQLite without writes (humemai/tiervec#723): src/filter.rs. The Worker starts it as `bash ./run_ab.sh` with
 # OUT=<label>.
 #   build              clone at the pin and build the program (untimed)
-#   smoke              truth, the four databases, and every case at 20,000 rows, checked (untimed)
+#   smoke              truth, the five databases, and every case at 20,000 rows, checked (untimed)
 #   truth              the filter columns and the exact filtered answers (untimed)
 #   db-<engine>        the one database of an engine, used by all of its cases; its build time, size and peak memory (untimed by the
 #                      results, but give it 4 cores as a run)
-#   run-<engine>-r<i>  every case on that database, one search thread, a quota of 4 cores (timed). engine exact tiervec vec1-flat vec1-ivf
+#   run-<engine>-r<i>  every case on that database, one search thread, a quota of 4 cores (timed). engine exact tiervec dkm vec1-flat vec1-ivf
 #   summary            one table of every run
-# DiskANN3 (engine dkm) has no filtered search in this program yet.
 # Exit: 0 ran, 2 usage or SHA256SUMS, 3 the program failed, 4 precondition, 5 cpus.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; cd "$HERE"
@@ -17,9 +16,9 @@ sha256sum --quiet -c SHA256SUMS || { echo "the files differ from SHA256SUMS: cop
 set -a; . ./config.env; set +a
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 [[ "$KIT_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "KIT_SHA is not a commit: make the kit with make_kit.sh" >&2; exit 2; }
-ENGINES=(exact tiervec vec1-flat vec1-ivf)
-DB='^db-(exact|tiervec|vec1-flat|vec1-ivf)$'
-RUN='^run-(exact|tiervec|vec1-flat|vec1-ivf)-r([123])$'
+ENGINES=(exact tiervec dkm vec1-flat vec1-ivf)
+DB='^db-(exact|tiervec|dkm|vec1-flat|vec1-ivf)$'
+RUN='^run-(exact|tiervec|dkm|vec1-flat|vec1-ivf)-r([123])$'
 [[ "$OUT" =~ ^(build|smoke|truth|summary)$ || "$OUT" =~ $DB || "$OUT" =~ $RUN ]] || { echo "unknown OUT $OUT" >&2; exit 2; }
 R="$HERE/results/$OUT"; mkdir -p "$R" "$WORK/tmp"
 export TMPDIR="$WORK/tmp" CARGO_BUILD_JOBS=4 DK_CACHE_MIB="$CACHE_MIB"

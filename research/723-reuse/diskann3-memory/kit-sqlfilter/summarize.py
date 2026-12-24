@@ -7,10 +7,11 @@ import pathlib
 import statistics
 import sys
 
-ENGINES = ["exact", "tiervec", "vec1-flat", "vec1-ivf"]
+ENGINES = ["exact", "tiervec", "dkm", "vec1-flat", "vec1-ivf"]
 NAMES = {
     ("exact", "sql"): "no index, exact in SQL",
     ("tiervec", "filter"): "tiervec, filter in the search",
+    ("dkm", "filter"): "DiskANN3, filter in the search",
     ("vec1-flat", "metadata"): "vec1 flat, its metadata filter",
     ("vec1-flat", "all-rows"): "vec1 flat, all rows in order",
     ("vec1-ivf", "metadata"): "vec1 IVF, its metadata filter",
@@ -51,7 +52,7 @@ def order(key):
 
 
 print("Search time includes reading the row set where the engine takes a set. 'all rows in order' is what HumemDB does above 100,000")
-print("selected rows. Effort: nprobe (vec1 IVF) or ef (tiervec); 'raised' is the effort that reaches a recall of 0.97 in that case.\n")
+print("selected rows. Effort: nprobe (vec1 IVF), ef (tiervec) or the search list (DiskANN3); 'raised' is the effort that reaches a recall of 0.97 in that case.\n")
 print("| case | queries | engine and method | effort | " + " | ".join(c[0] for c in COLUMNS) + " |")
 print("|---|---|---|---|" + "---|" * len(COLUMNS))
 for key in sorted(rows, key=order):

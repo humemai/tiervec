@@ -137,8 +137,8 @@ for d in map(pathlib.Path, args):
 
 if smoke_ops is not None:
     seen = sorted(k for arms in runs.values() for k in arms)
-    if seen != sorted(["dkm", "tv-segments-recheck", *VEC1]):
-        problems.append(f"the smoke has the runs {seen}, not the four arms of the kit")
+    if seen not in (["dkm"], sorted(["dkm", "tv-segments-recheck", *VEC1])):
+        problems.append(f"the smoke has the runs {seen}, not dkm alone or the four arms")
 for (n, ops), arms in sorted(runs.items()):
     cols = [(a, name, group) for a, name, group in ARMS if a in arms]
     print(f"\n{n:,} rows, {ops:,} operations. Compare only columns of one group.\n")

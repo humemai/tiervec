@@ -22,9 +22,12 @@ sha256sum --quiet -c SHA256SUMS || { echo "the files differ from SHA256SUMS: cop
 set -a; . ./config.env; set +a
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 [[ "$KIT_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "KIT_SHA is not a commit: make the kit with make_kit.sh" >&2; exit 2; }
-ARMS=(dkm tv-seg-rc vec1-ivf vec1-flat)
+# config.env may narrow a kit: ARMS_LIST (its arms), LABELS (its timed runs), REUSE_BULK and REUSE_HOME (work folders of an earlier kit
+# whose data copies and truth files are linked after a checksum, not written again), TRUTH_SHA256, EARLIER (that kit's folder)
+read -ra ARMS <<< "${ARMS_LIST:-dkm tv-seg-rc vec1-ivf vec1-flat}"
 RUN='^1m-(dkm|tv-seg-rc|vec1-ivf|vec1-flat)-r([123])-(bulk|home)$'
 [[ "$OUT" =~ ^(build|smoke|summary|truth-1m)$ || "$OUT" =~ $RUN ]] || { echo "unknown OUT $OUT" >&2; exit 2; }
+if [[ "$OUT" =~ $RUN ]] && [ -n "${LABELS:-}" ] && [[ " $LABELS " != *" $OUT "* ]]; then echo "not a run of this kit: $OUT" >&2; exit 2; fi
 DISK=bulk
 [[ "$OUT" =~ $RUN ]] && DISK="${BASH_REMATCH[3]}"
 work_of() { case "$1" in bulk) echo "$WORK_BULK" ;; home) echo "$WORK_HOME" ;; esac; }
@@ -38,13 +41,24 @@ BIN="$WORK/bin/diskann3-memory-proto"; DATA_POOL="$WORK/data/pool.bin"; DATA_QUE
 fail() { echo "FINAL FAIL $1" | tee -a "$R/console.txt" >&2; exit "${2:-3}"; }
 le32() { local v="$1" i; for i in 0 1 2 3; do printf '%b' "\\x$(printf '%02x' $(((v >> (8 * i)) & 255)))"; done; }
 # the first POOL_ROWS rows of the pool, with their own header (u32 n, u32 d), and the queries, on the disk of a lane
-data_on() { # work folder
+reuse_of() { case "$1" in bulk) echo "${REUSE_BULK:-}" ;; home) echo "${REUSE_HOME:-}" ;; esac; }
+data_on() { # work folder, work folder of an earlier kit or nothing
     [ -s "$POOL" ] && [ -s "$QUERIES" ] || fail "pool or queries missing: $POOL $QUERIES" 4
     mkdir -p "$1/data"
     local n d bytes
     n="$(od -An -tu4 -N4 "$POOL" | tr -d ' ')"; d="$(od -An -tu4 -j4 -N4 "$POOL" | tr -d ' ')"
     [ "$n" -ge "$POOL_ROWS" ] || fail "the pool holds $n rows, $POOL_ROWS are needed" 4
     bytes=$((POOL_ROWS * d * 4))
+    if [ -n "$2" ] && [ -s "$2/data/pool.bin" ] && [ -s "$2/data/queries.bin" ]; then
+        local want have
+        want="$({ le32 "$POOL_ROWS"; le32 "$d"; dd if="$POOL" bs=4M iflag=skip_bytes,count_bytes skip=8 count="$bytes" status=none; } | sha256sum)"
+        have="$(sha256sum < "$2/data/pool.bin")"
+        if [ "$want" = "$have" ] && cmp -s "$QUERIES" "$2/data/queries.bin"; then
+            ln -f "$2/data/pool.bin" "$1/data/pool.bin" && ln -f "$2/data/queries.bin" "$1/data/queries.bin" || fail "link to the data of $2"
+            echo "data linked from $2, checksums equal ${want%% *}" | tee -a "$R/console.txt"; return 0
+        fi
+        echo "the data of $2 differ from the pool: writing a copy" | tee -a "$R/console.txt"
+    fi
     { le32 "$POOL_ROWS"; le32 "$d"; dd if="$POOL" bs=4M iflag=skip_bytes,count_bytes skip=8 count="$bytes" status=none; } > "$1/data/pool.bin.tmp"
     [ "$(stat -c %s "$1/data/pool.bin.tmp")" = $((bytes + 8)) ] || fail "short copy of the pool"
     mv "$1/data/pool.bin.tmp" "$1/data/pool.bin"
@@ -63,7 +77,7 @@ if [ "$OUT" = build ]; then
         w="$(work_of "$disk")"
         mkdir -p "$w/bin" "$w/tmp"
         cp "$C/target/release/diskann3-memory-proto" "$w/bin/"
-        data_on "$w"
+        data_on "$w" "$(reuse_of "$disk")"
         echo "$KIT_SHA" > "$w/BUILT"
         df -h "$w" | tee -a "$R/console.txt"
     done
@@ -112,9 +126,19 @@ disk_json() { printf '{"disk":"%s","work":"%s","device":"%s"}\n' "$DISK" "$WORK"
 case "$OUT" in
     truth-1m)
         t="$WORK_BULK/$(truth_name)"
-        gen "$(field 1m 2)" "$(field 1m 3)" "$t.tmp" || fail truth
-        mv "$t.tmp" "$t"
-        cp "$t" "$WORK_HOME/$(truth_name).tmp" && mv "$WORK_HOME/$(truth_name).tmp" "$WORK_HOME/$(truth_name)"
+        right() { [ -s "$1" ] && { [ -z "${TRUTH_SHA256:-}" ] || [ "$(sha256sum < "$1")" = "$TRUTH_SHA256  -" ]; }; }
+        for disk in bulk home; do
+            w="$(work_of "$disk")"; old="$(reuse_of "$disk")"
+            if [ -n "$old" ] && right "$old/$(truth_name)"; then
+                ln -f "$old/$(truth_name)" "$w/$(truth_name)" || fail truth
+                echo "truth linked from $old" | tee -a "$R/console.txt"
+            else
+                if [ ! -s "$R/truth.tmp" ]; then gen "$(field 1m 2)" "$(field 1m 3)" "$R/truth.tmp" || fail truth; fi
+                right "$R/truth.tmp" || fail "the truth differs from TRUTH_SHA256"
+                cp "$R/truth.tmp" "$w/$(truth_name).tmp" && mv "$w/$(truth_name).tmp" "$w/$(truth_name)" || fail truth
+            fi
+        done
+        rm -f "$R/truth.tmp"
         sha256sum "$t" "$WORK_HOME/$(truth_name)" | tee -a "$R/console.txt" ;;
     smoke)
         w="$WORK/run/smoke"; rm -rf "$w"; mkdir -p "$w"
@@ -133,6 +157,13 @@ case "$OUT" in
         dirs=()
         for d in "$HERE"/results/1m-*-r[123]-*; do [ -d "$d" ] && dirs+=("$d"); done
         [ "${#dirs[@]}" -gt 0 ] || fail "no runs under results/" 4
+        # beside the runs of the earlier kit, without its runs of the arms that this kit replaces
+        if [ -n "${EARLIER:-}" ]; then
+            for d in "$HERE/$EARLIER"/results/1m-*-r[123]-*; do
+                n="${d##*/}"; n="${n#1m-}"; n="${n%-r[123]-*}"
+                [ -d "$d" ] && [[ " ${ARMS[*]} " != *" $n "* ]] && dirs+=("$d")
+            done
+        fi
         uv run --no-project python -I "$C/kit-sqlmem/summarize.py" "${dirs[@]}" > "$R/table.md" || { cat "$R/table.md"; fail summary; }
         cat "$R/table.md" ;;
     *)

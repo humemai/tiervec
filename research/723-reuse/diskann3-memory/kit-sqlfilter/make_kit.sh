@@ -23,10 +23,10 @@ $NAME: filtered search inside SQLite at 1,000,000 vectors of 768 dimensions, cos
 Commit $SHA.
 
 Engines: exact (no index: SQL compares the rows that the condition selects with vec1_cos_distance, what HumemDB does up to 100,000
-selected rows), tiervec (SqliteIndex over items.v, SearchParams::filter with allowed_count), vec1-flat and vec1-ivf (the settings of
+selected rows), tiervec (SqliteIndex over items.v, SearchParams::filter with allowed_count), dkm (DiskANN3 with a change log in
+SQLite, Index::search_filtered over base(id, v); its row set is sorted, inside the timed set), vec1-flat and vec1-ivf (the settings of
 kit sqlmem-723-20261224v). vec1 answers in two ways: with its own metadata-column filter, and by returning all rows in order and keeping
-the first that pass (what HumemDB does above 100,000 selected rows); IVF ranks 200 of them again by their exact vectors. DiskANN3 is not
-in this kit: its filtered search is not there yet.
+the first that pass (what HumemDB does above 100,000 selected rows); IVF ranks 200 of them again by their exact vectors.
 
 Cases: no filter, and 50, 20, 10 and 1 percent of the rows, each spread at random (column r) and close together (column c: the rows most
 like one of 5 center rows; 100 queries near them and 100 pointing elsewhere, reported apart). 200 queries otherwise. The row set is read
@@ -35,8 +35,8 @@ Effort: the least of the grid that reaches recall 0.97 without a filter on 100 o
 of 64 96 140 240 480 1000 (vec1 IVF: cut at the number of buckets, which is the last step) that reaches it, chosen on the
 case's own queries, if one does. 20 queries warm each case, then one timed pass.
 
-Labels: build; smoke; truth; db-<exact|tiervec|vec1-flat|vec1-ivf>; run-<engine>-r<1..3>; summary.
-Order: build, smoke, truth, the four db labels, then the runs, then summary. One run of each (r1) answers the question; r2 and r3 give
+Labels: build; smoke; truth; db-<exact|tiervec|dkm|vec1-flat|vec1-ivf>; run-<engine>-r<1..3>; summary.
+Order: build, smoke, truth, the five db labels, then the runs, then summary. One run of each (r1) answers the question; r2 and r3 give
 the spread. Disk: WORK, about 30 GB. Do not run two runs on one disk at the same time.
 EOT
 (cd "$DEST" && sha256sum run_ab.sh config.env README.txt > SHA256SUMS && bash -n run_ab.sh)

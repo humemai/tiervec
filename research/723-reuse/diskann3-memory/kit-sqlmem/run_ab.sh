@@ -23,7 +23,8 @@ set -a; . ./config.env; set +a
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 [[ "$KIT_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "KIT_SHA is not a commit: make the kit with make_kit.sh" >&2; exit 2; }
 # config.env may narrow a kit: ARMS_LIST (its arms), LABELS (its timed runs), REUSE_BULK and REUSE_HOME (work folders of an earlier kit
-# whose data copies and truth files are linked after a checksum, not written again), TRUTH_SHA256, EARLIER (that kit's folder)
+# whose data copies and truth files are linked after a checksum, not written again), TRUTH_SHA256, EARLIER (that kit's folder),
+# DKM_KIT (see summary)
 read -ra ARMS <<< "${ARMS_LIST:-dkm tv-seg-rc vec1-ivf vec1-flat}"
 RUN='^1m-(dkm|tv-seg-rc|vec1-ivf|vec1-flat)-r([123])-(bulk|home)$'
 [[ "$OUT" =~ ^(build|smoke|summary|truth-1m)$ || "$OUT" =~ $RUN ]] || { echo "unknown OUT $OUT" >&2; exit 2; }
@@ -164,15 +165,25 @@ case "$OUT" in
     summary)
         dirs=()
         for d in "$HERE"/results/1m-*-r[123]-*; do [ -d "$d" ] && dirs+=("$d"); done
+        each=()
         [ "${#dirs[@]}" -gt 0 ] || fail "no runs under results/" 4
-        # beside the runs of the earlier kit, without its runs of the arms that this kit replaces
-        if [ -n "${EARLIER:-}" ]; then
+        # DKM_KIT: the kit of tiervec's new version. One table over it, the dkm runs of DKM_KIT, the vec1 runs of EARLIER, and EARLIER's
+        # one run of tiervec as it was before. Otherwise: beside the runs of the earlier kit, without its runs of the arms that this kit
+        # replaces
+        if [ -n "${DKM_KIT:-}" ]; then
+            each=(--each)
+            for d in "$HERE/$DKM_KIT"/results/1m-dkm-r[123]-* "$HERE/$EARLIER"/results/1m-vec1-{flat,ivf}-r[123]-*; do
+                [ -d "$d" ] && dirs+=("$d")
+            done
+            d="$HERE/$EARLIER/results/1m-tv-seg-rc-r1-home"
+            if [ -d "$d" ]; then dirs+=("before:$d"); else echo "no run of tiervec before the change: $d" | tee -a "$R/console.txt"; fi
+        elif [ -n "${EARLIER:-}" ]; then
             for d in "$HERE/$EARLIER"/results/1m-*-r[123]-*; do
                 n="${d##*/}"; n="${n#1m-}"; n="${n%-r[123]-*}"
                 [ -d "$d" ] && [[ " ${ARMS[*]} " != *" $n "* ]] && dirs+=("$d")
             done
         fi
-        uv run --no-project python -I "$C/kit-sqlmem/summarize.py" "${dirs[@]}" > "$R/table.md" || { cat "$R/table.md"; fail summary; }
+        uv run --no-project python -I "$C/kit-sqlmem/summarize.py" "${each[@]}" "${dirs[@]}" > "$R/table.md" || { cat "$R/table.md"; fail summary; }
         cat "$R/table.md" ;;
     *)
         [[ "$OUT" =~ $RUN ]]

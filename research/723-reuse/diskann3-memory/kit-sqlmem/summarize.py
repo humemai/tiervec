@@ -1,5 +1,8 @@
 """One markdown table per size from run folders (result.jsonl, open.json, and host.json) of this kit:
-    uv run --no-project python -I summarize.py [--smoke OPS] DIR [DIR ...]
+    uv run --no-project python -I summarize.py [--smoke OPS | --each] DIR [DIR ...]
+
+With --each a cell of several runs is the median and then every run, in the order of the folders given. A folder given as
+`before:DIR` is a run of tiervec before the change that it is compared with: it has a column of its own.
 
 A run of the arm vec1-ivf also has retrain.json (`vec1retrain`). A column is one arm, a row one measure; with several runs of an arm a cell is the median and, in brackets, the least and the largest.
 `call` is the time of the call; `due` is from the moment the operation was due (the limits of #723 are on `due`: recall@10 at least 0.95
@@ -15,10 +18,12 @@ RECHECK = "8-bit codes, exact recheck from the host table"
 CODES = "codes only"
 FLAT = "vec1: exact, no training"
 IVF = "vec1: 64-byte OPQ codes, 200 candidates reranked by the exact vectors in vec1's own table"
+BEFORE = "tv-before"  # not an arm: a run given as before:DIR
 ARMS = [  # arm of the program, column, group
     ("dkm", "DiskANN3 background", RECHECK),
     ("tv-segments-recheck", "tiervec segments recheck", RECHECK),
     ("tv-onegraph-t5000-recheck", "tiervec onegraph recheck", RECHECK),
+    (BEFORE, "tiervec before the change", RECHECK),
     ("tv-segments", "tiervec segments", CODES),
     ("tv-onegraph-t5000", "tiervec onegraph", CODES),
     ("vec1-flat", "vec1 flat (HumemDB today)", FLAT),
@@ -92,17 +97,23 @@ def cell(values):
     if d is None:  # yes or no
         return f"{sum(vs)} of {len(vs)}" if len(vs) > 1 else ("yes" if vs[0] else "no")
     mid = f"{statistics.median(vs):.{d}f}"
+    if each and len(vs) > 1:
+        return f"{mid}: " + ", ".join(f"{v:.{d}f}" for v in vs)
     return mid if len(vs) == 1 else f"{mid} [{min(vs):.{d}f}, {max(vs):.{d}f}]"
 
 
 args = sys.argv[1:]
-smoke_ops = None
+smoke_ops, each = None, False
+if args and args[0] == "--each":
+    each, args = True, args[1:]
 if args and args[0] == "--smoke":
     smoke_ops, args = int(args[1]), args[2:]
 
 runs, problems, stopped, incomplete = {}, [], [], []  # (rows, ops) -> arm -> list of measures
 disks = {}  # (rows, ops, arm) -> the disk of each run that names one
-for d in map(pathlib.Path, args):
+for arg in args:
+    before = arg.startswith("before:")
+    d = pathlib.Path(arg.removeprefix("before:"))
     f = d / "result.jsonl"
     results = [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
     opens = [json.loads(x) for x in (d / "open.json").read_text().splitlines()] if (d / "open.json").exists() else []
@@ -121,9 +132,10 @@ for d in map(pathlib.Path, args):
     clean = json.loads(c.read_text().splitlines()[0]) if c.exists() and c.read_text().strip() else {}
     m["open s, after a clean close"] = (clean["open_ms"] / 1000 if clean else None, 2)
     m["rows replayed after a clean close"] = (clean.get("replayed_rows"), 0)
-    runs.setdefault((r["n"], r["ops"]), {}).setdefault(r["kind"], []).append(m)
+    arm = BEFORE if before else r["kind"]
+    runs.setdefault((r["n"], r["ops"]), {}).setdefault(arm, []).append(m)
     if (d / "disk.json").exists():
-        disks.setdefault((r["n"], r["ops"], r["kind"]), []).append(json.loads((d / "disk.json").read_text())["disk"])
+        disks.setdefault((r["n"], r["ops"], arm), []).append(json.loads((d / "disk.json").read_text())["disk"])
     if r["kind"] in VEC1 and r["aborted_at_op"]:
         stopped.append(
             f"{d.name}: {r['kind']} aborted, too far behind, at operation {r['aborted_at_op']:,} of {r['ops']:,}; "
@@ -143,10 +155,12 @@ for d in map(pathlib.Path, args):
 
 if smoke_ops is not None:
     seen = sorted(k for arms in runs.values() for k in arms)
-    if seen not in (["dkm"], sorted(["dkm", "tv-segments-recheck", *VEC1])):
-        problems.append(f"the smoke has the runs {seen}, not dkm alone or the four arms")
+    if seen not in (["dkm"], ["tv-segments-recheck"], sorted(["dkm", "tv-segments-recheck", *VEC1])):
+        problems.append(f"the smoke has the runs {seen}, not dkm or tiervec alone, or the four arms")
 for (n, ops), arms in sorted(runs.items()):
     cols = [(a, name, group) for a, name, group in ARMS if a in arms]
+    if BEFORE in arms:  # the arm that the table is about first, then what it was before
+        cols.sort(key=lambda c: {"tv-segments-recheck": 0, BEFORE: 1}.get(c[0], 2))
     print(f"\n{n:,} rows, {ops:,} operations. Compare only columns of one group.\n")
     print("| measure | " + " | ".join(name for _, name, _ in cols) + " |")
     print("|---|" + "---|" * len(cols))
@@ -169,6 +183,11 @@ print(
     "as after a crash (the runs of the layer before had no save at close). tiervec and vec1 closed normally before their open. "
     "After a clean close: dkm only."
 )
+if any(BEFORE in arms for arms in runs.values()):
+    print(
+        "\nTiervec segments recheck: the adapter that keeps the codes in chunks of their own (_tv_chunk, _tv_ref). Before the change: "
+        "the one run of kit v, without them. Each cell of several runs: the median, then every run."
+    )
 for p in stopped + incomplete + problems:
     print(p)
 if smoke_ops is not None:

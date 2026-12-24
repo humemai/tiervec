@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# Writes a kit folder for one pushed commit:  bash make_kit.sh <commit, 40 hex> <output dir> [kit name] [dkm]
+# Writes a kit folder for one pushed commit:  bash make_kit.sh <commit, 40 hex> <output dir> [kit name] [dkm|tv]
 # With `dkm` the kit runs the arm dkm alone, to replace that column of the kit sqlmem-723-20261224v: give the sha256 of that kit's truth
 # file in TRUTH_SHA256.
+# With `tv` it runs tiervec's arm alone (the adapter with shared chunks), and its summary is one table over kit v, kit w, and itself.
 set -euo pipefail
 SHA="${1:?commit}"; DEST="${2:?output dir}"; NAME="${3:-sqlmem-723-20261224v}"
 K="$(cd "$(dirname "$0")" && pwd)"
 [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "give the full commit" >&2; exit 2; }
 [ ! -e "$DEST" ] || { echo "$DEST exists: a change is a new kit" >&2; exit 2; }
 VARIANT="${4:-}"
-[[ -z "$VARIANT" || "$VARIANT" = dkm ]] || { echo "the only variant is dkm" >&2; exit 2; }
+[[ -z "$VARIANT" || "$VARIANT" = dkm || "$VARIANT" = tv ]] || { echo "the variants are dkm and tv" >&2; exit 2; }
 [[ -z "$VARIANT" || "${TRUTH_SHA256:-}" =~ ^[0-9a-f]{64}$ ]] || { echo "give TRUTH_SHA256" >&2; exit 2; }
 mkdir -p "$DEST"
 cp "$K/run_ab.sh" "$K/settings.tsv" "$DEST/"
@@ -97,6 +98,35 @@ Data copies and truth files of kit v are linked, not written again, after their 
 source pool, the queries byte for byte, the truth against TRUTH_SHA256 of config.env). So run build and truth-1m after those of kit v,
 and not beside a timed run: both read several GB. summary puts these runs beside kit v's tv-seg-rc, vec1-ivf and vec1-flat, leaving
 kit v's dkm out.
+EOT
+fi
+if [ "$VARIANT" = tv ]; then
+    sed -i 's/sqlmem-723v-work/sqlmem-723x-work/g' "$DEST/config.env"
+    cat >> "$DEST/config.env" <<EOT
+ARMS_LIST=tv-seg-rc
+LABELS="1m-tv-seg-rc-r1-bulk 1m-tv-seg-rc-r2-home 1m-tv-seg-rc-r3-bulk 1m-tv-seg-rc-r3-home"
+REUSE_BULK="\${KIT_REUSE_BULK:-/bulk/tk/sqlmem-723v-work}"
+REUSE_HOME="\${KIT_REUSE_HOME:-/home/tk/sqlmem-723v-work}"
+TRUTH_SHA256=$TRUTH_SHA256
+EARLIER=../sqlmem-723-20261224v
+DKM_KIT=../sqlmem-723-20261224w
+EOT
+    cat > "$DEST/README.txt" <<EOT
+$NAME: the arm tv-seg-rc of the kit sqlmem-723-20261224v again, with tiervec's SQLite adapter that writes fewer bytes: it keeps the
+SQ8 codes in chunks of their own (tables _tv_chunk and _tv_ref), so that a merge that keeps the graph writes only the chunks that
+changed (humemai/tiervec#723). Commit $SHA. Kit v is at 17c3fba6b7ee928747060493e31e106cd7a66697.
+
+The same harness, stream, seed, rate, recall target, limits, SQLite settings, 4 cores and two disks as kit v (its README). For the arm
+tv-seg-rc the program differs from kit v's in rust/ (the adapter). Outside it: the image bytes that opentime writes to open.json now
+count the chunks too (src/tv.rs; not a figure of the table: disk in total is the size of the database file, which holds every table),
+and the layer of the arm dkm, its subcommands, and the vec1 arm have changed, which a run of tv-seg-rc does not execute.
+
+Labels: build; smoke; truth-1m; 1m-tv-seg-rc-r1-bulk; 1m-tv-seg-rc-r2-home; 1m-tv-seg-rc-r3-bulk or -home (one of the two); summary.
+Work folders: sqlmem-723x-work on each disk. Data copies and truth files of kit v are linked, not written again, after their checksums
+match. So run build and truth-1m after those of kit v, and not beside a timed run: both read several GB.
+summary: one table of these runs, the dkm runs of kit w, the vec1 runs of kit v, and kit v's run 1m-tv-seg-rc-r1-home as the column
+"tiervec before the change". Each cell of several runs is the median and then every run. A run that is not finished is left out and
+named under the table.
 EOT
 fi
 (cd "$DEST" && sha256sum run_ab.sh settings.tsv config.env README.txt > SHA256SUMS && bash -n run_ab.sh)

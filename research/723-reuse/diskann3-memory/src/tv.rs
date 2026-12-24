@@ -378,7 +378,7 @@ impl Arm for TvArm {
 
 /// `opentime` for these arms. `SqliteIndex::open` reads the manifest only; the segments and the tail are read by the first search, so the
 /// open time is the two together. The fields have the names of the arm `dkm`: `replayed_rows` is the rows of the tail (not in a segment), and
-/// `snapshot_bytes` the segment images, which lie inside the database file (`db_bytes`).
+/// `snapshot_bytes` the segment images and the chunks of codes, which lie inside the database file (`db_bytes`).
 pub fn opentime(kind: &str, db: &Path) -> Res<()> {
     let c = open_db(db)?;
     let first: Vec<u8> = c.query_row("SELECT v FROM base LIMIT 1", [], |r| r.get(0))?;
@@ -401,7 +401,8 @@ pub fn opentime(kind: &str, db: &Path) -> Res<()> {
         return Err(format!("the first search after the open found {} rows", hits.len()).into());
     }
     let images: i64 = c.query_row(
-        "SELECT coalesce(sum(length(bytes)), 0) FROM ix_tv_img WHERE seg IN (SELECT id FROM ix_tv_seg)",
+        "SELECT (SELECT coalesce(sum(length(bytes)), 0) FROM ix_tv_img WHERE seg IN (SELECT id FROM ix_tv_seg)) \
+         + (SELECT coalesce(sum(length(bytes)), 0) FROM ix_tv_chunk)",
         [],
         |r| r.get(0),
     )?;

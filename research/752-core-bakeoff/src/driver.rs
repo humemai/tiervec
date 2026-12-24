@@ -445,8 +445,10 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     if !pj.is_object() {
         return Err("--params is a JSON object".into());
     }
-    // the frozen mixes grow the collection (adds outnumber deletes), the aging stream keeps it at n: a library that frees slots late needs some room
-    pj["capacity_hint"] = json!(if aging { n + n / 2 } else { n + ops });
+    // the rows the index holds at most (bakeoff.h), from the stream itself, so that no library sizes itself for rows that never come
+    let peak_live = stream.peak_live();
+    let capacity_hint = truth::capacity_hint(peak_live);
+    pj["capacity_hint"] = json!(capacity_hint);
     let label = a.get("label").unwrap_or_else(|| caps.name.clone());
     let (fixed_effort, auto_effort): (Option<f64>, bool) = match a.get("effort").as_deref() {
         None | Some("tune") => (None, false),
@@ -628,7 +630,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let mut maint = Maint::start(idx.clone());
     let driver_clock = ThreadClock::of_this_thread();
     // CPU of the driver's own work in the untimed blocks, taken out of the stream's CPU
-    let (mut untimed_cpu, mut blocks_by_thread) = (0f64, 0u64);
+    let (mut untimed_cpu, mut blocks_by_thread, mut blocks_split) = (0f64, 0u64, 0u64);
     // the driver's own reads and notes around each call: CPU of the calling thread, taken out too
     let (mut read_cpu, caller) = (0f64, callstats::Thread::this());
     let mut own = Vec::<f32>::with_capacity(dim);
@@ -756,9 +758,20 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         if probe.is_some() || late_due || checkpoint.is_some() || i % 500 == 0 {
             // no maintenance call starts while a checkpoint is scored: the time it takes is not part of the stream
             maint.hold(checkpoint.is_some());
-            // the process's CPU is the driver's only when no maintenance call runs and the library has no threads of its own at work
+            // the process's CPU is the driver's only when no maintenance call runs and the library has no threads of its own at work. A library
+            // that searches on threads of its own keeps them in the figure beside a running call: the process less the maintenance thread
             let quiet = !caps.background_work && maint.quiet();
-            let c0 = if quiet { cpu_s() } else { driver_clock.s() };
+            let split = !quiet && !caps.background_work && caps.search_threads_own;
+            let block_cpu = |maint: &Maint| {
+                if quiet {
+                    cpu_s()
+                } else if split {
+                    cpu_s() - maint.thread_cpu_s()
+                } else {
+                    driver_clock.s()
+                }
+            };
+            let c0 = block_cpu(&maint);
             // untimed: a row must be found right after its write, and again later (the vector queried is its own)
             let found = |id: u32, pi: usize| -> Res<(bool, bool)> {
                 let has = |e: f64| -> Res<bool> {
@@ -811,18 +824,17 @@ pub fn run_cmd(a: &Args) -> Res<()> {
                 ck.push(entry);
                 rss_max = rss_max.max(status("VmRSS:"));
             }
-            if quiet {
-                untimed_cpu += cpu_s() - c0;
-            } else {
-                untimed_cpu += driver_clock.s() - c0;
-                blocks_by_thread += 1;
-            }
+            untimed_cpu += (block_cpu(&maint) - c0).max(0.0);
+            blocks_split += split as u64;
+            blocks_by_thread += (!quiet && !split) as u64;
             maint.hold(false);
         }
         pace.untimed(u0.elapsed());
     }
     let stream_s = pace.elapsed().as_secs_f64();
     let stream_cpu = cpu_s() - cpu0;
+    // rows the adapter still holds that are no longer live, before and after what it owes; null when it does not say
+    let dead_at_stream_end = as_json(&idx.stats()?)["dead_rows"].clone();
     // the work that the adapter still owes counts too
     let drain = maint.drain(max_drain);
     let per_1k = |s: f64| s / done.max(1) as f64 * 1000.0;
@@ -910,10 +922,12 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         .find(|s| s["setting"].as_f64() == Some(effort))
         .map_or(Value::Null, |s| s["tune_recall"].clone());
     let mut line = json!({
+        "capacity_hint": capacity_hint, "peak_live_rows": peak_live,
+        "dead_rows_at_stream_end": dead_at_stream_end, "dead_rows_after_drain": stats_end["dead_rows"],
         "arm": label, "kind": "core", "adapter": caps.raw, "vectors_borrowed": caps.borrows_vectors, "params": pj, "metric": metric_name,
         "aborted_at_op": aborted, "ops_done": done, "cpu_s_per_1000_ops": cpu_per_1k, "cpu_s_per_1000_ops_with_untimed_without_drain": per_1k(stream_cpu),
-        "cpu": {"stream_s": stream_cpu, "untimed_s": untimed_cpu, "driver_reads_s": read_cpu, "drain_s": drain.cpu_s, "untimed_blocks_measured_on_the_driver_thread_only": blocks_by_thread,
-            "note": "cpu_s_per_1000_ops = (stream_s - untimed_s - driver_reads_s + drain_s) / ops_done * 1000; a block beside maintenance, and every block of an adapter with background_work, counts the driver thread only, so search worker threads of the adapter stay in"},
+        "cpu": {"stream_s": stream_cpu, "untimed_s": untimed_cpu, "driver_reads_s": read_cpu, "drain_s": drain.cpu_s, "untimed_blocks_measured_on_the_driver_thread_only": blocks_by_thread, "untimed_blocks_measured_as_process_less_maintenance_thread": blocks_split,
+            "note": "cpu_s_per_1000_ops = (stream_s - untimed_s - driver_reads_s + drain_s) / ops_done * 1000; a block beside maintenance, and every block of an adapter with background_work, counts the driver thread only, so search worker threads of the adapter stay in; an adapter with search_threads_own has the process less the maintenance thread taken out beside maintenance instead"},
         "result_version": truth::VERSION, "truth": head,
         "mix": mix, "rate": rate, "n": n, "ops": ops, "seed": seed, "rep": rep, "threads": threads,
         "setting": effort, "effort_rule": if fixed_effort.is_some() { "fixed" } else { "least effort with tune recall@10 >= target, else within 0.002 of the best, at least 0.95 when the best is" },

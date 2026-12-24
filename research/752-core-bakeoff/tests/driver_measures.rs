@@ -154,6 +154,31 @@ fn cpu_counts_the_stream_and_the_owed_maintenance_only() {
     assert_eq!(r["vectors_caller_must_keep_bytes_end"], 0);
 }
 
+/// Searches on threads of the library's own, beside maintenance that never stops: the untimed ones are still taken out in full.
+#[test]
+fn untimed_searches_on_the_librarys_own_threads_are_taken_out_beside_maintenance() {
+    let d = dir("measures-own-threads");
+    let so = compile(&d, &["-DOWN_THREADS"]);
+    let r = run(
+        &d,
+        &so,
+        r#"{"search_us":1000,"maint_us":3000,"pool_search":1}"#,
+    );
+    let untimed = 0.001 * (3000.0 + f(&r["probe_checked"]) + f(&r["late_probe_checked"]));
+    assert!(
+        (f(&r["cpu"]["untimed_s"]) - untimed).abs() < 0.3 * untimed,
+        "{}",
+        r["cpu"]
+    );
+    assert!(f(&r["cpu"]["untimed_blocks_measured_as_process_less_maintenance_thread"]) > 0.0);
+    // the hint follows the stream: the most live rows and 5 percent
+    let peak = f(&r["peak_live_rows"]);
+    assert_eq!(f(&r["capacity_hint"]), (peak * 1.05).ceil());
+    assert!(peak >= f(&r["live_end"]) && peak < 2000.0 + f(&r["add"]["n"]) + 1.0);
+    assert_eq!(r["dead_rows_after_drain"], 0);
+    assert!(r["dead_rows_at_stream_end"].as_u64().is_some());
+}
+
 /// Drops the pages of a file from the page cache (it is written out first, so that they are clean).
 fn drop_pages(path: &str) {
     use std::os::fd::AsRawFd;

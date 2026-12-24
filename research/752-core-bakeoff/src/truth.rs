@@ -23,6 +23,14 @@ pub struct Stream {
     pub settle_ops: usize,
 }
 
+/// Room above the most live rows of the stream in `capacity_hint`, for slots that wait to be reclaimed. The same for every library.
+pub const CAPACITY_MARGIN: f64 = 0.05;
+
+/// The `capacity_hint` of a stream whose live rows are at most `peak_live`.
+pub fn capacity_hint(peak_live: usize) -> usize {
+    (peak_live as f64 * (1.0 + CAPACITY_MARGIN)).ceil() as usize
+}
+
 /// What the stream does when it is replayed without an index.
 pub struct Shape {
     /// pool rows it reads, from the first row on
@@ -130,6 +138,28 @@ impl Stream {
             updates: 0,
             deletes: 0,
             searches: 0,
+        }
+    }
+    /// The most rows that are live at one time, the load included.
+    pub fn peak_live(&self) -> usize {
+        fn peak(n: usize, ops: usize, mut next: impl FnMut() -> Op) -> usize {
+            let (mut live, mut most) = (n, n);
+            for _ in 0..ops {
+                match next() {
+                    Op::Add(..) => live += 1,
+                    Op::Delete(_) => live -= 1,
+                    _ => {}
+                }
+                most = most.max(live);
+            }
+            most
+        }
+        if let Some(spec) = self.aging() {
+            let mut w = Aging::new(spec, Aging::layout(spec).ordered);
+            peak(self.n, self.ops, || w.next_op())
+        } else {
+            let mut w = Workload::new(self.seed, self.n, QUERY_ROWS, &self.mix);
+            peak(self.n, self.ops, || w.next_op())
         }
     }
     pub fn shape(&self) -> Shape {

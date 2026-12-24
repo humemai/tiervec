@@ -26,7 +26,7 @@ struct bk_index {
     float v[CAP][DIM];
     unsigned char live[CAP];
     long born[CAP], writes;
-    long search_us, maint_us, need_effort, fade_writes, pending, cleanups;
+    long search_us, maint_us, need_effort, fade_writes, pending, cleanups, pool_search;
     char err[64];
 };
 
@@ -39,6 +39,10 @@ static void burn(long us) {
     double until = thread_s() + 1e-6 * (double)us;
     while (thread_s() < until) {
     }
+}
+static void* burn_on_a_thread(void* us) {
+    burn(*(long*)us);
+    return NULL;
 }
 static long param(const char* json, const char* key) {
     char k[64];
@@ -57,6 +61,9 @@ const char* bk_capabilities(void) {
            "\"borrows_vectors\":false,"
 #endif
            "\"native_update\":true,\"native_delete\":true,\"delete_note\":\"\",\"filters\":false,\"maintain\":true,\"maintain_concurrent\":true,"
+#ifdef OWN_THREADS
+           "\"search_threads_own\":true,"
+#endif
            "\"persist\":false,\"effort_name\":\"e\",\"effort_grid\":[10,20,40,80,160,320],\"effort_auto\":false,\"abi\":1}";
 }
 int bk_open(uint32_t dim, int metric, const char* json, uint32_t threads, bk_index** out) {
@@ -66,6 +73,7 @@ int bk_open(uint32_t dim, int metric, const char* json, uint32_t threads, bk_ind
     if (!h) return BK_E_INTERNAL;
     pthread_mutex_init(&h->mu, NULL);
     h->search_us = param(json, "search_us");
+    h->pool_search = param(json, "pool_search");
     h->maint_us = param(json, "maint_us");
     h->need_effort = param(json, "need_effort");
     h->fade_writes = param(json, "fade_writes");
@@ -122,7 +130,13 @@ int bk_remove(bk_index* h, uint64_t id) {
     return BK_OK;
 }
 int bk_search(bk_index* h, const float* q, uint32_t k, double effort, uint64_t* ids, float* dist, uint32_t* n) {
-    burn(h->search_us);
+    if (h->pool_search) { /* the search's work is on another thread than the caller's */
+        pthread_t t;
+        if (pthread_create(&t, NULL, burn_on_a_thread, &h->search_us) != 0) return BK_E_INTERNAL;
+        pthread_join(t, NULL);
+    } else {
+        burn(h->search_us);
+    }
     double best[16];
     uint32_t have = 0;
     if (k > 16) return BK_E_ARG;
@@ -162,7 +176,7 @@ int bk_maintain(bk_index* h, uint64_t budget_us, uint32_t* did_work) {
 int bk_stats(bk_index* h, char* buf, size_t cap, size_t* needed) {
     char s[128];
     pthread_mutex_lock(&h->mu);
-    int len = snprintf(s, sizeof s, "{\"pending\":%ld,\"full_cleanups\":%ld}", h->pending, h->cleanups);
+    int len = snprintf(s, sizeof s, "{\"pending\":%ld,\"full_cleanups\":%ld,\"dead_rows\":%ld}", h->pending, h->cleanups, h->pending);
     pthread_mutex_unlock(&h->mu);
     *needed = (size_t)len + 1;
     if (cap < *needed) return BK_E_ARG;

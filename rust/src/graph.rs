@@ -829,8 +829,7 @@ impl Search<'_> {
                 break;
             }
             let c = c as usize;
-            let (from, to) = (self.seg.off0[c] as usize, self.seg.off0[c + 1] as usize);
-            let list = self.seg.edges0.get(from..to).unwrap_or_default();
+            let list = self.seg.links0(c);
             let (mut pick, mut dist) = (std::mem::take(&mut s.pick), std::mem::take(&mut s.dist));
             let stopped = self.gather(s, list, &mut pick);
             visited += pick.len();
@@ -903,8 +902,7 @@ impl Search<'_> {
             }
             s.candidates.pop();
             let c = c as usize;
-            let (from, to) = (self.seg.off0[c] as usize, self.seg.off0[c + 1] as usize);
-            let list = self.seg.edges0.get(from..to).unwrap_or_default();
+            let list = self.seg.links0(c);
             let (mut pick, mut dist) = (std::mem::take(&mut s.pick), std::mem::take(&mut s.dist));
             let stopped = self.gather(s, list, &mut pick);
             visited += pick.len();
@@ -1404,10 +1402,7 @@ fn replacement_entry(
             return (x, level);
         }
     }
-    let lower = seg
-        .edges0
-        .get(seg.off0[left_out] as usize..seg.off0[left_out + 1] as usize)
-        .unwrap_or_default();
+    let lower = seg.links0(left_out);
     (nearest(lower).unwrap_or(usize::from(left_out == 0)), 0)
 }
 

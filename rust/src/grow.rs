@@ -1,0 +1,517 @@
+//! `MergeMode::Grow` (issues #781 and #752): a sealed graph that keeps SQ8 codes alone takes new rows without being built again. The result
+//! is a new segment; the one that it was made from is never written, so a search on an older view gives the answers it gave before.
+//!
+//! Layer 0 becomes fixed slots (`1 + 2 * m` words a row: the length, then the links) in chunks that the two segments share (`rows.rs`, issue
+//! #796), as the codes and the 1-bit records are. A chunk is copied when the first of its rows is written. The other arrays are copied.
+//!
+//! An id that comes back takes the row that it left (the row is hidden, its id is not), so a segment never holds an id twice and its file is
+//! a normal segment file. The links that led to the old vector stay; they are links to some other row now, and the next compaction drops them.
+
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
+
+use crate::build::level_of;
+use crate::error::Error;
+use crate::graph::{self, Scratch, SearchParams};
+use crate::rows::Rows;
+use crate::segment::{Metric, Segment, Sq8};
+use crate::sq8mean::quantize_about;
+use crate::sync::{Arc, Cell};
+
+/// A row to add: its id, its version and its vector in the stored form (normalized under cosine).
+pub(crate) type Added<'a> = (i64, u64, &'a [f32]);
+
+/// whether `grow` takes this segment
+pub(crate) fn takes(seg: &Segment) -> bool {
+    let i = &seg.info;
+    i.sq8_only
+        && i.rabitq_bits == 0
+        && seg.rabitq.is_none()
+        && seg.sq8.is_some()
+        && seg.versions.is_some()
+        && i.n > 0
+}
+
+/// the rows of a segment as construction reads them, decoded once per step
+struct Decoded(HashMap<u32, Arc<[f32]>>);
+
+impl Decoded {
+    fn get(&mut self, seg: &Segment, row: u32) -> Arc<[f32]> {
+        Arc::clone(
+            self.0
+                .entry(row)
+                .or_insert_with(|| seg.row_vector(row as usize).into_owned().into()),
+        )
+    }
+}
+
+fn distance(seg: &Segment, a: &[f32], b: &[f32]) -> f32 {
+    match seg.info.metric {
+        Metric::L2 => (seg.kernel.l2)(a, b),
+        Metric::Cosine => 1.0 - (seg.kernel.dot)(a, b),
+        Metric::Dot => -(seg.kernel.dot)(a, b),
+    }
+}
+
+/// the rows of `of` by their distance to `from`, nearest first
+fn ranked(seg: &Segment, cache: &mut Decoded, from: &[f32], of: &[u32]) -> Vec<(f32, u32)> {
+    let mut near: Vec<(f32, u32)> = of
+        .iter()
+        .map(|&x| (distance(seg, from, &cache.get(seg, x)), x))
+        .collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    near
+}
+
+/// The neighbor rule of the build (`GraphBuilder::select`): from the nearest on, a candidate is taken when no row taken before is nearer to
+/// it than the row itself is; with `alpha` above 1 a second pass fills what is left with those that pass at `alpha`. `fill` then tops up with
+/// the nearest of the others.
+fn select(
+    seg: &Segment,
+    cache: &mut Decoded,
+    near: &[(f32, u32)],
+    max: usize,
+    fill: bool,
+) -> Vec<u32> {
+    let alpha = seg.info.alpha;
+    let two = alpha > 1.0;
+    let scaled = |d: f32| if d >= 0.0 { d * alpha } else { d };
+    let mut taken: Vec<(u32, Arc<[f32]>)> = Vec::with_capacity(max);
+    let mut later: Vec<(f32, u32)> = Vec::new();
+    for &(d, row) in near {
+        if taken.len() >= max {
+            break;
+        }
+        let v = cache.get(seg, row);
+        let (mut ok, mut maybe) = (true, two);
+        for (_, s) in &taken {
+            let between = distance(seg, &v, s);
+            if scaled(between) <= d {
+                (ok, maybe) = (false, false);
+                break;
+            }
+            if two && between <= d {
+                ok = false;
+            }
+        }
+        if ok {
+            taken.push((row, v));
+        } else if maybe {
+            later.push((d, row));
+        }
+    }
+    let first = taken.len();
+    for (d, row) in later {
+        if taken.len() >= max {
+            break;
+        }
+        let v = cache.get(seg, row);
+        if taken[first..]
+            .iter()
+            .all(|(_, s)| scaled(distance(seg, &v, s)) > d)
+        {
+            taken.push((row, v));
+        }
+    }
+    let mut out: Vec<u32> = taken.into_iter().map(|(row, _)| row).collect();
+    if fill {
+        for &(_, row) in near {
+            if out.len() >= max {
+                break;
+            }
+            if !out.contains(&row) {
+                out.push(row);
+            }
+        }
+    }
+    out
+}
+
+impl Segment {
+    /// The layer 0 links of row `c`.
+    #[inline(always)]
+    pub(crate) fn links0(&self, c: usize) -> &[u32] {
+        match &self.grown {
+            Some(g) => {
+                let row = g.row(c);
+                &row[1..1 + row[0] as usize]
+            }
+            None => self
+                .edges0
+                .get(self.off0[c] as usize..self.off0[c + 1] as usize)
+                .unwrap_or_default(),
+        }
+    }
+
+    /// layer 0 as the two arrays that a segment file holds
+    pub(crate) fn csr0(
+        &self,
+    ) -> (
+        std::borrow::Cow<'_, [u32]>,
+        std::borrow::Cow<'_, [u32]>,
+    ) {
+        if self.grown.is_none() {
+            return (self.off0.as_slice().into(), self.edges0.as_slice().into());
+        }
+        let n = self.info.n;
+        let mut off0 = Vec::with_capacity(n + 1);
+        let mut edges0 = Vec::with_capacity((0..n).map(|r| self.links0(r).len()).sum());
+        off0.push(0);
+        for r in 0..n {
+            edges0.extend_from_slice(self.links0(r));
+            off0.push(edges0.len() as u32);
+        }
+        (off0.into(), edges0.into())
+    }
+
+    /// the list of row `r` at layer `l` of 1 and up, empty when the row has no such layer
+    fn upper(&self, r: u32, l: usize) -> &[u32] {
+        let b = self.up_idx[r as usize];
+        if b < 0 || l > usize::from(self.level[r as usize]) {
+            return &[];
+        }
+        let at = b as usize + l - 1;
+        &self.up_edges[self.up_off[at] as usize..self.up_off[at + 1] as usize]
+    }
+
+    fn set_upper(&mut self, r: u32, l: usize, list: &[u32]) {
+        let at = self.up_idx[r as usize] as usize + l - 1;
+        let (from, to) = (self.up_off[at] as usize, self.up_off[at + 1] as usize);
+        self.up_edges.splice(from..to, list.iter().copied());
+        let (was, now) = ((to - from) as u32, list.len() as u32);
+        for end in &mut self.up_off[at + 1..] {
+            *end = *end - was + now;
+        }
+    }
+
+    fn set_links0(&mut self, r: u32, list: &[u32]) {
+        let slot = self
+            .grown
+            .as_mut()
+            .expect("a grown segment")
+            .row_mut(r as usize);
+        slot[0] = list.len() as u32;
+        slot[1..=list.len()].copy_from_slice(list);
+    }
+
+    fn list(&self, r: u32, l: usize) -> &[u32] {
+        if l == 0 {
+            self.links0(r as usize)
+        } else {
+            self.upper(r, l)
+        }
+    }
+
+    fn set_list(&mut self, r: u32, l: usize, list: &[u32]) {
+        if l == 0 {
+            self.set_links0(r, list);
+        } else {
+            self.set_upper(r, l, list);
+        }
+    }
+
+    /// layer 0 in slots, from the arrays of a built segment or as the grown one holds it
+    fn slots(&self) -> Rows<u32> {
+        if let Some(g) = &self.grown {
+            return g.clone();
+        }
+        let n = self.info.n;
+        // a build can leave a list longer than 2m (`force_into` of the orphan repair)
+        let longest = (0..n).map(|r| self.links0(r).len()).max().unwrap_or(0);
+        let width = 1 + longest.max(2 * self.info.m as usize);
+        let mut flat = vec![0u32; n * width];
+        for (row, slot) in flat.chunks_exact_mut(width).enumerate() {
+            let l = self.links0(row);
+            slot[0] = l.len() as u32;
+            slot[1..=l.len()].copy_from_slice(l);
+        }
+        Rows::from_vec(width, flat)
+    }
+
+    /// The nearest `ef` rows of `q` at layer `l` of 1 and up, from `from`, nearest first.
+    fn upper_beam(
+        &self,
+        cache: &mut Decoded,
+        q: &[f32],
+        from: u32,
+        l: usize,
+        ef: usize,
+    ) -> Vec<(f32, u32)> {
+        #[derive(PartialEq)]
+        struct At(f32, u32);
+        impl Eq for At {}
+        impl Ord for At {
+            fn cmp(&self, o: &At) -> std::cmp::Ordering {
+                self.0.total_cmp(&o.0).then(self.1.cmp(&o.1))
+            }
+        }
+        impl PartialOrd for At {
+            fn partial_cmp(&self, o: &At) -> Option<std::cmp::Ordering> {
+                Some(self.cmp(o))
+            }
+        }
+        let d = distance(self, q, &cache.get(self, from));
+        let mut seen = std::collections::HashSet::from([from]);
+        let mut todo = BinaryHeap::from([Reverse(At(d, from))]);
+        let mut found = BinaryHeap::from([At(d, from)]);
+        while let Some(Reverse(At(d, c))) = todo.pop() {
+            if found.len() >= ef && found.peek().is_some_and(|w| d > w.0) {
+                break;
+            }
+            for &x in self.upper(c, l) {
+                if !seen.insert(x) {
+                    continue;
+                }
+                let d = distance(self, q, &cache.get(self, x));
+                if found.len() < ef || found.peek().is_some_and(|w| d < w.0) {
+                    todo.push(Reverse(At(d, x)));
+                    found.push(At(d, x));
+                    if found.len() > ef {
+                        found.pop();
+                    }
+                }
+            }
+        }
+        found.into_sorted_vec().into_iter().map(|At(d, x)| (d, x)).collect()
+    }
+
+    /// the link from `x` to the row `o` at one layer, with the prune of a full list (`GraphBuilder::add_reverse`)
+    fn add_link(&mut self, cache: &mut Decoded, x: u32, l: usize, o: u32) {
+        let max = if l == 0 { 2 } else { 1 } * self.info.m as usize;
+        if self.list(x, l).contains(&o) {
+            return;
+        }
+        let mut list = self.list(x, l).to_vec();
+        list.push(o);
+        if list.len() > max {
+            let from = cache.get(self, x);
+            let near = ranked(self, cache, &from, &list);
+            list = select(self, cache, &near, max, true);
+        }
+        self.set_list(x, l, &list);
+    }
+
+    /// A segment with the rows of this one and `added`, in the order of their versions. `dead` marks, one bit a row, the rows that are
+    /// hidden: no new link goes to one, and an id of `added` that this segment holds (in a hidden row) takes that row. Gives the segment
+    /// and the rows that were taken so. `tick` is asked every 32 rows and ends the growth with its error. The caller sets the 1-bit records
+    /// and the measured effort.
+    pub(crate) fn grow(
+        &self,
+        added: &[Added<'_>],
+        dead: &[u64],
+        ef: usize,
+        tick: &dyn Fn() -> Result<(), Error>,
+    ) -> Result<(Segment, Vec<u32>), Error> {
+        let Some(q) = self.sq8.as_ref().filter(|_| takes(self)) else {
+            return Err(Error::Argument(
+                "grow takes a segment that keeps SQ8 codes alone".into(),
+            ));
+        };
+        let (n, m, ef) = (self.info.n, self.info.m as usize, ef.max(1));
+        let is_dead = |r: usize| dead.get(r >> 6).is_some_and(|w| w >> (r & 63) & 1 != 0);
+        // where each new row goes
+        let mut at = Vec::with_capacity(added.len());
+        let mut reused = Vec::new();
+        let mut end = n;
+        let mut seen = std::collections::HashSet::with_capacity(added.len());
+        for &(id, _, v) in added {
+            if v.len() != self.info.dim || !v.iter().all(|x| x.is_finite()) {
+                return Err(Error::Argument(format!(
+                    "row {id}: not a finite vector of this dimension"
+                )));
+            }
+            let held = self.row_of(id);
+            if !seen.insert(id) || held.is_some_and(|r| !is_dead(r)) {
+                // ordinary writes hide the older copy of an id
+                return Err(Error::corrupt(
+                    "VERS",
+                    format!("id {id} is visible in two inputs"),
+                ));
+            }
+            match held {
+                Some(r) => {
+                    reused.push(r as u32);
+                    at.push(r as u32);
+                }
+                None => {
+                    at.push(end as u32);
+                    end += 1;
+                }
+            }
+        }
+        let mut links = self.slots();
+        let mut codes = q.codes.clone();
+        codes.own_last();
+        links.own_last();
+        let mut info = self.info.clone();
+        info.n = end;
+        let mut ids = Vec::with_capacity(end);
+        ids.extend_from_slice(&self.ids);
+        ids.resize(end, 0);
+        let mut versions = Vec::with_capacity(end);
+        versions.extend_from_slice(self.versions.as_deref().unwrap_or_default());
+        versions.resize(end, 0);
+        let mut level = Vec::with_capacity(end);
+        level.extend_from_slice(&self.level);
+        let mut up_idx = Vec::with_capacity(end);
+        up_idx.extend_from_slice(&self.up_idx);
+        let mut up_off = self.up_off.clone();
+        let up_edges = self.up_edges.clone();
+        let grown = |from: &[f32]| {
+            let mut to = Vec::with_capacity(end);
+            to.extend_from_slice(from);
+            to.resize(end, 0.0);
+            to
+        };
+        let (mut base, mut delta, mut norm) = (grown(&q.base), grown(&q.delta), grown(&q.norm));
+        for r in n..end {
+            let lv = level_of(info.seed, r as u64, info.m);
+            level.push(lv as u8);
+            if lv == 0 {
+                up_idx.push(-1);
+            } else {
+                up_idx.push(up_off.len() as i32);
+                up_off.extend(std::iter::repeat_n(up_edges.len() as u32, lv + 1));
+            }
+            codes.push_zeroed();
+            links.push_zeroed();
+        }
+        for (&(id, ver, v), &r) in added.iter().zip(&at) {
+            let r = r as usize;
+            let (b, d, nn) = quantize_about(&q.mean, info.metric, v, codes.row_mut(r));
+            (base[r], delta[r], norm[r]) = (b, d, nn);
+            ids[r] = id;
+            versions[r] = ver as i64;
+            info.ver_min = info.ver_min.min(ver as i64);
+            info.ver_max = info.ver_max.max(ver as i64);
+        }
+        // the order by id, with the new rows merged into it
+        let mut new: Vec<u32> = (n as u32..end as u32).collect();
+        new.sort_unstable_by_key(|&r| ids[r as usize]);
+        let mut by_id = Vec::with_capacity(end);
+        let mut from = 0;
+        for r in new {
+            let to =
+                from + self.by_id[from..].partition_point(|&o| ids[o as usize] < ids[r as usize]);
+            by_id.extend_from_slice(&self.by_id[from..to]);
+            by_id.push(r);
+            from = to;
+        }
+        by_id.extend_from_slice(&self.by_id[from..]);
+        let mut out = Segment {
+            info,
+            kernel: self.kernel,
+            ids,
+            versions: Some(versions),
+            by_id,
+            vectors: crate::mapped::Vectors::Codes,
+            level,
+            off0: Vec::new(),
+            edges0: Vec::new(),
+            up_idx,
+            up_off,
+            up_edges,
+            sq8: Some(Sq8 {
+                codes,
+                base,
+                delta,
+                norm,
+                mean: q.mean.clone(),
+            }),
+            rabitq: None,
+            one_bit: Cell::new(Arc::new(None)),
+            dropped_code_bytes: self.dropped_code_bytes,
+            grown: Some(links),
+        };
+        // the rows that are hidden, the taken ones not
+        let mut hidden = vec![0u64; end.div_ceil(64)];
+        let words = dead.len().min(hidden.len());
+        hidden[..words].copy_from_slice(&dead[..words]);
+        for &r in &reused {
+            hidden[r as usize >> 6] &= !(1 << (r & 63));
+        }
+        // the rows that a taken row led to lead back to it for the old vector: not any more
+        for &r in &reused {
+            for x in out.links0(r as usize).to_vec() {
+                if out.links0(x as usize).contains(&r) {
+                    let list: Vec<u32> = out.links0(x as usize).iter().copied().filter(|&y| y != r).collect();
+                    out.set_links0(x, &list);
+                }
+            }
+        }
+        let mut cache = Decoded(HashMap::new());
+        let mut scratch = Scratch::new();
+        let params = SearchParams::new(ef, ef).compact_ef(ef);
+        let mut linked = n;
+        for (i, (&(_, _, v), &row)) in added.iter().zip(&at).enumerate() {
+            if i % 32 == 0 {
+                tick()?;
+            }
+            let lv = usize::from(out.level[row as usize]);
+            let top = out.info.max_level;
+            // the upper layers: down to the layer of the row, then a beam on each of its layers
+            let mut cur = out.info.entry_row as u32;
+            for l in (lv + 1..=top).rev() {
+                cur = out.upper_beam(&mut cache, v, cur, l, 1)[0].1;
+            }
+            // links to the row on the upper layers come after the walk of layer 0, whose descent would else reach it
+            let mut up: Vec<(u32, usize)> = Vec::new();
+            for l in (1..=lv.min(top)).rev() {
+                let mut near = out.upper_beam(&mut cache, v, cur, l, ef);
+                cur = near[0].1;
+                near.retain(|&(_, x)| x != row && hidden[x as usize >> 6] >> (x & 63) & 1 == 0);
+                let chosen = select(&out, &mut cache, &near, m, false);
+                out.set_upper(row, l, &chosen);
+                up.extend(chosen.into_iter().map(|x| (x, l)));
+            }
+            // layer 0: the walk of a search, which sees the rows that are linked
+            out.info.n = linked;
+            let hits = graph::search(
+                &out,
+                v,
+                &params,
+                ef,
+                Some(graph::Hidden::Bits(&hidden)),
+                &mut scratch,
+            );
+            out.info.n = end;
+            let found: Vec<u32> = hits
+                .iter()
+                .filter_map(|h| out.row_of(h.id))
+                // a segment with few rows is scanned, which also finds the rows that are not linked yet
+                .filter(|&x| x < linked && x as u32 != row)
+                .map(|x| x as u32)
+                .collect();
+            let from = cache.get(&out, row);
+            let near = ranked(&out, &mut cache, &from, &found);
+            let chosen = select(&out, &mut cache, &near, m, false);
+            out.set_links0(row, &chosen);
+            for &x in &chosen {
+                out.add_link(&mut cache, x, 0, row);
+            }
+            // a row that no list leads to is never found: the nearest takes it in the place of its farthest link
+            if let Some(&x) = chosen.first()
+                && !chosen.iter().any(|&x| out.links0(x as usize).contains(&row))
+            {
+                let mut list = out.links0(x as usize).to_vec();
+                list.pop();
+                list.push(row);
+                out.set_links0(x, &list);
+            }
+            for (x, l) in up {
+                if l <= usize::from(out.level[x as usize]) {
+                    out.add_link(&mut cache, x, l, row);
+                }
+            }
+            linked = linked.max(row as usize + 1);
+            if lv > top {
+                out.info.max_level = lv;
+                out.info.entry_row = row as usize;
+            }
+        }
+        tick()?;
+        // the length of the file, which sizes a permit: nothing reads it as the length of a file that exists
+        out.info.file_length = self.info.file_length + (end - n) as u64 * self.info.file_length / n.max(1) as u64;
+        Ok((out, reused))
+    }
+}

@@ -135,6 +135,22 @@ impl<T: Copy + Default> Rows<T> {
         &mut chunk[from..]
     }
 
+    /// Makes the last chunk, when it has room, one of this array alone, so that the rows added next go into it and no table of slots is
+    /// needed.
+    pub(crate) fn own_last(&mut self) {
+        let full = CHUNK_ROWS.saturating_mul(self.width);
+        if let Some(c) = self.chunks.last_mut().filter(|c| c.len() < full) {
+            Arc::make_mut(c);
+        }
+    }
+
+    /// a row to write: its chunk is copied first when it is shared
+    pub(crate) fn row_mut(&mut self, row: usize) -> &mut [T] {
+        let s = self.slot_of(row);
+        let at = (s & (CHUNK_ROWS - 1)) * self.width;
+        &mut Arc::make_mut(&mut self.chunks[s >> SHIFT])[at..at + self.width]
+    }
+
     pub(crate) fn push(&mut self, row: &[T]) {
         self.push_zeroed().copy_from_slice(row);
     }

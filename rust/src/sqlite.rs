@@ -1281,8 +1281,7 @@ impl SqliteIndex {
                     queue.push(info.entry_row);
                 }
                 while let Some(u) = queue.pop() {
-                    let span = segment.off0[u] as usize..segment.off0[u + 1] as usize;
-                    for &v in &segment.edges0[span] {
+                    for &v in segment.links0(u) {
                         if !seen[v as usize] {
                             seen[v as usize] = true;
                             queue.push(v as usize);

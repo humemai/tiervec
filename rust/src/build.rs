@@ -705,12 +705,7 @@ impl GraphBuilder {
             let level = seg.level[r] as usize;
             let bad = || Error::corrupt("UP_IDX", format!("row {r} has no valid upper layers"));
             let mut layers: Vec<Vec<u32>> = Vec::with_capacity(level + 1);
-            layers.push(
-                seg.edges0
-                    .get(seg.off0[r] as usize..seg.off0[r + 1] as usize)
-                    .ok_or_else(|| Error::corrupt("L0_OFF", format!("row {r} has no valid span")))?
-                    .to_vec(),
-            );
+            layers.push(seg.links0(r).to_vec());
             if level >= 1 {
                 // the reader checks each value of `up_idx` alone, so the span of this row is checked here
                 let at = usize::try_from(seg.up_idx[r]).map_err(|_| bad())?;
@@ -1093,13 +1088,9 @@ impl GraphBuilder {
 
     /// the layer of the next row: a hash of the seed and the number of the row, then the usual exponential draw
     fn level_for(&mut self) -> usize {
-        let mut z = (self.p.seed as u64).wrapping_add(self.seq.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let level = level_with(self.p.seed, self.seq, self.ml);
         self.seq += 1;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^= z >> 31;
-        let u = (((z >> 11) + 1) as f64) * (1.0 / 9_007_199_254_740_992.0); // (0, 1]
-        ((-u.ln() * self.ml) as usize).min(MAX_LEVEL)
+        level
     }
 
     /// Adds a row (`GraphIndex.add`), on this thread. The vector has the dimension of the graph.
@@ -2289,6 +2280,21 @@ impl GraphBuilder {
             max_level,
         }
     }
+}
+
+/// the layer of row number `seq`: a hash of the seed and the number, then the usual exponential draw
+fn level_with(seed: i64, seq: u64, ml: f64) -> usize {
+    let mut z = (seed as u64).wrapping_add(seq.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    let u = (((z >> 11) + 1) as f64) * (1.0 / 9_007_199_254_740_992.0); // (0, 1]
+    ((-u.ln() * ml) as usize).min(MAX_LEVEL)
+}
+
+/// `level_with` for a graph of `m` links
+pub(crate) fn level_of(seed: i64, row: u64, m: u32) -> usize {
+    level_with(seed, row, 1.0 / f64::from(m.max(2)).ln())
 }
 
 #[cfg(test)]

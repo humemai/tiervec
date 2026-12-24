@@ -163,8 +163,7 @@ impl Search<'_> {
                 let Some(c) = sorted.pop() else { break };
                 c
             } as usize;
-            let (from, to) = (self.seg.off0[c] as usize, self.seg.off0[c + 1] as usize);
-            let list = self.seg.edges0.get(from..to).unwrap_or_default();
+            let list = self.seg.links0(c);
             stopped = self.gather(s, list, pick);
             visited += pick.len();
             count_walk(0, 1);
@@ -218,7 +217,12 @@ impl Search<'_> {
                 && !open
                 && let Some(next) = sorted.peek()
             {
-                prefetch::range(&self.seg.edges0, self.seg.off0[next as usize] as usize, 32);
+                if self.seg.grown.is_none() {
+                    let at = self.seg.off0[next as usize] as usize;
+                    prefetch::range(&self.seg.edges0, at, 32);
+                } else {
+                    prefetch::range(self.seg.links0(next as usize), 0, 32);
+                }
             }
             count_walk(2, need.len());
             if !need.is_empty() {

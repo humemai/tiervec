@@ -55,6 +55,7 @@ mod error;
 mod flat;
 mod fs;
 mod graph;
+mod grow;
 #[cfg(feature = "walk-count")]
 pub use graph::walk_counts;
 mod heap_share;

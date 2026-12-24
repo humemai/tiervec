@@ -70,6 +70,22 @@ fn narrows_only_the_smaller_segments() {
         .sum();
     assert!(kept * 100 >= 50 * 10 * 95, "{kept} of 500");
 
+    // a filter keeps the full beams
+    let filtered = |on: bool| {
+        let mut s = Scratch::new();
+        let newest = |id: i64| id >= 6000;
+        let params = SearchParams::new(10, 100)
+            .compact_ef(100)
+            .filter(&newest)
+            .small_segment_beam(on);
+        let hits = t.search(&vector(1_000_000), &params, &mut s).unwrap();
+        (
+            hits.iter().map(|h| h.id).collect::<Vec<_>>(),
+            s.distance_work(),
+        )
+    };
+    assert_eq!(filtered(true), filtered(false));
+
     // deletes, an update, and a reopened copy
     let gone: Vec<i64> = on.0.iter().filter_map(|h| h.first().copied()).collect();
     for &id in &gone {

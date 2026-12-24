@@ -351,6 +351,7 @@ impl View {
             .map(|s| Source {
                 segment: &s.segment,
                 hidden: s.hidden_at(self.at),
+                live: s.segment.info().n.saturating_sub(s.dead()),
                 ef: if size_sum > 0 {
                     k.max((ef as u64 * s.segment.info().n as u64).div_ceil(size_sum) as usize)
                 } else {
@@ -358,15 +359,6 @@ impl View {
                 },
             })
             .collect();
-        let mut params = *params;
-        if params.small_beam {
-            params.largest = searched
-                .iter()
-                .map(|s| s.segment.info().n)
-                .max()
-                .unwrap_or(0);
-        }
-        let params = &params;
         let searched = index::search_sources(&sources, query, params, ef, scratch, &mut lists);
         if scratch.poll_stopped() {
             return Err(index::cancelled(lists, params));

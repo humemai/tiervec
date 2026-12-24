@@ -1,0 +1,11 @@
+# Compile this adapter AND the library for x86-64-v3, the same level for every candidate (humemai/tiervec#752): not for the host, so that no
+# build uses an instruction a shipped package would not have. ARM keeps the default. A library's own .cargo/config.toml is not inherited by a
+# git dependency. Cargo reads this file only when it is started in this folder (or below), and RUSTFLAGS in the environment replaces it:
+# check-cpu.sh refuses such a build.
+[target.'cfg(target_arch="x86_64")']
+rustflags = ["-C", "target-cpu=x86-64-v3"]
+
+# C and C++ code that dependencies compile through the cc crate
+[env]
+CFLAGS_x86_64_unknown_linux_gnu = "-march=x86-64-v3"
+CXXFLAGS_x86_64_unknown_linux_gnu = "-march=x86-64-v3"

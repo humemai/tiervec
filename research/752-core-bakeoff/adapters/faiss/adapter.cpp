@@ -73,8 +73,10 @@
 #include <faiss/IndexScalarQuantizer.h>
 #include <faiss/impl/IDSelector.h>
 #include <faiss/index_io.h>
+#include <faiss/utils/utils.h>
 
 #include "../../include/bakeoff.h"
+#include "../common/cpu.h"
 #include "../common/tags.h"
 
 #ifndef FAISS_TAG
@@ -489,8 +491,16 @@ extern "C" {
 
 uint32_t bk_abi_version(void) { return BK_ABI_VERSION; }
 
+// FAISS says which SIMD level it was compiled with ("OPTIMIZE AVX2 " or "OPTIMIZE AVX512 ")
+static std::string library_simd() {
+  const std::string o = faiss::get_compile_options();
+  if (o.find("AVX512") != std::string::npos) return "[\"avx2\",\"avx512\"]";
+  return o.find("AVX2") != std::string::npos ? "[\"avx2\"]" : "[]";
+}
+
 const char* bk_capabilities(void) {
   static const std::string caps = std::string("{") +
+      BK_CPU_FEATURES_JSON ",\"library_simd\":" + library_simd() + ","
       "\"name\":\"faiss\",\"version\":\"" FAISS_TAG "\",\"commit\":\"" FAISS_COMMIT "\",\"license\":\"MIT\",\"language\":\"c++\","
       "\"metrics\":[\"l2\",\"cosine\"],"
       "\"code_widths\":[32,8,4,1],"

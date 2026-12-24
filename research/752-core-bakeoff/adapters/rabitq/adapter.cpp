@@ -44,6 +44,9 @@
 #include <rabitqlib/index/hnsw_index.hpp>
 
 #include "../../include/bakeoff.h"
+#include <rabitqlib/utils/cpu_features.hpp>
+
+#include "../common/cpu.h"
 
 #ifndef RABITQ_TAG
 #define RABITQ_TAG "unknown"
@@ -275,14 +278,20 @@ extern "C" {
 
 uint32_t bk_abi_version(void) { return BK_ABI_VERSION; }
 
+static std::string library_simd() {  // what its dispatch chooses from (src/simd/dispatch.cpp asks these)
+  if (rabitqlib::cpu::has_avx512_core()) return "[\"avx2\",\"avx512\"]";
+  return rabitqlib::cpu::has_avx2() ? "[\"avx2\"]" : "[]";
+}
+
 const char* bk_capabilities(void) {
-  return "{\"name\":\"rabitqlib\",\"version\":\"" RABITQ_TAG "\",\"commit\":\"" RABITQ_COMMIT "\",\"license\":\"Apache-2.0\",\"language\":\"c++\","
+  static const std::string caps = std::string("{" BK_CPU_FEATURES_JSON ",\"library_simd\":") + library_simd() + ",\"name\":\"rabitqlib\",\"version\":\"" RABITQ_TAG "\",\"commit\":\"" RABITQ_COMMIT "\",\"license\":\"Apache-2.0\",\"language\":\"c++\","
          "\"metrics\":[\"l2\",\"cosine\"],\"code_widths\":[1,2,3,4,5,6,7,8,9],\"code_note\":\"RaBitQ, params nbits (default 8) bits per component\","
          "\"rerank\":\"codes\",\"vectors\":\"borrowed\",\"borrows_vectors\":true,\"native_update\":false,\"native_delete\":true,"
          "\"delete_note\":\"remove only marks: codes, links and slot are kept and never reused; the adapter rebuilds the graph from the borrowed vectors in bk_maintain at 10 percent marked\","
          "\"filters\":false,\"add_before_build\":false,\"maintain\":true,\"maintain_concurrent\":true,\"persist\":true,"
          "\"effort_name\":\"ef_search\",\"effort_grid\":[10,20,40,60,80,100,120,160,200,240,320,400,480,640,800,1000,1400,2000,2800,4000],"
          "\"effort_auto\":false,\"abi\":1}";
+  return caps.c_str();
 }
 
 int bk_open(uint32_t dim, int metric, const char* params_json, uint32_t threads, bk_index** out) {

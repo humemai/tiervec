@@ -11,6 +11,8 @@
 //!
 //! The adapter adds no filter of its own: an id that the library returned after its delete would reach the driver.
 
+#[path = "../../rust-shim/cpu.rs"]
+mod cpu;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
@@ -363,6 +365,7 @@ impl Backend for Qdrant {
 
     fn capabilities() -> serde_json::Value {
         serde_json::json!({
+            "cpu_features": cpu::cpu_features(),
             "name": "qdrant-edge", "version": env!("QDRANT_EDGE_VERSION"), "commit": env!("QDRANT_EDGE_CHECKSUM"), "license": "Apache-2.0", "language": "rust",
             "metrics": ["l2", "cosine"], "code_widths": [32, 8],
             "code_note": "params quantization=sq8 (default; int8 scalar quantization, quantile 0.99, codes pinned in RAM), tq8 (TurboQuant 8 bit, pinned), or none; rows that are not yet in an HNSW segment are searched as float32",

@@ -150,19 +150,20 @@ bash adapters/scann/fetch.sh && make -C adapters/scann           # adapters/scan
 bash adapters/rabitq/fetch.sh && make -C adapters/rabitq         # adapters/rabitq/build/libbk_rabitq.so
 
 # tiervec's core: a cdylib over ../../rust
-cargo build --release --manifest-path adapters/tiervec/Cargo.toml # adapters/tiervec/target/release/libbk_tiervec.so
+(cd adapters/tiervec && cargo build --release --locked) # adapters/tiervec/target/release/libbk_tiervec.so
 
 # vsag and NGT: fetch at the pinned commit, build the library (uvx cmake if cmake is missing), build the adapter
 bash adapters/vsag/fetch.sh && bash adapters/vsag/build-deps.sh && make -C adapters/vsag   # adapters/vsag/build/libbk_vsag.so
 bash adapters/ngt/fetch.sh && bash adapters/ngt/build-deps.sh && make -C adapters/ngt      # adapters/ngt/build/libbk_ngt.so
 
 # DiskANN3: cargo fetches the pinned commit (adapters/diskann3/PIN); no other tool is needed
-cargo build --release --manifest-path adapters/diskann3/Cargo.toml # adapters/diskann3/target/release/libbk_diskann3.so
+(cd adapters/diskann3 && cargo build --release --locked) # adapters/diskann3/target/release/libbk_diskann3.so
 
 # Qdrant's index (qdrant-edge 0.10.0) and Lance 15.0.0: cargo fetches the pinned crates (PIN holds the version and checksum)
-cargo build --release --manifest-path adapters/qdrant/Cargo.toml  # adapters/qdrant/target/release/libbk_qdrant.so
+(cd adapters/qdrant && cargo build --release --locked)  # adapters/qdrant/target/release/libbk_qdrant.so
 cargo build --release --manifest-path adapters/lance/Cargo.toml   # adapters/lance/target/release/libbk_lance.so
 
+bash adapters/check-cpu.sh target/release/bakeoff <lib.so>...   # tiervec, diskann3, qdrant, faiss, vsag, rabitq only: refuses one not built for x86-64-v3
 ./target/release/bakeoff caps         --adapter <lib.so>
 ./target/release/bakeoff conformance  --adapter <lib.so> --work <scratch dir>
 ./target/release/bakeoff gen          --pool <pool.bin> --queries <q.bin> --n 1000000 --ops 600000 --mix write --metric cos --out truth.bin

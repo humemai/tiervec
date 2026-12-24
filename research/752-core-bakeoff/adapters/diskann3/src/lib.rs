@@ -25,6 +25,8 @@
 //! - Persistence: the library has none for this provider, so `persist` is false.
 #![allow(non_camel_case_types, clippy::missing_safety_doc)]
 
+#[path = "../../rust-shim/cpu.rs"]
+mod cpu;
 use diskann::graph::search::Knn;
 use diskann::graph::search::filtered::{AdaptiveL, InlineFilterSearch};
 use diskann::graph::search_output_buffer::IdDistance;
@@ -451,6 +453,7 @@ pub extern "C" fn bk_capabilities() -> *const c_char {
     static CAPS: OnceLock<CString> = OnceLock::new();
     CAPS.get_or_init(|| {
         let v = serde_json::json!({
+            "cpu_features": cpu::cpu_features(),
             "name": "diskann3", "version": "0.64.0+main", "commit": COMMIT, "license": "MIT", "language": "rust",
             "metrics": ["l2", "cosine"], "code_widths": [32, 16, 8, 4, 2, 1],
             "code_note": "params repr=full (float32 graph, vectors float32 in RAM), scalar (bits 1,2,4,8), spherical (bits 1,2,4; rotation, no data-dependent codebook), product (pq_chunks x 8 bits, trained k-means); rerank=f16 keeps a float16 copy in RAM that ranks the candidates, none ranks by code distance; scalar, spherical and product train on the rows of bk_build and answer a bk_add before it with BK_E_STATE (add_before_build is true for the default repr full)",

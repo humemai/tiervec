@@ -234,12 +234,10 @@ pub fn load(k: Kind, db: &Path, bin: &Bin, rows: &[(u32, usize)]) -> Res<(f64, f
         Kind::Dkm => drop(Engine::open(k, &c, db, bin.d, Apply::Manual)?),
         // vec1's flat index with cosine distance; without it a search is a scan too, but by L2
         Kind::Vec1 => {
-            let model: Vec<u8> = c.query_row(
-                "SELECT vec1_train(vector, '{index:\"flat\", distance:\"cos\"}') FROM v WHERE rowid <= 1000",
+            c.execute(
+                "INSERT INTO v(cmd, arg) VALUES ('rebuild', '{\"index\":\"flat\",\"distance\":\"cos\"}')",
                 [],
-                |r| r.get(0),
             )?;
-            c.execute("INSERT INTO v(cmd, arg) VALUES ('rebuild', ?1)", [model])?;
         }
         _ => {
             let m = maintenance_conn(db)?;

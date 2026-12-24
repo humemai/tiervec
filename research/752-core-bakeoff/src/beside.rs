@@ -35,15 +35,6 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed, Ord
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
-/// Adapters (by the "name" of their capabilities) that do not claim "search_beside_write" but whose searches may run beside each other.
-/// rabitqlib: RaBitQ-Library says "Concurrent searches are safe; the graph search only reads the index" (src/index/hnsw_index.cpp,
-/// `HnswIndex::search`), and the adapter's `bk_search` holds its lock shared and keeps everything else in locals. FAISS is not listed:
-/// its wiki allows concurrent searches, but the adapter prepares every query in one buffer of the handle (`h->scratch` in `search_rows`,
-/// before the lock). bakeoff.h does not promise two searches to an adapter that makes no claim, and RaBitQ's adapter keeps one error
-/// text per handle, read without its mutex: after two searches that fail at once the text may be garbled, or the run may crash.
-/// Such a run has failed either way.
-const PARALLEL_SEARCHES: [&str; 1] = ["rabitqlib"];
-
 /// What a search holds: the reader's side of the lock, or all of it when the adapter may not take two searches at once.
 #[allow(dead_code)] // held, never read
 pub(crate) enum Held<'a> {
@@ -68,9 +59,7 @@ impl Gate {
     }
     pub fn for_searchers(caps: &Caps, searchers: usize) -> Gate {
         Gate {
-            exclusive: searchers > 1
-                && !caps.search_beside_write
-                && !PARALLEL_SEARCHES.contains(&caps.name.as_str()),
+            exclusive: searchers > 1 && !caps.search_beside_write && !caps.search_beside_search,
             lock: RwLock::new(()),
             gated: !caps.search_beside_write || (caps.maintain && !caps.maintain_concurrent),
             probes: Mutex::new(Vec::new()),
@@ -914,10 +903,10 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
 mod tests {
     use super::*;
 
-    fn caps(name: &str, claims: bool) -> Caps {
+    fn caps(beside_write: bool, beside_search: bool) -> Caps {
         Caps {
             raw: Value::Null,
-            name: name.into(),
+            name: "x".into(),
             metrics: vec!["l2".into()],
             native_update: false,
             maintain: false,
@@ -925,7 +914,8 @@ mod tests {
             persist: false,
             borrows_vectors: false,
             add_before_build: true,
-            search_beside_write: claims,
+            search_beside_write: beside_write,
+            search_beside_search: beside_search,
             effort_auto: false,
             effort_grid: vec![1.0],
         }
@@ -934,23 +924,23 @@ mod tests {
     #[test]
     fn searches_share_the_lock_only_where_the_library_allows_it() {
         // one searcher: as before, whatever the adapter
-        assert!(!Gate::new(&caps("faiss", false)).exclusive);
-        let faiss = Gate::for_searchers(&caps("faiss", false), 4);
-        assert!(faiss.gated && faiss.exclusive);
-        let first = faiss.search();
-        assert!(faiss.lock.try_read().is_err());
+        assert!(!Gate::new(&caps(false, false)).exclusive);
+        let one = Gate::for_searchers(&caps(false, false), 4);
+        assert!(one.gated && one.exclusive);
+        let first = one.search();
+        assert!(one.lock.try_read().is_err());
         drop(first);
-        let rabitq = Gate::for_searchers(&caps("rabitqlib", false), 4);
-        assert!(rabitq.gated && !rabitq.exclusive);
-        let (_a, _b) = (rabitq.search(), rabitq.search());
-        assert!(rabitq.lock.try_write().is_err());
-        let claims = Gate::for_searchers(&caps("tiervec", true), 4);
+        let many = Gate::for_searchers(&caps(false, true), 4);
+        assert!(many.gated && !many.exclusive);
+        let (_a, _b) = (many.search(), many.search());
+        assert!(many.lock.try_write().is_err());
+        let claims = Gate::for_searchers(&caps(true, false), 4);
         assert!(!claims.gated && !claims.exclusive && claims.search().is_none());
     }
 
     #[test]
     fn every_searcher_is_told_of_a_probe_it_waited_for() {
-        let gate = Gate::new(&caps("faiss", false));
+        let gate = Gate::new(&caps(false, false));
         let t = Instant::now();
         let at = |ms| t + Duration::from_millis(ms);
         gate.held().extend([(at(10), at(20)), (at(40), at(50))]);

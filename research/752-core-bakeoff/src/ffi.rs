@@ -83,6 +83,8 @@ pub struct Caps {
     pub add_before_build: bool,
     /// bk_search may run beside one write and beside another search (optional in the capabilities, default false)
     pub search_beside_write: bool,
+    /// bk_search may run beside another search, not beside a write (optional, default false)
+    pub search_beside_search: bool,
     pub effort_auto: bool,
     pub effort_grid: Vec<f64>,
 }
@@ -149,6 +151,7 @@ impl Caps {
             borrows_vectors: b("borrows_vectors")?,
             add_before_build: v["add_before_build"].as_bool().unwrap_or(true),
             search_beside_write: v["search_beside_write"].as_bool().unwrap_or(false),
+            search_beside_search: v["search_beside_search"].as_bool().unwrap_or(false),
             effort_auto: b("effort_auto")?,
             effort_grid: grid,
             raw: v,
@@ -311,7 +314,7 @@ pub struct Index {
     pub dim: usize,
 }
 // SAFETY: bakeoff.h: calls on one handle are serialized by the driver, except what the capabilities allow: bk_maintain on a second thread
-// ("maintain_concurrent") and bk_search beside a write and beside another search ("search_beside_write"; else `beside::Gate` serializes)
+// ("maintain_concurrent") and bk_search beside a write and beside another search ("search_beside_write"; else `beside::Gate` serializes, and lets searches share its lock with "search_beside_search")
 unsafe impl Send for Index {}
 unsafe impl Sync for Index {}
 

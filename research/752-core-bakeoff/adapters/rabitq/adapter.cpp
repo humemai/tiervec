@@ -20,6 +20,8 @@
 //
 // Update. The library has none: bk_update is BK_E_UNSUPPORTED and the driver removes and adds.
 //
+// "search_beside_search": RaBitQ-Library, src/index/hnsw_index.cpp at the commit in PIN, `HnswIndex::search`: "Concurrent searches are safe;
+// the graph search only reads the index".
 // Concurrency. The library requires exclusive access for add, remove and reserve: a read/write lock in the adapter (searches shared, writes
 // exclusive). The rebuild works on an index of its own and takes the lock only to copy the live row list, to take the writes logged meanwhile,
 // and to swap.
@@ -54,7 +56,9 @@
 
 namespace {
 
+// the error text is per thread: two searches may fail at the same time, and each thread reads its own
 thread_local std::string tls_error;
+thread_local const void* tls_owner = nullptr;  // the handle it belongs to, nullptr for bk_open and bk_load
 
 struct Params {
   size_t nbits = 8, M = 16, ef_construction = 200, num_clusters = 16, seed = 100;
@@ -142,8 +146,6 @@ struct bk_index {
   bool rebuilding = false;   // under mu
   std::vector<LogOp> log;    // under mu: the writes made during a rebuild
   uint64_t rebuilds = 0, rows_rebuilt = 0;
-  std::string err;
-  std::mutex err_mu;  // bk_maintain fails on its own thread
 };
 
 namespace {
@@ -151,12 +153,8 @@ namespace {
 using Lock = std::unique_lock<std::shared_mutex>;
 
 int fail(bk_index* h, int code, const std::string& msg) {
-  if (h) {
-    std::lock_guard<std::mutex> lk(h->err_mu);
-    h->err = msg;
-  } else {
-    tls_error = msg;
-  }
+  tls_error = msg;
+  tls_owner = h;
   return code;
 }
 
@@ -280,7 +278,7 @@ const char* bk_capabilities(void) {
          "\"metrics\":[\"l2\",\"cosine\"],\"code_widths\":[1,2,3,4,5,6,7,8,9],\"code_note\":\"RaBitQ, params nbits (default 8) bits per component\","
          "\"rerank\":\"codes\",\"vectors\":\"borrowed\",\"borrows_vectors\":true,\"native_update\":false,\"native_delete\":true,"
          "\"delete_note\":\"remove only marks: codes, links and slot are kept and never reused; the adapter rebuilds the graph from the borrowed vectors in bk_maintain at 10 percent marked\","
-         "\"filters\":false,\"add_before_build\":false,\"maintain\":true,\"maintain_concurrent\":true,\"persist\":true,"
+         "\"search_beside_search\":true,\"filters\":false,\"add_before_build\":false,\"maintain\":true,\"maintain_concurrent\":true,\"persist\":true,"
          "\"effort_name\":\"ef_search\",\"effort_grid\":[10,20,40,60,80,100,120,160,200,240,320,400,480,640,800,1000,1400,2000,2800,4000],"
          "\"effort_auto\":false,\"abi\":1}";
 }
@@ -538,7 +536,7 @@ int bk_save(bk_index* h, const char* path) {
   }
 }
 
-const char* bk_last_error(bk_index* h) { return h ? h->err.c_str() : tls_error.c_str(); }
+const char* bk_last_error(bk_index* h) { return tls_owner == h ? tls_error.c_str() : ""; }
 
 int bk_close(bk_index* h) {
   try { delete h; } catch (...) {}

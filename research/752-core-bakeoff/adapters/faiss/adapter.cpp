@@ -29,6 +29,8 @@
 // No "search_beside_write": the FAISS wiki ("Threads and asynchronous calls") says "Faiss CPU indices are thread-safe for concurrent searches,
 // and other operations that do not change the index. A multithreaded use of functions that change the index needs to implement mutual
 // exclusion", so `bakeoff beside` holds its lock around the calls.
+// "search_beside_search": the first half of that sentence (and faiss/IndexHNSW.h at the pinned commit: `add` "May not be called concurrently",
+// nothing of the kind on `search`). Every search prepares its query in its own buffer and holds the adapter's lock shared.
 // BLAS: FAISS needs a BLAS and LAPACK for k-means; build-deps.sh builds OpenBLAS (pinned, OpenMP, no Fortran) next to it and links it dynamically.
 //
 // Settings worth running at 1,000,000 x 768 (params; all other keys default; sources: faiss/IndexIVF*.h, the FAISS wiki "Guidelines to choose an index"
@@ -83,7 +85,9 @@
 
 namespace {
 
+// the error text is per thread: two searches may fail at the same time, and each thread reads its own
 thread_local std::string tls_error;
+thread_local const void* tls_owner = nullptr;  // the handle it belongs to, nullptr for bk_open and bk_load
 using faiss::idx_t;
 constexpr uint32_t NOSLOT = 0xFFFFFFFFu;
 
@@ -272,7 +276,6 @@ struct bk_index {
   faiss::IndexIVF* ivf = nullptr;
   faiss::IndexHNSW* hnsw = nullptr;
   bool built = false;
-  std::string err;
   mutable std::shared_mutex mu;  // the HNSW rebuild reads beside the driver thread
   std::atomic<int> writers_waiting{0};  // a glibc rwlock prefers readers: the maintenance thread backs off while a write waits
 
@@ -303,7 +306,8 @@ struct bk_index {
 namespace {
 
 int fail(bk_index* h, int code, const std::string& msg) {
-  if (h) h->err = msg; else tls_error = msg;
+  tls_error = msg;
+  tls_owner = h;
   return code;
 }
 
@@ -480,7 +484,7 @@ const char* bk_capabilities(void) {
       "\"delete_note\":\"ivf*: IndexIVF::remove_ids (hash direct map for ivfflat, ivfpq, ivfrabitq; ivfpqfs and ivfrabitqfs scan every list), space "
       "returns at once. hnswflat and hnswsq: FAISS has no delete; the adapter marks the row dead, excludes it with an IDSelector, and rebuilds the graph "
       "in bk_maintain at 10 percent dead (native_delete is false for those two kinds)\","
-      "\"filters\":true,\"add_before_build\":false,"
+      "\"filters\":true,\"add_before_build\":false,\"search_beside_search\":true,"
       "\"maintain\":true,\"maintain_concurrent\":true,\"persist\":true,"
       "\"effort_name\":\"ivf*: nprobe; hnsw*: efSearch (at least k)\","
       "\"effort_grid\":[1,2,3,4,6,8,12,16,24,32,48,64,96,128,192,256,384,512,768,1024,1536,2048],"
@@ -643,8 +647,8 @@ static int search_rows(bk_index* h, const float* query, uint32_t k, double effor
   if (std::isnan(effort)) return fail(h, BK_E_ARG, "effort is NaN");
   if (!finite_vec(query, h->dim)) return fail(h, BK_E_ARG, "query has a NaN or infinite component");
   *out_n = 0;
-  h->scratch.resize(h->dim);
-  if (!prepare(h, query, h->scratch.data())) return fail(h, BK_E_ARG, "zero vector under cosine");
+  std::vector<float> qv(h->dim);  // this search's own: searches run beside each other
+  if (!prepare(h, query, qv.data())) return fail(h, BK_E_ARG, "zero vector under cosine");
   if (!h->built) return BK_OK;
   set_omp(1);
   std::shared_lock<std::shared_mutex> lk(h->mu);
@@ -667,7 +671,7 @@ static int search_rows(bk_index* h, const float* query, uint32_t k, double effor
       owner.int2ext = h->int2ext.data();
       sp.sel = &owner;
     }
-    h->hnsw->search(1, h->scratch.data(), (idx_t)kk, D.data(), I.data(), &sp);
+    h->hnsw->search(1, qv.data(), (idx_t)kk, D.data(), I.data(), &sp);
   } else {
     size_t np = effort <= 0 ? 32 : (size_t)std::min(effort, 1e9);
     np = std::max<size_t>(1, std::min(np, h->nlist_used));
@@ -684,7 +688,7 @@ static int search_rows(bk_index* h, const float* query, uint32_t k, double effor
     }
     use->nprobe = np;
     use->max_codes = 0;
-    h->ivf->search(1, h->scratch.data(), (idx_t)kk, D.data(), I.data(), use);
+    h->ivf->search(1, qv.data(), (idx_t)kk, D.data(), I.data(), use);
   }
   std::vector<Cand> c;
   c.reserve(kk);
@@ -696,14 +700,14 @@ static int search_rows(bk_index* h, const float* query, uint32_t k, double effor
     if (is_hnsw(h)) {
       if ((size_t)I[i] >= h->int2ext.size()) continue;
       ext = h->int2ext[(size_t)I[i]];
-      if (uses_store(h)) dist = faiss::fvec_L2sqr(h->scratch.data(), h->store.row((size_t)I[i]), h->dim);
+      if (uses_store(h)) dist = faiss::fvec_L2sqr(qv.data(), h->store.row((size_t)I[i]), h->dim);
     } else {
       ext = (uint64_t)I[i];
       if (uses_store(h)) {
         auto it = h->live.find(ext);
         // an id FAISS returned that the adapter holds no row for: reported, not hidden, so the driver counts it
         dist = (it == h->live.end() || it->second.at[0] == NOSLOT) ? 3.0e38f
-               : faiss::fvec_L2sqr(h->scratch.data(), h->store.row(it->second.at[0]), h->dim);
+               : faiss::fvec_L2sqr(qv.data(), h->store.row(it->second.at[0]), h->dim);
       }
     }
     c.push_back({dist * scale, ext});
@@ -1026,7 +1030,7 @@ int bk_load(const char* path, uint32_t dim, int metric, const char* params_json,
   }
 }
 
-const char* bk_last_error(bk_index* h) { return h ? h->err.c_str() : tls_error.c_str(); }
+const char* bk_last_error(bk_index* h) { return tls_owner == h ? tls_error.c_str() : ""; }
 
 int bk_close(bk_index* h) {
   try { delete h; } catch (...) {}

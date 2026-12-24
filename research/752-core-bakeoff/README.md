@@ -253,8 +253,8 @@ A `beside` sample counts when it was due while the other thread was still at wor
 | --- | --- | --- | --- |
 | tiervec, DiskANN3, vsag | yes | none | they claim `search_beside_write` (table above) |
 | Qdrant | yes, at most `--threads` at once | none | every search runs on the shard's own pool, which the adapter sizes with `threads` |
-| RaBitQ-Library | yes | the driver's, shared | `hnsw_index.cpp`: "Concurrent searches are safe; the graph search only reads the index" |
-| FAISS | no | the driver's, exclusive | the library allows it, but the adapter prepares every query in one buffer of the handle |
+| RaBitQ-Library | yes | the driver's, shared | claims `search_beside_search`; `hnsw_index.cpp`: "Concurrent searches are safe; the graph search only reads the index" |
+| FAISS | yes | the driver's, shared | claims `search_beside_search`; wiki: "Faiss CPU indices are thread-safe for concurrent searches, and other operations that do not change the index" |
 | all other adapters | no | the driver's, exclusive | not looked at; the default |
 
 With N above 1, or with `--extra-keys 1`, the line also has `search_threads`, `search_rate_total`, `search_lock`, `effort_grid`, `lock_wait_s` (seconds that the counted calls waited for the lock), `write_behind_beside` and `write_behind_alone` (how long after its due time the call of a write started), and `cpu_s` (CPU seconds of the process in the phases of each kind). Without the flag, the line of a run with 1 thread has the same keys as before. `--effort-grid` works as in `run`.

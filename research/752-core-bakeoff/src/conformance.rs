@@ -903,6 +903,45 @@ fn t_filtered(r: &Run) -> T {
     Ok(())
 }
 
+/// Four threads search at once, with no write beside them: each gets the answers that one thread alone got. Only for an adapter that says
+/// its searches may run beside each other.
+fn t_parallel(r: &Run) -> T {
+    let caps = &r.a.caps;
+    if !(caps.search_beside_write || caps.search_beside_search) {
+        return Ok(());
+    }
+    let (idx, _, qs) = r.filled(31)?;
+    let e = r.max_effort();
+    let ask = |q: &[f32]| {
+        idx.search(q, 10, e)
+            .map(|f| f.0)
+            .map_err(|x| format!("a search: {x}"))
+    };
+    let alone = qs.iter().map(|q| ask(q)).collect::<Result<Vec<_>, _>>()?;
+    std::thread::scope(|s| {
+        let running: Vec<_> = (0..4)
+            .map(|t| {
+                let (qs, alone, ask) = (&qs, &alone, &ask);
+                s.spawn(move || -> T {
+                    for i in 0..50 * qs.len() {
+                        let at = (i + t * 7) % qs.len();
+                        if ask(&qs[at])? != alone[at] {
+                            return Err(format!(
+                                "query {at} got another answer beside other searches"
+                            ));
+                        }
+                    }
+                    Ok(())
+                })
+            })
+            .collect();
+        running.into_iter().try_for_each(|h| {
+            h.join()
+                .map_err(|_| "a searching thread panicked".to_string())?
+        })
+    })
+}
+
 /// One thread writes while another searches, under the lock that `beside` would hold (none for an adapter that claims
 /// "search_beside_write"). Where there is that lock, the searcher waits a moment after it gave it up, so that the writer gets it. A row must be
 /// found by a search that starts after its add returned, and a row must not come back to a search that starts after its delete returned. The searcher
@@ -1031,7 +1070,7 @@ pub fn conformance_cmd(a: &Args) -> Res<()> {
             threads,
             params: params.clone(),
         };
-        let tests: [(&str, Test); 9] = [
+        let tests: [(&str, Test); 10] = [
             ("results against exact search", t_recall),
             ("removed ids are never returned", t_removed),
             ("a new row is found right after its add", t_add_visible),
@@ -1043,6 +1082,7 @@ pub fn conformance_cmd(a: &Args) -> Res<()> {
             ("errors instead of crashes on wrong input", t_errors),
             ("two instances at once", t_two_instances),
             ("searches beside writes", t_beside),
+            ("searches beside each other", t_parallel),
             ("filtered search", t_filtered),
         ];
         for (name, f) in tests.into_iter().filter(|t| t.0.contains(&only)) {

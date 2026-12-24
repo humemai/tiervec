@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use rusqlite::{Connection, params};
-use tiervec::{Config, Metric, Scratch, SealPlan, SqliteIndex};
+use tiervec::{Config, Metric, Scratch, SealPlan, SqliteError, SqliteIndex};
 
 const DIM: usize = 16;
 
@@ -275,4 +275,109 @@ fn a_settle_between_prepare_and_publish_is_seen() {
     assert!(publish_in_transaction(&full, &p));
     assert!(short.ix.publish(&short.c, &q).unwrap());
     assert_eq!(state(&short), state(&full));
+}
+
+fn segments(d: &Db) -> usize {
+    d.ix.segment_count(&d.c).unwrap()
+}
+
+/// calls `f` at every read of `table.column` that a statement is prepared with; `Allow` unless `f` says otherwise
+#[cfg(feature = "sqlite-bundled")]
+fn on_read(
+    c: &mut Connection,
+    table: &'static str,
+    column: &'static str,
+    mut f: impl FnMut() -> rusqlite::hooks::Authorization + Send + 'static,
+) {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    c.authorizer(Some(move |ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Read {
+            table_name,
+            column_name,
+        } if table_name == table && column_name == column => f(),
+        _ => Authorization::Allow,
+    }))
+    .unwrap();
+}
+
+#[cfg(feature = "sqlite-bundled")]
+fn no_authorizer(c: &mut Connection) {
+    use rusqlite::hooks::{AuthContext, Authorization};
+    c.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+        .unwrap();
+}
+
+/// The host interrupts the connection while the publish checks the plan: the publish fails, and does not go on to do the work under the
+/// lock.
+#[cfg(feature = "sqlite-bundled")]
+#[test]
+fn an_interrupt_during_the_check_ends_the_publish() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let mut d = db("interrupt");
+    let p = plan(&d, true);
+    let before = state(&d);
+    let armed = Arc::new(AtomicBool::new(false));
+    // the check is the only part of a publish that reads the tokens of the log: the statement that does so is interrupted, once
+    let arm = Arc::clone(&armed);
+    on_read(&mut d.c, "i_tv_log", "token", move || {
+        arm.store(true, Ordering::SeqCst);
+        rusqlite::hooks::Authorization::Allow
+    });
+    let fire = Arc::clone(&armed);
+    d.c.progress_handler(1, Some(move || fire.swap(false, Ordering::SeqCst)))
+        .unwrap();
+    let error = d.ix.publish(&d.c, &p).unwrap_err();
+    assert!(
+        matches!(&error, SqliteError::Sqlite(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted)),
+        "{error}"
+    );
+    d.c.progress_handler(0, None::<fn() -> bool>).unwrap();
+    no_authorizer(&mut d.c);
+    assert!(d.c.is_autocommit());
+    assert_eq!(segments(&d), 1);
+    assert_eq!(state(&d), before);
+    assert!(d.ix.publish(&d.c, &p).unwrap());
+    assert_eq!(segments(&d), 2);
+}
+
+/// A connection that may not read the tokens of the log cannot check ahead: it publishes with the full check, as before.
+#[cfg(feature = "sqlite-bundled")]
+#[test]
+fn a_denied_or_masked_column_leaves_the_check_to_the_publish() {
+    use rusqlite::hooks::Authorization;
+    for (name, answer) in [
+        ("deny", Authorization::Deny),
+        ("mask", Authorization::Ignore),
+    ] {
+        let mut d = db(name);
+        let p = plan(&d, true);
+        changes(&d.c);
+        on_read(&mut d.c, "i_tv_log", "token", move || answer);
+        assert!(d.ix.publish(&d.c, &p).unwrap(), "{name}");
+        no_authorizer(&mut d.c);
+        assert_eq!(segments(&d), 2);
+    }
+}
+
+/// A plan that another publish has made stale is refused without a read of the host rows.
+#[cfg(feature = "sqlite-bundled")]
+#[test]
+fn a_stale_plan_is_refused_before_the_rows_are_read() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let mut d = db("stale");
+    let (p, q) = (plan(&d, false), plan(&d, false));
+    assert!(d.ix.publish(&d.c, &p).unwrap());
+    let reads = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&reads);
+    on_read(&mut d.c, "h", "v", move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        rusqlite::hooks::Authorization::Allow
+    });
+    assert!(!d.ix.publish(&d.c, &q).unwrap());
+    no_authorizer(&mut d.c);
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
 }

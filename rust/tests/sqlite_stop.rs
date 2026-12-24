@@ -60,6 +60,7 @@ fn config(mode: MergeMode, codes_only: bool) -> Config {
     c.graph.sq8_only = codes_only;
     c.merge_mode = mode;
     c.build_threads = 3;
+    c.tail_limit = 1000;
     c
 }
 
@@ -179,6 +180,18 @@ impl T {
             .unwrap();
         self.seal();
         assert_eq!(self.segments(), 2);
+    }
+
+    /// arms the hook for a call that is to succeed; `fired` says whether the flag was set
+    fn set_at(&self, phase: &'static str, nth: usize) {
+        *self.trap.lock().unwrap() = Trap {
+            armed: Some((phase, nth)),
+            fired: None,
+        };
+    }
+
+    fn fired(&self) -> bool {
+        self.trap.lock().unwrap().fired.is_some()
     }
 
     fn unnamed_images(&self) -> i64 {
@@ -328,4 +341,93 @@ fn an_effort_measurement_that_is_stopped_drops_the_plan() {
         assert!(t.ix.segments_measured(&t.c).unwrap()[0].1 > 0);
         t.whole();
     }
+}
+
+/// A merge whose cleanup was stopped leaves images behind. A host that only calls `seal`, `merge`, and `merge_now` stages nothing: the
+/// cleanup of its next merge takes them.
+#[test]
+fn a_later_merge_deletes_the_images_that_a_stopped_cleanup_left() {
+    for stopped_from_the_start in [false, true] {
+        let name = format!("cleanup-{stopped_from_the_start}");
+        let t = T::new(&name, MergeMode::Insert, true, 3000);
+        t.two_segments(3000);
+        if stopped_from_the_start {
+            let plan = t.ix.prepare_merge(&t.c, true).unwrap().unwrap();
+            t.ix.stop_maintenance(true);
+            assert!(t.ix.publish_merge(&t.c, &plan).unwrap());
+        } else {
+            t.set_at("cleanup", 2);
+            assert!(t.ix.merge_now(&t.c).unwrap());
+            assert!(t.fired());
+        }
+        assert_eq!(t.segments(), 1);
+        assert!(t.unnamed_images() > 0);
+        t.ix.stop_maintenance(false);
+        insert(&t.c, 10_000..10_500);
+        assert!(t.ix.seal(&t.c).unwrap());
+        assert!(t.ix.merge_now(&t.c).unwrap());
+        assert_eq!(t.unnamed_images(), 0);
+        t.whole();
+    }
+}
+
+/// The cleanup of a merge leaves the image that a plan of the handle has staged and not published yet.
+#[test]
+fn the_cleanup_of_a_merge_keeps_a_staged_image() {
+    let t = T::new("keeps", MergeMode::Insert, true, 3000);
+    t.two_segments(3000);
+    let merge = t.ix.prepare_merge(&t.c, true).unwrap().unwrap();
+    insert(&t.c, 10_000..11_000);
+    let mut seal = t.ix.prepare_seal(&t.c).unwrap().unwrap();
+    assert!(t.ix.stage_seal(&t.c, &mut seal).unwrap());
+    let staged = t.unnamed_images();
+    assert!(staged > 0);
+    assert!(t.ix.publish_merge(&t.c, &merge).unwrap());
+    // the inputs of the merge are gone and the staged image of the seal is not
+    assert_eq!(t.unnamed_images(), staged);
+    t.whole();
+}
+
+/// A stop that comes when only the checkpoint is left is a success.
+#[test]
+fn a_stop_after_the_work_is_done_changes_nothing_but_the_checkpoint() {
+    let t = T::new("done", MergeMode::Insert, true, 3000);
+    t.seal();
+    insert(&t.c, 3000..3600);
+    let mut seal = t.ix.prepare_seal(&t.c).unwrap().unwrap();
+    t.set_at("checkpoint", 1);
+    assert!(t.ix.stage_seal(&t.c, &mut seal).unwrap());
+    assert!(t.fired());
+    t.ix.stop_maintenance(false);
+    assert!(t.ix.publish(&t.c, &seal).unwrap());
+
+    let mut merge = t.ix.prepare_merge(&t.c, true).unwrap().unwrap();
+    t.set_at("checkpoint", 1);
+    assert!(t.ix.stage_merge(&t.c, &mut merge).unwrap());
+    assert!(t.fired());
+    t.ix.stop_maintenance(false);
+    assert!(t.ix.publish_merge(&t.c, &merge).unwrap());
+
+    insert(&t.c, 4000..5000);
+    // the last check of `maintain`, before its own checkpoint
+    t.set_at("maintained", 1);
+    let done = t.ix.maintain(&t.c).unwrap();
+    assert!(t.fired());
+    assert_eq!(done.sealed, 1);
+    t.whole();
+}
+
+/// A stop after `maintain` has published returns what it published.
+#[test]
+fn maintain_returns_what_it_had_published_before_the_stop() {
+    let t = T::new("counts", MergeMode::Insert, true, 3000);
+    t.set_at("settle", 1);
+    let done = t.ix.maintain(&t.c).unwrap();
+    assert!(t.fired());
+    assert_eq!((done.sealed, done.settled), (1, 0));
+    assert_eq!(t.ix.tail_rows(&t.c).unwrap(), 0);
+    // with nothing published yet it is `Stopped`
+    assert!(matches!(t.ix.maintain(&t.c), Err(SqliteError::Stopped)));
+    t.ix.stop_maintenance(false);
+    t.whole();
 }

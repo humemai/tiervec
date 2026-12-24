@@ -92,7 +92,17 @@
 //! length and for the length of a publish that owns its transaction, so the WAL never holds much of an image and no publish or host commit pays for
 //! an image's WAL pages. `maintain` does all of this. The format is the one of released versions (the parts of an image are only smaller).
 //! In own-vector mode the publish still rewrites the `seg` of every
-//! tail row, which copies each vector (about `tail_limit` x the vector size); host-column mode moves a watermark only.
+//! tail row, which copies each vector (about `tail_limit` x the vector size).
+//!
+//! In host-column mode no vector is written, but the publish of a seal has to know that the planned rows still hold what the plan read. On an
+//! idle connection it reads them all before it takes the write lock, in a read transaction, and keeps the last entry of the change log that
+//! it saw; under the lock it looks again only at the ids of the later entries. A publish inside the host's transaction, and one that no
+//! longer finds that entry or the manifest `stamp` (another publish or a settle came), reads every planned row under the lock. A write
+//! past the triggers (below) that lands between the check and the lock is treated as one that lands after the publish. What is
+//! left under the lock grows with the changes that the seal takes in: a mark for each older copy of an updated or deleted row, and the cut
+//! of the change log. With a tail of 5,000 rows of 768 dimensions (4,000 new, 1,000 updated, 4,000 deleted) the lock was held for 24 ms
+//! on a laptop, and 46 to 53 ms before this check moved out; with 5,000 new rows alone 14 ms, and with a tail of 1,000 rows 11 ms. A
+//! smaller `tail_limit` shortens it, down to the few milliseconds of the disk flush that the first write after a checkpoint pays.
 //!
 //! The host's own writes still pay for checkpoints. With SQLite's default `wal_autocheckpoint` of 1,000 pages, the commit that crosses it
 //! runs one on the writing thread and waits for the disk. A write of a 768-dimension row with the triggers of this adapter is 4 to 7 pages of
@@ -768,6 +778,16 @@ impl SealPlan {
     pub fn rows(&self) -> usize {
         self.rows.len()
     }
+}
+
+/// What the publish of a seal over a host column has checked before it takes the write lock: every planned row against the host, as of one
+/// entry of the change log. Under the lock only the ids of the later entries, and the suspects, are looked at again.
+struct Checked {
+    stamp: i64,
+    /// `(seq, token)` of the last entry of the log in the snapshot of the check
+    head: (i64, i64),
+    /// planned rows that differ from the plan or are gone, and host rows below the new watermark that the plan did not read
+    suspects: Vec<i64>,
 }
 
 /// The host table of an index over a host column, as names that are safe to put in a statement: the table is qualified with its schema
@@ -2253,23 +2273,19 @@ impl SqliteIndex {
     }
 
     fn hide(&self, conn: &Connection, seg: i64, id: i64) -> Result<()> {
-        conn.execute(
-            &format!(
-                "INSERT OR IGNORE INTO {} (seg, id) VALUES (?1, ?2)",
-                self.t_del
-            ),
-            [seg, id],
-        )?;
+        conn.prepare_cached(&format!(
+            "INSERT OR IGNORE INTO {} (seg, id) VALUES (?1, ?2)",
+            self.t_del
+        ))?
+        .execute([seg, id])?;
         // a host trigger can turn the insert into a no-op (`RAISE(IGNORE)`): the mark is read back, and a copy that stays visible is an
         // error, so the savepoint of the call rolls back
-        let present: bool = conn.query_row(
-            &format!(
+        let present: bool = conn
+            .prepare_cached(&format!(
                 "SELECT EXISTS (SELECT 1 FROM {} WHERE seg = ?1 AND id = ?2)",
                 self.t_del
-            ),
-            [seg, id],
-            |r| r.get(0),
-        )?;
+            ))?
+            .query_row([seg, id], |r| r.get(0))?;
         if !present {
             return Err(Error::Argument(format!(
                 "the mark that hides id {id} in segment {seg} was not stored (a trigger of the host on `{}` ignored it): the change is refused",
@@ -2574,6 +2590,7 @@ impl SqliteIndex {
             .into());
         }
         self.warm_segments(conn, &mut || false)?;
+        let checked = self.check_ahead(conn, plan);
         let _no_checkpoint = NoAutoCheckpoint::new(conn)?;
         let mut made: Option<(i64, i64)> = None;
         let published = atomically_unless(conn, || {
@@ -2591,10 +2608,13 @@ impl SqliteIndex {
                     [],
                     |r| r.get(0),
                 )?;
-                if watermark != plan.watermark || !self.hosted_rows_planned(conn, plan)? {
+                if watermark != plan.watermark {
                     return Ok(false);
                 }
-                gone = self.refresh_changed(conn, plan)?;
+                gone = match self.refresh_changed(conn, plan, checked.as_ref())? {
+                    Some(gone) => gone,
+                    None => return Ok(false),
+                };
             }
             let seg: i64 = match &plan.staged {
                 Some(staged) => {
@@ -2679,34 +2699,9 @@ impl SqliteIndex {
     }
 
     /// Host-column mode: the new watermark covers every host row between the old one and itself only when the plan read them all. A row
-    /// that was inserted into that range after the plan read the table would be lost to the tail, so the publish is refused (prepare again).
-    fn hosted_rows_planned(&self, conn: &Connection, plan: &SealPlan) -> Result<bool> {
-        let Some(Host {
-            table: t,
-            col: c,
-            id: k,
-            ..
-        }) = &self.host
-        else {
-            return Ok(true);
-        };
-        let planned: HashSet<i64> = plan.rows.iter().map(|r| r.0).collect();
-        let mut st = conn.prepare(&format!(
-            "SELECT {k} FROM {t} WHERE {c} IS NOT NULL AND {k} > ?1 AND {k} <= ?2"
-        ))?;
-        let mut it = st.query([plan.watermark, plan.new_watermark])?;
-        while let Some(r) = it.next()? {
-            if !planned.contains(&r.get::<_, i64>(0)?) {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-
-    /// Host-column mode, at a publish: a row that the plan read and that now holds other bytes (a write that a rollback undid and another
-    /// write replaced leaves no mark, and the manifest `version` does not move) gets a fresh mark, so the segment does not absorb it and the
-    /// tail keeps it. The check reads the planned rows of the host once more, inside the publish; a row that is gone has its mark already.
-    fn refresh_changed(&self, conn: &Connection, plan: &SealPlan) -> Result<Vec<i64>> {
+    /// that was inserted into that range after the plan read the table would be lost to the tail, so the publish is refused (prepare
+    /// again). These are the rows of the range that the plan did not read.
+    fn unplanned_rows(&self, conn: &Connection, plan: &SealPlan) -> Result<Vec<i64>> {
         let Some(Host {
             table: t,
             col: c,
@@ -2716,17 +2711,189 @@ impl SqliteIndex {
         else {
             return Ok(Vec::new());
         };
+        let planned: HashSet<i64> = plan.rows.iter().map(|r| r.0).collect();
+        let mut st = conn.prepare(&format!(
+            "SELECT {k} FROM {t} WHERE {c} IS NOT NULL AND {k} > ?1 AND {k} <= ?2"
+        ))?;
+        let mut it = st.query([plan.watermark, plan.new_watermark])?;
+        let mut found = Vec::new();
+        while let Some(r) = it.next()? {
+            let id = r.get::<_, i64>(0)?;
+            if !planned.contains(&id) {
+                found.push(id);
+            }
+        }
+        Ok(found)
+    }
+
+    /// The planned rows of `rows` (positions in the plan) that the host now holds with other bytes, and those that it no longer holds.
+    fn compare_planned(
+        &self,
+        conn: &Connection,
+        plan: &SealPlan,
+        rows: impl Iterator<Item = usize>,
+    ) -> Result<(Vec<i64>, Vec<i64>)> {
+        let (mut changed, mut gone) = (Vec::new(), Vec::new());
+        let Some(Host {
+            table: t,
+            col: c,
+            id: k,
+            ..
+        }) = &self.host
+        else {
+            return Ok((changed, gone));
+        };
         let mut read = conn.prepare(&format!("SELECT {c} FROM {t} WHERE {k} = ?1"))?;
-        let mut gone = Vec::new();
-        for (&(id, _), &hash) in plan.rows.iter().zip(&plan.hashes) {
-            let now: Option<Option<Vec<u8>>> = read.query_row([id], |r| r.get(0)).optional()?;
-            match now.flatten() {
-                Some(b) if hash_of(&b) != hash => self.mark(conn, id)?,
-                Some(_) => {}
+        for at in rows {
+            let id = plan.rows[at].0;
+            let same: Option<Option<bool>> = read
+                .query_row([id], |r| {
+                    Ok(r.get_ref(0)?
+                        .as_blob_or_null()?
+                        .map(|b| hash_of(b) == plan.hashes[at]))
+                })
+                .optional()?;
+            match same.flatten() {
+                Some(false) => changed.push(id),
+                Some(true) => {}
                 None => gone.push(id),
             }
         }
-        Ok(gone)
+        Ok((changed, gone))
+    }
+
+    /// Reads the whole plan against the host in a read transaction of its own, so that the publish has little left to read while it holds
+    /// the write lock: a tail of 5,000 rows is 15 MB of host vectors at 768 dimensions. None when there is nothing to gain or the check
+    /// cannot be made (a publish inside the host's transaction, an empty or masked log, an error): the publish then reads everything.
+    fn check_ahead(&self, conn: &Connection, plan: &SealPlan) -> Option<Checked> {
+        if self.host.is_none() || !conn.is_autocommit() {
+            return None;
+        }
+        reading(conn, || {
+            self.check_instance(conn)?;
+            let stamp: i64 = conn.query_row(
+                &format!("SELECT stamp FROM {} WHERE k = 1", self.t_manifest),
+                [],
+                |r| r.get(0),
+            )?;
+            let head: Option<(i64, i64)> = conn
+                .query_row(
+                    &format!(
+                        "SELECT seq, token FROM {} ORDER BY seq DESC LIMIT 1",
+                        self.t_log
+                    ),
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some(head) = head else {
+                return Ok(None);
+            };
+            let mut suspects = self.unplanned_rows(conn, plan)?;
+            let (changed, gone) = self.compare_planned(conn, plan, 0..plan.rows.len())?;
+            suspects.extend(changed);
+            suspects.extend(gone);
+            // the publish marks the older copy of an updated row: the images are read here, not under the write lock
+            if plan.rows.iter().any(|r| r.0 <= plan.watermark) {
+                self.segments(conn, &mut || false)?;
+            }
+            Ok(Some(Checked {
+                stamp,
+                head,
+                suspects,
+            }))
+        })
+        .ok()
+        .flatten()
+    }
+
+    /// The ids that may differ from what `check_ahead` saw: its suspects and the ids of the log entries after its last one. None when the
+    /// log no longer goes on from that entry (another publish or a settle came, or the entry was cut): then everything is read again.
+    fn changed_since(&self, conn: &Connection, checked: &Checked) -> Result<Option<BTreeSet<i64>>> {
+        let stamp: i64 = conn.query_row(
+            &format!("SELECT stamp FROM {} WHERE k = 1", self.t_manifest),
+            [],
+            |r| r.get(0),
+        )?;
+        let token: Option<i64> = conn
+            .query_row(
+                &format!("SELECT token FROM {} WHERE seq = ?1", self.t_log),
+                [checked.head.0],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if stamp != checked.stamp || token != Some(checked.head.1) {
+            return Ok(None);
+        }
+        let mut ids: BTreeSet<i64> = checked.suspects.iter().copied().collect();
+        let mut st = conn.prepare(&format!("SELECT id FROM {} WHERE seq > ?1", self.t_log))?;
+        let mut it = st.query([checked.head.0])?;
+        while let Some(r) = it.next()? {
+            ids.insert(r.get(0)?);
+        }
+        Ok(Some(ids))
+    }
+
+    /// Host-column mode, at a publish, under the write lock: a row that the plan read and that now holds other bytes (a write that a rollback
+    /// undid and another write replaced leaves no mark, and the manifest `version` does not move) gets a fresh mark, so the segment does
+    /// not absorb it and the tail keeps it. Returns the planned rows that are gone (they have their marks already), or None when the
+    /// publish has to be refused because the range of the new watermark holds a row that the plan did not read.
+    fn refresh_changed(
+        &self,
+        conn: &Connection,
+        plan: &SealPlan,
+        checked: Option<&Checked>,
+    ) -> Result<Option<Vec<i64>>> {
+        let since = match checked {
+            Some(c) => self.changed_since(conn, c)?,
+            None => None,
+        };
+        let (changed, gone) = match since {
+            // the rows of the plan are in the order of the ids
+            Some(ids) => {
+                let mut again = Vec::new();
+                for id in ids {
+                    match plan.rows.binary_search_by_key(&id, |r| r.0) {
+                        Ok(at) => again.push(at),
+                        Err(_) if id > plan.watermark && id <= plan.new_watermark => {
+                            if self.holds_vector(conn, id)? {
+                                return Ok(None);
+                            }
+                        }
+                        Err(_) => {}
+                    }
+                }
+                self.compare_planned(conn, plan, again.into_iter())?
+            }
+            None => {
+                if !self.unplanned_rows(conn, plan)?.is_empty() {
+                    return Ok(None);
+                }
+                self.compare_planned(conn, plan, 0..plan.rows.len())?
+            }
+        };
+        for id in changed {
+            self.mark(conn, id)?;
+        }
+        Ok(Some(gone))
+    }
+
+    /// whether the host has a row `id` with a vector
+    fn holds_vector(&self, conn: &Connection, id: i64) -> Result<bool> {
+        let Some(Host {
+            table: t,
+            col: c,
+            id: k,
+            ..
+        }) = &self.host
+        else {
+            return Ok(false);
+        };
+        Ok(conn.query_row(
+            &format!("SELECT EXISTS (SELECT 1 FROM {t} WHERE {k} = ?1 AND {c} IS NOT NULL)"),
+            [id],
+            |r| r.get(0),
+        )?)
     }
 
     /// a fresh `seg = 0` mark of a host row: the row is searched from the host and hidden in every segment
@@ -2821,14 +2988,15 @@ impl SqliteIndex {
             }
             self.settle_gone(conn, &old_segments, &gone, &mut || false)?;
         }
+        let mut remove = conn.prepare(&format!(
+            "DELETE FROM {} WHERE seg = 0 AND id = ?1",
+            self.t_del
+        ))?;
         for (id, ver) in marks {
             let absorbed = planned.get(&id) == Some(&ver);
             let unheld = !planned.contains_key(&id) && id > plan.watermark;
             if absorbed || unheld {
-                conn.execute(
-                    &format!("DELETE FROM {} WHERE seg = 0 AND id = ?1", self.t_del),
-                    [id],
-                )?;
+                remove.execute([id])?;
             }
         }
         Ok(())

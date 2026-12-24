@@ -700,6 +700,10 @@ impl Search<'_> {
     /// vector by the squared length of the error, `dim * delta^2 / 12` on average, and off around that by twice the distance times
     /// `delta / sqrt(12)`, and by the spread of that length, `delta^2 * sqrt(dim / 180)`. The rounding of the sums is added. Without codes
     /// there is no bound.
+    ///
+    /// Under cosine `d` takes the row at length 1 (`unit_scale`), which also divides out the part of the coding error across the row and so
+    /// puts a positive score a little low. That is left in the margin: the mean error was about 0.15 of its spread on the near rows of two
+    /// data sets (issue #752).
     fn host_bound(&self) -> impl Fn(f32, usize) -> (f32, f32) + '_ {
         let codes = self.seg.sq8.as_ref().map(|sq8| (sq8, self.rounding(sq8)));
         let dim = self.seg.info.dim as f32;

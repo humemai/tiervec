@@ -38,9 +38,9 @@ Fourteen libraries were screened once, and the screening was [not a ranking](VEC
 The order, after the practice step (below):
 
 1. **100,000 and 1,000,000 vectors** of 768 dimensions, at the same time where the machines have room, each with a write test (constant adds, updates, and deletes) and an aging test (rows replaced oldest first while the topics drift).
-2. **Inside SQLite, at the same two sizes** ([#723](https://github.com/humemai/tiervec/issues/723)): the lead version of tiervec (below) and the best other library, or the best two if they are close, again with a write test and an aging test. It uses the SQLite settings of HumemDB and also measures search with a filter, transactions that change rows and vectors together, opening the database again, crashes, and bytes written.
-3. **10,000,000 vectors,** at the same time as step 2: the same lead version and the best other library, write and aging.
-4. **Inside SQLite at 10,000,000 vectors,** the same two.
+2. **Inside SQLite, at the same two sizes** ([#723](https://github.com/humemai/tiervec/issues/723)): the lead version of tiervec (below) and the best other library, or the best two when the rule for dropping (below) cannot separate them, again with a write test and an aging test. It uses the SQLite settings of HumemDB and also measures search with a filter, transactions that change rows and vectors together, opening the database again, crashes, and bytes written.
+3. **10,000,000 vectors,** at the same time as step 2: the same lead version and the best other library, write and aging. If two libraries are in step 2, the one with the lower peak memory goes to this size.
+4. **Inside SQLite at 10,000,000 vectors,** the two of step 3.
 5. **The engine is picked** from both kinds of test together ([the rule](#how-the-engine-is-picked)).
 
 The rules of the comparison:
@@ -53,7 +53,7 @@ The rules of the comparison:
 - **Repeats:** 3 runs, and 5 when they differ by more than 5%. The median counts. No run is replaced because of its numbers.
 - **Dropping:** clear losers are dropped by a rule written before the runs.
 - **Memory is a main measure:** normal use after aging, the peak while building, the peak during aging, and what a full rebuild needs while the old index still answers (normal use and build peak added up: calculated, not measured). The use is small databases and the memory of agents.
-- **Save and open again:** an engine must save its index and open it again without a rebuild, and the time for that is shown. The in-memory index of DiskANN3 cannot do this today ([its entry](VECTOR-LIBRARIES.md#diskann3)), so a version that keeps its data in SQLite is being tried.
+- **Save and open again:** an engine must save its index and open it again without a rebuild, and the time for that is shown. The in-memory index of DiskANN3 cannot do this today ([its entry](VECTOR-LIBRARIES.md#diskann3)), so a version that keeps its data in SQLite is being tried. In step 1 DiskANN3 runs with its in-memory index, and from step 2 on with that version. If it does not work, DiskANN3 cannot be picked.
 
 Differences that remain: tiervec was developed against tests like these and had more versions to choose from, its versions with segments keep the newest rows as float32, and RaBitQ-Library makes its caller keep the full vectors.
 
@@ -63,7 +63,7 @@ Later, the best ones also get searches while writes run, a tight memory limit, a
 
 ### How the engine is picked
 
-The use decides: vector search for the memory of agents, inside an embedded database. So a library is judged with SQLite around it, with its transactions and crashes, and not only alone ([#723](https://github.com/humemai/tiervec/issues/723)). If one meets the limits there, aging included, it is used, and DiskANN3 is the closest candidate. tiervec keeps its own graph only if it is clearly better for this use, and only if its memory at the peak comes down to that of DiskANN3 with the same codes, links, and stream ([#773](https://github.com/humemai/tiervec/issues/773)). When the two are close, the library wins, because an engine of our own has to be maintained.
+The use decides: vector search for the memory of agents, inside an embedded database. So a library is judged with SQLite around it, with its transactions and crashes, and not only alone ([#723](https://github.com/humemai/tiervec/issues/723)). If one meets the limits there, aging included, it is used, and DiskANN3 is the closest candidate. The tests of the library alone show where a difference comes from, and a candidate that misses the limits at 10,000,000 vectors is not picked for that size. tiervec keeps its own graph only if it is clearly better for this use, and only if its memory at the peak comes down to that of DiskANN3 with the same codes, links, and stream ([#773](https://github.com/humemai/tiervec/issues/773)). When the two are close, the library wins, because an engine of our own has to be maintained.
 
 ## The next release
 

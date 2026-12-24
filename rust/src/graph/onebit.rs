@@ -34,10 +34,8 @@ impl Sorted {
 
     #[inline]
     pub(super) fn insert(&mut self, key: f32, row: u32) {
-        // a NaN distance (a row with a NaN) compares with nothing and would land in front
-        if key.is_nan() {
-            return;
-        }
+        // a NaN distance (a NaN in the row or in the query) compares with nothing: it ranks last, and the walk can still go through its row
+        let key = if key.is_nan() { f32::INFINITY } else { key };
         if self.items.len() >= self.cap && self.items.last().is_some_and(|l| key >= l.0) {
             return;
         }
@@ -262,5 +260,47 @@ impl Search<'_> {
         }
         s.drain_results();
         Some(visited + 1)
+    }
+}
+
+#[cfg(test)]
+mod nan_tests {
+    use super::Sorted;
+    use crate::{Config, IdVector, Metric, Scratch, TieredIndex};
+
+    #[test]
+    fn a_nan_key_ranks_last_and_is_still_expanded() {
+        let mut sorted = Sorted::default();
+        sorted.clear(2);
+        sorted.insert(f32::NAN, 7);
+        assert_eq!(sorted.pop(), Some(7));
+        sorted.insert(1.0, 1);
+        sorted.insert(2.0, 2);
+        sorted.insert(f32::NAN, 3);
+        assert_eq!(
+            (sorted.pop(), sorted.pop(), sorted.pop()),
+            (Some(1), Some(2), None)
+        );
+    }
+
+    #[test]
+    fn a_nan_query_walks_and_does_not_scan_the_segment() {
+        let (n, dim) = (4_000usize, 16usize);
+        let t = TieredIndex::create(dim, Metric::Cosine, Config::defaults()).unwrap();
+        t.rebuild_from((0..n).map(|i| {
+            IdVector {
+                id: i as i64,
+                v: (0..dim)
+                    .map(|d| (((i * 31 + d * 17) % 101) as f32) - 50.0)
+                    .collect(),
+            }
+        }))
+        .unwrap();
+        let mut s = Scratch::new();
+        let hits = t
+            .search(&vec![f32::NAN; dim], &t.default_params(10), &mut s)
+            .unwrap();
+        assert_eq!(hits.len(), 10);
+        assert!(s.distance_work() < n as u64 / 2, "{}", s.distance_work());
     }
 }

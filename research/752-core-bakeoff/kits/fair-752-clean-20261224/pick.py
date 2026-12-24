@@ -14,7 +14,8 @@ A setting may have more than one settings run: <setting>-write (the library's us
 its valid runs (those that got to the end without a deleted row or a failed maintenance): median back-to-back search p50 and median CPU. A setting
 meets every limit when more than half of its runs do, one that did not get to the end counted as not. The two best settings of each library are
 printed for each core type that has runs, with a note when they differ between the two; the other core type never changes the pick.
-Cleanup in the write test: the write test is too short for a setting that tolerates more deleted data to clean up at all. Two settings of a library
+Cleanup in the write test (a library cleaned up when more than half of its write runs report a full cleanup; a library that reports no count,
+and tiervec, are not concerned; rivals come from the settings the pick chooses among; a RaBitQ row that doubled in an aging run is out too): the write test is too short for a setting that tolerates more deleted data to clean up at all. Two settings of a library
 that are the same but for that figure (TOLERANCE) are not decided by the write test alone when one of them is the winner and one of the two did no
 cleanup in its write run: the choice between them is made on the geometric mean of the write test and of an aging run of each on development rows
 (<setting>-aging-<p|e>-r<1..3>, aging.tsv: setting, core type, folder; in-stream search p50 and CPU), with the limits applied in both. A winner
@@ -249,7 +250,7 @@ def best_two(by_name):
     return order[:2]
 
 
-def core_table(library, names, found, usual):
+def core_table(library, names, found, usual, aged):
     """Prints the best two of a library on each core type, and says when their order differs over the settings that have runs on both.
     found: (setting, core) -> its runs."""
     cores = sorted({c for n, c in found if n in names}, key=lambda c: c != usual)
@@ -258,7 +259,8 @@ def core_table(library, names, found, usual):
         word = {"p": "performance", "e": "efficiency"}[core] + " cores" + (" (the pick's)" if core == usual else "")
         said = []
         for n, r in two:
-            out_of_the_pick = any(r2 and doublings(r2) for r2 in found.get((n, usual), []))  # as the pick: the usual core type's runs
+            # as the pick: the usual core type's write runs and the aging runs
+            out_of_the_pick = any(r2 and doublings(r2) for r2 in [*found.get((n, usual), []), *aged.get(n, [])])
             marks = ("" if r["meets_limits"] else " (not every limit)") + (" (capacity doubled: not taken)" if out_of_the_pick else "")
             said.append(f"{n} {cost(r):.3f}{marks} (runs {len(found[n, core])})")
         print(f"{library}: best on {word}: " + ", ".join(said))
@@ -314,7 +316,8 @@ def with_aging(library, won, why, settings_of, writes, write_runs, aged, usual):
     twins = [n for n in good_ones if n != won and but_for_tolerance(settings_of[n]) == but_for_tolerance(mine) and tolerance(settings_of[n]) != tolerance(mine)]
     rivals = [n for n in twins if cleaned(won) is False or cleaned(n) is False]
     if not twins and cleaned(won) is False:
-        others = [(n, writes[n]) for n in good_ones if cleaned(n)]
+        # the best that cleaned up: among those the pick chooses among, else among all that got to the end
+        others = [(n, writes[n]) for n in good_ones if cleaned(n)] or [(n, writes[n]) for n in ended if cleaned(n)]
         if not others:
             print(f"{library}: {won} did no cleanup in its write run, and no setting beside it did: nothing to compare with")
             return won, why
@@ -404,12 +407,12 @@ def main(argv):
             for n, core, folder in repeats:
                 if n in mine:
                     found.setdefault((n, core), []).append(read(results / folder))
-            core_table(library, list(mine), found, usual)
-            runs = [(n, merged(found[n, usual])) for n in mine]
             aged = {}
             for n, core, folder in ages:
                 if n in mine and core == usual:
                     aged.setdefault(n, []).append(read(results / folder))
+            core_table(library, list(mine), found, usual, aged)
+            runs = [(n, merged(found[n, usual])) for n in mine]
             if library == "rabitq":
                 # a doubling in any run of a row on the pick's core type, the aging runs included, rules the row out
                 worst = [(n, max((r for r in [*found[n, usual], *aged.get(n, [])] if r), key=doublings, default=None)) for n in mine]

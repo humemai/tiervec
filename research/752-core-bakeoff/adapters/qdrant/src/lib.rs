@@ -11,6 +11,8 @@
 //!
 //! The adapter adds no filter of its own: an id that the library returned after its delete would reach the driver.
 
+#[path = "../../rust-shim/cpu.rs"]
+mod cpu;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
@@ -40,7 +42,9 @@ const BUILD_BATCH: usize = 1000;
 struct Settings {
     m: usize,
     ef_construct: usize,
+    /// quantized codes (int8 scalar, or TurboQuant with `tq8`)
     sq8: bool,
+    tq8: bool,
     quantile: f32,
     rescore: bool,
     algorithm: IndexingAlgorithm,
@@ -73,10 +77,11 @@ pub struct Qdrant {
 
 fn settings(o: &Params) -> R<Settings> {
     let quant = shim::text(o, "quantization", "sq8")?;
+    let tq8 = quant == "tq8";
     let sq8 = match quant.as_str() {
-        "sq8" => true,
+        "sq8" | "tq8" => true,
         "none" => false,
-        _ => return arg("params: `quantization` is sq8 or none"),
+        _ => return arg("params: `quantization` is sq8, tq8, or none"),
     };
     let rescore = sq8 && shim::flag(o, "rescore", true)?;
     let algorithm = match shim::text(o, "indexing_algorithm", "hnsw")?.as_str() {
@@ -88,6 +93,7 @@ fn settings(o: &Params) -> R<Settings> {
         m: shim::num(o, "m", 16.0)? as usize,
         ef_construct: shim::num(o, "ef_construct", 200.0)? as usize,
         sq8,
+        tq8,
         quantile: shim::num(o, "quantile", 0.99)? as f32,
         rescore,
         algorithm,
@@ -128,7 +134,14 @@ fn config(dim: usize, cosine: bool, s: &Settings, threads: usize) -> EdgeConfig 
         wal_enabled: Some(s.wal),
         ..Default::default()
     };
-    if s.sq8 {
+    if s.tq8 {
+        // TurboQuant with 8 bits (a byte a component in -127 to 127 after a fixed rotation, and one f32 scale a vector). The crate does not
+        // export the types, so the config is read through their public Deserialize.
+        c.quantization_config = serde_json::from_value(
+            serde_json::json!({"turbo": {"bits": "bits8", "memory": "pinned"}}),
+        )
+        .expect("qdrant-edge reads its own TurboQuant config");
+    } else if s.sq8 {
         c.quantization_config = Some(
             ScalarQuantizationConfig {
                 r#type: ScalarType::Int8,
@@ -352,9 +365,10 @@ impl Backend for Qdrant {
 
     fn capabilities() -> serde_json::Value {
         serde_json::json!({
+            "cpu_features": cpu::cpu_features(),
             "name": "qdrant-edge", "version": env!("QDRANT_EDGE_VERSION"), "commit": env!("QDRANT_EDGE_CHECKSUM"), "license": "Apache-2.0", "language": "rust",
             "metrics": ["l2", "cosine"], "code_widths": [32, 8],
-            "code_note": "params quantization=sq8 (default; int8 scalar quantization, quantile 0.99, codes pinned in RAM) or none; rows that are not yet in an HNSW segment are searched as float32",
+            "code_note": "params quantization=sq8 (default; int8 scalar quantization, quantile 0.99, codes pinned in RAM), tq8 (TurboQuant 8 bit, pinned), or none; rows that are not yet in an HNSW segment are searched as float32",
             "rerank": "fp32 mapped, the whole beam (rescore true, default); codes only (rescore false)",
             "vectors": "mapped", "borrows_vectors": false,
             "native_update": true, "native_delete": true,

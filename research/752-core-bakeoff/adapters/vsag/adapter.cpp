@@ -19,7 +19,9 @@
 // Threads: searches run beside adds and removes ("search_beside_write"). The library says so itself: HGraph declares SUPPORT_SEARCH_CONCURRENT,
 // SUPPORT_ADD_SEARCH_CONCURRENT and SUPPORT_ADD_SEARCH_DELETE_CONCURRENT (src/algorithm/hgraph/hgraph_build.cpp at the commit in PIN), and a
 // force remove takes its exclusive lock against searches. The adapter guards what it adds: the label maps and the error text.
-// Cosine: vsag's own "cosine" metric (distance 1 - cosine similarity), L2 is squared Euclidean.
+// Cosine: the adapter normalizes and uses vsag's L2 on unit vectors (distance / 2 = 1 - cosine), as the FAISS adapter does. vsag's own "cosine"
+// metric ranks codes by 1 - the inner product with the decoded row, whose length is not 1 (scalar_quantizer.cpp, ComputeDistImpl): at 100,000
+// rows of 768 dimensions with sq8 codes and no rerank it stopped at recall 0.900, and L2 on the same unit rows reached 0.975. L2 is squared.
 // Filtered search: vsag's own `Filter` class (include/vsag/filter.h) passed to `KnnSearch`, with `ValidRatio` set to the share of the live
 // rows that pass, which the library uses to choose how to search; the adapter keeps the tag of each id and the count of each tag.
 // `skip_ratio` is 0, not vsag's default 0.2: with the default the filtered walk passes over some rejected neighbors, and a row that had just been
@@ -45,7 +47,13 @@
 
 #include <vsag/vsag.h>
 
+#include "simd/simd_status.h"  // private headers of the pinned source: which kernels the dispatch takes
+namespace vsag {
+SimdStatus setup_simd();
+}
+
 #include "../../include/bakeoff.h"
+#include "../common/cpu.h"
 #include "../common/tags.h"
 
 #ifndef VSAG_TAG
@@ -245,7 +253,7 @@ bool has_length(const float* v, uint32_t dim) {
 
 std::string create_json(const bk_index* h) {
   const Params& p = h->prm;
-  std::string s = std::string("{\"dtype\":\"float32\",\"metric_type\":\"") + (h->cosine ? "cosine" : "l2") + "\",\"dim\":" + std::to_string(h->dim) +
+  std::string s = std::string("{\"dtype\":\"float32\",\"metric_type\":\"") + "l2" + "\",\"dim\":" + std::to_string(h->dim) +
                   ",\"index_param\":{\"base_quantization_type\":\"" + p.base + "\",\"max_degree\":" + std::to_string(p.max_degree) +
                   ",\"ef_construction\":" + std::to_string(p.ef_construction) + ",\"build_thread_count\":" + std::to_string(h->threads) +
                   ",\"use_reverse_edges\":true,\"support_force_remove\":true";
@@ -300,6 +308,20 @@ vsag::DatasetPtr rows(const bk_index* h, int64_t n, const int64_t* ids, const fl
   return d;
 }
 
+// the rows as the index takes them: under cosine a copy of unit length (the caller has checked that each has a length)
+const float* unit(const bk_index* h, const float* v, uint64_t n, std::vector<float>& buf) {
+  if (!h->cosine) return v;
+  buf.resize(n * h->dim);
+  for (uint64_t i = 0; i < n; ++i) {
+    const float* in = v + i * h->dim;
+    double s = 0;
+    for (uint32_t j = 0; j < h->dim; ++j) s += (double)in[j] * in[j];
+    const double scale = 1.0 / std::sqrt(s);  // in double: of a tiny row it does not fit a float
+    for (uint32_t j = 0; j < h->dim; ++j) buf[i * h->dim + j] = (float)(in[j] * scale);
+  }
+  return buf.data();
+}
+
 int make(uint32_t dim, int metric, const char* params, uint32_t threads, bk_index** out, const char* load_path) {
   if (!out) return fail(nullptr, BK_E_ARG, "out is NULL");
   *out = nullptr;
@@ -318,7 +340,7 @@ int make(uint32_t dim, int metric, const char* params, uint32_t threads, bk_inde
     uint32_t sdim = 0;
     int smetric = -1;
     size_t md = 0, ef = 0;
-    if (!(meta >> tag >> sdim >> smetric >> base >> rerank >> md >> ef) || tag != "bk-vsag-1") return fail(nullptr, BK_E_IO, "no saved vsag index at this path");
+    if (!(meta >> tag >> sdim >> smetric >> base >> rerank >> md >> ef) || tag != "bk-vsag-2") return fail(nullptr, BK_E_IO, "no saved vsag index at this path");
     if (sdim != dim || smetric != metric) return fail(nullptr, BK_E_ARG, "the saved index has another dimension or metric");
     if (!(meta >> fresh_labels)) fresh_labels = 0;
     h->prm = Params{base, rerank, md, ef, h->prm.remove_batch};  // the batch size is the caller's, not the saved index's
@@ -352,8 +374,16 @@ extern "C" {
 
 uint32_t bk_abi_version(void) { return BK_ABI_VERSION; }
 
+static std::string library_simd() {
+  const vsag::SimdStatus s = vsag::setup_simd();
+  std::string out;
+  if (s.dist_support_avx2 && s.runtime_has_avx2) out += "\"avx2\"";
+  if (s.dist_support_avx512f && s.runtime_has_avx512f) out += out.empty() ? "\"avx512\"" : ",\"avx512\"";
+  return "[" + out + "]";
+}
+
 const char* bk_capabilities(void) {
-  return "{\"name\":\"vsag\",\"version\":\"" VSAG_TAG "\",\"commit\":\"" VSAG_COMMIT "\",\"license\":\"Apache-2.0\",\"language\":\"c++\","
+  static const std::string caps = std::string("{" BK_CPU_FEATURES_JSON ",\"library_simd\":") + library_simd() + ",\"name\":\"vsag\",\"version\":\"" VSAG_TAG "\",\"commit\":\"" VSAG_COMMIT "\",\"license\":\"Apache-2.0\",\"language\":\"c++\","
          "\"metrics\":[\"l2\",\"cosine\"],\"code_widths\":[4,8,16,32],\"code_note\":\"HGraph; scalar codes trained per dimension\","
          "\"rerank\":\"a float16 (or float32) copy in ram, or none: by params\",\"vectors\":\"ram\",\"borrows_vectors\":false,"
          "\"native_update\":false,\"native_delete\":true,"
@@ -363,6 +393,7 @@ const char* bk_capabilities(void) {
          "\"search_beside_write\":true,"
          "\"filters\":true,\"add_before_build\":false,\"maintain\":false,\"maintain_concurrent\":false,\"persist\":true,"
          "\"effort_name\":\"ef_search\",\"effort_grid\":[10,20,30,40,60,80,100,120,160,200,240,320,400,480,640,800,1000],\"effort_auto\":false,\"abi\":1}";
+  return caps.c_str();
 }
 
 int bk_open(uint32_t dim, int metric, const char* params_json, uint32_t threads, bk_index** out) {
@@ -403,7 +434,8 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors)
     if (!finite_vec(v, h->dim)) return fail(h, BK_E_ARG, "a vector has a non-finite component");
     if (h->cosine && !has_length(v, h->dim)) return fail(h, BK_E_ARG, "a zero vector under cosine");
   }
-  auto r = h->index->Build(rows(h, (int64_t)n, labels.data(), vectors));
+  std::vector<float> normalized;  // Build takes all rows at once, so under cosine this is a second copy of them until it returns
+  auto r = h->index->Build(rows(h, (int64_t)n, labels.data(), unit(h, vectors, n, normalized)));
   if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag build: " + r.error().message);
   if (!r.value().empty()) return fail(h, BK_E_INTERNAL, "vsag build rejected " + std::to_string(r.value().size()) + " rows");
   h->built = true;
@@ -425,7 +457,8 @@ int bk_add(bk_index* h, uint64_t id, const float* vector) {
   const bool fresh = h->pending_set.count((int64_t)id) != 0;
   const int64_t label = fresh ? h->next_label : (int64_t)id;
   if (fresh) h->used_fresh = true;  // before the row is there for a search to find
-  auto r = h->index->Add(rows(h, 1, &label, vector));
+  std::vector<float> normalized;
+  auto r = h->index->Add(rows(h, 1, &label, unit(h, vector, 1, normalized)));
   if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag add: " + r.error().message);
   if (!r.value().empty()) return fail(h, BK_E_INTERNAL, "vsag add rejected the row");
   h->tags.set(id, 0);
@@ -486,7 +519,8 @@ static int search_rows(bk_index* h, const float* query, uint32_t k, double effor
   if (!h->built || h->index->GetNumElements() == 0) return BK_OK;
   size_t ef = std::max<size_t>((size_t)std::min(effort, 1e7), k);
   auto q = vsag::Dataset::Make();
-  q->NumElements(1)->Dim(h->dim)->Float32Vectors(query)->Owner(false);
+  std::vector<float> normalized;
+  q->NumElements(1)->Dim(h->dim)->Float32Vectors(unit(h, query, 1, normalized))->Owner(false);
   const std::string how = "{\"hgraph\":{\"ef_search\":" + std::to_string(ef) + (tag ? ",\"skip_ratio\":0}}" : "}}");
   auto search = [&]() {
     if (!tag) return h->index->KnnSearch(q, k, how);
@@ -507,7 +541,7 @@ static int search_rows(bk_index* h, const float* query, uint32_t k, double effor
       else if (h->used_fresh) continue;  // removed, or not yet entered, by a write that runs beside this search
     }
     out_ids[kept] = (uint64_t)label;
-    out_distances[kept] = res->GetDistances()[i];
+    out_distances[kept] = h->cosine ? res->GetDistances()[i] / 2 : res->GetDistances()[i];
     ++kept;
   }
   *out_n = kept;
@@ -585,7 +619,7 @@ int bk_save(bk_index* h, const char* path) {
     if (!r.has_value()) return fail(h, BK_E_IO, "vsag save: " + r.error().message);
     out.close();
     std::ofstream meta(std::string(path) + "/meta.txt");
-    meta << "bk-vsag-1 " << h->dim << " " << h->metric << " " << h->prm.base << " " << h->prm.rerank << " " << h->prm.max_degree << " "
+    meta << "bk-vsag-2 " << h->dim << " " << h->metric << " " << h->prm.base << " " << h->prm.rerank << " " << h->prm.max_degree << " "
          << h->prm.ef_construction;
     if (!h->label_by_id.empty()) meta << " " << h->label_by_id.size();
     meta << "\n";

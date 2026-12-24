@@ -192,19 +192,20 @@ bash adapters/scann/fetch.sh && make -C adapters/scann           # adapters/scan
 bash adapters/rabitq/fetch.sh && make -C adapters/rabitq         # adapters/rabitq/build/libbk_rabitq.so
 
 # tiervec's core: a cdylib over ../../rust
-cargo build --release --manifest-path adapters/tiervec/Cargo.toml # adapters/tiervec/target/release/libbk_tiervec.so
+(cd adapters/tiervec && cargo build --release --locked) # adapters/tiervec/target/release/libbk_tiervec.so
 
 # vsag and NGT: fetch at the pinned commit, build the library (uvx cmake if cmake is missing), build the adapter
 bash adapters/vsag/fetch.sh && bash adapters/vsag/build-deps.sh && make -C adapters/vsag   # adapters/vsag/build/libbk_vsag.so
 bash adapters/ngt/fetch.sh && bash adapters/ngt/build-deps.sh && make -C adapters/ngt      # adapters/ngt/build/libbk_ngt.so
 
 # DiskANN3: cargo fetches the pinned commit (adapters/diskann3/PIN); no other tool is needed
-cargo build --release --manifest-path adapters/diskann3/Cargo.toml # adapters/diskann3/target/release/libbk_diskann3.so
+(cd adapters/diskann3 && cargo build --release --locked) # adapters/diskann3/target/release/libbk_diskann3.so
 
 # Qdrant's index (qdrant-edge 0.10.0) and Lance 15.0.0: cargo fetches the pinned crates (PIN holds the version and checksum)
-cargo build --release --manifest-path adapters/qdrant/Cargo.toml  # adapters/qdrant/target/release/libbk_qdrant.so
+(cd adapters/qdrant && cargo build --release --locked)  # adapters/qdrant/target/release/libbk_qdrant.so
 cargo build --release --manifest-path adapters/lance/Cargo.toml   # adapters/lance/target/release/libbk_lance.so
 
+bash adapters/check-cpu.sh target/release/bakeoff <lib.so>...   # tiervec, diskann3, qdrant, faiss, vsag, rabitq only: refuses one not built for x86-64-v3
 ./target/release/bakeoff caps         --adapter <lib.so>
 ./target/release/bakeoff conformance  --adapter <lib.so> --work <scratch dir>
 ./target/release/bakeoff gen          --pool <pool.bin> --queries <q.bin> --n 1000000 --mix write --metric cos --out truth.bin
@@ -376,7 +377,7 @@ It drives `diskann_inmem::Index<_, u64>` (the library's own in-memory provider, 
 | Setting | `params` | Why | Source |
 | --- | --- | --- | --- |
 | float32 graph | `{"repr":"full","R":64,"L_build":100,"alpha":1.2,"capacity":1300000}` | the library's own default form; `L_build` and `alpha` are the values of its streaming example, `R` 64 is a degree for 768 dimensions | `diskann-benchmark/example/inmem2-stream.json` in the pinned commit |
-| scalar 8 bit, float16 rerank | `{"repr":"scalar","bits":8,"rerank":"f16","capacity":1300000}` | its scalar quantizer (trained once on the first `train_rows` rows, default 100,000), candidates ranked with a float16 copy in RAM | `diskann-inmem/src/repr/quantized/mod.rs` (`Rerank`), `integration/index/factory.rs` (`create_scalar`) |
+| scalar 8 bit, float16 rerank | `{"repr":"scalar","bits":8,"rerank":"f16","capacity":1300000}` | its scalar quantizer (trained once on `train_rows` rows spread evenly over the build rows, default 25,000: with 100,000 the adapter's own copy of them set the peak memory of a 100,000-row load, 448 MB anonymous against 152 MB at the end; 25,000 gives 223 MB and the same recall within 0.002, laptop 2026-12-24 (measured for scalar 8 bit; the same sample gives the start point of every repr and trains spherical and product)), candidates ranked with a float16 copy in RAM | `diskann-inmem/src/repr/quantized/mod.rs` (`Rerank`), `integration/index/factory.rs` (`create_scalar`) |
 | spherical 4 bit, float16 rerank | `{"repr":"spherical","bits":4,"rerank":"f16","capacity":1300000}` | random Hadamard rotation, no data-dependent codebook, so nothing goes stale under updates | `integration/index/factory.rs` (`create_spherical`) |
 
 `repr` also takes `product` (`pq_chunks`, k-means trained once; a codebook can go stale under updates) and `scalar`/`spherical` with `"rerank":"none"` (ranked by code distance). The live rows at the end of 600,000 operations are about 1.18 million, so a capacity of 1,300,000 leaves room for slots that wait for an epoch advance; the adapter returns `BK_E_FULL` when the slots are used up. Memory is about the capacity times the row size (100,000-row check, anonymous memory per slot: float32 3.5 kB, scalar 8 bit plus float16 2.8 kB, spherical 4 bit plus float16 2.4 kB), so roughly 4.5, 3.7 and 3.1 GB at 1,300,000 slots, plus the driver's mapped pool.
@@ -540,7 +541,7 @@ One run of each, 20,000 operations, cosine, `--cpus 0-3`, 3 threads, on the lapt
 
 Two lines miss the limits. `ivfflat` with the read mix fell behind in the middle of the run (tenths 4 to 6), where the median search took up to 4.5 ms instead of 3.2 ms; before and after, the p99 with wait was 4 to 15 ms. The load of the laptop is the likely reason, not proven; its recall never moved. The 4-bit PQ setting lost recall steadily while rows were written (0.982 at the start, 0.945 at the end), which is its own behaviour: the codebooks are trained once, at the load. Its new rows are also found less often (83 probes).
 
-A graph rebuild runs on one thread. For the float32 graph it had worked for 66 seconds when the write run ended and was not finished, so at 1,000,000 rows a rebuild may last as long as the whole stream. That is a cost of using this index under deletes, and the stream measures it.
+In these runs a graph rebuild ran on one thread (it now uses the build threads). For the float32 graph it had worked for 66 seconds when the write run ended and was not finished, so at 1,000,000 rows a rebuild may last as long as the whole stream. That is a cost of using this index under deletes, and the stream measures it.
 
 Not fitting: the capabilities are one string for the whole library, so `native_delete` says true for all kinds, although it is false for the two graph kinds (`delete_note` says so). A graph row is not removed at a delete, only at the next rebuild.
 
@@ -695,7 +696,7 @@ One run of each at 100,000 vectors (20,000 operations; `aging` at 10,000 rows an
 - 4-bit codes did not reach 0.95 even at the highest effort of the grid.
 - The `aging` run rebuilt 14 times under the stream; aged minus fresh recall at the end was -0.0026. The `write` check stopped below 10 percent marked rows and did not rebuild.
 - The `aging` result is close to the limit: an earlier run of the same build had a lowest recall of 0.949 (and a search p99 of 264 ms on a busier laptop), so it did not meet the limits that time.
-- A rebuild runs on one thread, as for the FAISS graphs, so at 1,000,000 rows one rebuild may last most of the stream.
+- In these runs a rebuild ran on one thread (it now uses the build threads), as for the FAISS graphs, so at 1,000,000 rows one rebuild may last most of the stream.
 
 ## The Qdrant adapter (`adapters/qdrant`)
 

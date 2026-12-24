@@ -10,6 +10,13 @@ fn git(args: &[&str]) -> Option<String> {
 }
 
 fn main() {
+    println!(
+        "cargo:warning=flags tiervec: rustflags [{}] target-cpu features [{}]",
+        std::env::var("CARGO_ENCODED_RUSTFLAGS")
+            .unwrap_or_default()
+            .replace('\u{1f}', " "),
+        std::env::var("CARGO_CFG_TARGET_FEATURE").unwrap_or_default()
+    );
     println!("cargo:rerun-if-env-changed=TIERVEC_COMMIT");
     // the library and its manifest are inputs of this build too
     println!("cargo:rerun-if-changed=../../../../rust/src");

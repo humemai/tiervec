@@ -16,7 +16,7 @@
 //! - The public API of `diskann-inmem` has no consolidation sweep: the dangling edges that two-hop delete leaves are not removed by anything that
 //!   the adapter can call (`diskann::graph::algorithms::consolidate` needs the crate-private accessors). `bk_maintain` therefore only reclaims
 //!   slots, and may run beside searches and writes (the library says: "called with some regularity on a non-critical thread", index/mod.rs).
-//! - Representations through `params` (all `repr` values train on the first `train_rows` rows given to `bk_build`, so they need a build first):
+//! - Representations through `params` (all `repr` values train on `train_rows` rows spread over the rows of `bk_build`, so they need a build first):
 //!   `full` (float32, no training, `add_before_build` works), `scalar` (`bits` 1, 2, 4, 8; mean and standard deviations from the data),
 //!   `spherical` (`bits` 1, 2, 4; a random Hadamard rotation, no data-dependent codebook), `product` (`pq_chunks` x 8 bits, k-means).
 //!   `rerank` is `f16` (a float16 copy in RAM, used to rank the candidates of a search) or `none`.
@@ -25,6 +25,8 @@
 //! - Persistence: the library has none for this provider, so `persist` is false.
 #![allow(non_camel_case_types, clippy::missing_safety_doc)]
 
+#[path = "../../rust-shim/cpu.rs"]
+mod cpu;
 use diskann::graph::search::Knn;
 use diskann::graph::search::filtered::{AdaptiveL, InlineFilterSearch};
 use diskann::graph::search_output_buffer::IdDistance;
@@ -181,7 +183,7 @@ fn parse_params(text: &str) -> R<Params> {
         max_degree: num(o, "max_degree")?.map(|x| x as usize),
         l_build: num(o, "L_build")?.map_or(100, |x| x as usize),
         alpha: num(o, "alpha")?.map_or(1.2, |x| x as f32),
-        train_rows: num(o, "train_rows")?.map_or(100_000, |x| x as usize),
+        train_rows: num(o, "train_rows")?.map_or(25_000, |x| x as usize),
         capacity: num(o, "capacity")?
             .or(num(o, "capacity_hint")?)
             .map(|x| x as usize),
@@ -451,6 +453,7 @@ pub extern "C" fn bk_capabilities() -> *const c_char {
     static CAPS: OnceLock<CString> = OnceLock::new();
     CAPS.get_or_init(|| {
         let v = serde_json::json!({
+            "cpu_features": cpu::cpu_features(),
             "name": "diskann3", "version": "0.64.0+main", "commit": COMMIT, "license": "MIT", "language": "rust",
             "metrics": ["l2", "cosine"], "code_widths": [32, 16, 8, 4, 2, 1],
             "code_note": "params repr=full (float32 graph, vectors float32 in RAM), scalar (bits 1,2,4,8), spherical (bits 1,2,4; rotation, no data-dependent codebook), product (pq_chunks x 8 bits, trained k-means); rerank=f16 keeps a float16 copy in RAM that ranks the candidates, none ranks by code distance; scalar, spherical and product train on the rows of bk_build and answer a bk_add before it with BK_E_STATE (add_before_build is true for the default repr full)",
@@ -583,13 +586,19 @@ unsafe fn build_rows(
         if vs.iter().any(|x| !x.is_finite()) {
             return arg("a vector has a non-finite component");
         }
+        // every row, not only the sampled ones: a zero row found by a worker would end as BK_E_INTERNAL
+        if ix.cosine && vs.chunks_exact(ix.dim).any(|r| r.iter().all(|x| *x == 0.0)) {
+            return arg("a zero vector under cosine");
+        }
         let dim = ix.dim;
-        // training sample: the first train_rows rows (unit length for cosine)
-        let m = n.min(ix.params.train_rows);
+        // training sample: train_rows rows spread evenly over the build rows (all of them when there are no more), unit length for cosine.
+        // It is a copy of ours and counts in the peak memory of the load.
+        let m = n.min(ix.params.train_rows.max(1));
         let mut sample = Vec::with_capacity(m * dim);
         let mut buf = Vec::new();
-        for r in vs.chunks_exact(dim).take(m) {
-            sample.extend_from_slice(prepared(ix, r, &mut buf)?);
+        for k in 0..m {
+            let i = (k as u128 * n as u128 / m as u128) as usize;
+            sample.extend_from_slice(prepared(ix, &vs[i * dim..(i + 1) * dim], &mut buf)?);
         }
         let core = make_core(ix, &sample, ensure_capacity(ix, n))?;
         drop(sample);
@@ -901,7 +910,7 @@ pub unsafe extern "C" fn bk_stats(
         let v = serde_json::json!({
             "live": live, "capacity": ix.capacity.load(Ordering::Relaxed), "reclaimed_slots": ix.reclaimed.load(Ordering::Relaxed),
             "repr": p.repr, "bits": p.bits, "rerank_f16": p.rerank_f16, "R": p.degree, "max_degree": p.max_degree,
-            "L_build": p.l_build, "alpha": p.alpha, "build_threads": ix.threads, "params": ix.params_text, "commit": COMMIT,
+            "L_build": p.l_build, "alpha": p.alpha, "build_threads": ix.threads, "params": ix.params_text, "train_rows": p.train_rows, "commit": COMMIT,
             "search_threads": 1,
         })
         .to_string();
@@ -1077,6 +1086,8 @@ mod tests {
                 r#"{"repr":"spherical","bits":4,"capacity":3000}"#,
                 r#"{"repr":"spherical","bits":1,"capacity":3000}"#,
                 r#"{"repr":"product","pq_chunks":8,"capacity":3000}"#,
+                // fewer training rows than rows: the spread sample
+                r#"{"repr":"scalar","bits":8,"train_rows":500,"capacity":3000}"#,
             ] {
                 run_repr(p, cosine);
             }

@@ -1,7 +1,7 @@
-//! The dot of a query with SQ8 codes in integers (issue #752), for the walk of a graph. The query is rounded once per segment to
+//! The dot of a query with SQ8 codes in integers (issue #752), for the walk of a graph and the scan of the coded tail. The query is rounded once per segment to
 //! 16-bit integers, and each step of the kernel then multiplies 16 codes, where the float kernel converts and multiplies 8. The
 //! walk only orders candidates with it: every distance that a search returns comes from the rescore, and `error` widens the bound
-//! between a code distance and that rescore (`Search::rounding`).
+//! between a code distance and that rescore (`Search::rounding`, and `CodedQuery::widen` in the tail).
 //!
 //! The sums are exact integers, so the AVX2 form (x86-64), the NEON form (aarch64) and the portable form give the same bits.
 

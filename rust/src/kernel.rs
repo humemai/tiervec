@@ -74,7 +74,7 @@ pub(crate) struct Kernel {
     pub(crate) dot_q8_4: CodeKernel4,
     pub(crate) flat_dot4: FloatKernel4,
     pub(crate) flat_l2_4: FloatKernel4,
-    /// whether the walk of a graph may take its SQ8 dots in integers (`intq8`): every vector order, not the scalar one
+    /// whether the walk of a graph and the scan of the coded tail may take their SQ8 dots in integers (`intq8`): every vector order, not the scalar one
     pub(crate) int_q8: bool,
 }
 

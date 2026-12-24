@@ -86,7 +86,16 @@ fn perf(command: &str) {
 fn save(t: &TieredIndex, dir: &str, n: usize) {
     // only an index that was saved before is replaced
     let path = std::path::Path::new(dir);
-    if path.join("LOCK").exists() {
+    // `LOCK` alone is not enough: other stores have a file of that name
+    let index = path.join("LOCK").exists()
+        && std::fs::read_dir(path).is_ok_and(|d| {
+            d.flatten().any(|e| {
+                let name = e.file_name();
+                let name = name.to_string_lossy();
+                name.starts_with("manifest-") && name.ends_with(".tvm")
+            })
+        });
+    if index {
         std::fs::remove_dir_all(path).unwrap();
     }
     assert!(!path.exists(), "{dir} exists and is not an index");
@@ -102,6 +111,12 @@ fn save(t: &TieredIndex, dir: &str, n: usize) {
 fn build() {
     let (mut base, n, dim) = rows(&format!("{}/base.bin", arg("--data", "")));
     let hold: usize = arg("--hold", "0").parse().unwrap();
+    let tiers = arg("--tiers-dir", "");
+    // the second graph is sealed when 2,000 of the held rows are left for the tail
+    assert!(
+        hold < n && (tiers.is_empty() || hold > 2_001),
+        "--hold must be below the {n} rows, and above 2001 with --tiers-dir"
+    );
     let first = n - hold;
     let t = TieredIndex::create(dim, Metric::Cosine, config()).unwrap();
     t.rebuild_from(
@@ -112,7 +127,6 @@ fn build() {
     )
     .unwrap();
     save(&t, &arg("--dir", "walk-index"), first);
-    let tiers = arg("--tiers-dir", "");
     if !tiers.is_empty() {
         for (i, v) in (first..).zip(base) {
             t.add(i as i64, &v).unwrap();

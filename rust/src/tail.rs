@@ -1205,7 +1205,7 @@ mod tests {
                 filter: None,
                 at: n as u64 + 1,
                 context: None,
-                integer: false,
+                integer: true,
             };
             let hits = snap.search(&scan, &[0.0, 0.0], 100, &mut crate::graph::Scratch::new());
             assert_eq!(hits.len(), n + 1);
@@ -1219,7 +1219,7 @@ mod tests {
             filter: None,
             at: 101,
             context: None,
-            integer: false,
+            integer: true,
         };
         let now = w
             .snapshot()
@@ -1593,7 +1593,7 @@ mod tests {
             filter: None,
             at,
             context: None,
-            integer: false,
+            integer: true,
         }
     }
 

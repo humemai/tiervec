@@ -38,6 +38,7 @@ declare -A COMMIT=() PARAMS=() LINE=()
 ARMS=()
 while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in '' | '#'*) continue ;; esac
+    [[ "$line" != *$'\t\t'* ]] || refuse "arms.tsv: one tab between the columns: $line" 2
     IFS=$'\t' read -r name commit params _against <<< "$line"
     [[ "$name" =~ ^[a-z0-9]+$ && "$name" != summary && "$name" != seed2 ]] || refuse "arms.tsv: bad arm name '$name' (letters and digits)" 2
     [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || refuse "arms.tsv: $name: the commit is 40 hex digits" 2

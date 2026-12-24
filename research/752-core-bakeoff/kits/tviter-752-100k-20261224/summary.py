@@ -3,8 +3,8 @@
 Reads the runs of this kit (results/) and of other hosts (peers/<host>/, a copy of their results folder). One table for each stream, host, and core
 type: a cell is the median of the counted runs of an arm, their range, and the median beside that of `base` (and of the arm named in the 4th column of
 arms.tsv) on the same host and core type, never another. At the end, for each stream and arm, the change against base in percent on each host and core
-type beside each other: a gain has to show on both hosts. A run counts when its RAN says `result` and it was made with the arm's present line of
-arms.tsv.
+type beside each other: a gain has to show on both hosts. A run counts when its RAN says `result`, it was made with the arm's present line of
+arms.tsv, and the driver did not stop it early.
 """
 
 import json
@@ -75,6 +75,9 @@ def main():
             notes.append(f"{host} {d.name}: made with another line of arms.tsv, left out")
         else:
             r = json.loads((d / "result.jsonl").read_text())
+            if r["aborted_at_op"] or r["ops_done"] < r["ops"]:
+                notes.append(f"{host} {d.name}: stopped early at {r['ops_done']} of {r['ops']} operations")
+                continue
             load = [float(x.split("\t")[1]) for x in (d / "load.tsv").read_text().splitlines()]
             r["_other"] = max(load, default=None)
             groups.setdefault((mix, host, core), {}).setdefault(name, []).append(r)

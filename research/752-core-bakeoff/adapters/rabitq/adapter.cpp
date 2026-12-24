@@ -144,8 +144,8 @@ struct bk_index {
   bool rebuilding = false;   // under mu
   std::vector<LogOp> log;    // under mu: the writes made during a rebuild
   uint64_t rebuilds = 0, rows_rebuilt = 0;
-  std::string err;
-  std::mutex err_mu;  // bk_maintain fails on its own thread
+  std::string err, err_copy;  // err_copy: what bk_last_error gave out
+  std::mutex err_mu;          // bk_maintain fails on its own thread
 };
 
 namespace {
@@ -249,8 +249,8 @@ void graph_build(const bk_index* h, Graph& g, size_t n, At at, const float* cont
 }
 
 // Logged writes a rebuild replays under the exclusive lock at a time. An add through the codes costs 1 to 2 ms, so a step holds searches back
-// for a few ms. Each round replays outside the lock what came in during the one before. Only writes that arrive faster than the replay keep it
-// going for kMaxRounds; then the whole backlog is replayed under the lock, so that a rebuild always ends.
+// for a few ms. Each round replays outside the lock what came in during the one before. When that is still more than a step after kMaxRounds
+// (writes about as fast as the replay, or faster), the whole backlog is replayed under the lock, so that a rebuild always ends.
 constexpr size_t kReplayStep = 4;
 constexpr int kMaxRounds = 16;
 
@@ -559,12 +559,11 @@ int bk_save(bk_index* h, const char* path) {
 
 const char* bk_last_error(bk_index* h) {
   if (!h) return tls_error.c_str();
-  // a copy, in a buffer of its own: bk_maintain may set the text on its own thread while the caller reads it
-  static thread_local std::string copy;
+  // a copy: bk_maintain may set the text on its own thread while the caller reads it
   try {
     std::lock_guard<std::mutex> lk(h->err_mu);
-    copy = h->err;
-    return copy.c_str();
+    h->err_copy = h->err;
+    return h->err_copy.c_str();
   } catch (...) {
     return "rabitqlib: cannot copy the error text";
   }

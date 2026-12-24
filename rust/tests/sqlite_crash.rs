@@ -191,7 +191,7 @@ fn kills_leave_a_database_that_a_commit_or_nothing_host_would_hold() {
 
 // ---- kills at each named step of a publish (slice 2) ----------------------------------------------------------------------------------
 //
-// The library, built with the feature `kill-points`, ends the process with SIGKILL at a step that the variable `TIERVEC_KILL_AT` names
+// The library, built with the feature `kill-points`, ends the process (SIGKILL on Unix, exit code 86 elsewhere) at a step that the variable `TIERVEC_KILL_AT` names
 // (`kill_point!` in `src/sqlite.rs`). The parent makes a database with three segments and a tail, a child runs one seal or one merge and is
 // killed at step k, and the parent checks that the reopened database is exactly the one before the call (the transaction was open, so
 // SQLite's log undoes all of it), with the invariants of the loop above, and that the same call then runs to its end.
@@ -388,10 +388,10 @@ mod steps {
         status.signal() == Some(libc::SIGKILL)
     }
 
-    /// `kill_point!` calls `abort` on Windows, which ends the process with STATUS_STACK_BUFFER_OVERRUN; a failed test ends with 101
-    #[cfg(windows)]
+    /// elsewhere it exits with a code of its own, which neither a crash nor a failed test gives
+    #[cfg(not(unix))]
     fn died_at_kill_point(status: std::process::ExitStatus) -> bool {
-        status.code() == Some(0xC000_0409_u32 as i32)
+        status.code() == Some(86)
     }
 
     fn clean(path: &std::path::Path) {

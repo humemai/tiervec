@@ -604,7 +604,7 @@ impl Drop for Abandon<'_> {
 }
 
 /// A named step of a publish, where the tests kill the process (issue #499, slice 2): with the feature `kill-points` and the environment
-/// variable `TIERVEC_KILL_AT` equal to the name, the process ends there with SIGKILL, with the transaction open. Without the feature the
+/// variable `TIERVEC_KILL_AT` equal to the name, the process ends there with the transaction open: with SIGKILL on Unix, elsewhere by an exit with the code 86. Without the feature the
 /// macro expands to nothing, so no build of a host has it.
 #[cfg(feature = "kill-points")]
 macro_rules! kill_point {
@@ -616,7 +616,7 @@ macro_rules! kill_point {
                 libc::raise(libc::SIGKILL);
             }
             #[cfg(not(unix))]
-            std::process::abort();
+            std::process::exit(86);
         }
     };
 }

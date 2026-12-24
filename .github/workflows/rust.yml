@@ -416,16 +416,16 @@ jobs:
   # crate and blocks it. This job always runs and passes when every job above passed or was skipped.
   result:
     name: rust (all)
-    needs: [changes, test, lock, schedules, miri, fuzz]
+    needs: [changes, test, lock, sqlite, schedules, miri, fuzz]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Every Rust job passed or was skipped
         env:
-          RESULTS: ${{ needs.changes.result }} ${{ needs.test.result }} ${{ needs.lock.result }} ${{ needs.schedules.result }} ${{ needs.miri.result }} ${{ needs.fuzz.result }}
+          RESULTS: ${{ needs.changes.result }} ${{ needs.test.result }} ${{ needs.lock.result }} ${{ needs.sqlite.result }} ${{ needs.schedules.result }} ${{ needs.miri.result }} ${{ needs.fuzz.result }}
         run: |
-          echo "changes test lock schedules miri fuzz: $RESULTS"
+          echo "changes test lock sqlite schedules miri fuzz: $RESULTS"
           [ "${RESULTS%% *}" = success ] || exit 1
           for r in $RESULTS; do
             case "$r" in success|skipped) ;; *) exit 1 ;; esac

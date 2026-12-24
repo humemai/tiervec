@@ -63,8 +63,48 @@ table(
     ],
 )
 
-print("## Merges that replaced the largest segment\n")
-table(["start s", "seconds", "rows"], [[f"{x['at_s']:.0f}", f"{x['seconds']:.0f}", x["rows"]] for x in large])
+print("## Merges that replaced the largest segment, in the order they ran\n")
+
+
+def free(x, side):
+    v = x[side]
+    return f"{v['free_pages']:,} of {v['pages']:,}"
+
+
+def slow(h):
+    return "none" if h is None else f"{h['kind']} {h['ms']:.0f} ms (sync {h['sync_ms']:.0f})"
+
+
+table(
+    ["nr", "start s", "seconds", "rows", "cleanup s", "cleanup txns", "cleanup held ms", "cleanup MB written",
+     "free pages before", "free pages after", "WAL MB before", "WAL MB max", "WAL MB after",
+     "slowest transaction", "slowest checkpoint"],
+    [
+        [
+            i, f"{x['at_s']:.0f}", f"{x['seconds']:.0f}", x["rows"], f"{x['cleanup_s']:.1f}", x["cleanup_holds"],
+            f"{x['cleanup_held_ms']:.0f}", f"{x['cleanup_write_mb']:.0f}", free(x, "before"), free(x, "after"),
+            x["before"]["wal_mb"], x["wal_max_mb"], x["after"]["wal_mb"], slow(x["window"]["slowest"]),
+            slow(x["window"]["slowest_checkpoint"]),
+        ]
+        for i, x in enumerate(large, 1)
+    ],
+)
+
+print("## Rows of the index's tables before and after each of those merges\n")
+table(
+    ["nr", "table", "before", "after"],
+    [[i, t, x["before"]["rows"].get(t, 0), x["after"]["rows"].get(t, 0)] for i, x in enumerate(large, 1) for t in sorted(x["after"]["rows"])],
+)
+
+print("## Transactions during each of those merges, by kind\n")
+table(
+    ["nr", "kind", "count", "total ms", "max ms", "MB written"],
+    [
+        [i, k["kind"], k["count"], f"{k['total_ms']:.0f}", f"{k['max_ms']:.0f}", f"{k['write_mb']:.0f}"]
+        for i, x in enumerate(large, 1)
+        for k in x["window"]["by_kind"]
+    ],
+)
 
 
 def holders(x):

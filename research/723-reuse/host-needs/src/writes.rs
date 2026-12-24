@@ -22,8 +22,63 @@ struct Counts {
     settles: AtomicU64,
     refused: AtomicU64,
     errors: AtomicU64,
-    /// (start, end) in the clock of the lock records, and the rows, of each merge that replaced the largest segment
-    large: Mutex<Vec<(u64, u64, i64)>>,
+    /// each merge that replaced the largest segment
+    large: Mutex<Vec<Large>>,
+}
+
+/// (start, end) in the clock of the lock records, the rows, and the database before the merge's first write and after its cleanup
+struct Large {
+    start_us: u64,
+    end_us: u64,
+    rows: i64,
+    before: Value,
+    after: Value,
+}
+
+fn wal_size(db: &Path) -> u64 {
+    std::fs::metadata(format!("{}-wal", db.display())).map_or(0, |m| m.len() / 1_000_000)
+}
+
+/// the pages of the database, those on its free list, the size of the -wal file, and the rows of every table of the index
+fn snapshot(c: &rusqlite::Connection, db: &Path) -> Res<Value> {
+    let number = |sql: &str| c.query_row(sql, [], |r| r.get::<_, i64>(0));
+    let names: Vec<String> = c
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'ix\\_tv\\_%' ESCAPE '\\'")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut rows = serde_json::Map::new();
+    for name in names {
+        let count = number(&format!("SELECT count(*) FROM \"{name}\""))?;
+        rows.insert(name, count.into());
+    }
+    Ok(
+        json!({"pages": number("PRAGMA page_count")?, "free_pages": number("PRAGMA freelist_count")?, "wal_mb": wal_size(db),
+        "rows": rows}),
+    )
+}
+
+/// the write transactions of one large merge's window: by kind, the slowest one, and the slowest checkpoint
+fn window(held: &[lock::Held], from: u64, to: u64) -> Value {
+    let inside = || {
+        held.iter()
+            .filter(|h| h.start_us >= from && h.start_us < to)
+    };
+    let mut by: BTreeMap<&str, (u64, u64, u64, u64)> = BTreeMap::new();
+    for h in inside() {
+        let e = by.entry(&h.kind).or_default();
+        *e = (e.0 + 1, e.1 + h.us, e.2.max(h.us), e.3 + h.io.write_bytes);
+    }
+    let by: Vec<Value> = by
+        .iter()
+        .map(|(k, v)| json!({"kind": k, "count": v.0, "total_ms": ms(v.1), "max_ms": ms(v.2), "write_mb": v.3 as f64 / 1e6}))
+        .collect();
+    let slowest = |checkpoint: bool| {
+        inside()
+            .filter(|h| h.checkpoint == checkpoint)
+            .max_by_key(|h| h.us)
+            .map(|h| record("hold", h))
+    };
+    json!({"by_kind": by, "slowest": slowest(false), "slowest_checkpoint": slowest(true)})
 }
 
 /// (id, rows) of the largest segment
@@ -53,13 +108,14 @@ fn seal_step(ix: &SqliteIndex, c: &rusqlite::Connection, tail_limit: usize, n: &
     }
     Ok(())
 }
-fn merge_step(ix: &SqliteIndex, c: &rusqlite::Connection, n: &Counts) -> Res<()> {
+fn merge_step(ix: &SqliteIndex, c: &rusqlite::Connection, db: &Path, n: &Counts) -> Res<()> {
     for _ in 0..=ix.segment_count(c)? {
         let start_us = lock::now_us();
         let Some(mut plan) = ix.prepare_merge(c, false)? else {
             break;
         };
         let was = largest(c)?.0;
+        let before = snapshot(c, db)?;
         ix.stage_merge(c, &mut plan)?;
         let done = ix.publish_merge(c, &plan)?;
         ix.checkpoint_wal(c)?;
@@ -70,10 +126,15 @@ fn merge_step(ix: &SqliteIndex, c: &rusqlite::Connection, n: &Counts) -> Res<()>
         n.merges.fetch_add(1, Relaxed);
         let (id, rows) = largest(c)?;
         if id != was {
-            n.large
-                .lock()
-                .unwrap()
-                .push((start_us, lock::now_us(), rows));
+            let end_us = lock::now_us();
+            let after = snapshot(c, db)?;
+            n.large.lock().unwrap().push(Large {
+                start_us,
+                end_us,
+                rows,
+                before,
+                after,
+            });
         }
     }
     Ok(())
@@ -163,11 +224,12 @@ pub fn writes_cmd(a: &Args) -> Res<()> {
             let ix = ix.clone();
             let c = arms::maintenance_conn(&s.db)?;
             let (stop, n) = (stop.clone(), n.clone());
+            let db = s.db.clone();
             threads.push(std::thread::spawn(move || {
                 lock::role(if merger { "merge" } else { "seal" });
                 while !stop.load(Relaxed) {
                     let r = if merger {
-                        merge_step(&ix, &c, &n)
+                        merge_step(&ix, &c, &db, &n)
                     } else {
                         seal_step(&ix, &c, tail_limit, &n)
                     };
@@ -194,13 +256,16 @@ pub fn writes_cmd(a: &Args) -> Res<()> {
     let wal = format!("{}-wal", s.db.display());
     let wal_mb = || std::fs::metadata(&wal).map_or(0, |m| m.len() / 1_000_000);
     let mut wal_max = 0;
+    let mut wal_seen: Vec<(u64, u64)> = Vec::new();
     let mut host_errors = 0u64;
     lock::record(true);
     let mut p = Pacer::start(rate);
     for i in 1..=ops {
         p.wait_for(i);
         if i % 200 == 0 {
-            wal_max = wal_max.max(wal_mb());
+            let now = wal_mb();
+            wal_max = wal_max.max(now);
+            wal_seen.push((lock::now_us(), now));
         }
         let t = Instant::now();
         let (sql, id, v) = match w.next_op() {
@@ -291,7 +356,8 @@ pub fn writes_cmd(a: &Args) -> Res<()> {
     for h in held.iter().filter(|h| !h.host && h.us > 20_000) {
         line_quiet(&out, record("txn", h))?;
     }
-    for &(start_us, end_us, rows) in n.large.lock().unwrap().iter() {
+    for large in n.large.lock().unwrap().iter() {
+        let (start_us, end_us) = (large.start_us, large.end_us);
         line(&out, {
             // the cleanup of that merge: from the start of its first delete to the end of its last one
             let clean: Vec<&lock::Held> = held
@@ -304,8 +370,17 @@ pub fn writes_cmd(a: &Args) -> Res<()> {
                 .collect();
             let from = clean.iter().map(|h| h.start_us).min().unwrap_or(0);
             let to = clean.iter().map(|h| h.start_us + h.us).max().unwrap_or(0);
-            json!({"t": "large_merge", "at_s": start_us as f64 / 1e6, "seconds": (end_us - start_us) as f64 / 1e6, "rows": rows,
-                    "cleanup_s": (to - from) as f64 / 1e6, "cleanup_holds": clean.len()})
+            let wal_max = wal_seen
+                .iter()
+                .filter(|w| w.0 >= start_us && w.0 <= end_us)
+                .map(|w| w.1)
+                .max();
+            json!({"t": "large_merge", "at_s": start_us as f64 / 1e6, "seconds": (end_us - start_us) as f64 / 1e6, "rows": large.rows,
+                    "cleanup_s": (to - from) as f64 / 1e6, "cleanup_holds": clean.len(),
+                    "cleanup_held_ms": ms(clean.iter().map(|h| h.us).sum()),
+                    "cleanup_write_mb": clean.iter().map(|h| h.io.write_bytes).sum::<u64>() as f64 / 1e6,
+                    "wal_max_mb": wal_max, "before": large.before, "after": large.after,
+                    "window": window(&held, start_us, end_us)})
         })?;
     }
     for &(op, start_us, waited, call, wal_now) in &slow {

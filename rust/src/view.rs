@@ -362,8 +362,12 @@ impl View {
             .map(|s| Source {
                 segment: &s.segment,
                 hidden: s.hidden_at(self.at),
-                // read for `small_segment_beam` alone
-                live: if params.small_beam {
+                // read where `small_segment_beam` can narrow alone: a view that a later delete has passed counts its marks here
+                live: if params.small_beam
+                    && params.filter.is_none()
+                    && searched.len() > 1
+                    && s.segment.info().sq8_only
+                {
                     s.live_at(self.at)
                 } else {
                     0

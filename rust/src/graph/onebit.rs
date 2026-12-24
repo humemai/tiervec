@@ -185,13 +185,14 @@ impl Search<'_> {
             // the rows of this step: the nearest, and as many of the next ones as the width allows and the walk would still expand
             front[0] = c;
             let mut taken = 1;
-            // a walk with a budget of visits or a sample of the filter due widens only while the rows taken so far cannot reach that
-            // limit, so that it stops or samples where the walk of one row a step would
-            let limited = budget > 0 || calls > 0;
+            // a walk with rows that it hides or filters widens only while the rows taken so far cannot reach the budget of visits, nor the
+            // count at which walk first takes its sample: it then stops or samples where the walk of one row a step would. The count is
+            // used also when no sample is due, so that the hits do not depend on `walk_first`
+            let sample_at = cap.saturating_mul(WALK_FIRST);
             let links = |c: usize| (self.seg.off0[c + 1] - self.seg.off0[c]) as usize;
-            let mut most = if limited { links(c) } else { 0 };
+            let mut most = if open { links(c) } else { 0 };
             while taken < width {
-                if (budget > 0 && visited + most > budget) || (calls > 0 && asked + most > calls) {
+                if open && ((budget > 0 && visited + most > budget) || asked + most > sample_at) {
                     break;
                 }
                 let next = if open {
@@ -211,7 +212,7 @@ impl Search<'_> {
                 };
                 front[taken] = next as usize;
                 taken += 1;
-                if limited {
+                if open {
                     most += links(next as usize);
                 }
             }

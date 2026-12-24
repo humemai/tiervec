@@ -169,7 +169,7 @@ Searching new rows exactly until they are indexed makes every write visible at o
 
 ## Why these six in the fair round
 
-Fourteen libraries ran in the screening, and six are in the [fair round](../research/752-core-bakeoff/README.md#the-fair-round-the-rules-written-before-its-runs): tiervec, FAISS, Qdrant, DiskANN3, vsag, and RaBitQ-Library. The table has one plain reason for each of the other eight. Each reason is what counts against that library, not one rule applied to all: Qdrant's 8-bit codes were also under the limit of 0.95, and it is in the round. **The screening was not a ranking:** single runs, under less equal rules than the fair round (different cores, settings, and load beside them). A figure can come from my settings or my adapter, not from the library.
+Fourteen libraries ran in the screening, and six are in the [fair round](../research/752-core-bakeoff/README.md#the-fair-round-the-rules-written-before-its-runs): tiervec, FAISS, Qdrant, DiskANN3, vsag, and RaBitQ-Library. The table has one plain reason for each of the other eight. Each reason is what counts against that library, not one rule applied to all: Qdrant's 8-bit codes alone were also under the limit of 0.95. It is in the round because it met the limits with a recheck, and because its clipping of extreme values (`quantile`) had not been varied yet, which could have been the cause. **The screening was not a ranking:** single runs, under less equal rules than the fair round (different cores, settings, and load beside them). A figure can come from my settings or my adapter, not from the library.
 
 | Library | Reason | Size and cores | Source |
 |---|---|---|---|

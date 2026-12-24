@@ -156,6 +156,8 @@ pub struct Qdrant {
     unflushed: AtomicBool,
     flushed_at: Mutex<Instant>,
     opener: Opener,
+    /// the live segments that have a graph, as of the last optimize that replaced something (the list is not read on the others)
+    graphs: Mutex<HashSet<String>>,
     cleanups: AtomicU64,
     cleanup_ms: AtomicU64,
     cleanup_cpu_us: AtomicU64,
@@ -370,6 +372,7 @@ impl Qdrant {
             unflushed: AtomicBool::new(false),
             flushed_at: Mutex::new(Instant::now()),
             opener: Opener::here(),
+            graphs: Mutex::new(HashSet::new()),
             cleanups: AtomicU64::new(0),
             cleanup_ms: AtomicU64::new(0),
             cleanup_cpu_us: AtomicU64::new(0),
@@ -481,7 +484,7 @@ impl Qdrant {
         if self.idle_at.load(Ordering::SeqCst) == seen {
             return Ok(false);
         }
-        let built = self.graph_segments()?;
+        let dirs = self.segment_dirs();
         let t = Instant::now();
         let other = if std::thread::current().id() == self.opener.id {
             None
@@ -490,7 +493,8 @@ impl Qdrant {
         };
         let (p0, o0) = (cpu_us(CLOCK_PROCESS_CPUTIME_ID), other.map_or(0, cpu_us));
         let did = self.shard.optimize().map_err(internal("optimize"))?;
-        if !did {
+        // the library answers false also when a rebuild left no points, though it replaced a segment (and wrote a new directory)
+        if !did && dirs == self.segment_dirs() {
             self.idle_at.store(seen, Ordering::SeqCst);
             return Ok(false);
         }
@@ -499,13 +503,28 @@ impl Qdrant {
         self.optimize_ms.fetch_add(ms, Ordering::Relaxed);
         let cpu = (cpu_us(CLOCK_PROCESS_CPUTIME_ID) - p0)
             .saturating_sub(other.map_or(0, cpu_us).saturating_sub(o0));
-        if !built.is_subset(&self.live_segments()?.into_keys().collect()) {
+        let graphs = self.graph_segments()?;
+        let mut before = self.graphs.lock().unwrap_or_else(|e| e.into_inner());
+        if !before.is_subset(&graphs) {
             self.cleanups.fetch_add(1, Ordering::Relaxed);
             self.cleanup_ms.fetch_add(ms, Ordering::Relaxed);
             self.cleanup_cpu_us.fetch_add(cpu, Ordering::Relaxed);
         }
+        *before = graphs;
         self.unflushed.store(true, Ordering::SeqCst);
         Ok(true)
+    }
+
+    /// The directory names of the segments: the live ones and those a flush has not yet removed.
+    fn segment_dirs(&self) -> HashSet<std::ffi::OsString> {
+        std::fs::read_dir(self.shard.path().join("segments"))
+            .map(|d| {
+                d.flatten()
+                    .filter(|e| e.path().is_dir())
+                    .map(|e| e.file_name())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// The library's live segments by id, each with whether it has a graph (a file of graph links).
@@ -648,7 +667,9 @@ impl Backend for Qdrant {
                 break;
             }
         }
-        Ok((Self::wrap(shard, dir, cosine, set), ids))
+        let ix = Self::wrap(shard, dir, cosine, set);
+        *ix.graphs.lock().unwrap_or_else(|e| e.into_inner()) = ix.graph_segments()?;
+        Ok((ix, ids))
     }
 
     fn build(&self, ids: &[u64], vectors: &[f32]) -> R<()> {
@@ -704,7 +725,7 @@ impl Backend for Qdrant {
             "full_cleanup_cpu_ms": self.cleanup_cpu_us.load(Ordering::Relaxed) / 1000,
             // nothing is owed after the drain, and then the directory holds the live segments only
             "flush_owed": self.unflushed.load(Ordering::SeqCst),
-            "segment_dirs": std::fs::read_dir(self.shard.path().join("segments")).map(|d| d.flatten().filter(|e| e.path().is_dir()).count()).ok(),
+            "segment_dirs": self.segment_dirs().len(),
             "flushes": self.flushes.load(Ordering::Relaxed), "flush_ms": self.flush_ms.load(Ordering::Relaxed), "dir_bytes": shim::dir_bytes(self.dir.path()),
             // the originals on disk, which `save` copies: every file of a vector_storage directory that is not of the quantized codes
             // under tq1tq8 the files of the vector storage are the 8-bit store: no full vector is written

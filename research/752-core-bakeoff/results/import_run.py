@@ -4,6 +4,11 @@
     uv run --no-project python research/752-core-bakeoff/results/import_run.py <path to a copy of the kit>/results/<run>
 
 The kit folder two levels up must hold config.env and settings.tsv. A run without a result line needs --reason and --version.
+
+The clean round (a kit named fair-752-clean-*) takes the whole copy of the kit at once, or one run folder of it, and no --reason:
+
+    import_run.py <copy of the kit> [--host ex63|mini]
+    import_run.py --drop <candidate> --size 100k|1m --after-round N --reason "..." [--kit <kit name>]
 """
 
 import argparse
@@ -12,6 +17,7 @@ import re
 import sys
 from pathlib import Path
 
+import clean
 import make_tables
 
 HERE = Path(__file__).resolve().parent
@@ -40,6 +46,55 @@ def run_parts(folder, kit):
     return name, test, folder, kit / "settings.tsv"
 
 
+def refuse_new_version(name, result):
+    """The earlier tables read CPU and memory as the first driver counted them, so a line of version 2 would be read wrong there."""
+    if result and result.get("result_version") is not None:
+        raise SystemExit(
+            f"{name}: result_version {result['result_version']} is taken from a {clean.KIT_PREFIX}* kit only"
+        )
+
+
+def import_clean(folder, host=None, results=HERE):
+    """Imports a copy of a clean-round kit, or one run folder of it. Returns (written, [(folder name, why not)])."""
+    folder = Path(folder).resolve()
+    if folder.name.startswith(clean.KIT_PREFIX):
+        kit, folders = folder, clean.run_folders(folder)
+    elif folder.parent.name in ("pick", "pick-1m", "summary"):
+        raise SystemExit("give the kit folder: its choices are read with it")
+    else:
+        kit = folder.parents[1] if folder.parent.name == "results" else folder.parents[2]
+        folders = [folder]
+    if not kit.name.startswith(clean.KIT_PREFIX):
+        raise SystemExit(f"{kit}: not a copy of a {clean.KIT_PREFIX}* kit (keep the folder name)")
+    out = results / kit.name
+    written, skipped = [], []
+    for f in folders:
+        try:
+            record = clean.build(f, kit, neutral, host)
+        except clean.Skip as e:
+            skipped.append((f.name, str(e)))
+            continue
+        path = out / record["host"] / f"{record['run']}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(dump(record))
+        written.append(path)
+    for source, target in (
+        ("pick/picked.tsv", "picked.tsv"),
+        ("pick-1m/chosen.tsv", "chosen.tsv"),
+        ("summary/names.tsv", "names.tsv"),
+    ):
+        path = kit / "results" / source
+        if path.exists() and path.stat().st_size:
+            out.mkdir(parents=True, exist_ok=True)
+            (out / target).write_text(neutral(path.read_text()))
+    return written, skipped
+
+
+def is_clean(folder):
+    """Whether the path is a clean-round kit or lies inside one."""
+    return any(p.name.startswith(clean.KIT_PREFIX) for p in [folder, *folder.parents][:4])
+
+
 def build(folder, reason=None, version=None, cores=None, note=None, replaced_by=None):
     folder = Path(folder).resolve()
     kit = folder.parents[1]
@@ -65,6 +120,7 @@ def build(folder, reason=None, version=None, cores=None, note=None, replaced_by=
     path = folder / "result.jsonl"
     lines = path.read_text().strip().splitlines() if path.exists() else []
     result = json.loads(lines[-1]) if lines else None
+    refuse_new_version(folder.name, result)
     if result:
         adapter = make_tables.adapter_of(result["adapter"]["name"])
         params = result["params"]
@@ -108,6 +164,7 @@ def build_side(folder, cores=None):
     path = folder / "result.jsonl"
     lines = path.read_text().strip().splitlines() if path.exists() else []
     result = json.loads(lines[-1]) if lines else {}
+    refuse_new_version(folder.name, result)
     if result.get("kind") not in ("beside", "filtered"):
         raise SystemExit(f"{folder.name}: no beside or filtered result line, so there is nothing to import")
     env = (folder / "env.txt").read_text().splitlines()
@@ -148,13 +205,39 @@ def dump(run):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("folder", help="<kit>/results/<run>")
+    ap.add_argument("folder", nargs="?", help="<kit>/results/<run>, or a clean-round kit")
     ap.add_argument("--reason", help="why the run was stopped (it then counts as stopped)")
     ap.add_argument("--version", help="library version, for a run without a result line")
     ap.add_argument("--cores", type=int, help="the CPU quota, when more than 4 CPUs are allowed")
     ap.add_argument("--note", help="one sentence that the table shows with the status")
     ap.add_argument("--replaced-by", help="<kit>/<run> of the repeat that replaces this run")
+    ap.add_argument(
+        "--host", choices=sorted(clean.HOSTS), help="clean round: the host, when the run's HOST file does not say it"
+    )
+    ap.add_argument("--drop", help="clean round: the candidate that was dropped")
+    ap.add_argument("--size", choices=sorted(clean.SIZES), help="with --drop")
+    ap.add_argument("--after-round", type=int, choices=range(1, 6), help="with --drop")
+    ap.add_argument("--kit", help="with --drop, when more than one clean-round kit has runs")
     a = ap.parse_args()
+    if a.drop:
+        kits = [k for k in clean.load(HERE) if not a.kit or k == a.kit]
+        if not (a.size and a.after_round and a.reason) or len(kits) != 1 or a.folder:
+            raise SystemExit(
+                "--drop needs --size, --after-round, --reason, one clean-round kit with runs (--kit), and no folder"
+            )
+        clean.main_drop(HERE, kits[0], a.drop, a.size, a.after_round, neutral(a.reason))
+        return make_tables.main([])
+    if not a.folder:
+        ap.error("give a folder")
+    if is_clean(Path(a.folder).resolve()):
+        if a.reason or a.version or a.cores or a.note or a.replaced_by:
+            raise SystemExit("the clean round takes no --reason, --version, --cores, --note, or --replaced-by")
+        written, skipped = import_clean(a.folder, a.host)
+        for name, why in skipped:
+            print(f"left out {name}: {why}")
+        print(f"wrote {len(written)} runs, left out {len(skipped)}")
+        make_tables.main([])
+        return 0 if written else 1
     line = build_side(a.folder, a.cores)
     if line:
         if a.reason or a.note or a.replaced_by:

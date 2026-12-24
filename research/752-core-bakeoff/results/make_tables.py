@@ -13,6 +13,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(HERE))
+import clean  # noqa: E402  (the clean round has its own files and tables)
 import pick  # noqa: E402  (the rule that picks the setting of each library)
 import summarize  # noqa: E402  (the rows of `beside` and `filtered` lines are made there)
 
@@ -35,7 +37,10 @@ FORMS = [
     "2-bit ASH codes, 32-bit recheck",
 ]
 TITLES = {"write": "Write mix", "aging": "Aging"}
-MAIN_N = {"write": 1_000_000, "aging": 100_000}  # the size of each test; a run of another size gets a section of its own
+MAIN_N = {
+    "write": 1_000_000,
+    "aging": 100_000,
+}  # the size of each test; a run of another size gets a section of its own
 NAMES = {
     "diskann3": "DiskANN3",
     "faiss": "FAISS",
@@ -59,8 +64,9 @@ def adapter_of(name):
     return next(a for a in NAMES if name.lower().startswith(a))
 
 
-def stored_form(adapter, p):
-    """What the index keeps of each vector, from the params and the defaults in the adapter's source (../adapters)."""
+def stored_form(adapter, p, clean=False):
+    """What the index keeps of each vector, from the params and the defaults in the adapter's source (../adapters). `clean`: the adapters of
+    the clean round, where Qdrant's and RaBitQ-Library's defaults differ and some codes are read in two steps: a 1-bit look, then more bits."""
 
     def codes(bits, exact, kind=""):
         head = f"{bits}-bit {kind}codes"
@@ -87,6 +93,25 @@ def stored_form(adapter, p):
         if r in ("scalar", "spherical"):
             bits = p.get("bits", 8 if r == "scalar" else 4)
             return codes(bits, None if p.get("rerank", "f16") == "none" else 16)
+    if clean:
+
+        def two_step(bits, exact=None):
+            return f"1-bit look, {bits}-bit codes" + (f", {exact}-bit recheck" if exact else "")
+
+        if adapter == "faiss" and p["index"] == "hnswrabitq":
+            return two_step(p.get("nb_bits", 8), 32 if p.get("rerank_k", 100) > 0 else None)
+        if adapter == "vsag" and p.get("base") == "rabitq8":
+            return two_step(8)
+        if adapter == "rabitq":
+            bits = p.get("nbits", 8)
+            return two_step(bits) if bits > 1 else codes(1, None)
+        if adapter == "qdrant":
+            kind = p.get("quantization", "tq8")
+            if kind == "none":
+                return "32-bit floats only"
+            if kind == "tq1tq8":
+                return two_step(8) if p.get("rescore", True) else codes(1, None)
+            return codes(8, 32 if p.get("rescore", False) else None)
     if adapter == "faiss":
         index = p["index"]
         if index in ("hnswflat", "ivfflat"):
@@ -316,19 +341,51 @@ def row(run, test):
 
 
 def columns(test):
-    cols = ["Library", "Run and settings", "Links", "Effort", "Lowest recall@10", "Search p50 ms", "Search p99 ms", "Add p50 ms"]
+    cols = [
+        "Library",
+        "Run and settings",
+        "Links",
+        "Effort",
+        "Lowest recall@10",
+        "Search p50 ms",
+        "Search p99 ms",
+        "Add p50 ms",
+    ]
     cols += ["Add p99 ms", "Update p50 ms", "Update p99 ms", "Delete p50 ms", "Delete p99 ms", "Slowest op ms"]
     cols += ["Build s", "Peak own GiB, build", "Peak own GiB, stream"]
     cols += ["Own GiB, end", "Mapped files GiB", "Disk GiB", "of it full vectors GiB"]
-    cols += ["Written GiB, build", "Written GiB, save and tune", "Written GiB, stream", "CPU s per 1,000 ops", "New rows not found"]
+    cols += [
+        "Written GiB, build",
+        "Written GiB, save and tune",
+        "Written GiB, stream",
+        "CPU s per 1,000 ops",
+        "New rows not found",
+    ]
     if test == "aging":
         cols += ["Recall start", "Recall end", "Aged minus fresh", "Renewals"]
     return cols + ["Meets the limits"]
 
 
-INTRO = """# Results of the core bake-off
+TITLE = """# Results of the core bake-off
 
-<!-- Written by results/make_tables.py from results/*/*.json and *.jsonl. Do not edit by hand. -->
+<!-- Written by results/make_tables.py from results/*/*.json, *.jsonl, and results/fair-752-clean-*/*/*.json. Do not edit by hand. -->
+"""
+
+WARNING = """
+> **Warning: do not compare libraries with the tables of the earlier rounds (1,000,000 vectors, 100,000 vectors, and aging).** Checks after those runs found faults, and a clean round on fixed code replaces them.
+>
+> - **DiskANN3, every figure of speed, CPU, and build time: void.** It was compiled for the baseline x86-64 instruction set, without AVX2. At 100,000 vectors a build for the right CPU made searches about 1.5 times as fast, and writes and the build 2 times or more. Recall was not affected.
+> - **CPU s per 1,000 operations, every library: void.** It counted the test program's own checking searches, which favoured tiervec by an estimated 8 to 9% against FAISS and Qdrant, and it left out maintenance still owed at the end.
+> - **RaBitQ-Library at 1,000,000 vectors: CPU and latency figures hold no cleanup.** The stream left 18.7% of the rows dead, under its limit of 20%, so it never rebuilt. This holds for every setting with such a limit. About 1.4 GiB of its build peak came from the way our adapter called it.
+> - **Add p99, update p99, and the slowest operation, every library:** the timer included the test program's read of the vector from a mapped file, which can stall for about 9 ms.
+> - **vsag, memory:** about 180 MB too much at 100,000 vectors, from a 128 MiB block size that we left at its default. The same blocks lengthened its slowest calls.
+> - **FAISS, memory:** our adapter kept one more copy of up to 100,000 rows during the build, so its peak can be up to about 300 MB too high.
+> - **Own memory, every library:** it left out mapped index files (such as Qdrant's graph) and the vectors that RaBitQ-Library reads from the test program (about 3 GB at 1,000,000).
+> - **Recall, every library:** 100 queries at a checkpoint leave a noise of about 0.005, so "meets the limits" near 0.95 is uncertain.
+"""
+
+INTRO = """
+## Earlier rounds
 
 This page lists the runs of the core bake-off ([#752](https://github.com/humemai/tiervec/issues/752)). It tests vector index libraries with one program and one stream of operations ([README](README.md)), on 768-dimensional text embeddings with cosine distance. The **write mix** loads 1,000,000 vectors and then runs 600,000 operations at 200 per second, mostly adds, updates, and deletes. The **aging** test holds 100,000 live vectors and replaces them about three times, in 810,000 operations at 300 per second. A run meets the limits when recall@10 is at least 0.95 at every checkpoint, the search p99 is at most 100 ms, no operation takes more than 1 second, and the run does not fall more than 30 seconds behind.
 
@@ -343,7 +400,7 @@ How to read the tables:
 - **Mapped files** is file-backed memory at the peak of the stream without the input file of vectors: index files that the library maps and that were in memory. A page mapped twice counts twice. The figure is approximate, and it is shown above 0.25 GiB.
 - Latencies are work times. "due" adds the figure counted from the moment the operation was due, when it is much higher. The limits and the slowest operation are judged from the due moment.
 - **Links** is the number of links per row on the base layer of the graph. Rows with different numbers are not on equal terms. "+ slack" (DiskANN3) means that a row may keep up to 1.3 times as many before its list is pruned.
-- CPU time is for the whole process during the stream, so it includes merges, rebuilds, and the checks of the test program.
+- CPU time (of the earlier rounds) is for the whole process during the stream, so it includes merges, rebuilds, and the checks of the test program. The clean round counts it differently: see its section.
 - **Effort** is the search effort that the test program chose: the least of its grid that reached recall 0.97 on queries that are not scored. "tuning target missed" means that no effort reached it: the latencies of the row are those of the effort with the best recall in the tuning, not of the target. In the fair round, they are those of the least effort within 0.002 of that best recall, and at least 0.95 when the best is. "top of the grid" means that the chosen effort is the highest that was tried.
 - **Disk** is the size of a save at the end. "of it full vectors" is the part that is 16 or 32 bit vectors, where the adapter can tell; the rest is codes, graph, and ids.
 - **Written** is what the process wrote to disk (`/proc/self/io`), for the build, for the save and the choice of the effort, and for the stream. A page counts when it is changed; "cancelled" bytes were removed again before they reached the disk. The test program writes no file in these windows.
@@ -467,13 +524,16 @@ def beside_section(lines):
             if s["sched_p99_us"] > 100_000:
                 said.append(f"{row[0]}: search p99 from the due moment over the limit of 100 ms.")
             if not said:
-                said.append(f"{row[0]}: does not meet the limits (an operation over 1 s, or a row that must not come back).")
+                said.append(
+                    f"{row[0]}: does not meet the limits (an operation over 1 s, or a row that must not come back)."
+                )
         notes += said
     cols = ["Library", "Stored form", *picked]
     cols.insert(7, "Beside writes without the wait, p50 / p99 ms")
     out = ["\n## Searches beside writes\n"]
     out.append(
-        setup(lines) + " One thread searches while a second one writes. Under \"driver lock\" the test program lets only one "
+        setup(lines)
+        + ' One thread searches while a second one writes. Under "driver lock" the test program lets only one '
         "of the two call the library at a time ([README](README.md#searches-beside-writes-beside)).\n"
     )
     return out + markdown(cols, rows) + bullets(notes)
@@ -483,7 +543,8 @@ def filtered_section(lines):
     at = summarize.FILTERED_HEAD.index
     out = ["\n## Searches limited to one user's rows\n"]
     out.append(
-        setup(lines) + " Every row belongs to one user, and every search asks for the ten nearest rows of one user, with the "
+        setup(lines)
+        + " Every row belongs to one user, and every search asks for the ten nearest rows of one user, with the "
         "library's own filter ([README](README.md#search-with-a-filter-filtered)). The column names give the share of all rows "
         "that the user has. One thread asks all four shares in turn, so a slow share also makes the p99 of the other shares "
         "worse, and the p50 too when the thread cannot keep up. Where the time from the due moment is much higher than the time "
@@ -494,7 +555,10 @@ def filtered_section(lines):
         raise ValueError("a filtered line without the library's own filter: the text does not say that")
     returned = sum(r[f"violations_{k}"] for r in lines for k in ("other_user_returned", "deleted_returned", "repeated"))
     out.append(f"Rows of another user, deleted rows, or repeated rows returned, over these runs: {returned:,}.\n")
-    for layout, title in (("random", "Users' rows drawn at random"), ("topic", "Users' rows close together (by topic)")):
+    for layout, title in (
+        ("random", "Users' rows drawn at random"),
+        ("topic", "Users' rows close together (by topic)"),
+    ):
         here = sorted((r for r in lines if r["layout"] == layout), key=lambda r: adapter_of(r["adapter"]["name"]))
         if not here:
             continue
@@ -546,8 +610,12 @@ def filtered_section(lines):
     return out
 
 
-def render(runs, side=()):
-    out = [INTRO]
+def render(runs, side=(), results=None):
+    """`results`: the folder whose clean-round kits are shown above the earlier rounds (None: none)."""
+    out = [TITLE, WARNING]
+    if results is not None:
+        out += clean.render(results, library, stored_form)
+    out.append(INTRO)
     returned = sum(r["result"]["violations_deleted_returned"] for r in runs if r.get("result"))
     returned += sum(r["violations_deleted_returned"] for r in side)
     out.append(f"Deleted rows that a search returned, over all runs: {returned:,}.\n")
@@ -561,7 +629,9 @@ def render(runs, side=()):
         if tuning:
             out += tuning_intro(here)
         elif n != MAIN_N[test]:
-            out.append("These runs choose the settings of each library for the larger test. They do not compare the libraries.\n")
+            out.append(
+                "These runs choose the settings of each library for the larger test. They do not compare the libraries.\n"
+            )
         if test == "write":
             out.append("The lowest recall is over 100 queries at each checkpoint.\n")
         else:
@@ -604,7 +674,7 @@ def load_side(folder=HERE):
 
 
 def main(argv):
-    text = render(load(), load_side())
+    text = render(load(), load_side(), HERE)
     if "--check" in argv:
         if not OUT.exists() or OUT.read_text() != text:
             print(f"{OUT.name} is not up to date: run research/752-core-bakeoff/results/make_tables.py")

@@ -7,7 +7,9 @@ Every figure comes from the file; nothing is typed. Latency is from the schedule
 A field that an older line does not have is shown as "not measured". The effort says when it is the top of its grid, and when the tuning did not
 reach its target: the latencies of such a row are those of the least effort within 0.002 of the best recall of the tuning, and at least 0.95 when the best is
 (before the fair round: of the best recall itself), not of the target recall.
+Lines of the driver's version 2 get one more table: the library's own CPU and memory, which the first table's totals do not separate.
 """
+
 import json
 import sys
 
@@ -82,9 +84,23 @@ def row(r):
 
 
 HEAD = [
-    "adapter", "metric", "mix", "n", "ops done", "effort", "lowest recall@10", "search p50 / p99 ms", "slowest op ms",
-    "load s", "peak MB load", "peak MB stream anon + file", "size on disk MB", "of it full vectors MB",
-    "written MB: load / save and tune / stream", "deleted returned / probes missed", "meets limits",
+    "adapter",
+    "metric",
+    "mix",
+    "n",
+    "ops done",
+    "effort",
+    "lowest recall@10",
+    "search p50 / p99 ms",
+    "slowest op ms",
+    "load s",
+    "peak MB load",
+    "peak MB stream anon + file",
+    "size on disk MB",
+    "of it full vectors MB",
+    "written MB: load / save and tune / stream",
+    "deleted returned / probes missed",
+    "meets limits",
 ]
 
 
@@ -121,8 +137,24 @@ def aging_row(r):
 
 
 AGING_HEAD = [
-    "adapter", "n", "renewals", "aged recall at the end", "fresh recall", "aged minus fresh (the verdict)", "mean search ms aged / fresh", "recall start", "recall end", "lowest recall (where)", "after the burst", "a minute later",
-    "slope per renewal (secondary: mixes age with the difficulty of the data)", "burst: total s / p99 ms / max ms", "anon MB: start, last checkpoint, after maintenance stopped", "size MB start to end", "peak MB stream", "meets limits",
+    "adapter",
+    "n",
+    "renewals",
+    "aged recall at the end",
+    "fresh recall",
+    "aged minus fresh (the verdict)",
+    "mean search ms aged / fresh",
+    "recall start",
+    "recall end",
+    "lowest recall (where)",
+    "after the burst",
+    "a minute later",
+    "slope per renewal (secondary: mixes age with the difficulty of the data)",
+    "burst: total s / p99 ms / max ms",
+    "anon MB: start, last checkpoint, after maintenance stopped",
+    "size MB start to end",
+    "peak MB stream",
+    "meets limits",
 ]
 
 
@@ -150,9 +182,21 @@ def beside_row(r):
 
 
 BESIDE_HEAD = [
-    "adapter", "metric", "mix", "n", "effort", "lowest recall@10", "lock", "search p50 / p99 / max ms, writes stopped",
-    "search p50 / p99 / max ms, beside writes", "write p99 ms alone", "write p99 ms beside searches", "overlap searches / writes",
-    "deleted returned / probes missed", "stopped at op", "meets limits",
+    "adapter",
+    "metric",
+    "mix",
+    "n",
+    "effort",
+    "lowest recall@10",
+    "lock",
+    "search p50 / p99 / max ms, writes stopped",
+    "search p50 / p99 / max ms, beside writes",
+    "write p99 ms alone",
+    "write p99 ms beside searches",
+    "overlap searches / writes",
+    "deleted returned / probes missed",
+    "stopped at op",
+    "meets limits",
 ]
 
 
@@ -181,8 +225,53 @@ def filtered_rows(r):
 
 
 FILTERED_HEAD = [
-    "adapter", "metric", "n", "layout", "filter", "rows of the user", "effort", "lowest recall@10", "search p50 / p99 ms",
-    "fewer than ten", "other user's / deleted / repeated rows returned (whole run)", "stopped at op", "meets limits",
+    "adapter",
+    "metric",
+    "n",
+    "layout",
+    "filter",
+    "rows of the user",
+    "effort",
+    "lowest recall@10",
+    "search p50 / p99 ms",
+    "fewer than ten",
+    "other user's / deleted / repeated rows returned (whole run)",
+    "stopped at op",
+    "meets limits",
+]
+
+
+def v2_row(r):
+    """What a line of the driver's version 2 measures that the first table does not show, or shows as the whole process's."""
+    m = r["mem"]
+
+    def peak(key):
+        return f"{max(m[f'library_peak_{p}'][key] for p in ('load', 'save_and_tune', 'stream')) / 1024:.0f}"
+
+    cleanups, drain = r["maintain"]["full_cleanups"], r["maintain"]["drain"]
+    return [
+        r["arm"],
+        str(r["n"]),
+        f"{r['cpu_s_per_1000_ops']:.3f}",
+        peak("anon_kib"),
+        peak("file_kib"),
+        f"{r['vectors_caller_must_keep_bytes_end'] / 2**20:.0f}",
+        f"{r['probe_not_found']} of {r['probe_checked']} / {r['late_probe_not_found']} of {r['late_probe_checked']}",
+        NOT_MEASURED if cleanups is None else str(cleanups),
+        f"{drain['wall_s']:.1f} / {drain['cpu_s']:.1f}" + ("" if drain["complete"] else " (not finished)"),
+    ]
+
+
+V2_HEAD = [
+    "adapter",
+    "n",
+    "CPU s per 1,000 ops: the library's, with the drain",
+    "own peak MiB",
+    "own mapped files MiB",
+    "vectors the caller keeps MiB",
+    "new rows missed: at once / later",
+    "full cleanups",
+    "final drain s / CPU s",
 ]
 
 
@@ -212,6 +301,9 @@ def main(paths):
         table(HEAD, [row(r) for r in aging])
         print()
         table(AGING_HEAD, [aging_row(r) for r in aging])
+    if v2 := [r for r in lines if r.get("result_version") == 2]:
+        print()
+        table(V2_HEAD, [v2_row(r) for r in v2])
     if beside:
         if lines:
             print()

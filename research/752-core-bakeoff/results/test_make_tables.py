@@ -24,6 +24,23 @@ def test_stored_form_comes_from_params_and_adapter_defaults():
     assert m.stored_form("scann", {"reorder": "int8"}) == "4-bit codes, 8-bit recheck"
 
 
+def test_stored_form_of_the_clean_round():
+    def form(adapter, p):
+        return m.stored_form(adapter, p, clean=True)
+
+    assert form("qdrant", {}) == form("qdrant", {"quantization": "tq8", "rescore": False}) == "8-bit codes only"
+    assert form("qdrant", {"quantization": "tq1tq8"}) == "1-bit look, 8-bit codes"
+    assert form("qdrant", {"quantization": "none"}) == "32-bit floats only"
+    assert form("faiss", {"index": "hnswrabitq", "rerank_k": 0}) == "1-bit look, 8-bit codes"
+    assert form("faiss", {"index": "hnswsq", "rerank_k": 0}) == "8-bit codes only"
+    assert form("vsag", {"base": "rabitq8", "rerank": "none"}) == "1-bit look, 8-bit codes"
+    assert form("vsag", {"base": "sq8_uniform", "rerank": "none"}) == "8-bit codes only"
+    assert form("rabitq", {}) == "1-bit look, 8-bit codes"
+    assert form("tiervec", {"graph.sq8": True, "graph.sq8Only": True}) == "8-bit codes only"
+    # the earlier rounds ran adapters with other defaults and keep their names
+    assert m.stored_form("qdrant", {}) == "8-bit codes, 32-bit recheck"
+
+
 def test_status_is_judged_from_the_due_moment():
     op = {"sched_max_us": 10, "sched_p99_us": 10}
     result = {"aborted_at_op": 0, "recall_min": 0.96, "meets_limits": True, "maintain": {}}
@@ -60,8 +77,18 @@ def test_new_fields_are_shown():
 
 def test_a_run_of_the_final_round_is_a_write_run_of_the_picked_setting():
     kit = Path("k")
-    assert import_run.run_parts("faiss-r2", kit) == ("faiss", "write", "faiss-r2-write", kit / "results/pick/picked.tsv")
-    assert import_run.run_parts("tv-sq8-lean-write", kit) == ("tv-sq8-lean", "write", "tv-sq8-lean-write", kit / "settings.tsv")
+    assert import_run.run_parts("faiss-r2", kit) == (
+        "faiss",
+        "write",
+        "faiss-r2-write",
+        kit / "results/pick/picked.tsv",
+    )
+    assert import_run.run_parts("tv-sq8-lean-write", kit) == (
+        "tv-sq8-lean",
+        "write",
+        "tv-sq8-lean-write",
+        kit / "settings.tsv",
+    )
 
 
 def test_every_run_file_has_the_status_that_its_figures_give():
@@ -84,8 +111,18 @@ def test_no_table_mixes_stored_forms_or_cores():
 
 def result(cpu, anon, recall=0.96, aborted=0, met=True, target=True, deleted=0, failed=None):
     peak = {"anon_kib": anon}
-    r = {"cpu_s_per_1000_ops": cpu, "mem": {"peak_load": peak, "peak_stream": {"anon_kib": 1}}, "recall_min": recall, "maintain": {"error": failed}}
-    return r | {"aborted_at_op": aborted, "meets_limits": met, "target_met": target, "violations_deleted_returned": deleted}
+    r = {
+        "cpu_s_per_1000_ops": cpu,
+        "mem": {"peak_load": peak, "peak_stream": {"anon_kib": 1}},
+        "recall_min": recall,
+        "maintain": {"error": failed},
+    }
+    return r | {
+        "aborted_at_op": aborted,
+        "meets_limits": met,
+        "target_met": target,
+        "violations_deleted_returned": deleted,
+    }
 
 
 def test_the_picked_setting_is_the_cheapest_and_near_ties_go_to_memory_then_order():
@@ -96,7 +133,12 @@ def test_the_picked_setting_is_the_cheapest_and_near_ties_go_to_memory_then_orde
 
 
 def test_a_setting_that_misses_is_not_picked_while_another_is_eligible():
-    misses = [result(0.1, 1, met=False), result(0.1, 1, target=False), result(0.1, 1, deleted=1), result(0.1, 1, aborted=5)]
+    misses = [
+        result(0.1, 1, met=False),
+        result(0.1, 1, target=False),
+        result(0.1, 1, deleted=1),
+        result(0.1, 1, aborted=5),
+    ]
     misses += [result(0.1, 1, failed="no space"), None]
     for bad in misses:
         assert pick.pick([("bad", bad), ("good", result(9.0, 900))])[0] == "good"
@@ -112,9 +154,19 @@ def test_a_library_without_an_eligible_setting_enters_with_the_cheapest_near_its
     assert pick.pick(same)[0] == "cheap"
     # a cheaper one more than 0.005 below the highest recall does not
     assert pick.pick(same + [("low", result(1, 1, recall=0.946, target=False))])[0] == "cheap"
-    assert pick.pick([("ok", result(9, 1, recall=0.94, met=False)), ("bad", result(1, 1, recall=0.94, met=False, failed="x"))])[0] == "ok"
+    assert (
+        pick.pick(
+            [("ok", result(9, 1, recall=0.94, met=False)), ("bad", result(1, 1, recall=0.94, met=False, failed="x"))]
+        )[0]
+        == "ok"
+    )
     # nor one below the recall limit while another one is above it
-    assert pick.pick([("over", result(9, 1, recall=0.952, met=False)), ("under", result(1, 1, recall=0.948, met=False))])[0] == "over"
+    assert (
+        pick.pick([("over", result(9, 1, recall=0.952, met=False)), ("under", result(1, 1, recall=0.948, met=False))])[
+            0
+        ]
+        == "over"
+    )
     assert pick.pick(same + [("misses", result(1, 1, recall=0.949, target=False, met=False))])[0] == "cheap"
 
 
@@ -137,7 +189,12 @@ def test_the_tuning_runs_have_their_own_section_with_the_picked_settings():
     for name in ("vsag-s6", "qdrant-s4"):
         assert f"`{name}` (no setting is eligible" in text
     # a run without a result line, one that hung, does not stop the page
-    hung = json.loads(json.dumps(runs[0])) | {"run": "tiervec-s7-write", "result": None, "stop_reason": "it hung", "n": 100_000}
+    hung = json.loads(json.dumps(runs[0])) | {
+        "run": "tiervec-s7-write",
+        "result": None,
+        "stop_reason": "it hung",
+        "n": 100_000,
+    }
     assert "`tiervec-s4` (eligible)" in m.render(runs + [hung])
 
 
@@ -180,7 +237,9 @@ def test_the_two_kits_share_the_script_and_the_settings():
         assert (tune / name).read_bytes() == (final / name).read_bytes(), name
     assert (first / "settings.tsv").read_bytes() == (final / "settings.tsv").read_bytes()
     # five libraries keep their runs of the first kit: it must run a setting as the final does
-    parts = [(k / "run_ab.sh").read_text().split("\none() {")[1].split("\n# the final's order")[0] for k in (first, final)]
+    parts = [
+        (k / "run_ab.sh").read_text().split("\none() {")[1].split("\n# the final's order")[0] for k in (first, final)
+    ]
     assert parts[0] == parts[1] and "\ntimed() {" in parts[0]
     rows = [line.split("\t") for line in (tune / "settings.tsv").read_text().splitlines()]
     assert len({r[0] for r in rows}) == 36
@@ -207,7 +266,12 @@ def test_searches_beside_writes_and_with_a_filter_have_a_row_per_library():
 def test_a_call_that_waited_shows_its_own_time_too():
     line = next(r for r in m.load_side() if r["kind"] == "filtered")
     line = json.loads(json.dumps(line))
-    line["sizes"][0]["search"] |= {"sched_p50_us": 9_000_000, "sched_p99_us": 9_000_000, "work_p50_us": 2000, "work_p99_us": 3000}
+    line["sizes"][0]["search"] |= {
+        "sched_p50_us": 9_000_000,
+        "sched_p99_us": 9_000_000,
+        "work_p50_us": 2000,
+        "work_p99_us": 3000,
+    }
     text = "\n".join(m.filtered_section([line]))
     assert "9,000" not in text and "9000.0 / 9000.0 (no wait 2.00 / 3.00)" in text
     assert "p99 from the due moment over the limit" in text
@@ -236,7 +300,9 @@ def test_a_side_run_takes_quota_and_load_from_env_and_needs_a_result_line():
         line = import_run.build_side(folder)
         assert (line["cores"], line["env_loadavg"]) == (4, 7.5)
         assert import_run.build_side(folder, 2)["cores"] == 2
-        assert "--cores" in refused(lambda: import_run.build_side(side_run(tmp, "b-random", {"kind": "filtered"}, "label x cpus 0-7")))
+        assert "--cores" in refused(
+            lambda: import_run.build_side(side_run(tmp, "b-random", {"kind": "filtered"}, "label x cpus 0-7"))
+        )
         assert "nothing to import" in refused(lambda: import_run.build_side(side_run(tmp, "c-beside", None)))
 
 
@@ -270,6 +336,185 @@ def test_a_line_that_misses_says_why_in_a_note():
     short["adapter"]["name"] = "qdrant-edge"
     short["sizes"].pop()
     assert "shares" in refused(lambda: m.filtered_section([line, short]))
+
+
+# --- the clean round, with made-up result lines ---
+
+DRIVER, ADAPTERS, TIERVEC = "a" * 40, "b" * 40, "c" * 40
+
+
+def clean_line(n=100_000, search_us=500, cpu=2.0, **extra):
+    op = {"n": 10, "sched_p50_us": 900, "sched_p99_us": 2000, "sched_max_us": 9000}
+    mem = {
+        f"library_peak_{p}": {"anon_kib": 102_400, "file_kib": 1024, "total_kib": 103_424}
+        for p in ("load", "save_and_tune", "stream")
+    }
+    line = {
+        "result_version": 2,
+        "adapter": {"name": "faiss", "version": "1.16.1", "commit": "d" * 40},
+        "n": n,
+        "ops": 100,
+        "ops_done": 100,
+        "aborted_at_op": 0,
+        "setting": 96,
+        "meets_limits": True,
+        "target_met": True,
+        "load_s": 12.0,
+        "cpu_s_per_1000_ops": cpu,
+        "checkpoints": [
+            {"recall": 0.97, "idle_p50_us": search_us, "idle_p99_us": 800},
+            {"recall": 0.96, "idle_p50_us": search_us, "idle_p99_us": 800},
+        ],
+        "mem": mem,
+        "vectors_caller_must_keep_bytes_end": 0,
+        "size_end": 5_000_000,
+        "probe_not_found": 1,
+        "probe_checked": 50,
+        "late_probe_not_found": 0,
+        "late_probe_checked": 40,
+        "work_dir": "/home/someone/work/x",
+        "maintain": {"full_cleanups": None, "drain": {"wall_s": 1.5, "cpu_s": 0.5, "complete": True}},
+    }
+    return line | {k: dict(op) for k in ("search", "add", "update", "delete")} | extra
+
+
+def clean_kit(tmp):
+    kit = Path(tmp) / "fair-752-clean-20990101"
+    (kit / "results").mkdir(parents=True)
+    (kit / "config.env").write_text(f"# pins\nDRIVER_SHA={DRIVER}\nADAPTERS_SHA={ADAPTERS}\n")
+    return kit
+
+
+def clean_run(
+    kit,
+    folder,
+    line,
+    params='{"index":"hnswsq","rerank_k":0}',
+    state="result",
+    host="ex63",
+    name=None,
+    driver=DRIVER,
+    override="",
+    under="results",
+):
+    name = name or folder.split("-")[0]
+    said = (
+        f"{name} {TIERVEC} {params} driver {driver}"
+        if name == "base"
+        else f"{name} {params} driver {driver} adapters {ADAPTERS}"
+    )
+    d = kit / under / folder
+    d.mkdir(parents=True)
+    (d / "LINE").write_text(said + " size x\n")
+    (d / "HOST").write_text(host + "\n")
+    resources = "resources: cpu 2, core type p, cpu.max 200000 100000, memory.max 1, memory_gb 5, expect_gb 2.5, threads 2, WORK /bulk/x/y on device 9"
+    quota = "quota before the run: nr_periods 1 nr_throttled 2 throttled_usec 1000000\nquota after the run: nr_periods 9 nr_throttled 5 throttled_usec 3000000"
+    (d / "env.txt").write_text(
+        f"date\nsomehost\n{resources}\nKIT overrides: {override}\n{quota}\nother cores during the run: mean 3.50, loadavg after 1\n"
+    )
+    if state:
+        (d / "RAN").write_text(state + "\n")
+    if line:
+        (d / "result.jsonl").write_text(json.dumps(line) + "\n")
+    return d
+
+
+def test_the_clean_round_is_imported_whole_and_shown_by_size_test_host_and_core():
+    with tempfile.TemporaryDirectory() as tmp:
+        kit, out = clean_kit(tmp), Path(tmp) / "out"
+        for r, us in enumerate((500, 600, 500, 500, 500), 1):
+            clean_run(kit, f"faiss-100k-write-p-r{r}", clean_line(search_us=us))
+        clean_run(
+            kit, "base-100k-write-p-r1", clean_line(aborted_at_op=7), params='{"graph.sq8":true,"graph.sq8Only":true}'
+        )
+        clean_run(kit, "vsag-100k-write-p-r1", None, params='{"base":"sq8","rerank":"none"}', state="program failed")
+        clean_run(
+            kit,
+            "faiss-100k-aging-e-r1",
+            clean_line(aging={"fresh_control": {"aged_minus_fresh": -0.0123}}),
+            host="tk-mini",
+            under="peers/mini",
+        )
+        clean_run(kit, "faiss-s1-write", clean_line(), name="faiss-s1")
+        (kit / "results" / "pick").mkdir()
+        (kit / "results" / "pick" / "picked.tsv").write_text("faiss-s1\tfaiss\t{}\n")
+        written, skipped = import_run.import_clean(kit, results=out)
+        assert not skipped and len(written) == 9, (written, skipped)
+        stored = json.loads((out / kit.name / "ex63" / "faiss-100k-write-p-r1.json").read_text())
+        assert (
+            stored["result"]["work_dir"] == "<path>/x"
+            and stored["env"]["throttled_s"] == 2.0
+            and "WORK" not in stored["env"]["resources"]
+        )
+        assert "somehost" not in (out / kit.name / "ex63" / "faiss-100k-write-p-r1.json").read_text()
+        # the earlier tables do not see these files
+        assert m.load(out) == [] and m.load_side(out) == []
+        text = "\n".join(m.clean.render(out, m.library, m.stored_form))
+        assert (
+            "### 100k, write mix, EX63, performance cores" in text and "### 100k, aging, mini, efficiency cores" in text
+        )
+        write = text.split("### 100k, write mix, EX63")[1].split("### ")[0]
+        assert "0.500 (0.500 to 0.600) **varies**" in write and "met the limits in 5 of 5" in write
+        # a failed one and one that stopped early keep their rows, in every table
+        assert "**failed** in 1 of 1: program failed" in write and "**stopped early** in 1 of 1" in write
+        assert write.count("\n| `vsag` |") == 5 and write.count("\n| `base` |") == 5
+        assert "1 of 50" not in write and "| not reported |" in write and "Equal resources: yes, all 7 runs" in write
+        # a candidate without a run on this table is there too
+        aging = text.split("### 100k, aging, mini")[1].split("### ")[0]
+        assert "-0.0123" in aging and "| `vsag` | - |" in aging and "no counted run" in aging
+        assert (
+            "Settings runs at 100k on EX63" in text
+            and "| picked |" in text
+            and "they do not compare the libraries" in text
+        )
+        import_run.clean.main_drop(out, kit.name, "faiss", "100k", 3, "another is no worse")
+        dropped = "\n".join(m.clean.render(out, m.library, m.stored_form))
+        assert "**dropped after round 3**: another is no worse" in dropped and "0.500 (0.500 to 0.600)" in dropped
+
+
+def test_three_spread_runs_ask_for_two_more():
+    with tempfile.TemporaryDirectory() as tmp:
+        kit, out = clean_kit(tmp), Path(tmp) / "out"
+        for r, cpu in enumerate((2.0, 2.3, 2.0), 1):
+            clean_run(kit, f"faiss-1m-write-p-r{r}", clean_line(n=1_000_000, cpu=cpu))
+        import_run.import_clean(kit, results=out)
+        text = "\n".join(m.clean.render(out, m.library, m.stored_form))
+        assert (
+            "needs rounds 4 and 5 (CPU s per 1,000 ops)" in text and "**varies**" not in text.split("Candidate |")[-1]
+        )
+
+
+def test_the_clean_round_refuses_what_it_must_not_count():
+    with tempfile.TemporaryDirectory() as tmp:
+        kit, out = clean_kit(tmp), Path(tmp) / "out"
+        clean_run(kit, "faiss-100k-write-p-r1", clean_line(result_version=1))
+        clean_run(kit, "faiss-100k-write-p-r2", clean_line(), driver="e" * 40)
+        clean_run(kit, "faiss-100k-write-p-r3", clean_line(), override="KIT_ANY_CPUS=1")
+        clean_run(kit, "faiss-100k-write-p-r4", clean_line(), state=None)
+        clean_run(kit, "faiss-100k-write-p-r5", clean_line(n=1_000_000))
+        written, skipped = import_run.import_clean(kit, results=out)
+        assert not written and len(skipped) == 5
+        why = dict(skipped)
+        assert "result_version 1" in why["faiss-100k-write-p-r1"] and "pins" in why["faiss-100k-write-p-r2"]
+        assert "KIT_" in why["faiss-100k-write-p-r3"] and "not counted" in why["faiss-100k-write-p-r4"]
+    # and a line of version 2 is not read by the earlier tables
+    assert "clean" in refused(lambda: import_run.refuse_new_version("x", {"result_version": 2}))
+
+
+def test_summarize_prints_the_own_figures_of_a_version_2_line():
+    row = dict(zip(m.summarize.V2_HEAD, m.summarize.v2_row(clean_line(arm="x")), strict=True))
+    assert (
+        row["own peak MiB"] == "100"
+        and row["full cleanups"] == "not measured"
+        and row["final drain s / CPU s"] == "1.5 / 0.5"
+    )
+
+
+def test_the_page_warns_above_the_earlier_tables():
+    text = m.render(m.load(), m.load_side())
+    head, rest = text.split("## Earlier rounds")
+    assert "**Warning:" in head and "DiskANN3" in head and "\u2014" not in head
+    assert "## Write mix at 1,000,000 vectors" in rest
 
 
 if __name__ == "__main__":

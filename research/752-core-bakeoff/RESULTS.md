@@ -1,6 +1,21 @@
 # Results of the core bake-off
 
-<!-- Written by results/make_tables.py from results/*/*.json and *.jsonl. Do not edit by hand. -->
+<!-- Written by results/make_tables.py from results/*/*.json, *.jsonl, and results/fair-752-clean-*/*/*.json. Do not edit by hand. -->
+
+
+> **Warning: do not compare libraries with the tables of the earlier rounds (1,000,000 vectors, 100,000 vectors, and aging).** Checks after those runs found faults, and a clean round on fixed code replaces them.
+>
+> - **DiskANN3, every figure of speed, CPU, and build time: void.** It was compiled for the baseline x86-64 instruction set, without AVX2. At 100,000 vectors a build for the right CPU made searches about 1.5 times as fast, and writes and the build 2 times or more. Recall was not affected.
+> - **CPU s per 1,000 operations, every library: void.** It counted the test program's own checking searches, which favoured tiervec by an estimated 8 to 9% against FAISS and Qdrant, and it left out maintenance still owed at the end.
+> - **RaBitQ-Library at 1,000,000 vectors: CPU and latency figures hold no cleanup.** The stream left 18.7% of the rows dead, under its limit of 20%, so it never rebuilt. This holds for every setting with such a limit. About 1.4 GiB of its build peak came from the way our adapter called it.
+> - **Add p99, update p99, and the slowest operation, every library:** the timer included the test program's read of the vector from a mapped file, which can stall for about 9 ms.
+> - **vsag, memory:** about 180 MB too much at 100,000 vectors, from a 128 MiB block size that we left at its default. The same blocks lengthened its slowest calls.
+> - **FAISS, memory:** our adapter kept one more copy of up to 100,000 rows during the build, so its peak can be up to about 300 MB too high.
+> - **Own memory, every library:** it left out mapped index files (such as Qdrant's graph) and the vectors that RaBitQ-Library reads from the test program (about 3 GB at 1,000,000).
+> - **Recall, every library:** 100 queries at a checkpoint leave a noise of about 0.005, so "meets the limits" near 0.95 is uncertain.
+
+
+## Earlier rounds
 
 This page lists the runs of the core bake-off ([#752](https://github.com/humemai/tiervec/issues/752)). It tests vector index libraries with one program and one stream of operations ([README](README.md)), on 768-dimensional text embeddings with cosine distance. The **write mix** loads 1,000,000 vectors and then runs 600,000 operations at 200 per second, mostly adds, updates, and deletes. The **aging** test holds 100,000 live vectors and replaces them about three times, in 810,000 operations at 300 per second. A run meets the limits when recall@10 is at least 0.95 at every checkpoint, the search p99 is at most 100 ms, no operation takes more than 1 second, and the run does not fall more than 30 seconds behind.
 
@@ -15,7 +30,7 @@ How to read the tables:
 - **Mapped files** is file-backed memory at the peak of the stream without the input file of vectors: index files that the library maps and that were in memory. A page mapped twice counts twice. The figure is approximate, and it is shown above 0.25 GiB.
 - Latencies are work times. "due" adds the figure counted from the moment the operation was due, when it is much higher. The limits and the slowest operation are judged from the due moment.
 - **Links** is the number of links per row on the base layer of the graph. Rows with different numbers are not on equal terms. "+ slack" (DiskANN3) means that a row may keep up to 1.3 times as many before its list is pruned.
-- CPU time is for the whole process during the stream, so it includes merges, rebuilds, and the checks of the test program.
+- CPU time (of the earlier rounds) is for the whole process during the stream, so it includes merges, rebuilds, and the checks of the test program. The clean round counts it differently: see its section.
 - **Effort** is the search effort that the test program chose: the least of its grid that reached recall 0.97 on queries that are not scored. "tuning target missed" means that no effort reached it: the latencies of the row are those of the effort with the best recall in the tuning, not of the target. In the fair round, they are those of the least effort within 0.002 of that best recall, and at least 0.95 when the best is. "top of the grid" means that the chosen effort is the highest that was tried.
 - **Disk** is the size of a save at the end. "of it full vectors" is the part that is 16 or 32 bit vectors, where the adapter can tell; the rest is codes, graph, and ids.
 - **Written** is what the process wrote to disk (`/proc/self/io`), for the build, for the save and the choice of the effort, and for the stream. A page counts when it is changed; "cancelled" bytes were removed again before they reached the disk. The test program writes no file in these windows.

@@ -279,7 +279,10 @@ fn a_flat_graph_grows_and_keeps_a_live_entry() {
         let p = &w.segs[0];
         let info = p.segment.info();
         assert_eq!((info.max_level, info.flat), (0, true), "round {round}");
-        assert!(p.has_visible(p.segment.ids[info.entry_row]), "round {round}");
+        assert!(
+            p.has_visible(p.segment.ids[info.entry_row]),
+            "round {round}"
+        );
     }
     let r = recall(&s.t, &s.live, 96);
     assert!(r > 0.95, "recall {r}");

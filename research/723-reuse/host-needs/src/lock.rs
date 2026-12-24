@@ -9,8 +9,8 @@ use crate::Res;
 use libsqlite3_sys as ffi;
 use std::cell::Cell;
 use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering::SeqCst};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering::SeqCst};
 use std::time::Instant;
 
 const HOST: u32 = 1;
@@ -75,8 +75,11 @@ fn kind_of(bits: u32) -> String {
 fn bits_of(sql: &str) -> u32 {
     let s = sql.trim_start().to_ascii_lowercase();
     let after = |p: &str| {
-        s.strip_prefix(p)
-            .map(|r| r.split(|c: char| c.is_whitespace() || c == '(').next().unwrap_or(""))
+        s.strip_prefix(p).map(|r| {
+            r.split(|c: char| c.is_whitespace() || c == '(')
+                .next()
+                .unwrap_or("")
+        })
     };
     let ins = after("insert into ").or_else(|| after("insert or replace into "));
     let del = after("delete from ");
@@ -108,9 +111,15 @@ fn bits_of(sql: &str) -> u32 {
     if let Some(t) = upd {
         if host(t) {
             b |= HOST;
-        } else if t.contains("_tv_manifest") && s.contains("next_seg = next_seg +") && !s.contains("version") {
+        } else if t.contains("_tv_manifest")
+            && s.contains("next_seg = next_seg +")
+            && !s.contains("version")
+        {
             b |= RESERVE;
-        } else if t.contains("_tv_manifest") && s.contains("stamp = random()") && !s.contains("version") {
+        } else if t.contains("_tv_manifest")
+            && s.contains("stamp = random()")
+            && !s.contains("version")
+        {
             b |= SETTLE;
         }
     }
@@ -138,10 +147,22 @@ unsafe extern "C" fn on_connection(
     _: *const ffi::sqlite3_api_routines,
 ) -> c_int {
     // SAFETY: a connection that is being opened
-    unsafe { ffi::sqlite3_trace_v2(db, ffi::SQLITE_TRACE_STMT as u32, Some(trace), std::ptr::null_mut()) }
+    unsafe {
+        ffi::sqlite3_trace_v2(
+            db,
+            ffi::SQLITE_TRACE_STMT,
+            Some(trace),
+            std::ptr::null_mut(),
+        )
+    }
 }
 
-unsafe extern "C" fn shm_lock(file: *mut ffi::sqlite3_file, offset: c_int, n: c_int, flags: c_int) -> c_int {
+unsafe extern "C" fn shm_lock(
+    file: *mut ffi::sqlite3_file,
+    offset: c_int,
+    n: c_int,
+    flags: c_int,
+) -> c_int {
     // SAFETY: stored from the methods of the default VFS before this function was installed
     let orig: ShmLock = unsafe { std::mem::transmute::<usize, ShmLock>(SHM_LOCK.load(SeqCst)) };
     // SAFETY: the arguments of SQLite, passed on
@@ -162,9 +183,10 @@ unsafe extern "C" fn shm_lock(file: *mut ffi::sqlite3_file, offset: c_int, n: c_
             CKPT.set(Some(Instant::now()));
         } else if let Some(t) = CKPT.take() {
             let us = t.elapsed().as_micros() as u64;
-            HELD.lock()
-                .unwrap()
-                .push((format!("checkpoint, not the write lock ({} thread)", ROLE.get()), us));
+            HELD.lock().unwrap().push((
+                format!("checkpoint, not the write lock ({} thread)", ROLE.get()),
+                us,
+            ));
         }
     }
     rc

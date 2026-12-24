@@ -80,7 +80,9 @@ table(["rows", "state", "arm", "recall@10", "changed rows probed", "of those not
       [[f"{r['n']:,}", state_name(r["state"]), NAMES[r["arm"]], num(r["recall"], 3), r["new_probed"], r["new_missing"],
         r["deleted_returned"]] for r in sorted(checks, key=lambda r: (r["n"], state_key(r["state"]), ARMS.index(r["arm"])))])
 
-probes = read(dirs, "probe")
+every = read(dirs, "probe")
+probes = [p for p in every if p["t"] == "probe"]
+own = [p for p in every if p["t"] == "own"]
 for q, title in (("1", "## Question 1: open to first result, a new process per row\n"),
                  ("3", "## Question 3: write 4 rows, search once, leave; nobody merges\n")):
     print(title)
@@ -98,18 +100,22 @@ for q, title in (("1", "## Question 1: open to first result, a new process per r
             row.append(max(p.get("resident_pages", 0) for p in v) if cache == "cold" else "")
             row.append(num(statistics.median(col("read_bytes")) / 1e6, 0))
         else:
-            row += [sum(col("own_bad")), sum(col("snapshot_written")) if arm == "dkm" else "none"]
+            row += [f"{sum(col('snapshot_written'))}, {'yes' if any(col('new_snapshot_since_start')) else 'no'}" if arm == "dkm"
+                    else "none"]
         rows.append(row)
         if cache == "cold" and any(p.get("resident_pages", 0) for p in v):
             problems.append(f"{arm} {state}: pages stayed cached before a cold process")
-        if any(p["own_bad"] for p in v):
-            problems.append(f"{arm} {state}: a process did not see its own writes")
     head = ["rows", "state", "arm", "cache", "processes", "open to first result", "open database", "open index"]
     if q == "3":
         head.append("4 writes")
     head += ["first search", "second search", "process", "peak MiB"]
-    head += ["most pages cached before", "MB read"] if q == "1" else ["own writes not seen", "snapshots written"]
+    head += ["most pages cached before", "MB read"] if q == "1" else ["snapshots: written by these processes, any since the start"]
     table(head, rows)
+
+print("The rows that those processes wrote, checked afterwards by one more process:\n")
+table(["rows", "state", "arm", "written rows probed", "not found", "deleted rows returned"],
+      [[f"{r['n']:,}", state_name(r["state"]), NAMES[r["arm"]], r["probed"], r["missing"], r["deleted_returned"]]
+       for r in sorted(own, key=lambda r: (r["n"], state_key(r["state"]), ARMS.index(r["arm"])))])
 
 close = [p for p in probes if p["q"] == "close"]
 if close:
@@ -169,6 +175,7 @@ if smoke:
     need("check", len(checks), 4 * 7)
     need("question 1", len(by_key([p for p in probes if p["q"] == "1"], "arm", "state", "cache")), 4 * 2 * 2)
     need("question 3", len(by_key([p for p in probes if p["q"] == "3"], "arm", "state", "cache")), 4 * 5 * 2)
+    need("own writes", len(own), 4 * 5)
     need("close", len(by_key(close, "state")), 5)
     need("write streams", len(streams), 4)
     for a in ARMS:

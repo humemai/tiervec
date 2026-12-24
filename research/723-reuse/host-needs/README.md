@@ -23,7 +23,7 @@ The arms are not equal in every way. `dkm` reads exact vectors from `base` for i
 ## How it measures
 
 - One state is a folder with the database, built by `load`, and changed by `backlog` with plain SQL while no engine is open.
-- `probe` is one process: open, open the index, (write 4 rows,) search, search again, close. For the cold case the parent syncs the files, drops their pages with `posix_fadvise(DONTNEED)`, and checks with `mincore` that none is left. In question 3 the process leaves with `exit`, without waiting for any thread.
+- `probe` is one process: open, open the index, (write 4 rows,) search, search again, close. For the cold case the parent syncs the files, drops their pages with `posix_fadvise(DONTNEED)`, and checks with `mincore` that none is left. In question 3 the process leaves with `exit`, without waiting for any thread; a later process checks the rows that they wrote.
 - The write lock is timed by a VFS in front of the default one ([`src/lock.rs`](src/lock.rs)): from the `xShmLock` that grants the lock to the one that releases it. No engine is changed.
 - `check` compares 100 queries with exact search and probes changed and deleted rows.
 

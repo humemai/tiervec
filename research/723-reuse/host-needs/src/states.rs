@@ -26,7 +26,12 @@ fn pairs(v: &Value) -> Vec<(u32, usize)> {
     v.as_array()
         .map(|a| {
             a.iter()
-                .map(|p| (p[0].as_u64().unwrap() as u32, p[1].as_u64().unwrap() as usize))
+                .map(|p| {
+                    (
+                        p[0].as_u64().unwrap() as u32,
+                        p[1].as_u64().unwrap() as usize,
+                    )
+                })
                 .collect()
         })
         .unwrap_or_default()
@@ -97,10 +102,7 @@ pub fn load_cmd(a: &Args) -> Res<()> {
     // vec1's flat scan has no effort
     let grid: &[usize] = if kind == Kind::Vec1 { &[0] } else { &EFFORTS };
     for &ef in grid {
-        let got: Vec<Vec<u32>> = qs
-            .iter()
-            .map(|q| e.search(&c, q, ef))
-            .collect::<Res<_>>()?;
+        let got: Vec<Vec<u32>> = qs.iter().map(|q| e.search(&c, q, ef)).collect::<Res<_>>()?;
         tried.push((ef, recall(&got, &truth)));
         if tried.last().is_some_and(|t| t.1 >= TARGET) {
             break;

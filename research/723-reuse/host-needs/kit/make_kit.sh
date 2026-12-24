@@ -15,7 +15,7 @@ WORK="\${KIT_WORK:-/bulk/tk/hostneeds-723-work}"
 POOL="\${KIT_POOL:-/bulk/tk/mmdb-data/vectors/wiki-cohere-768/wikipedia_base_prefix10M.bin}"
 QUERIES="\${KIT_QUERIES:-/bulk/tk/mmdb-data/vectors/wiki-cohere-768/wikipedia_query.bin}"
 SMOKE_N="\${KIT_SMOKE_N:-20000}"
-SMOKE_OPS="\${KIT_SMOKE_OPS:-6000}"
+SMOKE_OPS="\${KIT_SMOKE_OPS:-10000}"
 SMOKE_REPS="\${KIT_SMOKE_REPS:-5}"
 EOT
 cat > "$DEST/README.txt" <<EOT

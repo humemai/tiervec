@@ -195,4 +195,3 @@ pub fn writes_cmd(a: &Args) -> Res<()> {
             "errors": n.errors.load(Relaxed) + dk_errors + host_errors}),
     )
 }
-

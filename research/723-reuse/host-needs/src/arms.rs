@@ -143,9 +143,9 @@ impl Engine {
     /// `apply` is for dkm only.
     pub fn open(k: Kind, c: &Connection, db: &Path, dim: usize, apply: Apply) -> Res<Engine> {
         Ok(match k {
-            Kind::Dkm => Engine::Dkm(
-                Index::open(db, dk_options(dim, apply)).map_err(|e| e.to_string())?,
-            ),
+            Kind::Dkm => {
+                Engine::Dkm(Index::open(db, dk_options(dim, apply)).map_err(|e| e.to_string())?)
+            }
             Kind::Vec1 => Engine::Vec1,
             _ => Engine::Tv(
                 Box::new(SqliteIndex::open(c, "ix", tv_config(k))?),

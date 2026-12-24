@@ -34,9 +34,8 @@ pub fn probe_cmd(a: &Args, start: Instant) -> Res<()> {
             a.num("del", None),
         )
     });
-    let vectors: Vec<Vec<u8>> = write.map_or(Vec::new(), |w| {
-        (0..3).map(|i| bin.bytes(w.1 - i)).collect()
-    });
+    let vectors: Vec<Vec<u8>> =
+        write.map_or(Vec::new(), |w| (0..3).map(|i| bin.bytes(w.1 - i)).collect());
 
     let t0 = Instant::now();
     let c = arms::open_db(s.kind, &s.db)?;
@@ -65,14 +64,6 @@ pub fn probe_cmd(a: &Args, start: Instant) -> Res<()> {
     if r1.len() != 10 || r2.len() != 10 {
         return Err(format!("{} and {} hits", r1.len(), r2.len()).into());
     }
-    // after the timed part: the rows that this program wrote are seen, the one that it deleted is not
-    let mut own_bad = 0;
-    if let Some((add, pi, upd, del)) = write {
-        for (i, id) in [add, add + 1, upd].into_iter().enumerate() {
-            let hit = e.search(&c, &bin.row(pi - i), s.effort)?;
-            own_bad += u32::from(!hit.contains(&id) || hit.contains(&del));
-        }
-    }
     let end_exit = a.get("end").as_deref() == Some("exit");
     let t = Instant::now();
     let close_ms = if end_exit {
@@ -85,7 +76,7 @@ pub fn probe_cmd(a: &Args, start: Instant) -> Res<()> {
     println!(
         "{}",
         json!({"db_ms": db_ms, "open_ms": open_ms, "write_ms": write_ms, "first_ms": first_ms, "total_ms": total_ms,
-            "second_ms": second_ms, "peak_mib": peak_kib as f64 / 1024.0, "close_ms": close_ms, "own_bad": own_bad,
+            "second_ms": second_ms, "peak_mib": peak_kib as f64 / 1024.0, "close_ms": close_ms,
             "main_ms": ms(start), "read_bytes": read_bytes()})
     );
     use std::io::Write;
@@ -177,12 +168,18 @@ pub fn reps_cmd(a: &Args) -> Res<()> {
     let bin = Bin::open(&a.req("pool"))?;
     let pool_rows = (std::fs::metadata(a.req("pool"))?.len() as usize - 8) / (bin.d * 4);
     // fail early on a short query file
-    read_queries(&a.req("queries"), 102 + 2 * reps.max(a.num("warm", Some(reps))))?;
+    read_queries(
+        &a.req("queries"),
+        102 + 2 * reps.max(a.num("warm", Some(reps))),
+    )?;
     let gone: HashSet<u32> = s.deleted.iter().map(|x| x.0).collect();
     let snap = format!("{}.dkindex", s.db.display());
     let modified = |p: &str| std::fs::metadata(p).and_then(|m| m.modified()).ok();
     let mut old = (1..=s.n as u32).filter(|id| !gone.contains(id));
     let mut serial = 0usize;
+    // what the processes wrote, checked after all of them: (id, pool index) added or updated, and deleted ids
+    let (mut wrote, mut removed) = (Vec::new(), HashSet::new());
+    let at_start = modified(&snap);
     let warm: usize = a.num("warm", Some(reps));
     let keep_first = a.req("q") == "close";
     for (cache, reps) in [("warm", warm), ("cold", reps)] {
@@ -203,6 +200,11 @@ pub fn reps_cmd(a: &Args) -> Res<()> {
                 let upd = old.next().ok_or("too few old rows")?.to_string();
                 let del = old.next().ok_or("too few old rows")?.to_string();
                 cmd.args(["--add", &add, "--pi", &pi, "--upd", &upd, "--del", &del]);
+                // the probe writes the pool rows pi, pi - 1 (added) and pi - 2 (updated)
+                let (add, pi, upd, del): (u32, usize, u32, u32) =
+                    (add.parse()?, pi.parse()?, upd.parse()?, del.parse()?);
+                wrote.extend([(add, pi), (add + 1, pi - 1), (upd, pi - 2)]);
+                removed.insert(del);
             }
             let cached = if cache == "cold" {
                 let (left, all) = evict(&s.db)?;
@@ -236,11 +238,38 @@ pub fn reps_cmd(a: &Args) -> Res<()> {
                 "snapshot_written".into(),
                 (s.kind == Kind::Dkm && modified(&snap) != before).into(),
             );
+            m.insert(
+                "new_snapshot_since_start".into(),
+                (s.kind == Kind::Dkm && modified(&snap) != at_start).into(),
+            );
             if let Some(c) = cached.as_object() {
                 m.extend(c.clone());
             }
             line(&a.req("out"), v)?;
         }
+    }
+    if write && a.req("q") == "3" {
+        // the rows of the processes, seen by one more process: up to 20 written and 20 deleted ones
+        let c = arms::open_db(s.kind, &s.db)?;
+        let mut e = Engine::open(s.kind, &c, &s.db, bin.d, Apply::Manual)?;
+        let step = wrote.len().div_ceil(20).max(1);
+        let (mut probed, mut missing, mut back) = (0, 0, 0);
+        for &(id, pi) in wrote.iter().step_by(step) {
+            let hit = e.search(&c, &bin.row(pi), s.effort)?;
+            probed += 1;
+            missing += usize::from(!hit.contains(&id));
+            back += hit.iter().filter(|x| removed.contains(x)).count();
+        }
+        let gone: Vec<u32> = removed.iter().copied().collect();
+        for &id in gone.iter().take(20) {
+            let pi = s.live().get(&id).copied().unwrap_or(id as usize - 1);
+            back += usize::from(e.search(&c, &bin.row(pi), s.effort)?.contains(&id));
+        }
+        line(
+            &a.req("out"),
+            json!({"t": "own", "arm": s.kind.name(), "n": s.n, "state": a.req("state"), "probed": probed, "missing": missing,
+                "deleted_returned": back}),
+        )?;
     }
     Ok(())
 }

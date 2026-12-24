@@ -50,7 +50,9 @@ fn main() {
     let start = std::time::Instant::now();
     let v: Vec<String> = std::env::args().collect();
     if v.len() < 2 || !v.len().is_multiple_of(2) {
-        die("usage: host-needs load|backlog|check|reps|probe|writes|interrupt|fork --key value ...");
+        die(
+            "usage: host-needs load|backlog|check|reps|probe|writes|interrupt|fork --key value ...",
+        );
     }
     let a = Args(
         v[2..]

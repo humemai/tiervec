@@ -12,6 +12,8 @@ Every statement is marked by how it is known:
 
 A figure without a warning is still **one run**, on a machine shared with other work. Read such figures as "what happened once with these settings", not as a ranking. A weak result can come from the settings or from the adapter, so the settings are named. The adapters are under [`research/752-core-bakeoff`](../research/752-core-bakeoff/README.md), and the result tables are in [`RESULTS.md`](../research/752-core-bakeoff/RESULTS.md). The bake-off is tracked in [#752](https://github.com/humemai/tiervec/issues/752) and is still running.
 
+**Note of 2026-12-24: the speed and CPU figures of the bake-off runs on this page are superseded.** DiskANN3 was compiled without AVX2, so its search, load, add, and update times are too slow (recall does not change). The adapters for VSAG, Qdrant, FAISS, and RaBitQ-Library and the test program also had [mistakes](https://github.com/humemai/tiervec/issues/752#issuecomment-8035822722), some of which affect recall or memory figures too. The figures stay as a record. The [new comparison](ROADMAP.md#how-the-libraries-are-tested) replaces them for the choice.
+
 ## Lessons that hold for all of them
 
 ### One flat graph, or a layered one
@@ -138,7 +140,7 @@ With float32 rows of 6 KB, a graph walk mostly waits for memory ([measured](http
 
 ### Searches limited to one user's rows
 
-Six libraries, each with its own filter, at 100,000 vectors, with 0.1% to 50% of the rows belonging to the user ([measured](../research/752-core-bakeoff/RESULTS.md#searches-limited-to-one-users-rows)). One run each on a busy host.
+Six libraries, each with its own filter, at 100,000 vectors, with 0.1% to 50% of the rows belonging to the user ([measured](../research/752-core-bakeoff/RESULTS.md#searches-limited-to-one-users-rows)). One run each on a busy host. DiskANN3's times here are too slow (note of 2026-12-24 at the top).
 
 - Highest search p99 from the moment due over the four shares, users' rows drawn at random and close together by topic: DiskANN3 28.8 ms and 76.4 ms, FAISS 19.6 ms and 28 s, hnswlib 24.5 ms and 46.7 ms, Qdrant 2.6 ms and 1.8 ms, tiervec 3.0 ms and 4.9 ms, vsag 21.9 ms and 49.8 ms. Recall fell under 0.95 for DiskANN3 at 0.1% by topic (0.945) and Qdrant at 50% by topic (0.931).
 - By topic, FAISS HNSW could not keep up: a call took 1.3 to 125.7 ms at the median, and from the moment due the median was about 17 s. One thread asks all shares in turn, so the slow shares delayed the fast ones too.
@@ -169,7 +171,7 @@ Searching new rows exactly until they are indexed makes every write visible at o
 
 ## Why these six in the fair round
 
-Fourteen libraries ran in the screening, and six are in the [fair round](../research/752-core-bakeoff/README.md#the-fair-round-the-rules-written-before-its-runs): tiervec, FAISS, Qdrant, DiskANN3, vsag, and RaBitQ-Library. The table has one plain reason for each of the other eight. Each reason is what counts against that library, not one rule applied to all: Qdrant's 8-bit codes alone were also under the limit of 0.95. It is in the round because it met the limits with a recheck, and because its clipping of extreme values (`quantile`) had not been varied yet, which could have been the cause. **The screening was not a ranking:** single runs, under less equal rules than the fair round (different cores, settings, and load beside them). A figure can come from my settings or my adapter, not from the library.
+Fourteen libraries ran in the screening, and six went on: tiervec, FAISS, Qdrant, DiskANN3, vsag, and RaBitQ-Library. The same six are in the [new comparison](ROADMAP.md#how-the-libraries-are-tested). The table has one plain reason for each of the other eight. Each reason is what counts against that library, not one rule applied to all: Qdrant's 8-bit codes alone were also under the limit of 0.95. It went on because it met the limits with a recheck, and because its clipping of extreme values (`quantile`) had not been varied yet, which could have been the cause. **The screening was not a ranking:** single runs, under less equal rules than the later rounds (different cores, settings, and load beside them). A figure can come from my settings or my adapter, not from the library.
 
 | Library | Reason | Size and cores | Source |
 |---|---|---|---|
@@ -237,6 +239,7 @@ Lucene and JVector are Java. A database that is not written in Java would have t
 - **Add, update, delete:** insert, and an in-place delete that repairs neighbours through two hops with 3 replacements, fixed in the code ([code](https://github.com/microsoft/DiskANN/blob/b5030451cabbba0bd66cc3f7155a0d99051317ce/diskann-inmem/src/index/mod.rs#L697-L715)). No update call. A freed slot is reusable after `try_reclaim` ([code](https://github.com/microsoft/DiskANN/blob/b5030451cabbba0bd66cc3f7155a0d99051317ce/diskann-inmem/src/index/mod.rs#L250-L256)).
 - **Memory and disk:** this provider is in memory only, with a fixed capacity and no save.
 - **Surprises:** the public interface has no sweep for the links that stay behind after a delete ([code](https://github.com/humemai/tiervec/blob/a39699f0fdd74df43f030da0751e5abba02a5664/research/752-core-bakeoff/adapters/diskann3/src/lib.rs#L19-L22)). Without a recheck, scalar 8-bit reached 0.902 at 100,000 vectors, and spherical 4-bit adds took 8 ms against 1.4 ms for float32 ([measured](../research/752-core-bakeoff/README.md#the-diskann3-adapter-adaptersdiskann3)).
+- **Note of 2026-12-24:** the DiskANN3 times here, above and below, are too slow: it was [compiled without AVX2](https://github.com/humemai/tiervec/issues/752#issuecomment-8035822722).
 - **Result at 1,000,000 vectors** ([measured](../research/752-core-bakeoff/RESULTS.md)). One run each. Recall is the lowest of any checkpoint; peak is own (anonymous) memory, the higher of load and stream, with about 0.1 GiB of the test program in it.
 - *4 cores:*
     - 8-bit codes, fp16 recheck, 32 links, build beam 200: recall 0.969, search p99 1.73 ms, peak 3.5 GiB, load 373 s. Meets the limits.

@@ -126,6 +126,9 @@ fn mapping_of(cfg: &Config) -> Mapping {
 
 #[cfg(all(test, not(any(loom, shuttle))))]
 mod kept_mean_tests;
+mod grow;
+#[cfg(all(test, not(any(loom, shuttle))))]
+mod grow_tests;
 mod maintain;
 pub(crate) mod merge;
 mod onebit;
@@ -1283,6 +1286,11 @@ impl TieredIndex {
         if beside {
             cfg.build_threads = 1; // the merge has the other cores
         }
+        // one graph (`MergeMode::Grow`): the rows are linked into the large graph. Not beside a merge, which reads that graph
+        if !beside && self.seal_grown(&rows.refs(), &cfg, how)? {
+            drop(busy);
+            return Ok((Sealed::Ran, rows.len() as u64, Some(permit)));
+        }
         let parts = self.build_segments(
             &rows.refs(),
             &cfg,
@@ -1343,7 +1351,8 @@ impl TieredIndex {
         // permit covered.
         let how = self.layout_of(&w);
         let mut pinned = self.pinned(&w.cfg, how);
-        let asked = self.check_budget(&w, rows, &pinned, how, "a seal", Build::Seal)?;
+        let mut asked = self.check_budget(&w, rows, &pinned, how, "a seal", Build::Seal)?;
+        asked.0 += self.grow_extra(&w, &pinned, how, rows);
         let (permit, records) = self.permit(BuildKind::Seal, asked, "a seal", rows)?;
         pinned.one_bit_walk = records > 0; // carried through the build
         if w.frozen.is_none() {

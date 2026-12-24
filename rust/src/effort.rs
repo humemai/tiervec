@@ -82,6 +82,31 @@ impl Carried {
     }
 }
 
+/// The effort of a grown segment (`grow.rs`): the measurement of `base` is kept while the rows added since then are few, else the segment
+/// is measured again, as a merge that copies a graph does (issue #810).
+pub(crate) fn grown_effort(
+    seg: &mut Segment,
+    base: &SegmentInfo,
+    added: usize,
+    threads: usize,
+    stop: Stop<'_>,
+) -> Result<(), Error> {
+    if seg.info.n < MEASURE_MIN_ROWS {
+        return Ok(());
+    }
+    let carried = Carried::over(base, 0, added);
+    if carried.holds(seg.info.n) {
+        carried.put(seg);
+        return Ok(());
+    }
+    let chosen = measure(seg, &OwnRows(seg), None, threads, false, stop).chosen;
+    if stop() {
+        return Err(Error::Closed);
+    }
+    seg.set_measured(chosen as u32, 0);
+    Ok(())
+}
+
 /// Asked while a segment is measured, between blocks of the exact scan and between walks: true ends the measurement (a tier after `close`,
 /// issue #750).
 pub(crate) type Stop<'a> = &'a (dyn Fn() -> bool + Sync);

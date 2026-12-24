@@ -24,6 +24,10 @@ pub enum Quant {
 pub enum MergeMode {
     Rebuild,
     Insert,
+    /// A seal links its rows into the large graph, which is not built again (`grow.rs`, issues #781 and #752), for a tier under
+    /// `graph.sq8Only`; a segment that reaches `deadFraction` hidden rows is compacted: its graph is copied without them and repaired. Where
+    /// a graph cannot be grown, `Insert` applies.
+    Grow,
 }
 
 /// Where a segment keeps its fp32 vectors (`TieredIndex.VectorStorage`).
@@ -349,6 +353,7 @@ impl Config {
             match self.merge_mode {
                 MergeMode::Rebuild => "REBUILD",
                 MergeMode::Insert => "INSERT",
+                MergeMode::Grow => "GROW",
             }
             .into(),
         );
@@ -572,7 +577,8 @@ fn read<K: AsRef<str>, V: AsRef<str>>(
         merge_mode: match m["mergeMode"].as_str() {
             "REBUILD" => MergeMode::Rebuild,
             "INSERT" => MergeMode::Insert,
-            _ => return Err(bad(&m, "mergeMode", "one of [REBUILD, INSERT]")),
+            "GROW" => MergeMode::Grow,
+            _ => return Err(bad(&m, "mergeMode", "one of [REBUILD, INSERT, GROW]")),
         },
         vector_storage: match m["vectorStorage"].as_str() {
             "HEAP" => VectorStorage::Heap,

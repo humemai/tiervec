@@ -142,6 +142,10 @@ pub(crate) fn pick(segs: &[Shape], force: bool, cap: usize, cfg: &Config) -> Opt
     }
     let live_rows: usize = segs.iter().map(Shape::live).sum();
     let fits = live_rows <= cap;
+    // one graph (`MergeMode::Grow`): a segment beside the large one, which a seal during a merge left, is folded into it at once
+    if cfg.merge_mode == MergeMode::Grow && fits && ns >= 2 {
+        return Some((0..ns).collect());
+    }
     let largest = largest_of(segs, 0..ns);
     if fits && cfg.merge_trigger_ratio > 0.0 && ns >= 2 {
         let small: usize = (0..ns)
@@ -338,9 +342,14 @@ impl TieredIndex {
                     same_graph: same_graph(&picked[at].segment, &w.cfg.graph),
                     base_churn: 0,
                 };
-                w.cfg.merge_mode == MergeMode::Insert
-                    && idx.len() > 1
-                    && reuse.churn(w.cfg.dead_fraction, f64::INFINITY).is_some()
+                // under `Grow` the graph is copied also for one segment, whatever its hidden share: that is its compaction
+                match w.cfg.merge_mode {
+                    MergeMode::Rebuild => false,
+                    MergeMode::Insert => {
+                        idx.len() > 1 && reuse.churn(w.cfg.dead_fraction, f64::INFINITY).is_some()
+                    }
+                    MergeMode::Grow => !force && reuse.churn(1.0, f64::INFINITY).is_some(),
+                }
             });
             // whether the merge takes the largest segment of the tier
             let big_merge = idx.contains(&largest_of(&shapes, 0..shapes.len()));

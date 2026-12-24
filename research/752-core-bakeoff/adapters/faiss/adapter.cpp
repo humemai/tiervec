@@ -357,8 +357,8 @@ void set_omp(int n) { omp_set_num_threads(n < 1 ? 1 : n); }
 
 // Room in the HNSW arrays for the rows that the application expects at most ("capacity_hint"), so that adds do not move them: FAISS's own
 // levels, offsets, neighbors, and flat codes (MaybeOwnedVector: its public owned_data is reserved and c_ptr set again, nothing is added). Reserved
-// pages that are never written take no memory. Not reachable, because FAISS makes them anew in every add call: its per-node locks (one for every row
-// of the graph) and its visited tables. The IVF kinds are not covered.
+// pages that are never written take no memory. Not reachable, because FAISS makes them anew in every add call: its visited tables. A loaded index
+// (bk_load) gets no reservation. The IVF kinds are not covered.
 template <class T>
 static void reserve_owned(faiss::MaybeOwnedVector<T>& v, size_t n) {
   if (!v.is_owned) return;
@@ -745,6 +745,9 @@ static int search_rows(bk_index* h, const float* query, uint32_t k, double effor
 // ---- HNSW rebuild, in steps of about budget_us on the maintenance thread. The rows are copied and inserted into the new graph beside the searches and
 // writes; a short exclusive lock per REBUILD_STEP rows records where each row went. The swap itself waits for no row work.
 constexpr size_t REBUILD_STEP = 16;
+// rows of one add to the new graph: FAISS searches for the links on several threads only for more than 100 rows at once (its sub-batches double
+// within one add), so 16 rows would run on one thread
+constexpr size_t REBUILD_BATCH = 1024;
 static void rebuild_reset(bk_index* h) {
   h->rb_active = false;
   h->rb_index.reset();
@@ -762,13 +765,12 @@ struct Gathered {
   std::vector<uint32_t> src;
 };
 
-// caller holds at least the shared lock: copies the live rows lo..hi of the old index out
+// caller holds at least the shared lock: appends the live rows lo..hi of the old index
 static void rebuild_gather(bk_index* h, size_t lo, size_t hi, Gathered& g) {
   const uint32_t d = h->dim;
   std::vector<float>& buf = g.rows;
   std::vector<uint64_t>& ext = g.ext;
   std::vector<uint32_t>& src = g.src;
-  buf.clear(); ext.clear(); src.clear();
   std::vector<float> one(d);
   for (size_t i = lo; i < hi; ++i) {
     if (h->dead[i]) continue;
@@ -790,8 +792,8 @@ static void rebuild_apply(bk_index* h, Gathered& g) {
 }
 
 // caller holds the exclusive lock: the copied rows become known; one that was removed since the copy is dead in the new graph
-static void rebuild_publish(bk_index* h, const Gathered& g) {
-  for (size_t i = 0; i < g.ext.size(); ++i) {
+static void rebuild_publish(bk_index* h, const Gathered& g, size_t from, size_t to) {
+  for (size_t i = from; i < to; ++i) {
     const uint32_t j = (uint32_t)h->rb_ext.size();
     h->rb_ext.push_back(g.ext[i]);
     h->rb_src.push_back(g.src[i]);
@@ -800,7 +802,7 @@ static void rebuild_publish(bk_index* h, const Gathered& g) {
     h->rb_dead.push_back(alive ? 0 : 1);
     if (alive) it->second.at[1 - h->side] = j; else ++h->rb_n_dead;
   }
-  h->rb_rows_copied += g.ext.size();
+  h->rb_rows_copied += to - from;
 }
 
 int bk_search(bk_index* h, const float* query, uint32_t k, double effort, uint64_t* out_ids, float* out_distances, uint32_t* out_n) {
@@ -861,20 +863,22 @@ int bk_maintain(bk_index* h, uint64_t budget_us, uint32_t* did_work) {
   Gathered g;
   bool caught_up = false;
   while (!caught_up && !over()) {
-    while (h->writers_waiting.load() > 0) std::this_thread::sleep_for(std::chrono::microseconds(100));
-    size_t hi;
-    {
+    g.rows.clear(); g.ext.clear(); g.src.clear();
+    size_t hi = h->rb_next;
+    while (!caught_up && g.ext.size() < REBUILD_BATCH) {  // one short shared lock per REBUILD_STEP rows
+      while (h->writers_waiting.load() > 0) std::this_thread::sleep_for(std::chrono::microseconds(100));
       std::shared_lock<std::shared_mutex> lk(h->mu);
-      const size_t n_old = h->hnsw->ntotal;
-      hi = std::min(n_old, h->rb_next + REBUILD_STEP);
-      caught_up = hi == h->rb_next;
-      if (!caught_up) rebuild_gather(h, h->rb_next, hi, g);
+      const size_t upto = std::min<size_t>(h->hnsw->ntotal, hi + REBUILD_STEP);
+      caught_up = upto == hi;
+      if (!caught_up) rebuild_gather(h, hi, upto, g);
+      hi = upto;
     }
-    if (caught_up) break;
+    if (hi == h->rb_next) break;
     rebuild_apply(h, g);
-    {
+    for (size_t from = 0; from < g.ext.size(); from += REBUILD_STEP) {
+      while (h->writers_waiting.load() > 0) std::this_thread::sleep_for(std::chrono::microseconds(100));
       std::unique_lock<std::shared_mutex> lk(h->mu);
-      rebuild_publish(h, g);
+      rebuild_publish(h, g, from, std::min(g.ext.size(), from + REBUILD_STEP));
     }
     h->rb_next = hi;
     *did_work = 1;

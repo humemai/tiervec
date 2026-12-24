@@ -496,7 +496,7 @@ One run of each, 20,000 operations, cosine, `--cpus 0-3`, 3 threads, on the lapt
 
 Two lines miss the limits. `ivfflat` with the read mix fell behind in the middle of the run (tenths 4 to 6), where the median search took up to 4.5 ms instead of 3.2 ms; before and after, the p99 with wait was 4 to 15 ms. The load of the laptop is the likely reason, not proven; its recall never moved. The 4-bit PQ setting lost recall steadily while rows were written (0.982 at the start, 0.945 at the end), which is its own behaviour: the codebooks are trained once, at the load. Its new rows are also found less often (83 probes).
 
-A graph rebuild runs on one thread. For the float32 graph it had worked for 66 seconds when the write run ended and was not finished, so at 1,000,000 rows a rebuild may last as long as the whole stream. That is a cost of using this index under deletes, and the stream measures it.
+In these runs a graph rebuild ran on one thread (it now uses the build threads). For the float32 graph it had worked for 66 seconds when the write run ended and was not finished, so at 1,000,000 rows a rebuild may last as long as the whole stream. That is a cost of using this index under deletes, and the stream measures it.
 
 Not fitting: the capabilities are one string for the whole library, so `native_delete` says true for all kinds, although it is false for the two graph kinds (`delete_note` says so). A graph row is not removed at a delete, only at the next rebuild.
 
@@ -651,7 +651,7 @@ One run of each at 100,000 vectors (20,000 operations; `aging` at 10,000 rows an
 - 4-bit codes did not reach 0.95 even at the highest effort of the grid.
 - The `aging` run rebuilt 14 times under the stream; aged minus fresh recall at the end was -0.0026. The `write` check stopped below 10 percent marked rows and did not rebuild.
 - The `aging` result is close to the limit: an earlier run of the same build had a lowest recall of 0.949 (and a search p99 of 264 ms on a busier laptop), so it did not meet the limits that time.
-- A rebuild runs on one thread, as for the FAISS graphs, so at 1,000,000 rows one rebuild may last most of the stream.
+- In these runs a rebuild ran on one thread (it now uses the build threads), as for the FAISS graphs, so at 1,000,000 rows one rebuild may last most of the stream.
 
 ## The Qdrant adapter (`adapters/qdrant`)
 

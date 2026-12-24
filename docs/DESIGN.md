@@ -95,6 +95,10 @@ A multi-layer HNSW graph, with the alpha robust prune of DiskANN (Vamana) as a p
 - A delete in a build marks a row deleted. It still leads walks, and is no hit and no neighbor after `finish`, which repairs the lists that hold it.
 - A replace in a tier is a new row plus a mark on the old one.
 
+#### The flat form
+
+Off by default, set with `GraphParams::flat` or the key `graph.flat` ([#752](https://github.com/humemai/tiervec/issues/752)). Every row is on layer 0 only. A search starts at one entry row, the live row nearest (squared L2) to the mean of the live rows, which `finish` picks after every build and merge, so the entry follows the rows that come and go. It costs two passes over the rows of the graph. The build itself starts its walks at the entry that it began with. A hidden entry still leads walks, and the next merge picks another. The segment records the form in footer flag bit 8, and a merge by insertion keeps it. It is in the fingerprint only when set, so an index is opened with the form that it was made with.
+
 #### The outside slot
 
 Off by default, set with `GraphParams::outside_draws` or the key `graph.outsideDraws` (0 to 64). With `n` above 0, an `add` draws `n` distinct live rows uniformly at random, and the nearest of them that the new row's layer-0 list does not hold becomes one more entry of that list, beyond the cap of `2 * M`. Pruning, reverse links, and forced links never remove that entry. `finish` keeps it while its target is live and draws again when the target is deleted or the entry is missing. The aim is to keep links between clusters, so that deletes do not cut rows off. A graph that is grown from a sealed one (`MergeMode::Insert`) gives the rows it adds the entry, and the rows it copied get one when a repair draws it. The entry is an ordinary layer-0 neighbor of a sealed graph, so the segment format records nothing and a segment file opens the same with the setting on or off. Cost: 4 bytes per row on the heap while the graph is built, 1 more distance for each of the `n` draws per insert, and one more neighbor to read per row.

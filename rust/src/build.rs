@@ -1103,7 +1103,52 @@ impl GraphBuilder {
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^= z >> 31;
         let u = (((z >> 11) + 1) as f64) * (1.0 / 9_007_199_254_740_992.0); // (0, 1]
+        if self.p.flat {
+            return 0;
+        }
         ((-u.ln() * self.ml) as usize).min(MAX_LEVEL)
+    }
+
+    /// The live row nearest (squared L2) to the mean of the live rows becomes the entry point of a flat graph; the first such row on a tie.
+    /// Two passes over the rows, so the entry moves with the rows that merges add and drop.
+    fn medoid_entry(&mut self) {
+        let hi = self.ids.len();
+        if hi == self.n_dead {
+            return;
+        }
+        let mut row = vec![0f32; self.dim];
+        let mut sum = vec![0f64; self.dim];
+        for o in (0..hi).filter(|&o| !self.dead[o]) {
+            self.row_form(o as u32, &mut row);
+            sum.iter_mut()
+                .zip(&row)
+                .for_each(|(s, &x)| *s += f64::from(x));
+        }
+        let n = (hi - self.n_dead) as f64;
+        let mean: Vec<f32> = sum.iter().map(|&s| (s / n) as f32).collect();
+        let mut best = (f32::INFINITY, None);
+        for o in (0..hi).filter(|&o| !self.dead[o]) {
+            self.row_form(o as u32, &mut row);
+            let d: f32 = row.iter().zip(&mean).map(|(a, b)| (a - b) * (a - b)).sum();
+            if d < best.0 || best.1.is_none() {
+                best = (d, Some(o as u32));
+            }
+        }
+        if let Some(o) = best.1 {
+            *self.entry() = Some((o, 0));
+        }
+    }
+
+    /// a row as fp32 values, from what the builder holds of it
+    fn row_form(&self, row: u32, out: &mut [f32]) {
+        if !self.vectors.is_empty() {
+            out.copy_from_slice(self.vec(row));
+            return;
+        }
+        self.decode(row, out);
+        if self.precision != BuildPrecision::Fp16 {
+            out.iter_mut().zip(&self.mean).for_each(|(x, &m)| *x += m);
+        }
     }
 
     /// Adds a row (`GraphIndex.add`), on this thread. The vector has the dimension of the graph.
@@ -2162,6 +2207,9 @@ impl GraphBuilder {
 
     /// `GraphIndex.seal`: the arrays of a segment
     pub(crate) fn finish(mut self) -> Built {
+        if self.p.flat {
+            self.medoid_entry();
+        }
         if self.n_dead > 0 {
             self.consolidate();
         } else {

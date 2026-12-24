@@ -377,7 +377,7 @@ impl Config {
 
     /// The fingerprint of an index with this configuration (`Config.fingerprint`): what decides the data of the graphs and their files. The
     /// search-time knobs, the settings of the tail, the maintenance policy, `vectorStorage` and `graph.seed` are not in it; `graph.outsideDraws`
-    /// is, only when it is not 0.
+    /// is, only when it is not 0, and `graph.flat` only when it is set.
     pub fn fingerprint(&self, dim: usize, metric: Metric) -> Result<Fingerprint, Error> {
         if dim < 1 {
             return Err(Error::Argument("dim".into()));

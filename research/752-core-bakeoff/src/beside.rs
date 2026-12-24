@@ -40,7 +40,8 @@ use std::time::{Duration, Instant};
 /// `HnswIndex::search`), and the adapter's `bk_search` holds its lock shared and keeps everything else in locals. FAISS is not listed:
 /// its wiki allows concurrent searches, but the adapter prepares every query in one buffer of the handle (`h->scratch` in `search_rows`,
 /// before the lock). bakeoff.h does not promise two searches to an adapter that makes no claim, and RaBitQ's adapter keeps one error
-/// text per handle: after two searches that fail at once it may be garbled. Such a run has failed either way.
+/// text per handle, read without its mutex: after two searches that fail at once the text may be garbled, or the run may crash.
+/// Such a run has failed either way.
 const PARALLEL_SEARCHES: [&str; 1] = ["rabitqlib"];
 
 /// What a search holds: the reader's side of the lock, or all of it when the adapter may not take two searches at once.
@@ -457,7 +458,13 @@ fn write_phase(
                     probes.found_at_top += 1;
                 }
             }
-            pace.untimed(u.elapsed());
+            // with several searchers the probe queues behind them for the lock: that wait is the writer being late, and only the
+            // time that the probe held the lock moves its schedule, as it moves theirs
+            pace.untimed(if c.searchers > 1 && c.gate.gated {
+                c.gate.probed(u, Instant::now())
+            } else {
+                u.elapsed()
+            });
         }
     }
     ran.ended = Some(Instant::now());

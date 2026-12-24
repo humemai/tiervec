@@ -4,6 +4,8 @@
 //!
 //! The estimate and its bound are those of `RabitqCodes::estimate`, about one centroid for all rows of the segment. The rows are the decoded
 //! codes, so the bound is about the distance that the walk computes on the 8-bit codes, not about the vector that was added.
+//! Under cosine that distance takes the row at length 1 (`sq8mean::unit_scale`) and the records do not: the two differ by about one part
+//! in ten thousand, about a hundredth of the bound.
 //!
 //! A record is `code_bytes` of code and then three f32: the term that does not depend on the code (`nr^2` for L2, `<r, c>` else),
 //! `nr / kappa`, and `nr * err`. The popcount of the code, which the estimator needs, is counted by the kernel.

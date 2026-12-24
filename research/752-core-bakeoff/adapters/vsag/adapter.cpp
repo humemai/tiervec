@@ -310,8 +310,8 @@ const float* unit(const bk_index* h, const float* v, uint64_t n, std::vector<flo
     const float* in = v + i * h->dim;
     double s = 0;
     for (uint32_t j = 0; j < h->dim; ++j) s += (double)in[j] * in[j];
-    const float scale = (float)(1.0 / std::sqrt(s));
-    for (uint32_t j = 0; j < h->dim; ++j) buf[i * h->dim + j] = in[j] * scale;
+    const double scale = 1.0 / std::sqrt(s);  // in double: of a tiny row it does not fit a float
+    for (uint32_t j = 0; j < h->dim; ++j) buf[i * h->dim + j] = (float)(in[j] * scale);
   }
   return buf.data();
 }
@@ -334,7 +334,7 @@ int make(uint32_t dim, int metric, const char* params, uint32_t threads, bk_inde
     uint32_t sdim = 0;
     int smetric = -1;
     size_t md = 0, ef = 0;
-    if (!(meta >> tag >> sdim >> smetric >> base >> rerank >> md >> ef) || tag != "bk-vsag-1") return fail(nullptr, BK_E_IO, "no saved vsag index at this path");
+    if (!(meta >> tag >> sdim >> smetric >> base >> rerank >> md >> ef) || tag != "bk-vsag-2") return fail(nullptr, BK_E_IO, "no saved vsag index at this path");
     if (sdim != dim || smetric != metric) return fail(nullptr, BK_E_ARG, "the saved index has another dimension or metric");
     if (!(meta >> fresh_labels)) fresh_labels = 0;
     h->prm = Params{base, rerank, md, ef, h->prm.remove_batch};  // the batch size is the caller's, not the saved index's
@@ -604,7 +604,7 @@ int bk_save(bk_index* h, const char* path) {
     if (!r.has_value()) return fail(h, BK_E_IO, "vsag save: " + r.error().message);
     out.close();
     std::ofstream meta(std::string(path) + "/meta.txt");
-    meta << "bk-vsag-1 " << h->dim << " " << h->metric << " " << h->prm.base << " " << h->prm.rerank << " " << h->prm.max_degree << " "
+    meta << "bk-vsag-2 " << h->dim << " " << h->metric << " " << h->prm.base << " " << h->prm.rerank << " " << h->prm.max_degree << " "
          << h->prm.ef_construction;
     if (!h->label_by_id.empty()) meta << " " << h->label_by_id.size();
     meta << "\n";

@@ -747,6 +747,7 @@ static int search_rows(bk_index* h, const float* query, uint32_t k, double effor
 constexpr size_t REBUILD_STEP = 16;
 // rows of one add to the new graph: FAISS searches for the links on several threads only for more than 100 rows at once (its sub-batches double
 // within one add), so 16 rows would run on one thread
+// One bk_maintain call may run past its budget by the add of one batch; that add holds no lock.
 constexpr size_t REBUILD_BATCH = 1024;
 static void rebuild_reset(bk_index* h) {
   h->rb_active = false;

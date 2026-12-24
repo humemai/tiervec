@@ -341,17 +341,36 @@ impl Segment {
         }
     }
 
+    /// Where the walks of a growth of a flat graph start: every one of them starts at the entry, and from a row that leads to no visible row
+    /// they would find too few rows and scan all of them. That is the entry while it keeps such a link and the growth does not take it, else
+    /// one of the rows that it linked to (`before`), else the first row that does. `None` when no row does.
+    pub(crate) fn walk_start(
+        &self,
+        before: &[u32],
+        taken: &dyn Fn(usize) -> bool,
+        dead: &dyn Fn(usize) -> bool,
+    ) -> Option<usize> {
+        let live = |r: usize| !taken(r) && !dead(r);
+        let leads = |r: usize| !taken(r) && self.links0(r).iter().any(|&x| live(x as usize));
+        std::iter::once(self.info.entry_row)
+            .chain(before.iter().map(|&x| x as usize).filter(|&r| live(r)))
+            .find(|&r| leads(r))
+            .or_else(|| (0..self.info.n).find(|&r| live(r) && leads(r)))
+    }
+
     /// The entry of a flat graph (`graph.flat`), picked again as rows come and go: of a sample of the rows that are not hidden, the one
     /// nearest (squared L2) to their mean, and from there down the links of layer 0 while a linked row is nearer. A build takes the nearest
     /// of all rows to the mean of all, which is two passes over the graph.
     fn pick_entry(&mut self, cache: &mut Decoded, hidden: &[u64]) {
         let live = |r: &usize| hidden[r >> 6] >> (r & 63) & 1 == 0;
-        let visible = (0..self.info.n).filter(live).count();
+        // a row with no link of its own would be all that a search finds
+        let leads = |r: &usize| live(r) && !self.links0(*r).is_empty();
+        let visible = (0..self.info.n).filter(leads).count();
         if visible == 0 {
             return;
         }
         let step = (visible / ENTRY_SAMPLE).max(1);
-        let sample: Vec<usize> = (0..self.info.n).filter(live).step_by(step).collect();
+        let sample: Vec<usize> = (0..self.info.n).filter(leads).step_by(step).collect();
         let mut sum = MeanSum::new(self.info.dim);
         for &r in &sample {
             sum.add(&cache.get(self, r as u32));
@@ -591,17 +610,20 @@ impl Segment {
         }
         if !reused.is_empty() {
             let mut gone = vec![0u64; end.div_ceil(64)];
+            // the links of the entry of a flat graph, before this growth takes any away
+            let before = match out.info.flat {
+                true => out.links0(out.info.entry_row).to_vec(),
+                false => Vec::new(),
+            };
             for &r in &reused {
                 gone[r as usize >> 6] |= 1 << (r & 63);
                 out.set_links0(r, &[]);
             }
             out.unlink(&gone);
-            // every walk of a flat graph starts at its entry: when this growth takes that row, which then has no link until its turn, the walks
-            // would find it alone and scan every row, so they start at a row that keeps its links
-            let taken = |r: usize| gone[r >> 6] >> (r & 63) & 1 != 0;
-            if out.info.flat && taken(out.info.entry_row) {
-                out.info.entry_row = (0..n)
-                    .find(|&r| !taken(r) && !is_dead(r) && !out.links0(r).is_empty())
+            if out.info.flat {
+                let taken = |r: usize| gone[r >> 6] >> (r & 63) & 1 != 0;
+                out.info.entry_row = out
+                    .walk_start(&before, &taken, &is_dead)
                     .unwrap_or(at[0] as usize);
             }
         }

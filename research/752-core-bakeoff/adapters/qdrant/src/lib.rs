@@ -152,6 +152,9 @@ fn settings(o: &Params) -> R<Settings> {
         None | Some(serde_json::Value::Null) => None,
         Some(_) => Some(shim::num(o, "ef_construct", 0.0)? as usize),
     };
+    if !rescore && o.get("oversampling").is_some_and(|v| !v.is_null()) {
+        return arg("params: `oversampling` has an effect only with `rescore`");
+    }
     let s = Settings {
         m: shim::num(o, "m", 16.0)? as usize,
         ef_construct,
@@ -517,6 +520,14 @@ impl Backend for Qdrant {
                 Some(v) if v.size == dim && v.distance == want => {}
                 _ => return arg("dim or metric differ from the saved index"),
             }
+            // the codes and the store are the saved index's: other params would search it as something it is not
+            let asked = config(dim, cosine, &set, _threads);
+            if c.quantization_config != asked.quantization_config
+                || c.vectors.get(VECTOR).map(|v| v.datatype)
+                    != asked.vectors.get(VECTOR).map(|v| v.datatype)
+            {
+                return arg("params: `quantization` differs from the saved index");
+            }
         }
         let mut ids = Vec::new();
         let mut offset = None;
@@ -585,7 +596,7 @@ impl Backend for Qdrant {
             "ef_construct": self.set.ef_construct.unwrap_or_else(|| self.set.effort.unwrap_or_default().default_ef_construct()),
             "indexing_algorithm": self.set.algorithm, "indexing_effort": self.set.effort.unwrap_or_default(), "graph_memory": "pinned",
             "look_bits": if self.set.tq1tq8 { Some(1) } else { None },
-            "oversampling": match self.set.oversampling { Oversampling::Library => serde_json::json!("none"), Oversampling::Beam => serde_json::json!("beam"), Oversampling::Times(f) => serde_json::json!(f) },
+            "oversampling": match self.set.oversampling { _ if !self.set.rescore => serde_json::json!("none"), Oversampling::Library => serde_json::json!("none"), Oversampling::Beam => serde_json::json!("beam"), Oversampling::Times(f) => serde_json::json!(f) },
             "quantization": if self.set.tq1tq8 { "tq1tq8" } else if self.set.tq8 { "tq8" } else if self.set.sq8 { "sq8" } else { "none" }, "wal": self.set.wal, "vectors_cold": self.set.vectors_cold,
             "optimizes": self.optimizes.load(Ordering::Relaxed), "optimize_ms": self.optimize_ms.load(Ordering::Relaxed),
             "flushes": self.flushes.load(Ordering::Relaxed), "flush_ms": self.flush_ms.load(Ordering::Relaxed), "dir_bytes": shim::dir_bytes(self.dir.path()),

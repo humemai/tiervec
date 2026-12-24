@@ -38,7 +38,8 @@ print(
 w, c = s["lock_wait"], s["write_call"]
 print(
     f"Host writes: wait for the lock p99 {w['p99_ms']:.1f} ms, max {w['max_ms']:.0f} ms; call p99 {c['p99_ms']:.1f} ms, "
-    f"max {c['max_ms']:.0f} ms. Waits over 50 ms: {len(waited)}; over 1 s: {sum(x['wait_ms'] > 1000 for x in waited)}.\n"
+    f"max {c['max_ms']:.0f} ms. Waits over 50 ms: {len(waited)}; over 1 s: {sum(x['wait_ms'] > 1000 for x in waited)}. "
+    f"Largest -wal file seen: {s['wal_max_mb']} MB.\n"
 )
 
 print("## The write lock by kind of transaction (ms)\n")
@@ -72,7 +73,9 @@ def holders(x):
 
 def longest(x):
     h = x["longest"]
-    return "none" if h is None else f"{h['kind']} {h['ms']:.0f} ms (sync {h['sync_ms']:.0f}, write {h['write_ms']:.0f})"
+    if h is None:
+        return "none"
+    return f"{h['kind']} {h['ms']:.0f} ms (sync {h['sync_ms']:.0f}, write {h['write_ms']:.0f}, truncate {h['truncate_ms']:.0f})"
 
 
 print("## The 40 longest host waits over 50 ms\n")
@@ -94,4 +97,22 @@ table(
 
 print("## Host calls over 50 ms that did not wait that long for the lock\n")
 own = [x for x in waits if x["wait_ms"] <= 50]
-print(f"{len(own)}, the longest {max((x['call_ms'] for x in own), default=0):.0f} ms.")
+print(
+    f"{len(own)}, the longest {max((x['call_ms'] for x in own), default=0):.0f} ms. The 15 longest, with the checkpoints that ran meanwhile:\n"
+)
+table(
+    ["at s", "call ms", "-wal MB", "checkpoints over 20 ms"],
+    [
+        [
+            f"{x['at_s']:.0f}",
+            f"{x['call_ms']:.0f}",
+            x["wal_mb"],
+            "; ".join(
+                f"{h['kind']} {h['ms']:.0f} ms (sync {h['sync_ms']:.0f}, {h['write_mb']:.0f} MB)"
+                for h in x["checkpoints"]
+            )
+            or "none",
+        ]
+        for x in sorted(own, key=lambda x: -x["call_ms"])[:15]
+    ],
+)

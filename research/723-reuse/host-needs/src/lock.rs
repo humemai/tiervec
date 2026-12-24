@@ -35,6 +35,7 @@ static HELD: Mutex<Vec<Held>> = Mutex::new(Vec::new());
 static READ: AtomicUsize = AtomicUsize::new(0);
 static WRITE_AT: AtomicUsize = AtomicUsize::new(0);
 static SYNC: AtomicUsize = AtomicUsize::new(0);
+static TRUNCATE: AtomicUsize = AtomicUsize::new(0);
 static EPOCH: OnceLock<Instant> = OnceLock::new();
 
 /// the file calls of one thread while it held a lock
@@ -46,6 +47,7 @@ pub struct Io {
     pub write_bytes: u64,
     pub sync_us: u64,
     pub syncs: u64,
+    pub truncate_us: u64,
 }
 
 /// one hold of the write lock, or of the checkpoint lock
@@ -69,7 +71,7 @@ thread_local! {
     static LAST: Cell<u32> = const { Cell::new(0) };
     static WRITE: Cell<Option<(u64, u32)>> = const { Cell::new(None) };
     static CKPT: Cell<Option<u64>> = const { Cell::new(None) };
-    static IO: Cell<Io> = const { Cell::new(Io { read_us: 0, read_bytes: 0, write_us: 0, write_bytes: 0, sync_us: 0, syncs: 0 }) };
+    static IO: Cell<Io> = const { Cell::new(Io { read_us: 0, read_bytes: 0, write_us: 0, write_bytes: 0, sync_us: 0, syncs: 0, truncate_us: 0 }) };
 }
 
 /// Names the calling thread in the records.
@@ -317,6 +319,20 @@ unsafe extern "C" fn sync(file: *mut ffi::sqlite3_file, flags: c_int) -> c_int {
     rc
 }
 
+type Truncate = unsafe extern "C" fn(*mut ffi::sqlite3_file, ffi::sqlite3_int64) -> c_int;
+
+unsafe extern "C" fn truncate(file: *mut ffi::sqlite3_file, size: ffi::sqlite3_int64) -> c_int {
+    // SAFETY: stored from the methods of the default VFS before this function was installed
+    let orig: Truncate = unsafe { std::mem::transmute::<usize, Truncate>(TRUNCATE.load(SeqCst)) };
+    let t = timing().then(Instant::now);
+    // SAFETY: the arguments of SQLite, passed on
+    let rc = unsafe { orig(file, size) };
+    if let Some(t) = t {
+        note(|io| io.truncate_us += t.elapsed().as_micros() as u64);
+    }
+    rc
+}
+
 unsafe extern "C" fn open(
     _: *mut ffi::sqlite3_vfs,
     name: ffi::sqlite3_filename,
@@ -343,6 +359,8 @@ unsafe extern "C" fn open(
                     copy.xRead = Some(read);
                     copy.xWrite = Some(write);
                     copy.xSync = Some(sync);
+                    TRUNCATE.store((*methods).xTruncate.unwrap() as usize, SeqCst);
+                    copy.xTruncate = Some(truncate);
                     let p = Box::into_raw(Box::new(copy)) as usize;
                     patched.push((methods as usize, p));
                     p

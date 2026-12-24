@@ -89,7 +89,7 @@ fn ms(us: u64) -> f64 {
 fn record(t: &str, h: &lock::Held) -> Value {
     json!({"t": t, "kind": h.kind, "at_s": h.start_us as f64 / 1e6, "ms": ms(h.us), "read_ms": ms(h.io.read_us),
         "write_ms": ms(h.io.write_us), "sync_ms": ms(h.io.sync_us), "syncs": h.io.syncs,
-        "read_mb": h.io.read_bytes as f64 / 1e6, "write_mb": h.io.write_bytes as f64 / 1e6})
+        "truncate_ms": ms(h.io.truncate_us), "read_mb": h.io.read_bytes as f64 / 1e6, "write_mb": h.io.write_bytes as f64 / 1e6})
 }
 
 /// Who held the write lock while a host write waited for it, from `start_us` for `waited` microseconds: the holds by kind, the longest
@@ -118,7 +118,7 @@ fn slow_wait(held: &[lock::Held], op: usize, start_us: u64, waited: u64, call: u
     let longest = holds.iter().max_by_key(|h| h.us).map(|h| record("hold", h));
     let checkpoints: Vec<Value> = held
         .iter()
-        .filter(over)
+        .filter(|h| h.start_us < start_us + call && h.start_us + h.us > start_us)
         .filter(|h| h.checkpoint && h.us > 20_000)
         .map(|h| record("checkpoint", h))
         .collect();
@@ -189,12 +189,19 @@ pub fn writes_cmd(a: &Args) -> Res<()> {
     let mut waits = Vec::new();
     let (mut write_call, mut write_due, mut search_call) = (Vec::new(), Vec::new(), Vec::new());
     // (op, start in the clock of the lock records, wait for the lock, the whole call), of the host writes that waited or took over 50 ms
-    let mut slow: Vec<(usize, u64, u64, u64)> = Vec::new();
+    let mut slow: Vec<(usize, u64, u64, u64, u64)> = Vec::new();
+    // the -wal file, looked at every 200 operations (once a second) and at every slow write
+    let wal = format!("{}-wal", s.db.display());
+    let wal_mb = || std::fs::metadata(&wal).map_or(0, |m| m.len() / 1_000_000);
+    let mut wal_max = 0;
     let mut host_errors = 0u64;
     lock::record(true);
     let mut p = Pacer::start(rate);
     for i in 1..=ops {
         p.wait_for(i);
+        if i % 200 == 0 {
+            wal_max = wal_max.max(wal_mb());
+        }
         let t = Instant::now();
         let (sql, id, v) = match w.next_op() {
             Op::Search(q) => {
@@ -225,7 +232,7 @@ pub fn writes_cmd(a: &Args) -> Res<()> {
         }
         let call = t.elapsed().as_micros() as u64;
         if waited > SLOW_US || call > SLOW_US {
-            slow.push((i, start_us, waited, call));
+            slow.push((i, start_us, waited, call, wal_mb()));
         }
         write_call.push(call);
         write_due.push(p.latency_us(t.elapsed().as_micros() as u64));
@@ -290,13 +297,15 @@ pub fn writes_cmd(a: &Args) -> Res<()> {
             json!({"t": "large_merge", "at_s": start_us as f64 / 1e6, "seconds": (end_us - start_us) as f64 / 1e6, "rows": rows}),
         )?;
     }
-    for &(op, start_us, waited, call) in &slow {
-        line_quiet(&out, slow_wait(&held, op, start_us, waited, call))?;
+    for &(op, start_us, waited, call, wal_now) in &slow {
+        let mut v = slow_wait(&held, op, start_us, waited, call);
+        v["wal_mb"] = wal_now.into();
+        line_quiet(&out, v)?;
     }
     line(
         &out,
         json!({"t": "stream", "arm": s.kind.name(), "n": s.n, "ops": ops, "seconds": seconds, "rate": ops as f64 / seconds,
-            "lock_wait": summary(waits), "write_call": summary(write_call), "write_due": summary(write_due),
+            "wal_max_mb": wal_max, "lock_wait": summary(waits), "write_call": summary(write_call), "write_due": summary(write_due),
             "search_call": summary(search_call), "recall_end": recall(&got, &truth),
             "seals": n.seals.load(Relaxed), "merges": n.merges.load(Relaxed), "settles": n.settles.load(Relaxed),
             "refused": n.refused.load(Relaxed), "snapshots": snapshots, "trim_busy": trim_busy,

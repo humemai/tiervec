@@ -1984,7 +1984,7 @@ impl GraphBuilder {
     }
 
     /// `GraphIndex.repairOrphans`: a row that no layer 0 list leads to, from the entry point, is linked from the nearest rows that are reached
-    fn repair_orphans(&mut self) {
+    fn repair_orphans(&mut self, stop: &dyn Fn() -> bool) {
         let Some((entry, entry_level)) = *self.entry() else {
             return;
         };
@@ -1994,6 +1994,9 @@ impl GraphBuilder {
         seen[entry as usize] = true;
         let mut head = 0;
         while head < queue.len() {
+            if head.is_multiple_of(1024) && stop() {
+                return;
+            }
             let u = queue[head];
             head += 1;
             if self.removed && self.dead[u as usize] {
@@ -2008,8 +2011,14 @@ impl GraphBuilder {
         }
         let mut work = std::mem::replace(&mut self.work, Work::new());
         for o in 0..hi as u32 {
+            if o.is_multiple_of(1024) && stop() {
+                break;
+            }
             if seen[o as usize] || self.dead[o as usize] {
                 continue;
+            }
+            if stop() {
+                break;
             }
             let q = self.probe(o);
             let d0 = self.dist_probe(&q, entry);
@@ -2043,10 +2052,13 @@ impl GraphBuilder {
 
     /// `GraphIndex.consolidate` of a graph that has deleted rows: every live list that holds a deleted row is repaired from the live neighbors of
     /// the deleted ones, the entry point moves off a deleted row, and the deleted rows leave the walks.
-    fn consolidate(&mut self) {
+    fn consolidate(&mut self, stop: &dyn Fn() -> bool) {
         let hi = self.ids.len();
         let mut work = std::mem::replace(&mut self.work, Work::new());
         for o in 0..hi {
+            if o.is_multiple_of(128) && stop() {
+                break;
+            }
             if self.dead[o] {
                 continue;
             }
@@ -2080,7 +2092,7 @@ impl GraphBuilder {
                 }
             }
         }
-        self.repair_orphans();
+        self.repair_orphans(stop);
     }
 
     /// `GraphIndex.repairNode`: the list of `x` at one layer, when it holds a deleted row, is the live rows of the list and of the lists of its
@@ -2169,11 +2181,16 @@ impl GraphBuilder {
     }
 
     /// `GraphIndex.seal`: the arrays of a segment
-    pub(crate) fn finish(mut self) -> Built {
+    pub(crate) fn finish(self) -> Built {
+        self.finish_until(&|| false)
+    }
+
+    /// `finish` with a tick in its repairs: once `stop` says true they are left out, and the caller drops what it gets.
+    pub(crate) fn finish_until(mut self, stop: &dyn Fn() -> bool) -> Built {
         if self.n_dead > 0 {
-            self.consolidate();
+            self.consolidate(stop);
         } else {
-            self.repair_orphans();
+            self.repair_orphans(stop);
         }
         // the live rows, in the order in which they were added (`GraphIndex.seal`); a row that is deleted leaves, and the lists skip it
         let hi = self.ids.len();
@@ -2493,7 +2510,7 @@ mod tests {
             for id in (0..n).filter(|id| id % 3 == 0) {
                 g.tombstone(id as u32);
             }
-            g.consolidate();
+            g.consolidate(&|| false);
             let mut count = vec![0i32; n];
             for o in 0..n {
                 if !g.dead[o] {

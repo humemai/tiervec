@@ -297,7 +297,7 @@ FAISS HNSW can need a very wide search for a small user. In a small check (10,00
 
 ## The conformance test
 
-`bakeoff conformance --adapter <lib.so> --work <dir>` runs nine tests (`--only <text>` picks by name; the counts of 14 in the adapter sections below are from the seven tests that existed when they were run, without "searches beside writes" and "filtered search"), for cosine and for L2 where the adapter supports them, on small synthetic data (32-d vectors of unequal length, 2,000 rows, no data file needed). **An adapter must pass all of them before it is measured.** Each test prints `RUN` first, so a crash shows where.
+`bakeoff conformance --adapter <lib.so> --work <dir>` runs ten tests (`--only <text>` picks by name; the counts of 14 in the adapter sections below are from the seven tests that existed when they were run, without "searches beside writes" and "filtered search"), for cosine and for L2 where the adapter supports them, on small synthetic data (32-d vectors of unequal length, 2,000 rows, no data file needed). **An adapter must pass all of them before it is measured.** Each test prints `RUN` first, so a crash shows where.
 
 | Test | What it checks |
 | --- | --- |
@@ -309,6 +309,7 @@ FAISS HNSW can need a very wide search for a small user. In a small check (10,00
 | errors instead of crashes on wrong input | NaN, infinity, zero vector under cosine, `k = 0`, NaN effort, NULL pointers and NULL handles, dim 0, unknown metric, broken JSON, duplicate id, build on a non-empty index, a too small stats buffer; the handle works afterwards |
 | two instances at once | two handles on two threads with different rows, neither sees the other's ids, closing one leaves the other working |
 | filtered search | for adapters with the optional symbols: only the asked owner's live rows come back, also a three-row owner is found; removed rows stay away, updates keep the owner, an id added again has its new owner, and unfiltered searches see every row |
+| searches beside each other | for adapters that claim `search_beside_write` or `search_beside_search`: four threads that search at once get the answers that one thread alone got |
 | searches beside writes | one thread adds and removes while another searches, under the driver lock unless the adapter claims `search_beside_write`: a row is found by a search that starts after its add returned, and no search that starts after a delete returned brings the row back |
 
 The test is only as good as its power to fail: mutants of the hnswlib adapter (a `bk_remove` that does not remove, a `bk_update` that does not update) fail it, as they must.

@@ -27,7 +27,7 @@
  *     BK_E_INTERNAL, where the only call that is guaranteed to work is bk_close.
  *   - bk_last_error(h) returns the text of the last error of that handle (empty when none). bk_last_error(NULL) returns the last error of
  *     bk_open or bk_load on the calling thread (those have no handle yet).
- *   - With "search_beside_write" an adapter keeps one error text per thread, the last failure on that thread, so that a failure on one
+ *   - With "search_beside_write" or "search_beside_search" an adapter keeps one error text per thread, the last failure on that thread, so that a failure on one
  *     thread never changes what another thread was given. bk_last_error(h) returns it when that failure was on `h`, and an empty string
  *     when the thread's last failure was on another handle (or on none). The caller reads it on the thread whose call failed, right after
  *     that call.
@@ -63,7 +63,7 @@
  * Threads (the driver follows this exactly; "driver thread" is the one thread that runs the stream)
  *   - bk_build, bk_save, bk_close and bk_load run alone: no other call on that handle runs beside them.
  *   - bk_add, bk_update, bk_remove, bk_search, bk_stats are called one at a time, never two at once on one handle (the adapter needs no
- *     lock between them), unless the adapter claims "search_beside_write" (next rule). `run` calls them from the driver thread; `beside`
+ *     lock between them), unless the adapter claims "search_beside_write" or "search_beside_search" (the next rules). `run` calls them from the driver thread; `beside`
  *     and `conformance` also search from a second thread, so an adapter must not tie a handle to the thread that made it. They may use their own
  *     worker threads inside the call (at most `threads` of bk_open).
  *   - "search_beside_write": true (optional, default false): bk_search may run while ONE bk_add, bk_update or bk_remove runs on another

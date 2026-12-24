@@ -908,6 +908,7 @@ fn t_filtered(r: &Run) -> T {
 fn t_parallel(r: &Run) -> T {
     let caps = &r.a.caps;
     if !(caps.search_beside_write || caps.search_beside_search) {
+        println!("     skipped: the adapter does not say that searches may run beside each other");
         return Ok(());
     }
     let (idx, _, qs) = r.filled(31)?;

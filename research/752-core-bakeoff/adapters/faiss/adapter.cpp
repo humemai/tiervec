@@ -62,6 +62,11 @@
 #include <vector>
 
 #include <omp.h>
+#include <pthread.h>
+#include <time.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 #include <faiss/IndexFlatCodes.h>
 #include <faiss/impl/maybe_owned_vector.h>
@@ -314,10 +319,50 @@ struct bk_index {
   RowStore rb_store;
   size_t rb_next = 0;
   uint64_t rebuilds = 0, rb_rows_copied = 0;
+  std::atomic<uint64_t> reallocations{0};  // arrays of a graph that an add moved (after the build)
+  // the calls of bk_maintain that worked on a rebuild: wall and CPU, for bk_stats
+  std::atomic<uint64_t> cleanup_us{0}, cleanup_cpu_us{0};
+  // the thread that called bk_open or bk_load (the driver's), whose CPU is not the rebuild's when the calls run beside it. Its clock is
+  // taken while it is alive: a clock id of a thread that has exited reads as an error, a pthread_t of one must not be used
+  pthread_t opener = pthread_self();
+  clockid_t opener_clock{};
+  bool has_opener_clock = pthread_getcpuclockid(pthread_self(), &opener_clock) == 0;
   std::vector<float> scratch;
 };
 
 namespace {
+
+// glibc keeps freed memory resident: the build and each rebuild hand it back (tiervec does that for itself)
+void trim_heap() {
+#ifdef __GLIBC__
+  malloc_trim(0);
+#endif
+}
+
+uint64_t cpu_us(clockid_t c) {
+  timespec t{};
+  return clock_gettime(c, &t) == 0 ? (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u : 0;
+}
+
+// Adds the wall time of its scope and the CPU of the process during it, less the driver thread when the scope runs beside that thread
+// (an upper bound when searches run too)
+struct CleanupTimer {
+  bk_index* h;
+  clockid_t other{};
+  bool beside = false;
+  std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+  uint64_t p0 = cpu_us(CLOCK_PROCESS_CPUTIME_ID), o0 = 0;
+  explicit CleanupTimer(bk_index* h) : h(h) {
+    beside = !pthread_equal(pthread_self(), h->opener) && h->has_opener_clock;
+    other = h->opener_clock;
+    if (beside) o0 = cpu_us(other);
+  }
+  ~CleanupTimer() {
+    const uint64_t p = cpu_us(CLOCK_PROCESS_CPUTIME_ID) - p0, o1 = beside ? cpu_us(other) : 0, o = o1 > o0 ? o1 - o0 : 0;
+    h->cleanup_cpu_us += p > o ? p - o : 0;
+    h->cleanup_us += (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+  }
+};
 
 int fail(bk_index* h, int code, const std::string& msg) {
   if (h) h->err = msg; else tls_error = msg;
@@ -369,7 +414,7 @@ size_t divisor_at_most(size_t d, size_t m) {
 
 void set_omp(int n) { omp_set_num_threads(n < 1 ? 1 : n); }
 
-// Room in the HNSW arrays for the rows that the application expects at most ("capacity_hint"), so that adds do not move them: FAISS's own
+// Room in the HNSW arrays for the rows that a graph may come to hold (graph_room: "capacity_hint" live rows and the dead ones), so that adds do not move them: FAISS's own
 // levels, offsets, neighbors, and flat codes (MaybeOwnedVector: its public owned_data is reserved and c_ptr set again, nothing is added). Reserved
 // pages that are never written take no memory. Not reachable, because FAISS makes them anew in every add call: its visited tables. A loaded index
 // (bk_load) gets no reservation. The IVF kinds are not covered.
@@ -387,6 +432,29 @@ static void reserve_graph(faiss::IndexHNSW& ix, size_t rows) {
   reserve_owned(g.neighbors, rows * (size_t)(g.cum_nneighbor_per_level.at(1) + 2));
   if (auto* flat = dynamic_cast<faiss::IndexFlatCodes*>(ix.storage)) reserve_owned(flat->codes, rows * flat->code_size);
 }
+
+// The rows a graph is reserved for. It holds the dead rows too, up to the share that starts a rebuild, and goes on taking the writes while the
+// rebuild runs (as many rows again on top of that: a quarter was passed when 20,000 rows aged at 3,000 operations a second, ten times the
+// stream's rate). Only written pages take memory, so this is generous.
+size_t graph_room(const bk_index* h, size_t live) {
+  const size_t cap = std::max(live, h->prm.capacity);
+  return (size_t)((double)cap / (1.0 - std::min(h->prm.rebuild_dead_frac, 0.5))) + cap;
+}
+
+// Where the growing arrays of a graph and its row maps are. An add that moved one of them copied it inside a timed call: bk_stats counts that.
+struct Places {
+  const void* p[6];
+  Places(const faiss::IndexHNSW& ix, const std::vector<uint64_t>& ext, const std::vector<uint8_t>& dead) {
+    const auto* flat = dynamic_cast<const faiss::IndexFlatCodes*>(ix.storage);
+    p[0] = ix.hnsw.levels.data(); p[1] = ix.hnsw.offsets.data(); p[2] = ix.hnsw.neighbors.data();
+    p[3] = flat ? flat->codes.data() : nullptr; p[4] = ext.data(); p[5] = dead.data();
+  }
+  uint64_t moved_since(const Places& was) const {
+    uint64_t k = 0;
+    for (int i = 0; i < 6; ++i) k += p[i] != was.p[i];
+    return k;
+  }
+};
 
 // builds the FAISS index for `n` rows (n only sizes nlist and the training sample)
 void make_index(bk_index* h, size_t n) {
@@ -615,9 +683,10 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors)
     h->index->train((idx_t)pad_n, sample.data());
   }
   if (is_hnsw(h)) {
-    reserve_graph(*h->hnsw, cap);
-    h->int2ext.reserve(cap);
-    h->dead.reserve(cap);
+    const size_t room = graph_room(h, n);
+    reserve_graph(*h->hnsw, room);
+    h->int2ext.reserve(room);
+    h->dead.reserve(room);
     h->int2ext.assign(ids, ids + n);
     h->dead.assign(n, 0);
   }
@@ -644,6 +713,8 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors)
   h->live = std::move(live);
   h->built = true;
   set_omp(1);
+  std::vector<float>().swap(buf);
+  trim_heap();
   return BK_OK;
   GUARD_END(h)
 }
@@ -665,9 +736,11 @@ static int add_row(bk_index* h, uint64_t id, const float* vector, uint32_t tag) 
   Live l{{NOSLOT, NOSLOT}};
   if (is_hnsw(h)) {
     l.at[h->side] = (uint32_t)h->hnsw->ntotal;
+    const Places was(*h->hnsw, h->int2ext, h->dead);
     h->hnsw->add(1, h->scratch.data());
     h->int2ext.push_back(id);
     h->dead.push_back(0);
+    h->reallocations += Places(*h->hnsw, h->int2ext, h->dead).moved_since(was);
     if (uses_store(h)) h->store.append(h->scratch.data());
   } else {
     idx_t iid = (idx_t)id;
@@ -869,7 +942,9 @@ static void rebuild_apply(bk_index* h, Gathered& g) {
   std::vector<float>& buf = g.rows;
   std::vector<uint64_t>& ext = g.ext;
   if (ext.empty()) return;
+  const Places was(*h->rb_index, h->rb_ext, h->rb_dead);
   h->rb_index->add((idx_t)ext.size(), buf.data());
+  h->reallocations += Places(*h->rb_index, h->rb_ext, h->rb_dead).moved_since(was);
   if (h->prm.kind == Kind::HNSWRaBitQ) {  // the codes encoded anew from the decoded floats give way to the stored ones: rebuilds add no error
     auto& s = *static_cast<faiss::IndexRaBitQ*>(h->rb_index->storage);
     std::memcpy(s.codes.data() + s.codes.size() - g.codes.size(), g.codes.data(), g.codes.size());
@@ -881,11 +956,14 @@ static void rebuild_apply(bk_index* h, Gathered& g) {
 static void rebuild_publish(bk_index* h, const Gathered& g, size_t from, size_t to) {
   for (size_t i = from; i < to; ++i) {
     const uint32_t j = (uint32_t)h->rb_ext.size();
+    const void* ext_was = h->rb_ext.data();
+    const void* dead_was = h->rb_dead.data();
     h->rb_ext.push_back(g.ext[i]);
     h->rb_src.push_back(g.src[i]);
     auto it = h->live.find(g.ext[i]);
     const bool alive = it != h->live.end() && it->second.at[h->side] == g.src[i];
     h->rb_dead.push_back(alive ? 0 : 1);
+    h->reallocations += (h->rb_ext.data() != ext_was) + (h->rb_dead.data() != dead_was);
     if (alive) it->second.at[1 - h->side] = j; else ++h->rb_n_dead;
   }
   h->rb_rows_copied += to - from;
@@ -921,11 +999,14 @@ int bk_maintain(bk_index* h, uint64_t budget_us, uint32_t* did_work) {
   set_omp((int)h->threads);
   auto t0 = std::chrono::steady_clock::now();
   auto over = [&] { return (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count() >= budget_us; };
+  std::unique_ptr<CleanupTimer> timer;
+  if (h->rb_active) timer.reset(new CleanupTimer(h));
   if (!h->rb_active) {
     WriterGate gate(h);
     std::unique_lock<std::shared_mutex> lk(h->mu);
     size_t total = h->hnsw->ntotal;
     if (total < 1000 || (double)h->n_dead < h->prm.rebuild_dead_frac * (double)total) return BK_OK;
+    timer.reset(new CleanupTimer(h));
     if (h->prm.kind == Kind::HNSWFlat) h->rb_index.reset(new faiss::IndexHNSWFlat((int)h->dim, (int)h->prm.M, faiss::METRIC_L2));
     else if (h->prm.kind == Kind::HNSWRaBitQ) {
       auto* n = new faiss::IndexHNSWRaBitQ((int)h->dim, (int)h->prm.M, (uint8_t)h->prm.nb_bits, faiss::METRIC_L2);
@@ -949,7 +1030,7 @@ int bk_maintain(bk_index* h, uint64_t budget_us, uint32_t* did_work) {
     h->rb_index->keep_max_size_level0 = h->prm.keep_max_size_level0;
     h->rb_index->use_visited_hashset = true;
     h->rb_next = 0;
-    const size_t room = std::max<size_t>(total + total / 8, h->prm.capacity);  // so that recording rows does not move the arrays under the lock
+    const size_t room = std::max<size_t>(total + total / 8, graph_room(h, total - h->n_dead));  // so that no array moves under the lock
     reserve_graph(*h->rb_index, room);
     h->rb_ext.reserve(room); h->rb_src.reserve(room); h->rb_dead.reserve(room);
     h->rb_active = true;
@@ -1004,6 +1085,14 @@ int bk_maintain(bk_index* h, uint64_t budget_us, uint32_t* did_work) {
     rebuild_reset(h);
     ++h->rebuilds;
     *did_work = 1;
+    // the old graph, codes and maps are freed first, and the index lock before the trim (an allocation may still wait for glibc's arena locks)
+    lk.unlock();
+    old_index.reset();
+    old_store = RowStore();
+    std::vector<uint64_t>().swap(old_ext);
+    std::vector<uint8_t>().swap(old_dead);
+    g = Gathered();
+    trim_heap();
   }
   return BK_OK;
   GUARD_END(h)
@@ -1027,11 +1116,12 @@ int bk_stats(bk_index* h, char* buf, size_t cap, size_t* needed) {
   // the float32 rows that bk_save writes: the rerank copy of the live rows, and the float32 storage of ivfflat and hnswflat
   double saved_full = uses_store(h) ? (double)h->live.size() * h->dim * 4.0 : 0.0;
   if (h->prm.kind == Kind::IVFFlat || h->prm.kind == Kind::HNSWFlat) saved_full += (double)ntotal * h->dim * 4.0;
-  char tmp[1024];
+  char tmp[2048];
   int n = std::snprintf(tmp, sizeof tmp,
-      "{\"saved_full_vector_bytes\":%.0f,\"index\":\"%s\",\"faiss\":\"%s\",\"live\":%zu,\"ntotal\":%zu,\"nlist\":%zu,\"nprobe_max\":%zu,\"code_bytes_per_row\":%zu,\"rerank_k\":%zu,"
+      "{\"reallocations\":%llu,\"full_cleanups\":%llu,\"full_cleanup_ms\":%llu,\"full_cleanup_cpu_ms\":%llu,\"saved_full_vector_bytes\":%.0f,\"index\":\"%s\",\"faiss\":\"%s\",\"live\":%zu,\"ntotal\":%zu,\"nlist\":%zu,\"nprobe_max\":%zu,\"code_bytes_per_row\":%zu,\"rerank_k\":%zu,"
       "\"dead_rows\":%zu,\"rebuilds\":%llu,\"rebuild_active\":%d,\"rebuild_rows_copied\":%llu,\"bytes_held\":%.0f,\"bytes_rerank_store\":%.0f,\"build_threads\":%u,"
       "\"op_threads\":1,\"blas\":\"OpenBLAS (see build-deps.sh)\"}",
+      (unsigned long long)h->reallocations, (unsigned long long)h->rebuilds, (unsigned long long)(h->cleanup_us / 1000), (unsigned long long)(h->cleanup_cpu_us / 1000),
       saved_full, h->prm.kind_name.c_str(), FAISS_TAG, h->live.size(), ntotal, h->nlist_used, h->nlist_used, code_size, h->prm.rerank_k, h->n_dead,
       (unsigned long long)h->rebuilds, h->rb_active ? 1 : 0, (unsigned long long)h->rb_rows_copied, bytes, (double)h->store.bytes(), h->threads);
   *needed = (size_t)n + 1;

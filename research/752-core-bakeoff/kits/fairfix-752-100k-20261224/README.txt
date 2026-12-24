@@ -1,6 +1,9 @@
-fairfix-752-100k-20261224 (humemai/tiervec#752): three places where our adapter handicapped a library, old against repaired, at 100,000 vectors, 768 dimensions: the write stream (60,000 operations) with seed 2.
+fairfix-752-100k-20261224 (humemai/tiervec#752): three places where our adapter handicapped a library, old against repaired, at 100,000 vectors, 768 dimensions: the write stream (100,000 operations) with seed 2.
+100,000 operations, not the 60,000 of the earlier kits at this size: a rabitq rebuild starts at 20% dead rows, which 60,000 operations do not reach.
+summary shows the rebuilds of each arm: an old against new difference of the rebuild threads means nothing without one.
 The settings are those of fair-752-1m-four-20261224/picked.tsv. Nothing is tuned. One driver (FROZEN_SHA) for every arm; arms.tsv names the commit of each adapter.
   faiss-new   the library's arrays and the adapter's maps are reserved from capacity_hint, at the load and in the rebuild; the rebuild uses 2 threads
+              and adds 1,024 rows at a time (FAISS uses one thread for 100 rows or fewer)
   rabitq-new  the background rebuild uses 2 threads
   qdrant-tq   TurboQuant with 8 bits in place of int8 scalar codes, no rescore. In memory 768 bytes and one f32 scale a vector (772 for cosine)
               against 768 bytes and one f32 offset (FAISS 8-bit: 768 bytes). The crate does not export the types: the config goes through Deserialize.

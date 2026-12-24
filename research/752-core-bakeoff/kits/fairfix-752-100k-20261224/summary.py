@@ -36,6 +36,7 @@ ROWS = [
     ("peak memory in the stream, with file pages (MiB)", lambda r: mib(r["mem"]["peak_stream"]["total_kib"]), 0),
     ("peak memory in the load, with file pages (MiB)", lambda r: mib(r["mem"]["peak_load"]["total_kib"]), 0),
     ("disk at the end (MB)", lambda r: r["size_end"] / 1e6, 1),
+    ("rebuilds by the end", lambda r: r["adapter_stats_end"].get("rebuilds"), 0),
 ]
 
 

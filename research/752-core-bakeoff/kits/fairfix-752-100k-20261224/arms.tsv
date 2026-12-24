@@ -1,7 +1,7 @@
 # name<TAB>library<TAB>commit of the adapter sources (40 hex, on GitHub)<TAB>params (JSON). The settings are those of fair-752-1m-four-20261224/picked.tsv; qdrant-tq differs in the code only.
 faiss-old	faiss	eed77cb7d50fe618e730a7cda97e863846f6b327	{"index":"hnswsq","M":16,"rerank_k":0,"ef_construction":40}
-faiss-new	faiss	dd1072cd6068412353f584a0f46a610ddea62cf0	{"index":"hnswsq","M":16,"rerank_k":0,"ef_construction":40}
+faiss-new	faiss	0057902fce71cccaa566beaaef4a1c743a1a2b5b	{"index":"hnswsq","M":16,"rerank_k":0,"ef_construction":40}
 rabitq-old	rabitq	eed77cb7d50fe618e730a7cda97e863846f6b327	{"nbits":8,"M":16,"ef_construction":200,"num_clusters":16,"rebuild_dead_frac":0.2}
-rabitq-new	rabitq	dd1072cd6068412353f584a0f46a610ddea62cf0	{"nbits":8,"M":16,"ef_construction":200,"num_clusters":16,"rebuild_dead_frac":0.2}
+rabitq-new	rabitq	0057902fce71cccaa566beaaef4a1c743a1a2b5b	{"nbits":8,"M":16,"ef_construction":200,"num_clusters":16,"rebuild_dead_frac":0.2}
 qdrant-old	qdrant	eed77cb7d50fe618e730a7cda97e863846f6b327	{"m":16,"rescore":false,"ef_construct":100,"quantile":1.0}
-qdrant-tq	qdrant	dd1072cd6068412353f584a0f46a610ddea62cf0	{"m":16,"rescore":false,"ef_construct":100,"quantization":"tq8"}
+qdrant-tq	qdrant	0057902fce71cccaa566beaaef4a1c743a1a2b5b	{"m":16,"rescore":false,"ef_construct":100,"quantization":"tq8"}

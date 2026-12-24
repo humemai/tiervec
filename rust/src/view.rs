@@ -358,6 +358,15 @@ impl View {
                 },
             })
             .collect();
+        let mut params = *params;
+        if params.small_beam {
+            params.largest = searched
+                .iter()
+                .map(|s| s.segment.info().n)
+                .max()
+                .unwrap_or(0);
+        }
+        let params = &params;
         let searched = index::search_sources(&sources, query, params, ef, scratch, &mut lists);
         if scratch.poll_stopped() {
             return Err(index::cancelled(lists, params));

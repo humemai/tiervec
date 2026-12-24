@@ -94,6 +94,10 @@ pub struct SearchParams<'a> {
     /// and the beam in its footer (`SegmentInfo::measured_effort`): measured by its build, or carried over by a merge that kept the graph
     /// (`effort.rs`). Set by `default_params`; `compact_ef` clears it
     pub(crate) measured: bool,
+    /// a smaller segment of codes alone walks with a narrower beam (`small_segment_beam`)
+    pub(crate) small_beam: bool,
+    /// the rows of the largest segment that this search looks at, set by the view for `small_beam`; 0: not set
+    pub(crate) largest: usize,
     pub(crate) scan_below: f64,
     pub(crate) walk_first: bool,
     pub(crate) filter: Option<&'a dyn IdFilter>,
@@ -111,6 +115,8 @@ impl<'a> SearchParams<'a> {
             ef,
             ef_compact: None,
             measured: false,
+            small_beam: false,
+            largest: 0,
             scan_below: DEFAULT_BELOW,
             walk_first: true,
             filter: None,
@@ -148,6 +154,14 @@ impl<'a> SearchParams<'a> {
         self
     }
 
+    /// Off by default. When on, a segment that holds codes alone (`graph.sq8Only`) and has fewer rows than the largest segment of the
+    /// search walks with the beam `max(k, ceil(beam * sqrt(rows / rows of the largest)))` instead of the full beam: its best rows compete
+    /// with those of the larger segments, so it needs to find fewer of its own. A trade that was measured on one data set only.
+    pub fn small_segment_beam(mut self, on: bool) -> Self {
+        self.small_beam = on;
+        self
+    }
+
     /// A search that names no effort for the segments that walk on codes (`default_params`): `floor` (`compactEfSearch`) is the least beam,
     /// and a segment whose build measured a larger one walks with that. The number belongs to the segment searched alone.
     pub(crate) fn compact_floor(mut self, floor: usize) -> Self {
@@ -159,10 +173,16 @@ impl<'a> SearchParams<'a> {
     /// the beam of a walk on the codes of `seg`: the named one, or for a search that names none the larger of the floor and the measured one
     pub(crate) fn beam_of(&self, seg: &Segment) -> usize {
         let named = self.ef_compact.unwrap_or(self.ef).max(self.k);
-        if self.measured {
+        let beam = if self.measured {
             named.max(seg.info.measured_effort as usize)
         } else {
             named
+        };
+        if self.small_beam && seg.info.sq8_only && seg.info.n < self.largest {
+            let share = (seg.info.n as f64 / self.largest as f64).sqrt();
+            ((beam as f64 * share).ceil() as usize).max(self.k)
+        } else {
+            beam
         }
     }
 

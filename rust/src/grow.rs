@@ -387,7 +387,7 @@ impl Segment {
         loop {
             let from = best.1;
             for &x in self.links0(from) {
-                if live(&(x as usize)) {
+                if leads(&(x as usize)) {
                     let d = far(&cache.get(self, x));
                     if d < best.0 {
                         best = (d, x as usize);

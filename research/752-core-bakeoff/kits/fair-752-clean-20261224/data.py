@@ -1,8 +1,7 @@
 """The files of the main runs: uv run --no-project python -I data.py --pool P --queries Q --start S --rows R --used a:b,c:d --out-pool F --out-queries G
 
-The pool: R rows of the source pool from row S on. The queries: the same 5,000 queries in another order. Places 0..499 (scored: the write stream
-scores 0..99, the aging stream 0..499) hold old queries 500..999. The last 1,000 places (they choose the effort) hold old queries 1000..1999.
-Earlier runs scored old queries 0..499 and chose the effort on 4000..4999; the 1,000,000 final scores 2000..2099 and chooses on 3000..3999.
+The pool: R rows of the source pool from row S on. The queries: the same 5,000 queries in another order: the --scored ones in the first places
+(the driver scores from place 0), the --effort ones in the last places (they choose the effort). Both are checked against --used-queries.
 Rows and queries are checked against those, by place and by content, and no file takes its name until every check has passed.
 """
 
@@ -13,13 +12,9 @@ import struct
 import sys
 from pathlib import Path
 
-SCORED_NOW, EFFORT_NOW = range(500, 1000), range(1000, 2000)
-TAKEN = {
-    "scored by earlier runs": range(0, 500),
-    "chose the effort in earlier runs": range(4000, 5000),
-    "scored by the 1,000,000 final": range(2000, 2100),
-    "chooses the effort in the 1,000,000 final": range(3000, 4000),
-}
+def places(text):
+    """"a:b,c:d" as a list of row numbers."""
+    return [i for part in text.split(",") for i in range(*map(int, part.split(":")))]
 
 
 def header(path):
@@ -60,9 +55,9 @@ def sha256(path):
 
 def main():
     ap = argparse.ArgumentParser()
-    for name in ("pool", "queries", "out-pool", "out-queries", "used"):
+    for name in ("pool", "queries", "out-pool", "out-queries", "used", "scored", "effort", "used-queries"):
         ap.add_argument(f"--{name}", required=True)
-    for name in ("start", "rows"):
+    for name in ("start", "rows", "scored-count"):
         ap.add_argument(f"--{name}", type=int, required=True)
     a = ap.parse_args()
     total, d = header(a.pool)
@@ -94,16 +89,20 @@ def main():
         sys.exit("more than 0.1 percent of the new rows are copies of used rows: take another start")
 
     old = list(rows(a.queries, 0, nq, d))
-    mine = [*SCORED_NOW, *EFFORT_NOW]
+    scored, effort = places(a.scored), places(a.effort)
+    mine = scored + effort
+    if len(scored) < a.scored_count or len(effort) != 1000 or len(set(mine)) != len(mine) or max(mine) >= nq:
+        sys.exit(f"queries: {len(scored)} scored (at least {a.scored_count}) and {len(effort)} effort queries (1,000), no query twice, all below {nq}")
     contents = {digest(old[i]) for i in mine}
-    for what, places in TAKEN.items():
-        by_place = len(set(mine) & set(places))
-        by_content = sum(digest(old[i]) in contents for i in places)
-        print(f"queries: scored or effort queries of this kit that were {what}: {by_place} by place, {by_content} byte for byte")
+    for part in a.used_queries.split(","):
+        taken = places(part)
+        by_place = len(set(mine) & set(taken))
+        by_content = sum(digest(old[i]) in contents for i in taken)
+        print(f"queries: scored or effort queries of this kit among the used {part}: {by_place} by place, {by_content} byte for byte")
         if by_place or by_content:
             sys.exit("a scored or effort query is used elsewhere")
-    others = [i for i in range(nq) if i not in SCORED_NOW and i not in EFFORT_NOW]
-    order = [*SCORED_NOW, *others, *EFFORT_NOW]
+    others = [i for i in range(nq) if i not in set(mine)]
+    order = [*scored, *others, *effort]
     if sorted(order) != list(range(nq)):
         sys.exit("the new order is not a permutation of the queries")
     write(a.out_queries, nq, d, (old[i] for i in order))

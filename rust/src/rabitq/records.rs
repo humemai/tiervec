@@ -159,7 +159,24 @@ impl OneBit {
 
     /// `estimate` of four rows, with the same bits
     pub(crate) fn estimate4(&self, q: &RabitqQuery, rows: [u32; 4]) -> [(f32, f32); 4] {
-        let rec = rows.map(|r| self.rows.row(r as usize));
+        self.estimate4_of(q, rows.map(|r| self.rows.row(r as usize)))
+    }
+
+    /// The quantizer of the records of a list that keeps them itself (the tail): no rows here.
+    pub(crate) fn detached(dim: usize, metric: Metric, centroid: &[f32]) -> Option<OneBit> {
+        let rq = Rabitq::new(dim, 1, metric, Some(centroid), RABITQ_SEED).ok()?;
+        let wide = rq.form.name.starts_with("avx");
+        let rows = Rows::new(record_bytes(dim));
+        Some(OneBit { rq, rows, wide })
+    }
+
+    /// writes the record of `v` into `out`, of `record_bytes` bytes; `code` is scratch
+    pub(crate) fn record_into(&self, v: &[f32], code: &mut Vec<u8>, out: &mut [u8]) {
+        self.rq.record(v, code, out);
+    }
+
+    /// `estimate4` of records that lie elsewhere
+    pub(crate) fn estimate4_of(&self, q: &RabitqQuery, rec: [&[u8]; 4]) -> [(f32, f32); 4] {
         let cb = self.rq.code_bytes();
         let sums = self.sums(rec.map(|r| &r[..cb]), &q.q);
         std::array::from_fn(|i| self.finish(q, rec[i], sums[i].0, sums[i].1))

@@ -31,6 +31,8 @@ use crate::config::{Config, Quant};
 use crate::flat::encode_sq8;
 use crate::graph::{Hit, IdFilter};
 use crate::kernel::Kernel;
+use crate::rabitq::RabitqQuery;
+use crate::rabitq::records::{OneBit, record_bytes};
 use crate::segment::Metric;
 use crate::sync::{Arc, AtomicI64, AtomicU32, AtomicU64, Ordering};
 
@@ -46,6 +48,26 @@ const CHUNK_BYTES: usize = 16 << 20;
 fn max_chunk(dim: usize) -> usize {
     let rows = (CHUNK_BYTES / (4 * dim.max(1))).max(FIRST);
     FIRST << (usize::BITS - 1 - (rows / FIRST).leading_zeros())
+}
+
+/// A list that keeps 1-bit records (`records_wanted`) takes the mean of its first this many rows as their centroid; those rows have no
+/// record and are scored in fp32.
+const CENTROID_ROWS: usize = if cfg!(any(loom, shuttle)) { 2 } else { 64 };
+
+/// below this dimension a 1-bit code orders the rows too poorly
+const MIN_RECORD_DIM: usize = 512;
+
+/// the bound of an estimate is taken this many times, so that a row of the answer is not left out
+const RECORD_BOUND: f32 = 1.5;
+
+/// Whether a list of an index with `cfg` keeps 1-bit records instead of SQ8 codes: research arm, `graph.sq8` with an unset `tailQuant`.
+fn records_wanted(cfg: &Config, dim: usize) -> bool {
+    cfg.tail_quant.is_none() && cfg.graph.sq8 && dim >= MIN_RECORD_DIM
+}
+
+/// the words of one record
+fn record_words(dim: usize) -> usize {
+    record_bytes(dim).div_ceil(4)
 }
 
 /// the slots of the chunk `i` when the largest chunk holds `max`
@@ -114,11 +136,16 @@ pub(crate) struct Chunk {
     lost_sum: Vec<AtomicU32>,
     /// SQ8: the norm of the residual of each slot less its mean, as bits
     lost_norm: Vec<AtomicU32>,
+    /// the 1-bit record of each slot from `CENTROID_ROWS` on, `record_words` words per slot (empty without records)
+    records: Vec<AtomicU32>,
 }
 
 impl Chunk {
-    fn new(start: usize, cap: usize, dim: usize, sq8: bool, l2: bool) -> Chunk {
+    fn new(start: usize, cap: usize, dim: usize, sq8: bool, l2: bool, records: bool) -> Chunk {
         Chunk {
+            records: (0..if records { cap * record_words(dim) } else { 0 })
+                .map(|_| AtomicU32::new(0))
+                .collect(),
             start,
             cap,
             ids: (0..cap).map(|_| AtomicI64::new(0)).collect(),
@@ -242,6 +269,10 @@ fn residual_sum(x: &[f32], codes: &[i8], scale: f32, term: impl Fn(f64) -> f64) 
 
 /// The writer's side of a tail: under the write lock only.
 pub(crate) struct TailWriter {
+    /// the list keeps 1-bit records (`records_wanted`)
+    records: bool,
+    /// their quantizer, made when slot `CENTROID_ROWS` is written
+    one: Option<Arc<OneBit>>,
     dim: usize,
     metric: Metric,
     quant: Quant,
@@ -269,6 +300,8 @@ impl TailWriter {
             metric,
             quant,
             min_coded: 0,
+            records: false,
+            one: None,
             kernel,
             max: max_chunk(dim),
             chunks: Vec::new(),
@@ -288,7 +321,12 @@ impl TailWriter {
         budget: u64,
         kernel: Kernel,
     ) -> TailWriter {
-        let quant = quant_of(cfg, dim, metric, budget);
+        let records = records_wanted(cfg, dim);
+        let quant = if records {
+            Quant::None
+        } else {
+            quant_of(cfg, dim, metric, budget)
+        };
         let min_coded = if cfg.tail_quant.is_none() && quant == Quant::Sq8 {
             AUTO_CODED_VALUES.div_ceil(dim.max(1))
         } else {
@@ -296,6 +334,7 @@ impl TailWriter {
         };
         TailWriter {
             min_coded,
+            records,
             ..TailWriter::new(dim, metric, quant, kernel)
         }
     }
@@ -364,7 +403,7 @@ impl TailWriter {
         let coded = code_bytes(self.dim, self.metric, self.quant);
         self.chunks
             .iter()
-            .map(|c| c.cap * (16 + 4 * self.dim + coded))
+            .map(|c| c.cap * (16 + 4 * self.dim + coded) + 4 * c.records.len())
             .sum::<usize>()
             + 8 * self.used
     }
@@ -376,7 +415,12 @@ impl TailWriter {
 
     /// what the estimates count for one row of this list (`row_bytes`)
     pub(crate) fn row_bytes(&self) -> u64 {
-        row_bytes(self.dim, self.metric, self.quant)
+        let records = if self.records {
+            4 * record_words(self.dim) as u64
+        } else {
+            0
+        };
+        row_bytes(self.dim, self.metric, self.quant) + records
     }
 
     pub(crate) fn contains(&self, id: i64) -> bool {
@@ -407,6 +451,7 @@ impl TailWriter {
     pub(crate) fn compacted(&self) -> TailWriter {
         let mut out = TailWriter::new(self.dim, self.metric, self.quant, self.kernel);
         out.min_coded = self.min_coded;
+        out.records = self.records;
         let mut row = vec![0.0f32; self.dim];
         for (&id, &slot) in &self.slot_of {
             let (i, start) = locate(slot, self.max);
@@ -439,6 +484,7 @@ impl TailWriter {
                 self.dim,
                 self.quant == Quant::Sq8,
                 self.metric == Metric::L2,
+                self.records,
             )));
             self.list = Arc::new(self.chunks.clone());
         }
@@ -471,6 +517,27 @@ impl TailWriter {
                 chunk.norm[off].store(nn.to_bits(), Ordering::Relaxed);
             }
         }
+        if self.records && slot >= CENTROID_ROWS {
+            if slot == CENTROID_ROWS {
+                self.one = self.quantizer();
+            }
+            if let Some(one) = &self.one {
+                let chunk = &self.chunks[i];
+                let w = record_words(self.dim);
+                let mut bytes = vec![0u8; 4 * w];
+                one.record_into(
+                    stored,
+                    &mut Vec::new(),
+                    &mut bytes[..record_bytes(self.dim)],
+                );
+                for (word, four) in chunk.records[off * w..][..w]
+                    .iter()
+                    .zip(bytes.as_chunks::<4>().0)
+                {
+                    word.store(u32::from_le_bytes(*four), Ordering::Relaxed);
+                }
+            }
+        }
         self.used += 1;
         self.slot_ver.push(ver);
         match self.slot_of.insert(id, slot) {
@@ -480,6 +547,23 @@ impl TailWriter {
             }
             None => false,
         }
+    }
+
+    /// the quantizer of the records: about the mean of the first `CENTROID_ROWS` slots
+    fn quantizer(&self) -> Option<Arc<OneBit>> {
+        let mut sum = vec![0.0f64; self.dim];
+        for slot in 0..CENTROID_ROWS {
+            let (c, start) = locate(slot, self.max);
+            let words = &self.chunks[c].vecs[(slot - start) * self.dim..][..self.dim];
+            for (s, x) in sum.iter_mut().zip(words) {
+                *s += f64::from(f32::from_bits(x.load(Ordering::Relaxed)));
+            }
+        }
+        let mean: Vec<f32> = sum
+            .iter()
+            .map(|s| (s / CENTROID_ROWS as f64) as f32)
+            .collect();
+        OneBit::detached(self.dim, self.metric, &mean).map(Arc::new)
     }
 
     /// Takes an id out at version `ver`; true when it was live.
@@ -500,6 +584,7 @@ impl TailWriter {
             max: self.max,
             quant: self.quant,
             min_coded: self.min_coded,
+            one: self.one.clone(),
             slots: self.used,
             rows: self.slot_of.len(),
         }
@@ -525,6 +610,8 @@ pub(crate) struct TailRef {
     max: usize,
     quant: Quant,
     min_coded: usize,
+    /// the quantizer of the records, when the slots from `CENTROID_ROWS` on have one
+    one: Option<Arc<OneBit>>,
     slots: usize,
     /// the live rows at the version of the view
     rows: usize,
@@ -537,6 +624,7 @@ impl TailRef {
             max: FIRST,
             quant: Quant::None,
             min_coded: 0,
+            one: None,
             slots: 0,
             rows: 0,
         }
@@ -552,9 +640,8 @@ impl TailRef {
 
     /// whether a search for `k` hits reads the codes of this tail, and so may miss a row
     pub(crate) fn coded(&self, k: usize) -> bool {
-        self.quant == Quant::Sq8
-            && RERANK.saturating_mul(k.min(self.slots)) < self.rows
-            && self.rows >= self.min_coded
+        let codes = self.quant == Quant::Sq8 && self.rows >= self.min_coded;
+        (codes || self.one.is_some()) && RERANK.saturating_mul(k.min(self.slots)) < self.rows
     }
 
     /// The top `k` of the slots that were live at version `scan.at`, best first (`FlatIndex.searchAt`). `query` is in stored form (normalized
@@ -654,7 +741,11 @@ impl TailRef {
         } else {
             0.0
         };
-        let bound = if kept.is_some() {
+        let one = match &self.one {
+            Some(one) if kept.is_some() => Some((&**one, RabitqQuery::new(&one.rq, query))),
+            _ => None,
+        };
+        let bound = if kept.is_some() && one.is_none() {
             CodedQuery::new(query, qn2, scan.metric)
         } else {
             CodedQuery::default()
@@ -677,15 +768,20 @@ impl TailRef {
                 // counted by the word of 64 slots, as `FlatIndex.scan` of Java does: the slots of the word that this version can see
                 if off % 64 == 0 {
                     match kept.as_deref_mut() {
-                        Some(kept) => scan.offer_coded(
-                            query,
-                            bound,
-                            chunk,
-                            &mut waiting,
-                            &mut codes,
-                            top,
-                            kept,
-                        ),
+                        Some(kept) => match &one {
+                            Some((one, q)) => {
+                                scan.offer_recorded(query, one, q, chunk, &mut waiting, top, kept)
+                            }
+                            None => scan.offer_coded(
+                                query,
+                                bound,
+                                chunk,
+                                &mut waiting,
+                                &mut codes,
+                                top,
+                                kept,
+                            ),
+                        },
                         None => scan.offer_waiting(query, chunk, &mut waiting, &mut rows, top),
                     }
                     let visible = (off..lim.min(off + 64))
@@ -723,23 +819,33 @@ impl TailRef {
                 offered += 1;
                 if waiting.len() == 4 {
                     match kept.as_deref_mut() {
-                        Some(kept) => scan.offer_coded(
-                            query,
-                            bound,
-                            chunk,
-                            &mut waiting,
-                            &mut codes,
-                            top,
-                            kept,
-                        ),
+                        Some(kept) => match &one {
+                            Some((one, q)) => {
+                                scan.offer_recorded(query, one, q, chunk, &mut waiting, top, kept)
+                            }
+                            None => scan.offer_coded(
+                                query,
+                                bound,
+                                chunk,
+                                &mut waiting,
+                                &mut codes,
+                                top,
+                                kept,
+                            ),
+                        },
                         None => scan.offer_waiting(query, chunk, &mut waiting, &mut rows, top),
                     }
                 }
             }
             match kept.as_deref_mut() {
-                Some(kept) => {
-                    scan.offer_coded(query, bound, chunk, &mut waiting, &mut codes, top, kept)
-                }
+                Some(kept) => match &one {
+                    Some((one, q)) => {
+                        scan.offer_recorded(query, one, q, chunk, &mut waiting, top, kept)
+                    }
+                    None => {
+                        scan.offer_coded(query, bound, chunk, &mut waiting, &mut codes, top, kept)
+                    }
+                },
                 None => scan.offer_waiting(query, chunk, &mut waiting, &mut rows, top),
             }
         }
@@ -816,7 +922,94 @@ impl Chunk {
     }
 }
 
+impl Chunk {
+    /// The record of a slot that the caller's view holds, where it lies (as `codes_in_place`).
+    #[cfg(all(not(any(loom, shuttle)), target_endian = "little"))]
+    fn record<'a>(&'a self, off: usize, dim: usize, _buf: &'a mut Vec<u8>) -> &'a [u8] {
+        let w = record_words(dim);
+        let words = &self.records[off * w..(off + 1) * w];
+        // SAFETY: `AtomicU32` has the layout of `u32`, `4 * w >= record_bytes(dim)` bytes of the slice are read, and every caller reads
+        // slots below the count of its view, which are written once and before the view was published
+        unsafe { std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), record_bytes(dim)) }
+    }
+
+    /// as above, copied into `buf`
+    #[cfg(any(loom, shuttle, target_endian = "big"))]
+    fn record<'a>(&'a self, off: usize, dim: usize, buf: &'a mut Vec<u8>) -> &'a [u8] {
+        let w = record_words(dim);
+        buf.clear();
+        buf.extend(
+            self.records[off * w..(off + 1) * w]
+                .iter()
+                .flat_map(|x| x.load(Ordering::Relaxed).to_le_bytes()),
+        );
+        buf.truncate(record_bytes(dim));
+        buf
+    }
+}
+
 impl Scan<'_> {
+    /// `offer_coded` for a list with 1-bit records: the interval of a slot is its estimate and `RECORD_BOUND` times its error. A slot
+    /// without a record (the first `CENTROID_ROWS`) is scored in fp32.
+    #[allow(clippy::too_many_arguments)]
+    fn offer_recorded(
+        &self,
+        query: &[f32],
+        one: &OneBit,
+        q: &RabitqQuery,
+        chunk: &Chunk,
+        waiting: &mut Vec<(usize, i64)>,
+        top: &mut TopK,
+        kept: &mut Vec<Candidate>,
+    ) {
+        if waiting.is_empty() {
+            return;
+        }
+        let mut keep = |top: &mut TopK, slot: usize, id: i64, low: f32, high: f32| {
+            if top.least().is_none_or(|least| high >= least) {
+                kept.push((high, slot, id));
+                top.offer(low, id, slot);
+            }
+        };
+        let recorded = |off: usize| chunk.start + off >= CENTROID_ROWS;
+        let last = waiting[waiting.len() - 1].0;
+        let mut bufs: [Vec<u8>; 4] = Default::default();
+        if recorded(waiting[0].0) {
+            // fewer than four: the last one again
+            let [a, b, c, d] = &mut bufs;
+            let at = |i: usize| waiting.get(i).map_or(last, |w| w.0);
+            let estimates = one.estimate4_of(
+                q,
+                [
+                    chunk.record(at(0), self.dim, a),
+                    chunk.record(at(1), self.dim, b),
+                    chunk.record(at(2), self.dim, c),
+                    chunk.record(at(3), self.dim, d),
+                ],
+            );
+            for (&(off, id), (distance, error)) in waiting.iter().zip(estimates) {
+                let score = if self.metric == Metric::Cosine {
+                    1.0 - distance
+                } else {
+                    -distance
+                };
+                let half = RECORD_BOUND * error;
+                let (mut low, mut high) = (score - half, score + half);
+                if !(low.is_finite() && high.is_finite()) {
+                    (low, high) = (f32::NEG_INFINITY, f32::INFINITY);
+                }
+                keep(top, chunk.start + off, id, low, high);
+            }
+        } else {
+            let mut buf = Vec::new();
+            for &(off, id) in waiting.iter() {
+                let score = self.exact(query, chunk.row(off, self.dim, &mut buf));
+                keep(top, chunk.start + off, id, score, score);
+            }
+        }
+        waiting.clear();
+    }
+
     /// `offer_waiting` for a scan on the codes (`TailRef::scan` with `kept`); `bound` is what it needs of the query
     #[allow(clippy::too_many_arguments)]
     fn offer_coded(
@@ -1345,7 +1538,8 @@ mod tests {
         let kernel = Kernel::of(SumOrder::jvm_default());
         let cases = [
             (false, None, Quant::None, false, false),
-            (true, None, Quant::Sq8, false, true),
+            // research arm: 1-bit records take the place of the codes, and are read from 65 rows on
+            (true, None, Quant::None, true, true),
             (true, Some(Quant::None), Quant::None, false, false),
             (false, Some(Quant::Sq8), Quant::Sq8, true, true),
         ];

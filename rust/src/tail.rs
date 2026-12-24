@@ -3,7 +3,8 @@
 //! A slot is written once. The writer fills a slot and then publishes a view that says how many slots it holds; a search reads only the
 //! slots below the count of its view, so it never looks at a slot that is being written. A replace or a delete does not touch the slot of
 //! the old copy except for one number, its `retired` mark: the version at which it went, 0 while it lives. A search as of version `at`
-//! looks at a slot unless its mark is not 0 and at most `at`. Everything is safe Rust but the reads of a
+//! looks at a slot unless its mark is not 0 and at most `at`. Everything is safe Rust but the slice over a mapped array (`Words`, which Miri
+//! does not run: there every array is on the heap) and the reads of a
 //! published slot where it lies, of its vector (`Chunk::in_place`) and of its codes (`Chunk::codes_in_place`): the numbers are atomics,
 //! written with `Relaxed` before the publish (the swap of the view is the release) and the marks with `Release`, which a search reads with
 //! `Acquire`.
@@ -97,14 +98,50 @@ fn locate(slot: usize, max: usize) -> (usize, usize) {
 }
 
 /// from this many bytes on an array of a chunk is mapped memory (`Words`)
+#[cfg(not(any(loom, shuttle, miri)))]
 const MAP_FROM: usize = 1 << 20;
 
-/// The words of one array of a chunk, all zero when it is made. A large array is anonymous mapped memory, which the system gives zeroed as it
-/// is first written: the writer that starts a chunk pays for one row, not for the zeroing of the whole chunk under the write lock (the largest
-/// chunk of 768 floats with SQ8 is 15 MiB, several milliseconds). Zeroed memory of the allocator would not do: it clears memory that it uses
-/// again at once. Small arrays stay on the heap, and so does everything under loom, shuttle and Miri.
-enum Words {
-    Heap(Vec<AtomicU32>),
+/// the bytes that the mapped arrays of all tails hold, which the allocator does not see
+#[cfg(not(any(loom, shuttle, miri)))]
+static MAPPED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The bytes of the tails' arrays that are mapped memory and so not on the heap (the small-memory gates add them to what they count).
+pub fn mapped_bytes() -> usize {
+    #[cfg(not(any(loom, shuttle, miri)))]
+    return MAPPED.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(any(loom, shuttle, miri))]
+    0
+}
+
+/// An atomic of which zeroed memory is a valid zero.
+trait Zero {
+    fn zero() -> Self;
+}
+
+impl Zero for AtomicU32 {
+    fn zero() -> Self {
+        AtomicU32::new(0)
+    }
+}
+
+impl Zero for AtomicU64 {
+    fn zero() -> Self {
+        AtomicU64::new(0)
+    }
+}
+
+impl Zero for AtomicI64 {
+    fn zero() -> Self {
+        AtomicI64::new(0)
+    }
+}
+
+/// One array of a chunk, all zero when it is made. A large array is anonymous mapped memory, which the system gives zeroed as it is first
+/// written: the writer that starts a chunk pays for one row, not for the zeroing of the whole chunk under the write lock (the largest chunk
+/// of 768 floats with SQ8 is 15 MiB, several milliseconds). Zeroed memory of the allocator would not do: it clears memory that it uses again
+/// at once. Small arrays stay on the heap, and so does everything under loom, shuttle and Miri.
+enum Words<T: Zero> {
+    Heap(Vec<T>),
     #[cfg(not(any(loom, shuttle, miri)))]
     Mapped {
         map: memmap2::MmapMut,
@@ -112,30 +149,44 @@ enum Words {
     },
 }
 
-impl Words {
-    fn zeroed(len: usize) -> Words {
+impl<T: Zero> Words<T> {
+    fn zeroed(len: usize) -> Words<T> {
         #[cfg(not(any(loom, shuttle, miri)))]
-        if len >= MAP_FROM / 4 {
+        {
+            let bytes = len * std::mem::size_of::<T>();
             // a system that refuses the mapping leaves the heap to try
-            if let Ok(map) = memmap2::MmapMut::map_anon(len * 4) {
+            if bytes >= MAP_FROM
+                && let Ok(map) = memmap2::MmapMut::map_anon(bytes)
+            {
+                MAPPED.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
                 return Words::Mapped { map, len };
             }
         }
-        Words::Heap((0..len).map(|_| AtomicU32::new(0)).collect())
+        Words::Heap((0..len).map(|_| T::zero()).collect())
     }
 }
 
-impl std::ops::Deref for Words {
-    type Target = [AtomicU32];
+#[cfg(not(any(loom, shuttle, miri)))]
+impl<T: Zero> Drop for Words<T> {
+    fn drop(&mut self) {
+        if let Words::Mapped { map, .. } = self {
+            MAPPED.fetch_sub(map.len(), std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
 
-    fn deref(&self) -> &[AtomicU32] {
+impl<T: Zero> std::ops::Deref for Words<T> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
         match self {
             Words::Heap(v) => v,
-            // SAFETY: the mapping holds `len * 4` bytes from a page boundary, lives as long as `self`, and was zero when made, which is a
-            // valid `AtomicU32`. Nothing reads or writes these bytes but through this slice, and the writes are those of the atomics
+            // SAFETY: the mapping holds `len` values of `T` from a page boundary, lives as long as `self`, and was zero when made, which is
+            // a valid `T` (`Zero` is for the atomics of this module). Nothing reads or writes these bytes but through this slice, and the
+            // writes are those of the atomics
             #[cfg(not(any(loom, shuttle, miri)))]
             Words::Mapped { map, len } => unsafe {
-                std::slice::from_raw_parts(map.as_ptr().cast::<AtomicU32>(), *len)
+                std::slice::from_raw_parts(map.as_ptr().cast::<T>(), *len)
             },
         }
     }
@@ -144,21 +195,21 @@ impl std::ops::Deref for Words {
 pub(crate) struct Chunk {
     start: usize,
     cap: usize,
-    ids: Vec<AtomicI64>,
+    ids: Words<AtomicI64>,
     /// the version at which the slot was retired by a replace or a delete, 0 while it lives
-    retired: Vec<AtomicU64>,
+    retired: Words<AtomicU64>,
     /// the stored vectors (normalized for cosine), `dim` floats per slot, as bits
-    vecs: Words,
+    vecs: Words<AtomicU32>,
     /// SQ8: the codes of the stored vectors, four to a word, `dim.div_ceil(4)` words per slot (empty without SQ8)
-    codes: Words,
+    codes: Words<AtomicU32>,
     /// SQ8: the scale of each slot, as bits
-    scale: Vec<AtomicU32>,
+    scale: Words<AtomicU32>,
     /// SQ8 with L2: the squared norm of each stored vector, as bits
-    norm: Vec<AtomicU32>,
+    norm: Words<AtomicU32>,
     /// SQ8: the sum of the residual of each slot (module text), as bits
-    lost_sum: Vec<AtomicU32>,
+    lost_sum: Words<AtomicU32>,
     /// SQ8: the norm of the residual of each slot less its mean, as bits
-    lost_norm: Vec<AtomicU32>,
+    lost_norm: Words<AtomicU32>,
 }
 
 impl Chunk {
@@ -166,22 +217,14 @@ impl Chunk {
         Chunk {
             start,
             cap,
-            ids: (0..cap).map(|_| AtomicI64::new(0)).collect(),
-            retired: (0..cap).map(|_| AtomicU64::new(0)).collect(),
+            ids: Words::zeroed(cap),
+            retired: Words::zeroed(cap),
             vecs: Words::zeroed(cap * dim),
             codes: Words::zeroed(if sq8 { cap * dim.div_ceil(4) } else { 0 }),
-            scale: (0..if sq8 { cap } else { 0 })
-                .map(|_| AtomicU32::new(0))
-                .collect(),
-            norm: (0..if sq8 && l2 { cap } else { 0 })
-                .map(|_| AtomicU32::new(0))
-                .collect(),
-            lost_sum: (0..if sq8 { cap } else { 0 })
-                .map(|_| AtomicU32::new(0))
-                .collect(),
-            lost_norm: (0..if sq8 { cap } else { 0 })
-                .map(|_| AtomicU32::new(0))
-                .collect(),
+            scale: Words::zeroed(if sq8 { cap } else { 0 }),
+            norm: Words::zeroed(if sq8 && l2 { cap } else { 0 }),
+            lost_sum: Words::zeroed(if sq8 { cap } else { 0 }),
+            lost_norm: Words::zeroed(if sq8 { cap } else { 0 }),
         }
     }
 }

@@ -1,6 +1,6 @@
 //! An `add` that starts a chunk of the tail must not clear the chunk's large arrays: it holds the write lock. The large arrays are mapped
 //! memory, which the system zeroes as it is written, so they do not pass through the allocator. Counted, not timed.
-#![cfg(not(miri))]
+#![cfg(not(any(loom, shuttle, miri)))]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

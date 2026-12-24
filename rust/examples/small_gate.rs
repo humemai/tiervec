@@ -203,17 +203,19 @@ mod gate {
 
     /// The bytes on the heap, once the background tasks of the hosted tiers have settled: two readings 50 ms apart that agree (at most 40 tries).
     fn heap_used() -> i64 {
+        // the large arrays of a tail are mapped memory, which the allocator does not count
+        let live = || ALLOC.live() + tiervec::tail_mapped_bytes() as i64;
         std::thread::sleep(Duration::from_millis(100));
-        let mut last = ALLOC.live();
+        let mut last = live();
         for _ in 0..40 {
             std::thread::sleep(Duration::from_millis(50));
-            let now = ALLOC.live();
+            let now = live();
             if now == last {
                 break;
             }
             last = now;
         }
-        ALLOC.live()
+        live()
     }
 
     /// Raises the soft limit of open files to the hard limit, as a host that keeps thousands of collections open does (every open collection

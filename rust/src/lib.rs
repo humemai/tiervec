@@ -75,6 +75,8 @@ mod sq8mean;
 mod sqlite;
 mod sync;
 mod tail;
+#[doc(hidden)]
+pub use tail::mapped_bytes as tail_mapped_bytes;
 mod tiered;
 mod trim;
 mod view;

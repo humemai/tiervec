@@ -6,7 +6,7 @@ A tiered vector index for agent-memory databases, in Rust.
 
 The earlier Java implementation was removed on 2026-12-17: its last state is the branch `java-final`, and its published releases (`0.1.0`, `0.1.1`) stay where they are. ArcadeDB will use the Rust core through its C interface ([#649](https://github.com/humemai/tiervec/issues/649)). Measurements in `results/` and `docs/` that ran on the Java build are kept as the record and say so.
 
-**Current work (2026-12-23).** The engine of tiervec is not final. The core bake-off ([#752](https://github.com/humemai/tiervec/issues/752)) compares vector index libraries under constant adds, updates, and deletes at 1,000,000 vectors, and decides whether tiervec keeps its own graph or is built on DiskANN3. The 0.2.0 release waits for it, with no date. Results so far and what comes next: [status](docs/STATUS.md) and [roadmap](docs/ROADMAP.md#the-core-bake-off-at-1m).
+**Current work (2026-12-24).** The engine of tiervec is not final. The core bake-off ([#752](https://github.com/humemai/tiervec/issues/752)) compares vector index libraries under constant adds, updates, and deletes at 100,000 and 1,000,000 vectors, and decides which engine goes on: tiervec's own graph, or one of the other libraries. The comparison started again from the beginning on 2026-12-24 ([its order and rules](docs/ROADMAP.md#how-the-libraries-are-tested)), and the speed and CPU figures of earlier runs, with some of their recall and memory figures, are superseded. The 0.2.0 release waits for it, with no date. Results so far and what comes next: [status](docs/STATUS.md) and [roadmap](docs/ROADMAP.md#the-core-bake-off-at-1m).
 
 **Next release.** There is no further release until the Rust build passes the release gates of [#321](https://github.com/humemai/tiervec/issues/321): the published large sizes of two real data sets (10,000,000 rows of Cohere Wikipedia at 768 dimensions, all 7,414,023 vectors of the Caselaw single-vector set at 1,536 dimensions), with both one large shared (team) memory and thousands of small memories supported, on default settings. Nothing is measured at that size on Rust yet. The plan and the pass bars are on the issue, and [docs/ROADMAP.md](docs/ROADMAP.md#the-next-release) lists the work. There is no date.
 
@@ -106,6 +106,10 @@ The pages below are published at <https://docs.humem.ai/tiervec/>. The default v
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to build, test and open a pull request.
 - [SUPPORT.md](SUPPORT.md): who maintains tiervec and where to ask for help.
 - [SECURITY.md](SECURITY.md): how to report a security problem privately.
+
+## Citation
+
+To cite tiervec, use the "Cite this repository" button on GitHub, which reads [CITATION.cff](CITATION.cff). Name the version or the commit that you used.
 
 ## License
 

@@ -4,9 +4,9 @@ The order of work follows the bar of the next release. Each item is a GitHub iss
 
 ## The core bake-off at 1M
 
-Decided 2026-12-21, in the milestone `Core bake-off at 1M` ([#752](https://github.com/humemai/tiervec/issues/752)). Before anything below, the bake-off compares the best existing vector index libraries and their code widths on one harness at 1,000,000 vectors and reads their implementations. Then tiervec continues on one engine: its own graph, or DiskANN3 ([the rule](#how-the-engine-is-picked)). 10M is only the confirmation run of the winner. The candidates, the harness, the limits, and the order are on the issue. #723 (DiskANN3 on SQLite at 100,000 vectors, and the survey in [REUSE-SURVEY-2026-12-18.md](REUSE-SURVEY-2026-12-18.md)) is reused, not repeated.
+Decided 2026-12-21, in the milestone `Core bake-off at 1M` ([#752](https://github.com/humemai/tiervec/issues/752)). Before anything below, the bake-off compares the best existing vector index libraries and their code widths on one harness at 100,000 and 1,000,000 vectors and reads their implementations. Then the work continues on one engine: tiervec's own graph, or one of the other libraries ([the rule](#how-the-engine-is-picked)). The pick comes after a run at 10,000,000 vectors and a comparison inside SQLite ([the order](#how-the-libraries-are-tested)). The candidates, the harness, the limits, and the order are on the issue. #723 (DiskANN3 on SQLite at 100,000 vectors, and the survey in [REUSE-SURVEY-2026-12-18.md](REUSE-SURVEY-2026-12-18.md)) is reused, not repeated.
 
-Until the bake-off picks the core, these wait: the 0.2.0 release, the ArcadeDB adapter and other adapters, the 10M and 100M gates, and the paper. The first timed runs started on 2026-12-22; the [first results](https://github.com/humemai/tiervec/issues/752#issuecomment-7957650185) are on the issue. There is no date: the order is kept, however long it takes. The milestone `Ready for HumemDB` continues. In the 1M update test of [#723](https://github.com/humemai/tiervec/issues/723), tiervec [met every limit](https://github.com/humemai/tiervec/issues/723#issuecomment-7947304770) in all four runs on 2026-12-22 (one run each). The bake-off decides whether tiervec keeps its own core, and after that the winner goes into HumemDB.
+Until the bake-off picks the core, these wait: the 0.2.0 release, the ArcadeDB adapter and other adapters, the 10M and 100M gates, and the paper. The first timed runs started on 2026-12-22; the [first results](https://github.com/humemai/tiervec/issues/752#issuecomment-7957650185) are on the issue (their speed and CPU figures, and some recall and memory figures, are [superseded](#how-the-libraries-are-tested)). There is no date: the order is kept, however long it takes. The milestone `Ready for HumemDB` continues. In the 1M update test of [#723](https://github.com/humemai/tiervec/issues/723), tiervec [met every limit](https://github.com/humemai/tiervec/issues/723#issuecomment-7947304770) in all four runs on 2026-12-22 (one run each). The bake-off decides whether tiervec keeps its own core, and after that the winner goes into HumemDB.
 
 ### Three choices, each compared alone
 
@@ -15,7 +15,7 @@ The core comes down to three choices. A comparison changes one of them and keeps
 | Choice | How it is compared | A setting for the user? |
 |---|---|---|
 | Code width: 32, 8, 4, 2, or 1 bit | tiervec against itself, with the same algorithm | Yes |
-| Algorithm: how the graph is linked, changed, and merged | tiervec against hnswlib, FAISS, and DiskANN3 at the same code width, with the same number of links and the same build beam | No: one algorithm, with settings for links, build effort, search effort, and merging. Small collections keep the exact scan |
+| Algorithm: how the graph is linked, changed, and merged | tiervec against other libraries at the same code width, each with settings picked by the same rule | No: one algorithm, with settings for links, build effort, search effort, and merging. Small collections keep the exact scan |
 | Memory or disk: what is held in memory | the winning setting under smaller and smaller memory limits | Yes, a few tested layouts |
 
 There is one algorithm because each has to be tested, kept safe through crashes, and maintained for every host. By default a host gives a memory budget and nothing else, and the library chooses the code width and the layout ([#774](https://github.com/humemai/tiervec/issues/774)). Today the budget chooses between fp32 in memory and SQ8 codes with mapped fp32 only.
@@ -25,19 +25,38 @@ The expected design, to be confirmed or changed by the runs: codes and graph in 
 1. [#773](https://github.com/humemai/tiervec/issues/773): merges that insert into the large graph instead of building it again. In the first run with 4-bit codes, the memory peaked at 11.0 GiB and was 2.4 GiB at the end, and the merges are the likely cause. The core and the SQLite adapter can merge this way (`mergeMode` `INSERT`, off by default): in the adapter it took 0.19 times the distance calculations at 100,000 vectors, with the recall of a rebuild within 0.005. It does not lower the peak by itself: that needs #642 and a merge that holds no second copy, which is in work. Done when the peak is no higher than that of DiskANN3 with the same codes, links, and stream.
 2. [#642](https://github.com/humemai/tiervec/issues/642): builds that read only the codes, so that a build or a merge does not hold the vectors.
 3. [#646](https://github.com/humemai/tiervec/issues/646): the fp16 copy on disk. It can be set (`graph.fp16` with `vectorStorage` `MAPPED`); the comparison at 1,000,000 vectors is next, also under a tight memory limit.
-4. One version with the best of the three choices, run at 1M against the best other library, because the choices affect each other. Then the tests of the finalists, below.
+4. Versions that combine the choices, because the choices affect each other. A new design (below) that helps goes into them too. The best three of all versions, old and new, enter [the comparison](#how-the-libraries-are-tested) with the other libraries.
+
+New designs are tried one by one in the practice step, before the main runs start: one graph that takes new rows directly (in place of the segments), how the graph is stored in memory, how rows are linked, and more exact 8-bit codes ([#752](https://github.com/humemai/tiervec/issues/752)). They may replace parts of the expected design.
 
 For 100 million vectors, 2-bit codes come first and a graph on disk ([#405](https://github.com/humemai/tiervec/issues/405)) after that.
 
 ### How the libraries are tested
 
-Many libraries are screened once, and only the best two or three are tested in depth. All get the same data, stream, cores, limits, and rule for the search effort, and a table never mixes groups with different settings. The tests and who takes them are in the table of [#752](https://github.com/humemai/tiervec/issues/752).
+Fourteen libraries were screened once, and the screening was [not a ranking](VECTOR-LIBRARIES.md#why-these-six). On 2026-12-24 the comparison started again from the beginning, with the practice step. Its rules are in the kit `fair-752-clean-20261224`, which comes into the repository with the results pull request.
 
-- **Screening:** mostly changes at 1,000,000 vectors. Those that pass also get the aging test (every row replaced about three times, at 100,000 vectors) and mostly searches.
-- **Finalists, alone on the machine and three times each,** with the same number of cores, on one core type and not on chosen cores: searches while writes run, search with a filter, a tight memory limit, and aging at 1,000,000 vectors. The driver does not have the first two yet.
-- **The winner and the best other library:** 10M.
+The order, after the practice step (below):
 
-The test program stays as the standing benchmark of vector libraries in this repository ([#787](https://github.com/humemai/tiervec/issues/787)).
+1. **100,000 and 1,000,000 vectors** of 768 dimensions, at the same time where the machines have room, each with a write test (constant adds, updates, and deletes) and an aging test (rows replaced oldest first while the topics drift).
+2. **10,000,000 vectors,** the write test only, with the lead version of tiervec (below) and at most three other libraries. This leaves two or three candidates.
+3. **Inside SQLite** ([#723](https://github.com/humemai/tiervec/issues/723)), only those candidates are compared again.
+4. **The engine is picked** ([the rule](#how-the-engine-is-picked)).
+
+The rules of the comparison:
+
+- **Candidates:** eight. They are the best three versions of tiervec, FAISS, DiskANN3, VSAG, Qdrant's index, and RaBitQ-Library. One tiervec version is named the lead before the main runs, and only the lead decides tiervec against the libraries. The other two are shown in full.
+- **Practice:** tiervec's versions, new designs included, and every library's settings are chosen on practice rows and queries that the comparison does not use. One exception: a library whose picked build effort is below 200 also runs at 200 in the first write round at 1,000,000 vectors, and the better of the two goes on.
+- **Codes:** 8 bits for all, without a recheck against more exact vectors. A first look on 1-bit codes is allowed where a library has one: tiervec and RaBitQ-Library always use it, FAISS, VSAG, and Qdrant have it among their settings, and DiskANN3 has no such first look.
+- **Same for all:** the data, the stream, the limits, and the rule for the search effort ([#752](https://github.com/humemai/tiervec/issues/752)).
+- **Equal resources:** each run gets 2 cores of one type, 2 threads, and the same memory limit. Many runs share a machine, with changing neighbours. A table never mixes machines, sizes, or core types.
+- **Repeats:** 3 runs, and 5 when they differ by more than 5%. The median counts. No run is replaced because of its numbers.
+- **Dropping:** clear losers are dropped by a rule written before the runs.
+
+Differences that remain: tiervec was developed against tests like these and had more versions to choose from, its versions with segments keep the newest rows as float32, and RaBitQ-Library makes its caller keep the full vectors.
+
+**Older figures (note of 2026-12-24).** The speed and CPU tables of the earlier runs are superseded, and so are some of their recall and memory figures: DiskANN3 was compiled without AVX2, and there were [other mistakes](https://github.com/humemai/tiervec/issues/752#issuecomment-8035822722) in the adapters and the test program. The old results stay as a record.
+
+Later, the best ones also get searches while writes run, search with a filter, a tight memory limit, and a second set of vectors. The test program stays as the standing benchmark of vector libraries in this repository ([#787](https://github.com/humemai/tiervec/issues/787)).
 
 ### How the engine is picked
 

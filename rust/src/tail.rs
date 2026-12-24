@@ -96,6 +96,51 @@ fn locate(slot: usize, max: usize) -> (usize, usize) {
     }
 }
 
+/// from this many bytes on an array of a chunk is mapped memory (`Words`)
+const MAP_FROM: usize = 1 << 20;
+
+/// The words of one array of a chunk, all zero when it is made. A large array is anonymous mapped memory, which the system gives zeroed as it
+/// is first written: the writer that starts a chunk pays for one row, not for the zeroing of the whole chunk under the write lock (the largest
+/// chunk of 768 floats with SQ8 is 15 MiB, several milliseconds). Zeroed memory of the allocator would not do: it clears memory that it uses
+/// again at once. Small arrays stay on the heap, and so does everything under loom, shuttle and Miri.
+enum Words {
+    Heap(Vec<AtomicU32>),
+    #[cfg(not(any(loom, shuttle, miri)))]
+    Mapped {
+        map: memmap2::MmapMut,
+        len: usize,
+    },
+}
+
+impl Words {
+    fn zeroed(len: usize) -> Words {
+        #[cfg(not(any(loom, shuttle, miri)))]
+        if len >= MAP_FROM / 4 {
+            // a system that refuses the mapping leaves the heap to try
+            if let Ok(map) = memmap2::MmapMut::map_anon(len * 4) {
+                return Words::Mapped { map, len };
+            }
+        }
+        Words::Heap((0..len).map(|_| AtomicU32::new(0)).collect())
+    }
+}
+
+impl std::ops::Deref for Words {
+    type Target = [AtomicU32];
+
+    fn deref(&self) -> &[AtomicU32] {
+        match self {
+            Words::Heap(v) => v,
+            // SAFETY: the mapping holds `len * 4` bytes from a page boundary, lives as long as `self`, and was zero when made, which is a
+            // valid `AtomicU32`. Nothing reads or writes these bytes but through this slice, and the writes are those of the atomics
+            #[cfg(not(any(loom, shuttle, miri)))]
+            Words::Mapped { map, len } => unsafe {
+                std::slice::from_raw_parts(map.as_ptr().cast::<AtomicU32>(), *len)
+            },
+        }
+    }
+}
+
 pub(crate) struct Chunk {
     start: usize,
     cap: usize,
@@ -103,9 +148,9 @@ pub(crate) struct Chunk {
     /// the version at which the slot was retired by a replace or a delete, 0 while it lives
     retired: Vec<AtomicU64>,
     /// the stored vectors (normalized for cosine), `dim` floats per slot, as bits
-    vecs: Vec<AtomicU32>,
+    vecs: Words,
     /// SQ8: the codes of the stored vectors, four to a word, `dim.div_ceil(4)` words per slot (empty without SQ8)
-    codes: Vec<AtomicU32>,
+    codes: Words,
     /// SQ8: the scale of each slot, as bits
     scale: Vec<AtomicU32>,
     /// SQ8 with L2: the squared norm of each stored vector, as bits
@@ -123,10 +168,8 @@ impl Chunk {
             cap,
             ids: (0..cap).map(|_| AtomicI64::new(0)).collect(),
             retired: (0..cap).map(|_| AtomicU64::new(0)).collect(),
-            vecs: (0..cap * dim).map(|_| AtomicU32::new(0)).collect(),
-            codes: (0..if sq8 { cap * dim.div_ceil(4) } else { 0 })
-                .map(|_| AtomicU32::new(0))
-                .collect(),
+            vecs: Words::zeroed(cap * dim),
+            codes: Words::zeroed(if sq8 { cap * dim.div_ceil(4) } else { 0 }),
             scale: (0..if sq8 { cap } else { 0 })
                 .map(|_| AtomicU32::new(0))
                 .collect(),

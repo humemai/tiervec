@@ -115,6 +115,24 @@
 //! matches), and the next publish of the same kind replaces what no search has taken. Other handles and processes read the image from the
 //! database as before.
 //!
+//! # Stopping the maintenance
+//!
+//! A build can take seconds. A host that wants to close, or to have the processor back, calls [`SqliteIndex::stop_maintenance`]`(true)` from
+//! any thread: `prepare_seal`, `prepare_merge`, `stage_seal`, `stage_merge`, `seal`, `merge`, `merge_now`, `settle`, and `maintain` then
+//! return [`SqliteError::Stopped`], at their start or at the next check of a running call. Nothing that the stopped step did is visible: a
+//! build is dropped, a settle is rolled back, and the parts that a staging had written are deleted by the next staging (what `maintain` had
+//! published before stays). `publish`, `publish_merge`, `add`, `delete`, and `search` are not affected, except that `publish_merge` leaves the
+//! rest of its cleanup of old images to the next staging. Clearing the flag is all it takes to go on.
+//!
+//! A check comes after every 32 inserts of a build, every few hundred rows of a read or of the effort measurement, and before each part of a
+//! staged image. Some steps run as one piece between two checks: a single SQL statement (`sqlite3_interrupt` ends a long read; a checkpoint of
+//! the WAL waits for the disk), the load of a segment image that the handle has not read yet, the copy of a graph, and the assembly of a new
+//! segment. At 100,000 rows of 768 dimensions on a laptop a stop during a build returned within 40 ms, and a stop that fell into one of those
+//! steps took up to about 160 ms.
+//!
+//! A host that closes sets the flag, joins its maintenance threads, and then closes its connections. Do not `fork` while a call on a handle
+//! runs on another thread: the child gets the handle's locks as they are, and a call on it there can wait forever.
+//!
 //! # The marks stay few (issue #742)
 //!
 //! Over a host column a `seg = 0` mark means "this id changed since the last seal": the tail reads the host row, and every segment hides the
@@ -139,19 +157,19 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use rusqlite::limits::Limit;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::build::{GraphBuilder, Pace, graph_form_in_place};
+use crate::build::{Built, GraphBuilder, Pace, graph_form_in_place};
 use crate::config::BuildPrecision;
 use crate::config::Config;
 use crate::config::MergeMode;
 use crate::config::Quant;
 use crate::context::Freshness;
-use crate::effort::{Carried, NEVER, measured_segment, measured_segment_on_codes};
+use crate::effort::{Carried, measured_segment, measured_segment_on_codes};
 use crate::error::Error;
 use crate::flat::FlatIndex;
 use crate::graph::{Hidden, Hit, Scratch, SearchParams};
@@ -290,6 +308,8 @@ pub enum SqliteError {
     /// A call failed or was refused and the savepoint that it opened could not be rolled back (a host authorizer denied it, for
     /// instance). The host's transaction then holds the partial changes of the call: roll the transaction back, do not commit it.
     Cleanup(String),
+    /// [`SqliteIndex::stop_maintenance`] is set on the handle: the call gave up, and nothing of its work is visible.
+    Stopped,
 }
 
 impl fmt::Display for SqliteError {
@@ -298,6 +318,7 @@ impl fmt::Display for SqliteError {
             SqliteError::Tiervec(e) => write!(f, "{e}"),
             SqliteError::Sqlite(e) => write!(f, "sqlite: {e}"),
             SqliteError::Cleanup(m) => write!(f, "{m}"),
+            SqliteError::Stopped => write!(f, "stopped: stop_maintenance is set on this handle"),
         }
     }
 }
@@ -307,7 +328,7 @@ impl std::error::Error for SqliteError {
         match self {
             SqliteError::Tiervec(e) => Some(e),
             SqliteError::Sqlite(e) => Some(e),
-            SqliteError::Cleanup(_) => None,
+            SqliteError::Cleanup(_) | SqliteError::Stopped => None,
         }
     }
 }
@@ -325,6 +346,17 @@ impl From<rusqlite::Error> for SqliteError {
 }
 
 type Result<T> = std::result::Result<T, SqliteError>;
+
+/// what a test hears at each place where a maintenance call looks at the stop flag (see `on_maintenance_check`)
+type CheckHook = Box<dyn Fn(&'static str) + Send + Sync>;
+
+/// a build or a measurement that the stop flag ended says `Error::Closed`: the caller of the adapter gets `Stopped`
+fn stoppable<T>(built: std::result::Result<T, Error>) -> Result<T> {
+    built.map_err(|e| match e {
+        Error::Closed => SqliteError::Stopped,
+        e => e.into(),
+    })
+}
 
 /// the most bytes in one part of a segment image (a lower `SQLITE_LIMIT_LENGTH` makes the parts smaller)
 const PART_BYTES: usize = 256 << 20;
@@ -1062,6 +1094,10 @@ pub struct SqliteIndex {
     image_reads: AtomicU64,
     /// the longest statement of a cleanup of images, in nanoseconds (a test and the measurement read it)
     cleanup_longest_ns: AtomicU64,
+    /// see [`SqliteIndex::stop_maintenance`]
+    stopping: AtomicBool,
+    /// see `on_maintenance_check`
+    check_hook: OnceLock<CheckHook>,
 }
 
 /// the hidden rows of each segment (by segment id) that the marks with `seg > 0` give, as bit sets
@@ -1272,8 +1308,70 @@ impl SqliteIndex {
             handed: Mutex::new(Handed::default()),
             image_reads: AtomicU64::new(0),
             cleanup_longest_ns: AtomicU64::new(0),
+            stopping: AtomicBool::new(false),
+            check_hook: OnceLock::new(),
             insert_limit: DEFAULT_INSERT_LIMIT,
         })
+    }
+
+    /// Stops the maintenance of this handle from any thread, or lets it go on again (`false`). While it is set, `prepare_seal`,
+    /// `prepare_merge`, `stage_seal`, `stage_merge`, `seal`, `merge`, `merge_now`, `settle`, and `maintain` return
+    /// [`SqliteError::Stopped`], at their start or at the next check of a call that is running. `publish`, `publish_merge`, `add`,
+    /// `delete`, and `search` go on as before. See "Stopping the maintenance" in the module documentation.
+    pub fn stop_maintenance(&self, stop: bool) {
+        self.stopping.store(stop, Ordering::Relaxed);
+    }
+
+    /// `hook` is called with the name of the phase at each check of the stop flag, on the thread that checks: a test stops a call at a
+    /// phase from it, and a measurement finds the longest time between two checks. It is set once.
+    #[doc(hidden)]
+    pub fn on_maintenance_check(&self, hook: impl Fn(&'static str) + Send + Sync + 'static) {
+        let _ = self.check_hook.set(Box::new(hook));
+    }
+
+    /// whether the call that asks has to give up (`at` names the phase, for the tests)
+    fn stopped(&self, at: &'static str) -> bool {
+        if let Some(hook) = self.check_hook.get() {
+            hook(at);
+        }
+        self.stopping.load(Ordering::Relaxed)
+    }
+
+    fn check_stop(&self, at: &'static str) -> Result<()> {
+        if self.stopped(at) {
+            return Err(SqliteError::Stopped);
+        }
+        Ok(())
+    }
+
+    /// the tick of a graph build, called after every 32 inserts of each build thread
+    fn build_tick(&self) -> std::result::Result<(), Error> {
+        if self.stopped("build") {
+            return Err(Error::Closed);
+        }
+        Ok(())
+    }
+
+    /// a stop flag for work that goes on for a while after it has seen the flag: once true it stays true, so that a flag that is set and
+    /// cleared during a call cannot leave a result that was cut short
+    fn latched(&self, at: &'static str) -> impl Fn() -> bool + Sync + '_ {
+        let seen = AtomicBool::new(false);
+        move || {
+            if self.stopped(at) {
+                seen.store(true, Ordering::Relaxed);
+            }
+            seen.load(Ordering::Relaxed)
+        }
+    }
+
+    /// the graph of a finished build, unless the stop flag came: the repairs at the end of a build are then cut short and the graph is dropped
+    fn finish(&self, builder: GraphBuilder) -> Result<Built> {
+        let stop = self.latched("finish");
+        let built = builder.finish_until(&stop);
+        if stop() {
+            return Err(SqliteError::Stopped);
+        }
+        Ok(built)
     }
 
     /// With `Config::merge_mode` `Insert`: a merge that would take the rows hidden and inserted since the last build from all rows above
@@ -2210,6 +2308,7 @@ impl SqliteIndex {
     ) -> Result<Option<SealPlan>> {
         // the snapshot is read and released first: the graph is built with no read lock held, so a writer is not kept waiting (rollback-journal
         // mode); the publish check refuses a plan that a later write made stale
+        self.check_stop("start")?;
         let cache_before = cache_used(conn);
         let read = reading(conn, || {
             self.check_instance(conn)?;
@@ -2238,11 +2337,12 @@ impl SqliteIndex {
         // the in-memory tier builds from the same rows. The builder takes the array of the rows and keeps it: the rows are held once
         let tick = |_: &Pace, _: usize| {
             during_build();
-            Ok(())
+            self.build_tick()
         };
+        self.check_stop("build")?;
         let threads = self.cfg.build_threads as usize;
         let on_codes = codes.is_some();
-        match codes {
+        stoppable(match codes {
             Some(h) => {
                 builder.set_mean(h.means);
                 builder.add_many_codes(
@@ -2254,17 +2354,19 @@ impl SqliteIndex {
                     threads,
                     &mut Pace::new(),
                     &tick,
-                )?
+                )
             }
-            None => builder.add_many_owned(&ids, stored, threads, &mut Pace::new(), &tick)?,
-        }
+            None => builder.add_many_owned(&ids, stored, threads, &mut Pace::new(), &tick),
+        })?;
+        self.check_stop("build")?;
+        let stop = self.latched("effort");
         let vers: Vec<i64> = rows.iter().map(|r| r.1).collect();
         // the builder keeps the rows in the order in which they were added, which is the order of `rows`
         let segment = if on_codes && self.external() {
             // the exact scoring of the effort measurement reads the rows again here, after the read transaction (issue #747)
             let mut reread = self.reread(conn, &ids)?;
-            measured_segment_on_codes(
-                builder.finish(),
+            stoppable(measured_segment_on_codes(
+                self.finish(builder)?,
                 self.dim,
                 self.metric,
                 graph,
@@ -2275,10 +2377,11 @@ impl SqliteIndex {
                 // a seal has no inputs to take an effort from
                 0,
                 None,
-            )?
+                &stop,
+            ))?
         } else {
-            measured_segment(
-                builder.finish(),
+            stoppable(measured_segment(
+                self.finish(builder)?,
                 self.dim,
                 self.metric,
                 graph,
@@ -2287,8 +2390,8 @@ impl SqliteIndex {
                 self.order,
                 threads,
                 None,
-                NEVER,
-            )?
+                &stop,
+            ))?
         };
         crate::trim::give_back_freed();
         let new_watermark = rows
@@ -2390,6 +2493,7 @@ impl SqliteIndex {
             while let Some(r) = it.next()? {
                 if stepped.is_multiple_of(SCAN_CHECK_ROWS) {
                     scan_step(conn, &mut cache_base);
+                    self.check_stop("read")?;
                 }
                 stepped += 1;
                 one.clear();
@@ -2419,6 +2523,7 @@ impl SqliteIndex {
             while let Some(r) = it.next()? {
                 if stepped.is_multiple_of(SCAN_CHECK_ROWS) {
                     scan_step(conn, &mut cache_base);
+                    self.check_stop("read")?;
                 }
                 rows.push((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?));
                 stepped += 1;
@@ -2468,7 +2573,7 @@ impl SqliteIndex {
             )
             .into());
         }
-        self.warm_segments(conn)?;
+        self.warm_segments(conn, &mut || false)?;
         let _no_checkpoint = NoAutoCheckpoint::new(conn)?;
         let mut made: Option<(i64, i64)> = None;
         let published = atomically_unless(conn, || {
@@ -2714,7 +2819,7 @@ impl SqliteIndex {
                     }
                 }
             }
-            self.settle_gone(conn, &old_segments, &gone)?;
+            self.settle_gone(conn, &old_segments, &gone, &mut || false)?;
         }
         for (id, ver) in marks {
             let absorbed = planned.get(&id) == Some(&ver);
@@ -2761,12 +2866,21 @@ impl SqliteIndex {
     /// inserted again, its row exists and the mark stays (the tail reads it, and the insert wrote its own mark); if it is gone, no later
     /// state of the plan can bring a copy back. A copy in the segment that this call publishes is hidden by the caller (`gone` of a seal,
     /// `newly` of a merge).
-    fn settle_gone(&self, conn: &Connection, segments: &Loaded, gone: &[i64]) -> Result<()> {
+    fn settle_gone(
+        &self,
+        conn: &Connection,
+        segments: &Loaded,
+        gone: &[i64],
+        stop: &mut dyn FnMut() -> bool,
+    ) -> Result<()> {
         let mut drop = conn.prepare(&format!(
             "DELETE FROM {} WHERE seg = 0 AND id = ?1",
             self.t_del
         ))?;
-        for &id in gone {
+        for (k, &id) in gone.iter().enumerate() {
+            if k.is_multiple_of(64) && stop() {
+                return Err(SqliteError::Stopped);
+            }
             for (s, segment) in segments {
                 if segment.row_of(id).is_some() {
                     self.hide(conn, *s, id)?;
@@ -2780,12 +2894,12 @@ impl SqliteIndex {
     /// Reads the segments into the handle before a publish or a settle takes the write lock, when there are marks to settle: the settle asks
     /// each segment whether it holds the id, and a handle that has not searched yet would read every image while all writers wait. The
     /// transaction reads the segments that it sees again (a segment that arrived in between is read there).
-    fn warm_segments(&self, conn: &Connection) -> Result<()> {
+    fn warm_segments(&self, conn: &Connection, stop: &mut dyn FnMut() -> bool) -> Result<()> {
         if self.host.is_some() && conn.is_autocommit() {
             reading(conn, || {
                 self.check_instance(conn)?;
-                if !self.gone_marks(conn)?.is_empty() {
-                    self.segments(conn, &mut || false)?;
+                if !self.gone_marks(conn)?.is_empty() && self.segments(conn, stop)?.is_none() {
+                    return Err(SqliteError::Stopped);
                 }
                 Ok(())
             })?;
@@ -2833,17 +2947,24 @@ impl SqliteIndex {
     /// a search returns and moves no `version`, so a plan of a seal or a merge that is being built stays valid. It gives changed marks a new
     /// token, and replaces the `stamp` when an id left the log, so that every reader reads the whole log once. True when it changed anything.
     pub fn settle(&self, conn: &Connection) -> Result<bool> {
-        self.warm_segments(conn)?;
+        self.check_stop("start")?;
+        let mut stop = || self.stopped("settle");
+        self.warm_segments(conn, &mut stop)?;
         let _no_checkpoint = NoAutoCheckpoint::new(conn)?;
         atomically_unless(conn, || {
             self.check_instance(conn)?;
+            self.check_stop("settle")?;
             let gone = self.gone_marks(conn)?;
             if !gone.is_empty() {
-                let segments = self.segments(conn, &mut || false)?.unwrap_or_default();
-                self.settle_gone(conn, &segments, &gone)?;
+                let Some(segments) = self.segments(conn, &mut stop)? else {
+                    return Err(SqliteError::Stopped);
+                };
+                self.settle_gone(conn, &segments, &gone, &mut stop)?;
                 self.new_marks_token(conn)?;
             }
+            self.check_stop("settle")?;
             let (superseded, left) = self.cut_log(conn)?;
+            self.check_stop("settle")?;
             if left > 0 {
                 let stamped = conn.execute(
                     &format!(
@@ -2877,7 +2998,10 @@ impl SqliteIndex {
     /// Seals the tail into a segment (`prepare_seal` and `publish`, on this connection). False when the tail is empty.
     pub fn seal(&self, conn: &Connection) -> Result<bool> {
         match self.prepare_seal(conn)? {
-            Some(plan) => self.publish(conn, &plan),
+            Some(plan) => {
+                self.check_stop("publish")?;
+                self.publish(conn, &plan)
+            }
             None => Ok(false),
         }
     }
@@ -2927,6 +3051,7 @@ impl SqliteIndex {
         let mut put = |bytes: &[u8]| -> Result<()> {
             let k = parts;
             if staging.is_some() {
+                self.check_stop("stage")?;
                 if st.execute(params![seg, k, bytes, self.instance])? != 1 {
                     return Err(Error::Argument(
                         "this handle belongs to an index that was dropped and made again: open the index again".into(),
@@ -3045,8 +3170,12 @@ impl SqliteIndex {
             s = self.t_seg,
             m = self.t_manifest
         );
-        while conn.execute(&sql, params![below, self.instance])? > 0 {}
-        Ok(())
+        loop {
+            self.check_stop("stage")?;
+            if conn.execute(&sql, params![below, self.instance])? == 0 {
+                return Ok(());
+            }
+        }
     }
 
     /// Writes the image of `plan` to the database now, before `publish`, in transactions of at most `STAGE_BYTES` each, so that the publish
@@ -3062,6 +3191,7 @@ impl SqliteIndex {
                 Error::Argument("this plan was not built by this index handle".into()).into(),
             );
         }
+        self.check_stop("start")?;
         if plan.staged.is_some() {
             return Ok(true);
         }
@@ -3081,6 +3211,8 @@ impl SqliteIndex {
             _live: live,
         });
         drop(guard);
+        // the plan holds its staged image now, so a publish can use it whatever this says; the checkpoint is left to a later call
+        self.check_stop("stage")?;
         self.checkpoint_wal(conn)?;
         Ok(true)
     }
@@ -3092,6 +3224,7 @@ impl SqliteIndex {
                 Error::Argument("this plan was not built by this index handle".into()).into(),
             );
         }
+        self.check_stop("start")?;
         if plan.outputs.is_empty() || plan.outputs.iter().all(|o| o.staged.is_some()) {
             return Ok(!plan.outputs.is_empty());
         }
@@ -3126,6 +3259,7 @@ impl SqliteIndex {
         }
         kill_point!("stage.done");
         drop(guard);
+        self.check_stop("stage")?;
         self.checkpoint_wal(conn)?;
         Ok(true)
     }
@@ -3197,7 +3331,8 @@ impl SqliteIndex {
             m = self.t_manifest
         );
         let _guard = NoAutoCheckpoint::new(conn).ok().flatten();
-        loop {
+        // a host that stops the maintenance does not wait for the cleanup either: the next staging deletes what is left
+        while !self.stopped("cleanup") {
             let start = std::time::Instant::now();
             let n = match conn.execute(&sql, params![self.instance]) {
                 Ok(n) => n,
@@ -4289,6 +4424,7 @@ impl SqliteIndex {
             )
             .into());
         }
+        self.check_stop("start")?;
         let cache_before = cache_used(conn);
         let read = reading(conn, || {
             self.check_instance(conn)?;
@@ -4327,12 +4463,15 @@ impl SqliteIndex {
         let graph = self.cfg.graph;
         // the graph reads the 8-bit codes when the index has them (issue #747); the image keeps the parameters of the index
         let built_with = self.build_graph();
+        let tick = |_: &Pace, _: usize| self.build_tick();
+        let stop = self.latched("effort");
         let mut outputs = Vec::new();
         // balanced pieces: the fewest segments that the cap allows, of nearly equal size, in the order of the ids
         let pieces = rows.len().div_ceil(cap);
         // the pieces are cut from the end of the array, so that the rows are held once: the last piece is split off, and the first one is
         // what is left. The outputs are put back in the order of the ids
         for piece in (0..pieces).rev() {
+            self.check_stop("build")?;
             let (from, to) = piece_range(rows.len(), pieces, piece);
             let part = &rows[from..to];
             let ids: Vec<i64> = part.iter().map(|r| r.0).collect();
@@ -4358,8 +4497,13 @@ impl SqliteIndex {
                     builder = GraphBuilder::new(self.dim, self.metric, self.kernel, &on_fp32)?;
                     // the rows go in by id, as in a seal, with the stored form passed as a raw row, so a merge of the rows of a seal gives
                     // the graph of that seal; the builder keeps the array
-                    builder
-                        .add_many_owned(&ids, vectors, threads, &mut Pace::new(), &|_, _| Ok(()))?;
+                    stoppable(builder.add_many_owned(
+                        &ids,
+                        vectors,
+                        threads,
+                        &mut Pace::new(),
+                        &tick,
+                    ))?;
                 }
                 MergeRows::Codes(rows_codes) => {
                     let mean = rows_codes.mean(piece, self.dim);
@@ -4370,7 +4514,7 @@ impl SqliteIndex {
                     };
                     builder = GraphBuilder::new(self.dim, self.metric, self.kernel, &built_with)?;
                     builder.set_mean(mean);
-                    builder.add_many_codes(
+                    stoppable(builder.add_many_codes(
                         &ids,
                         h.codes,
                         h.base,
@@ -4378,8 +4522,8 @@ impl SqliteIndex {
                         h.norm,
                         threads,
                         &mut Pace::new(),
-                        &|_, _| Ok(()),
-                    )?;
+                        &tick,
+                    ))?;
                 }
                 MergeRows::Half(rows_half) => {
                     let mean = rows_half.mean(piece, self.dim);
@@ -4403,7 +4547,7 @@ impl SqliteIndex {
                     build.build_precision = Some(BuildPrecision::Fp16);
                     builder = GraphBuilder::new(self.dim, self.metric, self.kernel, &build)?;
                     builder.set_mean(mean);
-                    builder.add_many_half(
+                    stoppable(builder.add_many_half(
                         &ids,
                         h.half,
                         h.codes,
@@ -4412,16 +4556,17 @@ impl SqliteIndex {
                         h.norm,
                         threads,
                         &mut Pace::new(),
-                        &|_, _| Ok(()),
-                    )?;
+                        &tick,
+                    ))?;
                 }
             }
+            self.check_stop("build")?;
             let vers: Vec<i64> = part.iter().map(|r| r.1).collect();
             let segment = if matches!(stored, MergeRows::Codes(..)) && self.external() {
                 // the exact scoring of the effort measurement reads the rows again here, after the read transaction (issue #747)
                 let mut reread = self.reread(conn, &ids)?;
-                measured_segment_on_codes(
-                    builder.finish(),
+                stoppable(measured_segment_on_codes(
+                    self.finish(builder)?,
                     self.dim,
                     self.metric,
                     graph,
@@ -4431,10 +4576,11 @@ impl SqliteIndex {
                     Some(&mut reread),
                     inherited,
                     None,
-                )?
+                    &stop,
+                ))?
             } else {
-                measured_segment(
-                    builder.finish(),
+                stoppable(measured_segment(
+                    self.finish(builder)?,
                     self.dim,
                     self.metric,
                     graph,
@@ -4443,8 +4589,8 @@ impl SqliteIndex {
                     self.order,
                     threads,
                     None,
-                    NEVER,
-                )?
+                    &stop,
+                ))?
             };
             outputs.push(MergeOut {
                 rows: part.to_vec(),
@@ -4486,6 +4632,9 @@ impl SqliteIndex {
         let build = self.build_graph();
         let threads = self.cfg.build_threads as usize;
         let on_codes = matches!(stored, MergeRows::Codes(..));
+        let tick = |_: &Pace, _: usize| self.build_tick();
+        let stop = self.latched("effort");
+        self.check_stop("build")?;
         let copy = if on_codes {
             GraphBuilder::from_segment_codes
         } else {
@@ -4494,6 +4643,7 @@ impl SqliteIndex {
         let mut builder = copy(self.dim, self.metric, self.kernel, &build, &segment)?;
         // the hidden rows leave before the inserts: an added row may be the newer vector of the same id
         builder.delete_rows(&hidden);
+        self.check_stop("build")?;
         let dropped = hidden.iter().map(|b| b.count_ones() as usize).sum();
         let stats = InsertStats {
             kept: segment.ids.len() - dropped,
@@ -4503,7 +4653,7 @@ impl SqliteIndex {
         };
         let carried = Some(Carried::over(segment.info(), dropped, added.len()));
         drop(segment);
-        match stored {
+        stoppable(match stored {
             MergeRows::Codes(h) => builder.add_many_codes(
                 &added,
                 h.codes,
@@ -4512,19 +4662,20 @@ impl SqliteIndex {
                 h.norm,
                 threads,
                 &mut Pace::new(),
-                &|_, _| Ok(()),
-            )?,
+                &tick,
+            ),
             MergeRows::F32(vectors) => builder.add_many(
                 added.len(),
                 &|i| (added[i], &vectors[i * self.dim..(i + 1) * self.dim]),
                 false,
                 threads,
                 &mut Pace::new(),
-                &|_, _| Ok(()),
-            )?,
+                &tick,
+            ),
             MergeRows::Half(_) => unreachable!("an insert merge is not planned on fp16 rows"),
-        }
-        let built = builder.finish();
+        })?;
+        self.check_stop("build")?;
+        let built = self.finish(builder)?;
         // `rows` is in the order of the ids and holds every row of the graph (`plan_insert`)
         let ver_of = |id: &i64| rows[rows.partition_point(|r| r.0 < *id)].1;
         let vers: Vec<i64> = built.ids.iter().map(ver_of).collect();
@@ -4532,7 +4683,7 @@ impl SqliteIndex {
         let segment = if on_codes && self.external() {
             let ids = built.ids.clone();
             let mut reread = self.reread(conn, &ids)?;
-            measured_segment_on_codes(
+            stoppable(measured_segment_on_codes(
                 built,
                 self.dim,
                 self.metric,
@@ -4543,9 +4694,10 @@ impl SqliteIndex {
                 Some(&mut reread),
                 inherited,
                 carried,
-            )?
+                &stop,
+            ))?
         } else {
-            measured_segment(
+            stoppable(measured_segment(
                 built,
                 self.dim,
                 self.metric,
@@ -4555,8 +4707,8 @@ impl SqliteIndex {
                 self.order,
                 threads,
                 carried,
-                NEVER,
-            )?
+                &stop,
+            ))?
         };
         let out = MergeOut {
             rows: rows.to_vec(),
@@ -4596,9 +4748,12 @@ impl SqliteIndex {
 
     fn read_merge(&self, conn: &Connection, force: bool) -> Result<Option<MergeRead>> {
         self.require_merge_columns(conn)?;
-        let segments = self.segments(conn, &mut || false)?.unwrap_or_default();
+        let Some(segments) = self.segments(conn, &mut || self.stopped("load"))? else {
+            return Err(SqliteError::Stopped);
+        };
         let mut hidden = Vec::with_capacity(segments.len());
         for (id, segment) in &segments {
+            self.check_stop("load")?;
             hidden.push(self.hidden_bits(conn, *id, segment)?);
         }
         let shapes: Vec<Shape> = segments
@@ -4657,6 +4812,7 @@ impl SqliteIndex {
             }
         }
         rows.sort_by_key(|r| r.0);
+        self.check_stop("read")?;
         let insert = self.plan_insert(conn, &segments, &shapes, &idx, &hidden, &rows)?;
         // an insert merge reads the rows of the other inputs only
         let others: Vec<(i64, i64)>;
@@ -4838,6 +4994,7 @@ impl SqliteIndex {
         for (n, &(id, _)) in rows.iter().enumerate() {
             if n.is_multiple_of(SCAN_CHECK_ROWS) {
                 scan_step(conn, &mut cache_base);
+                self.check_stop("read")?;
             }
             let at = stored.len();
             if read_vector_into(read, id, &mut stored, self.dim, prec)? != Some(true) {
@@ -4872,6 +5029,7 @@ impl SqliteIndex {
             for (k, &(id, _)) in rows[from..to].iter().enumerate() {
                 if (from + k).is_multiple_of(SCAN_CHECK_ROWS) {
                     scan_step(conn, &mut cache_base);
+                    self.check_stop("read")?;
                 }
                 row.clear();
                 if read_vector_into(read, id, &mut row, self.dim, prec)? != Some(true) {
@@ -4906,6 +5064,7 @@ impl SqliteIndex {
         for (k, &(id, _)) in rows.iter().enumerate() {
             if k.is_multiple_of(SCAN_CHECK_ROWS) {
                 scan_step(conn, &mut cache_base);
+                self.check_stop("read")?;
             }
             row.clear();
             if read_vector_into(read, id, &mut row, self.dim, prec)? != Some(true) {
@@ -4960,6 +5119,7 @@ impl SqliteIndex {
         for (k, &(id, _)) in rows.iter().enumerate() {
             if k.is_multiple_of(SCAN_CHECK_ROWS) {
                 scan_step(conn, &mut cache_base);
+                self.check_stop("read")?;
             }
             row.clear();
             if read_vector_into(read, id, &mut row, dim, prec)? != Some(true) {
@@ -5203,7 +5363,7 @@ impl SqliteIndex {
                     .filter(|(s, _)| !plan.inputs.iter().any(|i| i.0 == *s))
                     .map(|(s, g)| (*s, Arc::clone(g)))
                     .collect();
-                self.settle_gone(conn, &remaining, &self.gone_marks(conn)?)?;
+                self.settle_gone(conn, &remaining, &self.gone_marks(conn)?, &mut || false)?;
                 self.new_marks_token(conn)?;
                 kill_point!("merge.marks_settled");
             }
@@ -5231,7 +5391,10 @@ impl SqliteIndex {
     /// due or the plan was stale. Call it outside a transaction.
     pub fn merge(&self, conn: &Connection) -> Result<bool> {
         match self.prepare_merge(conn, false)? {
-            Some(plan) => self.publish_merge(conn, &plan),
+            Some(plan) => {
+                self.check_stop("publish")?;
+                self.publish_merge(conn, &plan)
+            }
             None => Ok(false),
         }
     }
@@ -5240,7 +5403,10 @@ impl SqliteIndex {
     /// file tier).
     pub fn merge_now(&self, conn: &Connection) -> Result<bool> {
         match self.prepare_merge(conn, true)? {
-            Some(plan) => self.publish_merge(conn, &plan),
+            Some(plan) => {
+                self.check_stop("publish")?;
+                self.publish_merge(conn, &plan)
+            }
             None => Ok(false),
         }
     }
@@ -5256,12 +5422,14 @@ impl SqliteIndex {
             )
             .into());
         }
+        self.check_stop("start")?;
         let mut done = Maintained::default();
         // each publish is staged first (the image is written in small transactions) and the WAL is checkpointed outside the publish
         if self.tail_rows(conn)? >= self.cfg.tail_limit as usize
             && let Some(mut plan) = self.prepare_seal(conn)?
         {
             self.stage_seal(conn, &mut plan)?;
+            self.check_stop("publish")?;
             if self.publish(conn, &plan)? {
                 done.sealed += 1;
             }
@@ -5272,6 +5440,7 @@ impl SqliteIndex {
                 break;
             };
             self.stage_merge(conn, &mut plan)?;
+            self.check_stop("publish")?;
             if !self.publish_merge(conn, &plan)? {
                 break;
             }
@@ -5279,10 +5448,12 @@ impl SqliteIndex {
         }
         // updates of the same rows, or deletes only, fill no tail and seal nothing: the change log is cut when it is long, and the marks of the
         // deleted rows are settled when `tail_limit` of them have piled up
+        self.check_stop("settle")?;
         if self.settle_due(conn)? && self.settle(conn)? {
             done.settled += 1;
         }
         if done.sealed + done.merged + done.settled > 0 {
+            self.check_stop("publish")?;
             self.checkpoint_wal(conn)?;
         }
         Ok(done)

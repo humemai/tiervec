@@ -167,6 +167,23 @@ Searching new rows exactly until they are indexed makes every write visible at o
 - **Update while searching**, then **age** the index, and compare the aged index with a fresh one over the same rows.
 - **Check the answers**, not only speed: a deleted row must never come back, and a new row must be found. In two 100,000-row checks, hnswlib missed 5 of 5,671 new rows each time, and none of them was found at the highest effort ([measured](../research/752-core-bakeoff/README.md#the-aging-workload)).
 
+## Why these six in the fair round
+
+Fourteen libraries ran in the screening, and six are in the [fair round](../research/752-core-bakeoff/README.md#the-fair-round-the-rules-written-before-its-runs): tiervec, FAISS, Qdrant, DiskANN3, vsag, and RaBitQ-Library. The table has one plain reason for each of the other eight. **The screening was not a ranking:** single runs, under less equal rules than the fair round (different cores, settings, and load beside them). A figure can come from my settings or my adapter, not from the library.
+
+| Library | Reason | Size and cores | Source |
+|---|---|---|---|
+| usearch | Its 8-bit codes reached a lowest recall of 0.854 (float32: 0.947), under the limit of 0.95. | 1,000,000 vectors, 4 cores | [results](../research/752-core-bakeoff/RESULTS.md) |
+| hnswlib | Only float32 in this test, and the fair round is 8-bit codes only. Peak own memory 3.8 GiB. | 1,000,000 vectors, 4 cores | [results](../research/752-core-bakeoff/RESULTS.md) |
+| Intel SVS | Its LVQ and LeanVec codes are only in a closed binary. Its open 8-bit codes did not reach the tuning target of 0.95 (0.949 at window 500). | 100,000 vectors (the 8-bit check) | [claimed](https://github.com/intel/ScalableVectorSearch/blob/919925a56218da10ee4ae0cb8a2124ee96fdf3fd/README.md?plain=1#L36), [measured](../research/752-core-bakeoff/README.md#the-svs-adapter-adapterssvs) |
+| NGT | One operation took 7.4 s, over the limit of 1 s. It also lost the most recall in the aging test (-0.022 against a fresh index). | 1,000,000 vectors, 4 cores; 100,000 vectors, 2 cores | [results](../research/752-core-bakeoff/RESULTS.md) |
+| ScaNN | Pauses of up to 0.56 s in the aging test. This is within the limit of 1 s, and it met the limits there. | 100,000 vectors, 2 cores | [results](../research/752-core-bakeoff/RESULTS.md) |
+| Lance | Did not keep up with the stream: both runs of the write mix and the aging run shown here were stopped. It ran with one partition. | 1,000,000 and 100,000 vectors, 2 cores | [results](../research/752-core-bakeoff/RESULTS.md) |
+| Lucene | Java (see below). With 8-bit codes it also had a lowest recall of 0.943 and one operation of 2.3 s. | 1,000,000 vectors, 4 cores | [results](../research/752-core-bakeoff/RESULTS.md) |
+| JVector | Java (see below). No run got through the whole stream: in the run shown here the cleanup held back writes for 94 s. | 1,000,000 vectors, 2 cores | [measured](#jvector), [results](../research/752-core-bakeoff/RESULTS.md) |
+
+Lucene and JVector are Java. A database that is not written in Java would have to start a JVM inside its own process to embed them.
+
 ## The libraries
 
 "Version" is the version the bake-off adapter pins. Where the source was read at another commit, the links show which. In these lists, a statement without its own mark comes from the adapter's source and its README section, or from the files that pin the version (**code**). The exception is the list of index and code types that a project offers, which is **claimed** by the project.

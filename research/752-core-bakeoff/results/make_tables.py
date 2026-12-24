@@ -13,6 +13,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
+import pick  # noqa: E402  (the rule that picks the setting of each library)
 import summarize  # noqa: E402  (the rows of `beside` and `filtered` lines are made there)
 
 OUT = HERE.parent / "RESULTS.md"
@@ -351,6 +352,38 @@ How to read the tables:
 """
 
 
+TUNE_KITS = "fair-752-tune-"  # the kits that choose the settings of the fair round
+TUNED = ("tiervec", "faiss", "diskann3", "rabitq", "vsag", "qdrant")
+
+
+def tuning_intro(runs):
+    """What stands above the tables of the tuning runs, with the setting of each library by the rule of pick.py."""
+    out = [
+        "These are the tuning runs of the [fair round](README.md#the-fair-round-the-rules-written-before-its-runs): "
+        f"one run of each setting, {len(runs):,} runs with the repeats, with up to two runs beside each other on a shared "
+        "machine, and seed 2. **They are only for choosing the settings of each library. They do not compare the libraries.** "
+        "A run that was repeated on newer code is marked as replaced.\n",
+        "Picked by the rule of [`pick.py`](results/pick.py):\n",
+    ]
+    for adapter in TUNED:
+        here = {r["run"]: r for r in runs if r["adapter"] == adapter and not r.get("replaced_by")}
+        if not here:
+            continue
+        name, why = pick.pick([(k.removesuffix("-write"), here[k]["result"]) for k in sorted(here)])
+        r = here[f"{name}-write"]["result"]
+        if why.startswith("eligible"):
+            said = "eligible"
+        else:
+            missed = []
+            if r and r.get("target_met") is False:
+                missed.append("it missed the tuning target of recall 0.97")
+            if r and r["recall_min"] < pick.RECALL_LIMIT:
+                missed.append(f"its lowest recall {r['recall_min']:.3f} is under the limit of {pick.RECALL_LIMIT}")
+            said = "no setting is eligible" + (": " + " and ".join(missed) if missed else "")
+        out.append(f"- {NAMES[adapter]}: `{name}` ({said}).")
+    return out + [""]
+
+
 def size(r):
     """The rows of the first load. A stopped run has no result line: its kit says it, or, in an older file, its test."""
     return (r.get("result") or {}).get("n") or r.get("n") or MAIN_N[r["test"]]
@@ -518,8 +551,11 @@ def render(runs, side=()):
     sections = {(r["test"], size(r)) for r in runs}
     for test, n in sorted(sections, key=lambda s: (list(TITLES).index(s[0]), s[1] != MAIN_N[s[0]], s[1])):
         here = [r for r in runs if (r["test"], size(r)) == (test, n)]
-        out.append(f"\n## {TITLES[test]} at {n:,} vectors\n")
-        if n != MAIN_N[test]:
+        tuning = test == "write" and n != MAIN_N[test] and all(r["kit"].startswith(TUNE_KITS) for r in here)
+        out.append(f"\n## {'Tuning' if tuning else TITLES[test]} at {n:,} vectors\n")
+        if tuning:
+            out += tuning_intro(here)
+        elif n != MAIN_N[test]:
             out.append("These runs choose the settings of each library for the larger test. They do not compare the libraries.\n")
         if test == "write":
             out.append("The lowest recall is over 100 queries at each checkpoint.\n")

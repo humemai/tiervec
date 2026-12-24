@@ -1,15 +1,19 @@
 #!/usr/bin/env bash
-# The update test of humemai/tiervec#723 for SQLite's vec1 (arms vec1-flat and vec1-ivf, src/vec1.rs): the stream and the settings of the
-# kit of dkm and tiervec, so that summarize.py can put the results of the two side by side. The Worker starts it as `bash ./run_ab.sh` with OUT=<label>.
-#   build                   clone at the pin and build the program (untimed)
-#   smoke                   the write mix at 20,000 rows for the two arms: every operation done, no deleted row returned, new rows found,
-#                           rows scored at every checkpoint, the open time after a close, the retrain of vec1-ivf (untimed)
-#   truth-<size>-write      the exact answers of the stream (untimed)
-#   <size>-write-<arm>-r<i> one run: load, choice of the effort, the stream at 200 operations per second, then the open time of the database
-#                           it leaves, and for vec1-ivf a retrain; with a quota of 4 cores (timed).
-#                           size 100k 1m, i 1 2 3, arm vec1-flat vec1-ivf
-#   summary                 one table per size of every run of this kit
-# Results: results/$OUT/{result.jsonl, open.json, retrain.json (vec1-ivf), host.json, console.txt, env.txt}. host.json: what else used the host during a timed run.
+# The comparison inside SQLite of humemai/tiervec#723 at 1,000,000 vectors: DiskANN3 (arm dkm), tiervec's own SQLite adapter (tv-seg-rc,
+# src/tv.rs) and SQLite's vec1 (vec1-ivf, vec1-flat, src/vec1.rs), from one commit and one program, on one stream. Two runs go at the same
+# time, one per disk: the label names the disk. The Worker starts it as `bash ./run_ab.sh` with OUT=<label>.
+#   build                  clone at the pin, build the program, and put on each disk the program, the queries and the first rows of the
+#                          pool (untimed)
+#   smoke                  the write mix at 20,000 rows for the four arms: every operation done, no deleted row returned, new rows found,
+#                          rows scored at every checkpoint, for tiervec at least one seal and one merge, the open time after a close, the
+#                          retrain of vec1-ivf (untimed)
+#   truth-1m               the exact answers of the stream, one copy on each disk (untimed)
+#   1m-<arm>-r<i>-<disk>   one run: load, choice of the effort, the stream at 200 operations per second, then the open time of the database
+#                          it leaves, and for vec1-ivf a retrain; with a quota of 4 cores (timed). arm dkm tv-seg-rc vec1-ivf vec1-flat,
+#                          i 1 2 3, disk bulk home. The databases of the run are removed when its figures are taken.
+#   summary                one table of every run of this kit
+# Results: results/$OUT/{result.jsonl, open.json, retrain.json (vec1-ivf), disk.json, host.json, console.txt, env.txt}. host.json: what else
+# used the host during a timed run (the run of the other lane included).
 # Exit: 0 ran (the table says whether the limits are met), 2 usage or SHA256SUMS, 3 the program failed, 4 precondition, 5 cpus.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; cd "$HERE"
@@ -18,16 +22,36 @@ sha256sum --quiet -c SHA256SUMS || { echo "the files differ from SHA256SUMS: cop
 set -a; . ./config.env; set +a
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 [[ "$KIT_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "KIT_SHA is not a commit: make the kit with make_kit.sh" >&2; exit 2; }
-ARMS=(vec1-flat vec1-ivf)
-RUN='^(100k|1m)-write-(vec1-flat|vec1-ivf)-r([123])$'
-[[ "$OUT" =~ ^(build|smoke|summary|truth-(100k|1m)-write)$ || "$OUT" =~ $RUN ]] || { echo "unknown OUT $OUT" >&2; exit 2; }
+ARMS=(dkm tv-seg-rc vec1-ivf vec1-flat)
+RUN='^1m-(dkm|tv-seg-rc|vec1-ivf|vec1-flat)-r([123])-(bulk|home)$'
+[[ "$OUT" =~ ^(build|smoke|summary|truth-1m)$ || "$OUT" =~ $RUN ]] || { echo "unknown OUT $OUT" >&2; exit 2; }
+DISK=bulk
+[[ "$OUT" =~ $RUN ]] && DISK="${BASH_REMATCH[3]}"
+work_of() { case "$1" in bulk) echo "$WORK_BULK" ;; home) echo "$WORK_HOME" ;; esac; }
+WORK="$(work_of "$DISK")"
 R="$HERE/results/$OUT"; mkdir -p "$R" "$WORK/tmp"
 export TMPDIR="$WORK/tmp" CARGO_BUILD_JOBS=4
 allowed="$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status)"
-{ date -Is; hostname; echo "label $OUT sha $KIT_SHA cpus $allowed"; cat /proc/loadavg; grep -E 'MemTotal|MemAvailable' /proc/meminfo; } >> "$R/env.txt"
-SRC="$WORK/tiervec"; C="$SRC/research/723-reuse/diskann3-memory"; BIN="$C/target/release/diskann3-memory-proto"
+{ date -Is; hostname; echo "label $OUT sha $KIT_SHA cpus $allowed disk $DISK work $WORK"; cat /proc/loadavg; grep -E 'MemTotal|MemAvailable' /proc/meminfo; df -h "$WORK"; } >> "$R/env.txt"
+SRC="$WORK_BULK/tiervec"; C="$SRC/research/723-reuse/diskann3-memory"
+BIN="$WORK/bin/diskann3-memory-proto"; DATA_POOL="$WORK/data/pool.bin"; DATA_QUERIES="$WORK/data/queries.bin"
 fail() { echo "FINAL FAIL $1" | tee -a "$R/console.txt" >&2; exit "${2:-3}"; }
+le32() { local v="$1" i; for i in 0 1 2 3; do printf '%b' "\\x$(printf '%02x' $(((v >> (8 * i)) & 255)))"; done; }
+# the first POOL_ROWS rows of the pool, with their own header (u32 n, u32 d), and the queries, on the disk of a lane
+data_on() { # work folder
+    [ -s "$POOL" ] && [ -s "$QUERIES" ] || fail "pool or queries missing: $POOL $QUERIES" 4
+    mkdir -p "$1/data"
+    local n d bytes
+    n="$(od -An -tu4 -N4 "$POOL" | tr -d ' ')"; d="$(od -An -tu4 -j4 -N4 "$POOL" | tr -d ' ')"
+    [ "$n" -ge "$POOL_ROWS" ] || fail "the pool holds $n rows, $POOL_ROWS are needed" 4
+    bytes=$((POOL_ROWS * d * 4))
+    { le32 "$POOL_ROWS"; le32 "$d"; dd if="$POOL" bs=4M iflag=skip_bytes,count_bytes skip=8 count="$bytes" status=none; } > "$1/data/pool.bin.tmp"
+    [ "$(stat -c %s "$1/data/pool.bin.tmp")" = $((bytes + 8)) ] || fail "short copy of the pool"
+    mv "$1/data/pool.bin.tmp" "$1/data/pool.bin"
+    cp "$QUERIES" "$1/data/queries.bin"
+}
 if [ "$OUT" = build ]; then
+    mkdir -p "$WORK_BULK" "$WORK_HOME"
     [ -d "$SRC/.git" ] || git clone -q "$REPO" "$SRC"
     git -C "$SRC" fetch -q origin
     git -C "$SRC" cat-file -e "$KIT_SHA^{commit}" 2> /dev/null || git -C "$SRC" fetch -q origin "$KIT_SHA"
@@ -35,24 +59,43 @@ if [ "$OUT" = build ]; then
     [ -z "$(git -C "$SRC" status --porcelain --untracked-files=no)" ] || fail "edited files in $SRC: the build would not be the pin" 4
     # from the crate's folder: its rust-toolchain.toml names the compiler
     (cd "$C" && CARGO_TARGET_DIR="$C/target" KIT_PIN="$KIT_SHA" cargo build --release --locked) > "$R/build.log" 2>&1 || { tail -n 30 "$R/build.log"; fail build; }
-    echo "$KIT_SHA" > "$WORK/BUILT"; echo "FINAL PASS build" | tee -a "$R/console.txt"; exit 0
+    for disk in bulk home; do
+        w="$(work_of "$disk")"
+        mkdir -p "$w/bin" "$w/tmp"
+        cp "$C/target/release/diskann3-memory-proto" "$w/bin/"
+        data_on "$w"
+        echo "$KIT_SHA" > "$w/BUILT"
+        df -h "$w" | tee -a "$R/console.txt"
+    done
+    echo "FINAL PASS build" | tee -a "$R/console.txt"; exit 0
 fi
 [ "$(cat "$WORK/BUILT" 2> /dev/null)" = "$KIT_SHA" ] || fail "not built at $KIT_SHA: run OUT=build" 4
 export KIT_PIN_EXPECT="$KIT_SHA"
-[ -s "$POOL" ] && [ -s "$QUERIES" ] || fail "pool or queries missing: $POOL $QUERIES" 4
+[ -s "$DATA_POOL" ] && [ -s "$DATA_QUERIES" ] || fail "no data on $DISK: run OUT=build" 4
 # settings.tsv: size, rows, operations, SQLite page cache in MiB
 field() { awk -F'\t' -v s="$1" -v f="$2" '$1==s{print $f}' settings.tsv; }
-truth_name() { echo "truth-write-$(field "$1" 2)-$(field "$1" 3).bin"; }
+truth_name() { echo "truth-write-$(field 1m 2)-$(field 1m 3).bin"; }
 gen() { # n ops out
-    "$BIN" gen --metric "$METRIC" --pool "$POOL" --queries "$QUERIES" --n "$1" --ops "$2" --mix write --seed 1 --out "$3" >> "$R/console.txt" 2>&1
+    "$BIN" gen --metric "$METRIC" --pool "$DATA_POOL" --queries "$DATA_QUERIES" --n "$1" --ops "$2" --mix write --seed 1 --out "$3" >> "$R/console.txt" 2>&1
+}
+# the program's arm of an arm of this kit
+kind_of() {
+    case "$1" in
+        tv-seg-rc) echo tv-segments-recheck ;;
+        dkm | vec1-ivf | vec1-flat) echo "$1" ;;
+        *) return 1 ;;
+    esac
 }
 run() { # n ops truth arm outdir; the database stays in $w until the open time is read and vec1-ivf is retrained
-    local db="$w/$4-write-$1-r1.db"
-    "$BIN" stream --metric "$METRIC" --arm "$4" --n "$1" --ops "$2" --mix write --rate 200 --target "$TARGET" --pool "$POOL" \
-        --queries "$QUERIES" --truth "$3" --work "$w" --out "$5/result.jsonl" >> "$R/console.txt" 2>&1 &&
-        "$BIN" opentime --arm "$4" --metric "$METRIC" --db "$db" 2>> "$R/console.txt" >> "$5/open.json" &&
-        if [ "$4" = vec1-ivf ]; then
-            "$BIN" vec1retrain --metric "$METRIC" --db "$db" --queries "$QUERIES" --truth "$3" --result "$5/result.jsonl" \
+    local kind; kind="$(kind_of "$4")"
+    local db="$w/$kind-write-$1-r1.db"
+    # the settings of dkm come from the environment: the defaults of the program, but for these
+    local with=(env -u DKM_RERANK -u DKM_SIGMAS DKM_APPLY=background DKM_THREADS="$BUILD_THREADS")
+    "${with[@]}" "$BIN" stream --metric "$METRIC" --arm "$kind" --n "$1" --ops "$2" --mix write --rate 200 --target "$TARGET" --pool "$DATA_POOL" \
+        --queries "$DATA_QUERIES" --truth "$3" --work "$w" --out "$5/result.jsonl" >> "$R/console.txt" 2>&1 &&
+        "${with[@]}" "$BIN" opentime --arm "$kind" --metric "$METRIC" --db "$db" 2>> "$R/console.txt" >> "$5/open.json" &&
+        if [ "$kind" = vec1-ivf ]; then
+            "$BIN" vec1retrain --metric "$METRIC" --db "$db" --queries "$DATA_QUERIES" --truth "$3" --result "$5/result.jsonl" \
                 2>> "$R/console.txt" > "$5/retrain.json"
         fi
 }
@@ -65,19 +108,21 @@ host_json() { # snapshot before, snapshot after
     awk -v a="$1" -v b="$2" -v hz="$(getconf CLK_TCK)" 'BEGIN{split(a,x," "); split(b,y," "); t=y[1]-x[1]; if(t<=0)t=1; o=((y[2]-x[2])/hz-(y[3]-x[3])/1e6)/t
         printf "{\"seconds\":%.0f,\"other_cores\":%.2f,\"disk_stall\":%.4f}\n", t, o<0?0:o, (y[4]-x[4])/1e6/t}'
 }
+disk_json() { printf '{"disk":"%s","work":"%s","device":"%s"}\n' "$DISK" "$WORK" "$(findmnt -no SOURCE -T "$WORK")" > "$1/disk.json"; }
 case "$OUT" in
-    truth-*)
-        size="${OUT#truth-}"; size="${size%-write}"; t="$WORK/$(truth_name "$size")"
-        gen "$(field "$size" 2)" "$(field "$size" 3)" "$t.tmp" || fail truth
+    truth-1m)
+        t="$WORK_BULK/$(truth_name)"
+        gen "$(field 1m 2)" "$(field 1m 3)" "$t.tmp" || fail truth
         mv "$t.tmp" "$t"
-        sha256sum "$t" | tee -a "$R/console.txt" ;;
+        cp "$t" "$WORK_HOME/$(truth_name).tmp" && mv "$WORK_HOME/$(truth_name).tmp" "$WORK_HOME/$(truth_name)"
+        sha256sum "$t" "$WORK_HOME/$(truth_name)" | tee -a "$R/console.txt" ;;
     smoke)
         w="$WORK/run/smoke"; rm -rf "$w"; mkdir -p "$w"
-        export DK_CACHE_MIB; DK_CACHE_MIB="$(field 100k 4)"
+        export DK_CACHE_MIB; DK_CACHE_MIB="$(field 1m 4)"
         gen "$SMOKE_N" "$SMOKE_OPS" "$w/truth.bin" || fail "smoke truth"
         dirs=()
         for a in "${ARMS[@]}"; do
-            d="$R/$a"; mkdir -p "$d"; : > "$d/result.jsonl"; : > "$d/open.json"
+            d="$R/$a"; mkdir -p "$d"; : > "$d/result.jsonl"; : > "$d/open.json"; disk_json "$d"
             run "$SMOKE_N" "$SMOKE_OPS" "$w/truth.bin" "$a" "$d" || fail "smoke $a"
             dirs+=("$d")
         done
@@ -86,20 +131,21 @@ case "$OUT" in
         rm -rf "$w" ;;
     summary)
         dirs=()
-        for d in "$HERE"/results/*-write-*-r[123]; do [ -d "$d" ] && dirs+=("$d"); done
+        for d in "$HERE"/results/1m-*-r[123]-*; do [ -d "$d" ] && dirs+=("$d"); done
         [ "${#dirs[@]}" -gt 0 ] || fail "no runs under results/" 4
         uv run --no-project python -I "$C/kit-sqlmem/summarize.py" "${dirs[@]}" > "$R/table.md" || { cat "$R/table.md"; fail summary; }
         cat "$R/table.md" ;;
     *)
         [[ "$OUT" =~ $RUN ]]
-        size="${BASH_REMATCH[1]}"; arm="${BASH_REMATCH[2]}"
-        t="$WORK/$(truth_name "$size")"; [ -s "$t" ] || fail "no truth: run OUT=truth-$size-write" 4
+        arm="${BASH_REMATCH[1]}"
+        t="$WORK/$(truth_name)"; [ -s "$t" ] || fail "no truth: run OUT=truth-1m" 4
         [ "${HUMEM_HOST_CPU:-}" = 4 ] || fail "a quota of ${HUMEM_HOST_CPU:-no} cores, the run takes 4" 5
         [ "$allowed" = "${HUMEM_HOST_CPUS:-}" ] || fail "cpus $allowed, given ${HUMEM_HOST_CPUS:-none}" 5
-        export DK_CACHE_MIB; DK_CACHE_MIB="$(field "$size" 4)"
-        w="$WORK/run/$OUT"; rm -rf "$w"; mkdir -p "$w"; : > "$R/result.jsonl"; : > "$R/open.json"
+        export DK_CACHE_MIB; DK_CACHE_MIB="$(field 1m 4)"
+        # the run folder of this label, and nothing else, is removed: before the run, and when its figures are taken
+        w="$WORK/run/$OUT"; rm -rf "$w"; mkdir -p "$w"; : > "$R/result.jsonl"; : > "$R/open.json"; disk_json "$R"
         before="$(snap)"
-        run "$(field "$size" 2)" "$(field "$size" 3)" "$t" "$arm" "$R" || { rm -rf "$w"; fail "$OUT"; }
+        run "$(field 1m 2)" "$(field 1m 3)" "$t" "$arm" "$R" || { rm -rf "$w"; fail "$OUT"; }
         host_json "$before" "$(snap)" > "$R/host.json"
         ls -l "$w" >> "$R/console.txt"; rm -rf "$w"
         [ "$(wc -l < "$R/result.jsonl")" = 1 ] || fail "no result row"

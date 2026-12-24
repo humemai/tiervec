@@ -99,6 +99,7 @@ if args and args[0] == "--smoke":
     smoke_ops, args = int(args[1]), args[2:]
 
 runs, problems, stopped = {}, [], []  # (rows, ops) -> arm -> list of measures
+disks = {}  # (rows, ops, arm) -> the disk of each run that names one
 for d in map(pathlib.Path, args):
     f = d / "result.jsonl"
     results = [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
@@ -112,6 +113,8 @@ for d in map(pathlib.Path, args):
     after = json.loads((d / "retrain.json").read_text()) if (d / "retrain.json").exists() else {}
     m.update({name: (after.get(key), dec) for name, key, dec in AFTER})
     runs.setdefault((r["n"], r["ops"]), {}).setdefault(r["kind"], []).append(m)
+    if (d / "disk.json").exists():
+        disks.setdefault((r["n"], r["ops"], r["kind"]), []).append(json.loads((d / "disk.json").read_text())["disk"])
     if r["kind"] in VEC1 and r["aborted_at_op"]:
         stopped.append(
             f"{d.name}: {r['kind']} aborted, too far behind, at operation {r['aborted_at_op']:,} of {r['ops']:,}; "
@@ -130,8 +133,8 @@ for d in map(pathlib.Path, args):
 
 if smoke_ops is not None:
     seen = sorted(k for arms in runs.values() for k in arms)
-    if seen not in (sorted(a for a, _, _ in ARMS if a not in VEC1), sorted(VEC1), sorted(a for a, _, _ in ARMS)):
-        problems.append(f"the smoke has the runs {seen}, not the five arms, the two vec1 arms, or all seven")
+    if seen != sorted(["dkm", "tv-segments-recheck", *VEC1]):
+        problems.append(f"the smoke has the runs {seen}, not the four arms of the kit")
 for (n, ops), arms in sorted(runs.items()):
     cols = [(a, name, group) for a, name, group in ARMS if a in arms]
     print(f"\n{n:,} rows, {ops:,} operations. Compare only columns of one group.\n")
@@ -139,6 +142,9 @@ for (n, ops), arms in sorted(runs.items()):
     print("|---|" + "---|" * len(cols))
     print("| group | " + " | ".join(group for _, _, group in cols) + " |")
     print("| runs | " + " | ".join(str(len(arms[a])) for a, _, _ in cols) + " |")
+    on = [disks.get((n, ops, a), []) for a, _, _ in cols]
+    if any(on):
+        print("| runs on each disk | " + " | ".join(", ".join(f"{x} {v.count(x)}" for x in sorted(set(v))) or "not recorded" for v in on) + " |")
     for m in arms[cols[0][0]][0]:
         if m in [name for name, _, _ in AFTER] and all(run[m][0] is None for a, _, _ in cols for run in arms[a]):
             continue

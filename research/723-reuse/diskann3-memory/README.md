@@ -91,7 +91,7 @@ The arms `tv-segments` and `tv-onegraph-t5000` ([`src/tv.rs`](src/tv.rs)) run ti
 
 ## SQLite's vec1 on the same stream
 
-The arms `vec1-flat` and `vec1-ivf` ([`src/vec1.rs`](src/vec1.rs)) run SQLite's own vector extension on the stream of the other arms, to show whether a new engine clearly beats what HumemDB uses today. The source is the file that HumemDB ships ([`vec1/PIN`](vec1/PIN)), compiled against the harness's SQLite 3.55.0 (HumemDB runs it on 3.54.1), with a second AVX2 object as HumemDB builds it. The kit is [`kit-sqlmem/`](kit-sqlmem/).
+The arms `vec1-flat` and `vec1-ivf` ([`src/vec1.rs`](src/vec1.rs)) run SQLite's own vector extension on the stream of the other arms, to show whether a new engine clearly beats what HumemDB uses today. The source is the file that HumemDB ships ([`vec1/PIN`](vec1/PIN)), compiled against the harness's SQLite 3.55.0 (HumemDB runs it on 3.54.1), with a second AVX2 object as HumemDB builds it. The kit, [`kit-sqlmem/`](kit-sqlmem/), runs `dkm`, tiervec's segments with the recheck, and the two vec1 arms at 1,000,000 vectors, two runs at a time on two disks.
 
 | arm | what it is |
 |---|---|

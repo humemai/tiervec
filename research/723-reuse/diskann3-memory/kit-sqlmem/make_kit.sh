@@ -11,7 +11,11 @@ cat > "$DEST/config.env" <<EOT
 # Pins of the kit $NAME (humemai/tiervec#723). In SHA256SUMS: a change is a new kit.
 KIT_SHA=$SHA
 REPO="\${KIT_REPO:-https://github.com/humemai/tiervec.git}"
-WORK="\${KIT_WORK:-/bulk/tk/sqlmem-723v-work}"
+# one work folder per disk: two runs at a time, never on one disk
+WORK_BULK="\${KIT_WORK_BULK:-/bulk/tk/sqlmem-723v-work}"
+WORK_HOME="\${KIT_WORK_HOME:-/home/tk/sqlmem-723v-work}"
+# the rows of the pool that each disk gets: 1,000,000 to load and the fresh vectors of 600,000 operations
+POOL_ROWS="\${KIT_POOL_ROWS:-1500000}"
 POOL="\${KIT_POOL:-/bulk/tk/mmdb-data/vectors/wiki-cohere-768/wikipedia_base_prefix10M.bin}"
 QUERIES="\${KIT_QUERIES:-/bulk/tk/mmdb-data/vectors/wiki-cohere-768/wikipedia_query.bin}"
 METRIC=cos
@@ -23,26 +27,42 @@ SMOKE_N="\${KIT_SMOKE_N:-20000}"
 SMOKE_OPS="\${KIT_SMOKE_OPS:-20000}"
 EOT
 cat > "$DEST/README.txt" <<EOT
-$NAME: SQLite's own vector extension vec1 (the file that HumemDB ships, compiled against SQLite 3.55.0) on the stream of the kit
-sqlmem-723-20261224e (DiskANN3 and tiervec): the write mix, cosine, 768 dimensions, 200 operations per second, k 10.
+$NAME: the comparison inside SQLite at 1,000,000 vectors (humemai/tiervec#723): DiskANN3 with a change log in SQLite, tiervec's own SQLite
+adapter, and SQLite's vec1 (the file that HumemDB ships, compiled against SQLite 3.55.0), from one commit and one program, on the same
+stream: the write mix, cosine, 768 dimensions, 200 operations per second, k 10, 600,000 operations, seed 1.
 Commit $SHA.
 
 Arms
-  vec1-flat  what HumemDB's users get today: exact search, no training (rebuild with index "flat")
+  dkm        DiskANN3, applied in the background; 8-bit codes, exact recheck from the host table
+  tv-seg-rc  tiervec, default segments, 8-bit codes, exact recheck from the host table
   vec1-ivf   an index that a user can train by hand, not HumemDB's default: sqrt(N) buckets, 64-byte OPQ codes, 200 candidates reranked
              with vec1_cos_distance, trained after the load on 100 rows per bucket; the effort is nprobe
+  vec1-flat  what HumemDB's users get today: exact search, no training (rebuild with index "flat")
 
-As in kit e: the stream and its exact answers (made by this kit, label truth-<size>-write), a quota of 4 cores, WAL with synchronous NORMAL
-and wal_autocheckpoint 4000, the SQLite page cache of settings.tsv, the grid of efforts (cut at the number of buckets) and the rule that
+The same for all arms, as in the kit sqlmem-723-20261224e: the stream and its exact answers (label truth-1m), a quota of 4 cores, WAL with
+synchronous NORMAL and wal_autocheckpoint 4000, a page cache of 256 MiB for the searching connection, one grid of efforts and one rule that
 picks from it (the least effort with recall@10 of at least 0.97 on the 100 tuning queries; if none, the least within 0.002 of the best).
-Unequal: vec1 stores the vectors once, in its own table (no base table); 3 threads train and rebuild, a query uses one; vec1 has no
-background work and is not retrained during the stream. A run of vec1-ivf retrains after the stream and the open time (retrain.json).
-A run that is more than 30 s behind its schedule stops ("aborted, too far behind" in the table) and keeps its figures up to there.
-That is expected of vec1-flat at 1m.
+Unequal: vec1 stores the vectors once, in its own table (no base table); DiskANN3 applies on one background thread, tiervec seals and merges
+on two, vec1 has no background work and is not retrained during the stream; a vec1 query uses one thread. 3 threads build and train.
+A run of vec1-ivf retrains after the stream and the open time (retrain.json). A run that is more than 30 s behind its schedule stops
+("aborted, too far behind" in the table) and keeps its figures up to there; that is expected of vec1-flat.
 
-Labels: build; smoke; truth-100k-write; truth-1m-write; <size>-write-<arm>-r<1..3> (timed); summary. size 100k or 1m.
-Queue the rounds in this order: r1: vec1-flat vec1-ivf   r2: vec1-ivf vec1-flat   r3: vec1-flat vec1-ivf
-One table beside kit e: kit-sqlmem/summarize.py with the run folders results/*-write-*-r[123] of both kits.
+Disks: the label names the disk, bulk (/bulk/tk/sqlmem-723v-work) or home (/home/tk/sqlmem-723v-work). Each has its own program, pool
+(the first 1,500,000 rows), queries, truth, temporary files, and databases. Results and console output of both lanes go to this folder. A
+run removes its own run folder (work folder/run/<label>) when its figures are taken. disk.json of a run names its disk.
+
+Labels: build; smoke; truth-1m; 1m-<arm>-r<1..3>-<bulk|home> (timed); summary.
+Order: build, smoke, truth-1m, then pairs, one run in each lane at a time. Each arm meets each other arm once, and each runs on both disks.
+  pair  bulk lane                 home lane
+  1     1m-dkm-r1-bulk            1m-tv-seg-rc-r1-home
+  2     1m-vec1-ivf-r1-bulk       1m-vec1-flat-r1-home
+  3     1m-dkm-r2-bulk            1m-vec1-ivf-r2-home
+  4     1m-vec1-flat-r2-bulk      1m-tv-seg-rc-r2-home
+  5     1m-vec1-flat-r3-bulk      1m-dkm-r3-home
+  6     1m-tv-seg-rc-r3-bulk      1m-vec1-ivf-r3-home
+Start a pair when both runs of the pair before it are done. If the lanes run freely instead, the neighbours drift: env.txt of each run has
+its start time. host.json counts the other lane's run in "cores that other programs used", and the disk stall is that of the whole host.
+One table beside kit e: kit-sqlmem/summarize.py with the run folders of both kits.
 EOT
 (cd "$DEST" && sha256sum run_ab.sh settings.tsv config.env README.txt > SHA256SUMS && bash -n run_ab.sh)
 echo "kit in $DEST"

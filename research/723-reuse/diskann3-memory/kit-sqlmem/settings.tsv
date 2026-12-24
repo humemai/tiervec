@@ -1,3 +1,2 @@
 size	rows	ops_write	cache_mib
-100k	100000	150000	256
 1m	1000000	600000	256

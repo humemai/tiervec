@@ -3,7 +3,7 @@
 #   link             copy the driver and the six adapters that fair-752-1m-20261224 built into this kit's work folder, checksums compared (untimed)
 #   truth            the derived pool file of the aging stream and its exact answers (untimed)
 #   smoke            every picked setting at the small aging size: a row exists and no deleted row came back (untimed)
-#   <library>-aging  one run of the aging stream with the picked setting of a library; any order, two at a time
+#   <library>-aging  one run of the aging stream with the picked setting of a library; any order, four at a time
 #   summary          the table of every run, and what else ran beside each
 # Runs may share the host: nothing is refused for other programs. load.tsv keeps what ran beside each run. A label that has a counted run (RAN) is never run again.
 # Results: results/$OUT/{result.jsonl, console.txt, env.txt, load.tsv, RAN}. Exit: 0 ran (the row says whether the limits are met), 2 usage or
@@ -58,7 +58,7 @@ one() { # library pool truth n ops out extra... : one run of the picked setting 
     [ -n "$params" ] || { echo "no setting of $lib in picked.tsv" >&2; return 2; }
     w="$WORK/run/$OUT-$lib"; rm -rf "$w"; mkdir -p "$w"
     TMPDIR="$w" "$D" run --adapter "$BIN/libbk_$lib.so" --pool "$p" --queries "$QUERIES" --truth "$t" --n "$n" --ops "$ops" --seed "$SEED" --mix aging --metric cos \
-        --threads 3 --effort-grid "$EFFORT_GRID" --label "${LABEL:-$lib}" --params "$params" --work "$w" --out "$o" "$@" >> "$R/console.txt" 2>&1 || rc=3
+        --threads "$THREADS" --effort-grid "$EFFORT_GRID" --label "${LABEL:-$lib}" --params "$params" --work "$w" --out "$o" "$@" >> "$R/console.txt" 2>&1 || rc=3
     rm -rf "$w"; return "$rc"
 }
 
@@ -118,13 +118,14 @@ case "$OUT" in
         [ ! -f "$R/RAN" ] || refuse "$OUT has a counted run already"
         [ -s "$TRUTH" ] && [ -s "$POOL_AGING" ] || refuse "run OUT=truth first"
         [ "$allowed" = "${HUMEM_HOST_CPUS:-}" ] || refuse "cpus $allowed, given ${HUMEM_HOST_CPUS:-none}" 5
-        q="${HUMEM_HOST_CPU:-}"; [ "${q%.0}" = 4 ] || refuse "the claim must be 4 cpu, is ${HUMEM_HOST_CPU:-none}" 5
+        q="${HUMEM_HOST_CPU:-}"; [ "${q%.0}" = "$CLAIM_CPU" ] || refuse "the claim must be $CLAIM_CPU cpu, is ${HUMEM_HOST_CPU:-none}" 5
         exec 9> "$R/lock"; flock -n 9 || refuse "$OUT is running already"
         exec 8> "$WORK/runs.lock"; mode=-s; [[ "$OUT" != *-r2 ]] || mode=-x; flock "$mode" -n 8 || refuse "a -r2 run runs without other runs of this kit: one of them is going"
         : > "$R/result.jsonl"; rc=0
         watch_load > "$R/load.tsv" 9>&- 8>&- & mon=$!
-        a="$(snap)"; LABEL="$OUT" one "$lib" "$POOL_AGING" "$TRUTH" "$N" "$OPS" "$R/result.jsonl" --settle-ops "$SETTLE_OPS" --cpus "$allowed" 9>&- || rc=$?
-        b="$(snap)"; kill "$mon" 2> /dev/null || true; wait "$mon" 2> /dev/null || true
+        held() { echo "quota $1: $(grep -E '^(nr_periods|nr_throttled|throttled_usec) ' "$cg/cpu.stat" 2> /dev/null | tr '\n' ' ')" >> "$R/env.txt"; }
+        held "before the run"; a="$(snap)"; LABEL="$OUT" one "$lib" "$POOL_AGING" "$TRUTH" "$N" "$OPS" "$R/result.jsonl" --settle-ops "$SETTLE_OPS" --cpus "$allowed" 9>&- || rc=$?
+        b="$(snap)"; held "after the run"; kill "$mon" 2> /dev/null || true; wait "$mon" 2> /dev/null || true
         echo "other cores during the run: mean $(other_cores "$a" "$b"), loadavg after $(cat /proc/loadavg)" >> "$R/env.txt"
         if [ "$rc" != 0 ] || [ "$(wc -l < "$R/result.jsonl")" != 1 ]; then echo "program failed" > "$R/RAN"; fail "$lib: no result row (exit $rc)"; fi
         ! grep -q '"violations_deleted_returned":[1-9]' "$R/result.jsonl" || { echo "a deleted row came back" > "$R/RAN"; fail "a deleted row came back"; }

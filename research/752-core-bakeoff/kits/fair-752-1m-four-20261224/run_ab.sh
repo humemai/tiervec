@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# The final of the fair round of humemai/tiervec#752, two runs at a time. The Worker starts it as `bash ./run_ab.sh` with OUT=<label>.
+# The final of the fair round of humemai/tiervec#752, four runs at a time. The Worker starts it as `bash ./run_ab.sh` with OUT=<label>.
 #   smoke            every picked setting at 20,000 vectors, 2,000 operations: a row exists and no deleted row came back (untimed)
 #   <library>-r<N>   run N (1 to 5) of the picked setting of a library (timed), in any order: the queue sets the order and who runs beside whom
 #   summary          the table of every counted run, and what else ran beside each
 # Nothing is built here: the driver, the adapters, and the exact answers are those of fair-752-1m-20261224, read in its work folder.
-# Each run has 4 performance cores of its own and may share the host: nothing is refused for other programs, load.tsv keeps what ran beside it.
+# Each run may use 2 cores (a quota on the host's 8 performance cores, no core of its own). Nothing is refused for other programs: load.tsv keeps
+# what ran beside it, and env.txt how long the quota held the run back.
 # A label that has a counted run (RAN) is never run again.
 # Results: results/$OUT/{result.jsonl, console.txt, env.txt, load.tsv, RAN}. Exit: 0 ran (the row says whether the limits are met), 2 usage or
 # SHA256SUMS, 3 the program failed, 4 precondition (run it again), 5 cpus.
@@ -57,26 +58,27 @@ one() { # table name n ops truth out extra... : one run of the row `name` of a s
     local table="$1" s="$2" n="$3" ops="$4" t="$5" o="$6" lib params w rc=0; shift 6
     lib="$(awk -F'\t' -v s="$s" '$1==s{print $2}' "$table")"; params="$(awk -F'\t' -v s="$s" '$1==s{print $3}' "$table")"
     [ -n "$lib" ] || { echo "no setting $s in $table" >&2; return 2; }
-    w="$WORK/run/pair-$OUT-$s"; rm -rf "$w"; mkdir -p "$w"
+    w="$WORK/run/four-$OUT-$s"; rm -rf "$w"; mkdir -p "$w"
     TMPDIR="$w" "$D" run --adapter "$(so_of "$lib")" --pool "$POOL" --queries "$QUERIES" --truth "$t" --n "$n" --ops "$ops" --seed "$SEED" --mix write --metric cos \
-        --threads 3 --effort-grid "$EFFORT_GRID" --label "${LABEL:-$s}" --params "$params" --work "$w" --out "$o" "$@" >> "$R/console.txt" 2>&1 || rc=3
+        --threads "$THREADS" --effort-grid "$EFFORT_GRID" --label "${LABEL:-$s}" --params "$params" --work "$w" --out "$o" "$@" >> "$R/console.txt" 2>&1 || rc=3
     rm -rf "$w"; return "$rc"
 }
 
-timed() { # table name : the quiet rule around one counted run
+timed() { # table name : one counted run, with the load of other programs beside it
     local table="$1" s="$2" a b q before mean spike mon rc=0
     [ ! -f "$R/RAN" ] || refuse "$OUT has a counted run already"
     [ -s "$TRUTH" ] || refuse "no truth file $TRUTH"
     [ "$allowed" = "${HUMEM_HOST_CPUS:-}" ] || refuse "cpus $allowed, given ${HUMEM_HOST_CPUS:-none}" 5
-    q="${HUMEM_HOST_CPU:-}"; [ "${q%.0}" = 4 ] || refuse "the claim must be 4 cpu, is ${HUMEM_HOST_CPU:-none}" 5
+    q="${HUMEM_HOST_CPU:-}"; [ "${q%.0}" = "$CLAIM_CPU" ] || refuse "the claim must be $CLAIM_CPU cpu, is ${HUMEM_HOST_CPU:-none}" 5
     exec 9> "$R/lock"; flock -n 9 || refuse "$OUT is running already"
     sha256sum "$D" "$(so_of "$s")" >> "$R/env.txt"
     a="$(snap)"; sleep "$QUIET_SECONDS"; before="$(other_cores "$a" "$(snap)")"
     echo "other cores before $before, loadavg $(cat /proc/loadavg)" >> "$R/env.txt"
     : > "$R/result.jsonl"
     watch_load > "$R/load.tsv" 9>&- & mon=$!
-    a="$(snap)"; LABEL="$OUT" one "$table" "$s" "$N" "$OPS" "$TRUTH" "$R/result.jsonl" --cpus "$allowed" 9>&- || rc=$?
-    b="$(snap)"; kill "$mon" 2> /dev/null || true; wait "$mon" 2> /dev/null || true
+    held() { echo "quota $1: $(grep -E '^(nr_periods|nr_throttled|throttled_usec) ' "$cg/cpu.stat" 2> /dev/null | tr '\n' ' ')" >> "$R/env.txt"; }
+    held "before the run"; a="$(snap)"; LABEL="$OUT" one "$table" "$s" "$N" "$OPS" "$TRUTH" "$R/result.jsonl" --cpus "$allowed" 9>&- || rc=$?
+    b="$(snap)"; held "after the run"; kill "$mon" 2> /dev/null || true; wait "$mon" 2> /dev/null || true
     mean="$(other_cores "$a" "$b")"; spike="$(cut -f2 "$R/load.tsv" | sort -g | tail -n 1)"
     echo "other cores during the run: mean $mean, largest minute ${spike:-none}, loadavg after $(cat /proc/loadavg)" >> "$R/env.txt"
     if [ "$rc" != 0 ] || [ "$(wc -l < "$R/result.jsonl")" != 1 ]; then echo "program failed" > "$R/RAN"; fail "$s: no result row (exit $rc)"; fi
@@ -86,7 +88,7 @@ timed() { # table name : the quiet rule around one counted run
 
 case "$OUT" in
     smoke)
-        : > "$R/result.jsonl"; t="$WORK/tmp/truth-smoke-pair.bin"
+        : > "$R/result.jsonl"; t="$WORK/tmp/truth-smoke-four.bin"
         "$D" gen --pool "$POOL" --queries "$QUERIES" --n 20000 --ops 2000 --mix write --metric cos --seed "$SEED" --out "$t" >> "$R/console.txt" 2>&1 || fail truth
         for s in $LIBRARIES; do one picked.tsv "$s" 20000 2000 "$t" "$R/result.jsonl" || fail "smoke $s"; done
         got=$(wc -l < "$R/result.jsonl"); [ "$got" = 6 ] || fail "smoke has $got rows of 6"

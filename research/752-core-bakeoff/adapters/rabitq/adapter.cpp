@@ -18,12 +18,13 @@
 // would read them back from its own store; bk_stats reports the size of the vectors the caller has to keep for that as "borrowed_bytes".
 // After bk_load the pointers are gone, so a loaded index is not rebuilt while a loaded row is live.
 //
-// Room. Every graph is reserved for the rows it will hold until its own rebuild (room_for, params "reserve_factor"), and the reserved slots are
-// resident. bk_stats counts a "capacity_doublings" when an add found no room all the same, and reports "full_cleanups" (the rebuilds),
+// Room. A graph that the adapter builds is reserved for the rows it will hold until its own rebuild (room_for, params "reserve_factor"), and the
+// reserved slots are resident. A loaded index, which is not rebuilt, and one built from no rows get no room. bk_stats counts a
+// "capacity_doublings" when an add found no room all the same, and reports "full_cleanups" (the rebuilds),
 // "full_cleanup_ms", and "full_cleanup_cpu_ms", cumulative since bk_open.
 //
-// A rebuild copies the rows a batch at a time (params "rebuild_batch", default 10000), after training new centroids on a tenth of them: one
-// block of all rows, and the library's normalized copy of it, would be about 6 GB at 1,000,000 rows of 768 dimensions. The price: only the first
+// A rebuild copies the rows a batch at a time (params "rebuild_batch", default 10000), after training new centroids on a tenth of them (at least 10,000):
+// one block of all rows, and the library's normalized copy of it, would be about 6 GB at 1,000,000 rows of 768 dimensions. The price: only the first
 // batch is linked by exact distances, the others through their codes, and the rebuild takes about twice as long. "rebuild_batch" 0 rebuilds
 // from one block. Small indexes (no more rows than a batch) always do. The old and the new graph are both held until the swap.
 //
@@ -203,13 +204,17 @@ const char* bad_vector(const bk_index* h, const float* v) {
   return nullptr;
 }
 
+constexpr size_t kMinRoom = 2048;
+
 // Slots to reserve in a graph of n rows, so that the library never doubles it: a doubling rebuilds the record block under the exclusive lock.
 // A slot is taken by every add and update since the graph was built, and a graph lives until it is rebuilt at rebuild_dead_frac, plus the rows
 // added while the rebuild runs. In the driver's write mix (50 percent add, 30 update, 20 delete) a graph of n rows holds, when the rebuild
-// starts, 1.19 n at 0.1 and 1.47 n at 0.2; the aging mix needs less (1.11 n, 1.25 n, and its burst). So 1.5 n up to 0.1 and 2 n above it.
+// starts, 1.19 n at 0.1 and 1.47 n at 0.2; the aging mix needs less (1.11 n, 1.25 n, and its burst). So 1.5 n up to 0.1 and 2 n above it, which
+// is enough up to 0.2: a higher rebuild_dead_frac needs its own reserve_factor. Never fewer than kMinRoom slots, since no graph below 1,000
+// stored rows is rebuilt.
 size_t room_for(const bk_index* h, size_t n) {
   const double f = h->prm.reserve_factor > 0 ? h->prm.reserve_factor : h->prm.rebuild_dead_frac <= 0.1 ? 1.5 : 2.0;
-  return (size_t)((double)n * f) + 16;
+  return std::max((size_t)((double)n * f) + 16, kMinRoom);
 }
 
 double clock_ms(clockid_t c) {

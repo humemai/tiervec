@@ -200,7 +200,6 @@ fn kills_leave_a_database_that_a_commit_or_nothing_host_would_hold() {
 mod steps {
     use super::*;
     use rusqlite::limits::Limit;
-    use std::os::unix::process::ExitStatusExt;
 
     /// a connection that limits a value to 2048 bytes, so that an image of a few KB is several parts (the parent writes, the child and the
     /// checks read with the same limit: a value longer than it cannot be read back)
@@ -374,17 +373,25 @@ mod steps {
             .stderr(Stdio::inherit())
             .status()
             .unwrap();
-        match status.signal() {
-            Some(libc::SIGKILL) => true,
-            Some(s) => panic!("{op} at {point}: killed by signal {s}"),
-            None => {
-                assert!(
-                    status.success(),
-                    "{op} at {point}: the child failed: {status}"
-                );
-                false
-            }
-        }
+        let killed = died_at_kill_point(status);
+        assert!(
+            killed || status.success(),
+            "{op} at {point}: the child failed: {status}"
+        );
+        killed
+    }
+
+    /// `kill_point!` raises SIGKILL on Unix
+    #[cfg(unix)]
+    fn died_at_kill_point(status: std::process::ExitStatus) -> bool {
+        use std::os::unix::process::ExitStatusExt;
+        status.signal() == Some(libc::SIGKILL)
+    }
+
+    /// `kill_point!` calls `abort` on Windows, which ends the process with STATUS_STACK_BUFFER_OVERRUN; a failed test ends with 101
+    #[cfg(windows)]
+    fn died_at_kill_point(status: std::process::ExitStatus) -> bool {
+        status.code() == Some(0xC000_0409_u32 as i32)
     }
 
     fn clean(path: &std::path::Path) {

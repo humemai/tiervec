@@ -19,6 +19,8 @@ use crate::kernel::reduce;
 use crate::segment::f16_to_f32;
 
 pub(crate) type DotI8 = fn(&[i8], &[i8]) -> i32;
+/// `dot_i8` of one row against four, each of the length of the first
+pub(crate) type DotI8x4 = fn(&[i8], [&[i8]; 4]) -> [i32; 4];
 pub(crate) type DotF16 = fn(&[f32], &[u16]) -> f32;
 pub(crate) type Widen = fn(&[u16], &mut [f32]);
 
@@ -27,6 +29,8 @@ pub(crate) type Widen = fn(&[u16], &mut [f32]);
 pub(crate) struct QuantKernel {
     /// the dot of two rows of signed codes, exact
     pub(crate) dot_i8: DotI8,
+    /// `dot_i8` of one row against four in one pass, in the same form
+    pub(crate) dot_i8_4: DotI8x4,
     /// the dot of an fp32 query with a row of fp16 words
     pub(crate) dot_f16: DotF16,
     /// the squared distance of an fp32 query to a row of fp16 words
@@ -48,11 +52,15 @@ impl QuantKernel {
         let (name_i8, dot_i8) = *dot_i8_forms()
             .last()
             .expect("the portable form is always there");
+        let (_, dot_i8_4) = *dot_i8x4_forms()
+            .last()
+            .expect("the portable form is always there");
         let (name_f16, dot_f16, l2_f16, widen_f16) = *f16_forms()
             .last()
             .expect("the portable form is always there");
         QuantKernel {
             dot_i8,
+            dot_i8_4,
             dot_f16,
             l2_f16,
             widen_f16,
@@ -64,6 +72,7 @@ impl QuantKernel {
     pub(crate) fn portable() -> QuantKernel {
         QuantKernel {
             dot_i8: portable::dot_i8,
+            dot_i8_4: portable::dot_i8_4,
             dot_f16: portable::dot_f16,
             l2_f16: portable::l2_f16,
             widen_f16: portable::widen_f16,
@@ -133,6 +142,27 @@ pub(crate) fn dot_i8_forms() -> Vec<(&'static str, DotI8)> {
     v
 }
 
+/// The four-row forms of the int8 dot, under the names and in the order of `dot_i8_forms`.
+pub(crate) fn dot_i8x4_forms() -> Vec<(&'static str, DotI8x4)> {
+    dot_i8_forms()
+        .into_iter()
+        .map(|(name, _)| {
+            let f: DotI8x4 = match name {
+                #[cfg(target_arch = "x86_64")]
+                "avx2" => x86::dot_i8_4_avx2,
+                #[cfg(target_arch = "x86_64")]
+                "avxvnni" => x86::dot_i8_4_vnni,
+                #[cfg(target_arch = "x86_64")]
+                "avx512vnni" => x86::dot_i8_4_vnni512,
+                #[cfg(target_arch = "aarch64")]
+                "neon-dotprod" => arm::dot_i8_4_dotprod,
+                _ => portable::dot_i8_4,
+            };
+            (name, f)
+        })
+        .collect()
+}
+
 type F16Form = (&'static str, DotF16, DotF16, Widen);
 
 /// The fp16 forms of this CPU, the portable one first.
@@ -163,6 +193,10 @@ mod portable {
         a.iter().zip(b).fold(0i32, |s, (&x, &y)| {
             s.wrapping_add(i32::from(x) * i32::from(y))
         })
+    }
+
+    pub(super) fn dot_i8_4(a: &[i8], b: [&[i8]; 4]) -> [i32; 4] {
+        b.map(|b| dot_i8(a, b))
     }
 
     /// two accumulators of 8 lanes, then one, the lanes added by halves; the caller adds the rest
@@ -341,6 +375,138 @@ mod x86 {
         unsafe { dot_avx2_in(a, b) }
     }
 
+    /// Four rows against one. Here each row `b` is the unsigned side (128 added), so the surplus `128 * sum(a)` is one number for all four:
+    /// five `vpdpbusd` a step instead of the eight of four calls of `dot_vnni_in`, and the loads of the four rows run side by side.
+    #[target_feature(enable = "avx2,avxvnni")]
+    fn dot4_vnni_in(a: &[i8], b: [&[i8]; 4]) -> [i32; 4] {
+        let n = a.len();
+        let b = b.map(|b| &b[..n]);
+        let mut at = 0;
+        let mut out = [0i32; 4];
+        // SAFETY: every load reads 32 bytes below n; the features are those of this function
+        unsafe {
+            let flip = _mm256_set1_epi8(i8::MIN);
+            let ones = _mm256_set1_epi8(1);
+            let mut acc = [_mm256_setzero_si256(); 4];
+            let mut sum = _mm256_setzero_si256();
+            while at + 32 <= n {
+                let s = _mm256_loadu_si256(a.as_ptr().add(at).cast());
+                for r in 0..4 {
+                    let u =
+                        _mm256_xor_si256(_mm256_loadu_si256(b[r].as_ptr().add(at).cast()), flip);
+                    acc[r] = _mm256_dpbusd_avx_epi32(acc[r], u, s);
+                }
+                sum = _mm256_dpbusd_avx_epi32(sum, ones, s);
+                at += 32;
+            }
+            let surplus = lanes_avx2(sum).wrapping_mul(128);
+            for r in 0..4 {
+                out[r] = lanes_avx2(acc[r]).wrapping_sub(surplus);
+            }
+        }
+        rest4(a, b, at, out)
+    }
+
+    /// the sum of the eight `i32` lanes, wrapping
+    #[target_feature(enable = "avx2")]
+    fn lanes_avx2(v: __m256i) -> i32 {
+        let x = _mm_add_epi32(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
+        let x = _mm_add_epi32(x, _mm_shuffle_epi32(x, 0x4e));
+        let x = _mm_add_epi32(x, _mm_shuffle_epi32(x, 0xb1));
+        _mm_cvtsi128_si32(x)
+    }
+
+    /// the codes from `at` on, one by one
+    fn rest4(a: &[i8], b: [&[i8]; 4], at: usize, mut out: [i32; 4]) -> [i32; 4] {
+        for r in 0..4 {
+            for k in at..a.len() {
+                out[r] = out[r].wrapping_add(i32::from(a[k]) * i32::from(b[r][k]));
+            }
+        }
+        out
+    }
+
+    pub(super) fn dot_i8_4_vnni(a: &[i8], b: [&[i8]; 4]) -> [i32; 4] {
+        // SAFETY: `dot_i8x4_forms` hands this function out only on a CPU with AVX2 and AVX-VNNI
+        unsafe { dot4_vnni_in(a, b) }
+    }
+
+    /// As `dot4_vnni_in` on 512-bit registers, with the masked last load of `dot_vnni512_in`: a masked-off byte of `a` is 0, so its
+    /// product and its share of the sum are 0 whatever the flipped byte of `b` holds.
+    #[target_feature(enable = "avx512f,avx512bw,avx512vnni")]
+    fn dot4_vnni512_in(a: &[i8], b: [&[i8]; 4]) -> [i32; 4] {
+        let n = a.len();
+        let b = b.map(|b| &b[..n]);
+        let mut at = 0;
+        // SAFETY: every full load reads 64 bytes below n, a masked load reads only the bytes below n; the features are those of this
+        // function
+        unsafe {
+            let flip = _mm512_set1_epi8(i8::MIN);
+            let ones = _mm512_set1_epi8(1);
+            let mut acc = [_mm512_setzero_si512(); 4];
+            let mut sum = _mm512_setzero_si512();
+            while at + 64 <= n {
+                let s = _mm512_loadu_si512(a.as_ptr().add(at).cast());
+                for r in 0..4 {
+                    let u =
+                        _mm512_xor_si512(_mm512_loadu_si512(b[r].as_ptr().add(at).cast()), flip);
+                    acc[r] = _mm512_dpbusd_epi32(acc[r], u, s);
+                }
+                sum = _mm512_dpbusd_epi32(sum, ones, s);
+                at += 64;
+            }
+            if at < n {
+                let mask: __mmask64 = (1u64 << (n - at)) - 1;
+                let s = _mm512_maskz_loadu_epi8(mask, a.as_ptr().add(at));
+                for r in 0..4 {
+                    let u = _mm512_xor_si512(
+                        _mm512_maskz_loadu_epi8(mask, b[r].as_ptr().add(at)),
+                        flip,
+                    );
+                    acc[r] = _mm512_dpbusd_epi32(acc[r], u, s);
+                }
+                sum = _mm512_dpbusd_epi32(sum, ones, s);
+            }
+            let surplus = _mm512_reduce_add_epi32(sum).wrapping_mul(128);
+            acc.map(|x| _mm512_reduce_add_epi32(x).wrapping_sub(surplus))
+        }
+    }
+
+    pub(super) fn dot_i8_4_vnni512(a: &[i8], b: [&[i8]; 4]) -> [i32; 4] {
+        // SAFETY: `dot_i8x4_forms` hands this function out only on a CPU with AVX-512 F, BW and VNNI
+        unsafe { dot4_vnni512_in(a, b) }
+    }
+
+    /// Four rows against one as `dot_avx2_in` scores one: the row `a` is widened once a step.
+    #[target_feature(enable = "avx2")]
+    fn dot4_avx2_in(a: &[i8], b: [&[i8]; 4]) -> [i32; 4] {
+        let n = a.len();
+        let b = b.map(|b| &b[..n]);
+        let mut at = 0;
+        let mut out = [0i32; 4];
+        // SAFETY: every load reads 16 bytes below n; the feature is that of this function
+        unsafe {
+            let mut acc = [_mm256_setzero_si256(); 4];
+            while at + 16 <= n {
+                let x = _mm256_cvtepi8_epi16(_mm_loadu_si128(a.as_ptr().add(at).cast()));
+                for r in 0..4 {
+                    let y = _mm256_cvtepi8_epi16(_mm_loadu_si128(b[r].as_ptr().add(at).cast()));
+                    acc[r] = _mm256_add_epi32(acc[r], _mm256_madd_epi16(x, y));
+                }
+                at += 16;
+            }
+            for r in 0..4 {
+                out[r] = lanes_avx2(acc[r]);
+            }
+        }
+        rest4(a, b, at, out)
+    }
+
+    pub(super) fn dot_i8_4_avx2(a: &[i8], b: [&[i8]; 4]) -> [i32; 4] {
+        // SAFETY: `dot_i8x4_forms` hands this function out only on a CPU with AVX2
+        unsafe { dot4_avx2_in(a, b) }
+    }
+
     #[target_feature(enable = "avx2,fma,f16c")]
     fn dot_f16_in(q: &[f32], h: &[u16]) -> f32 {
         let n = q.len();
@@ -477,6 +643,42 @@ mod arm {
         total
     }
 
+    /// four rows against one in one pass of `sdot`
+    #[target_feature(enable = "neon,dotprod")]
+    fn dot4_in(a: &[i8], b: [&[i8]; 4]) -> [i32; 4] {
+        let n = a.len();
+        let b = b.map(|b| &b[..n]);
+        let mut at = 0;
+        let mut out = [0i32; 4];
+        // SAFETY: every load reads 16 bytes below n; the features are those of this function
+        unsafe {
+            let mut acc = [vdupq_n_s32(0); 4];
+            while at + 16 <= n {
+                let x = vld1q_s8(a.as_ptr().add(at));
+                for r in 0..4 {
+                    acc[r] = vdotq_s32(acc[r], x, vld1q_s8(b[r].as_ptr().add(at)));
+                }
+                at += 16;
+            }
+            for r in 0..4 {
+                let mut l = [0i32; 4];
+                vst1q_s32(l.as_mut_ptr(), acc[r]);
+                out[r] = l.iter().fold(0i32, |s, &x| s.wrapping_add(x));
+            }
+        }
+        for r in 0..4 {
+            for k in at..n {
+                out[r] = out[r].wrapping_add(i32::from(a[k]) * i32::from(b[r][k]));
+            }
+        }
+        out
+    }
+
+    pub(super) fn dot_i8_4_dotprod(a: &[i8], b: [&[i8]; 4]) -> [i32; 4] {
+        // SAFETY: `dot_i8x4_forms` hands this function out only on a CPU with `dotprod`
+        unsafe { dot4_in(a, b) }
+    }
+
     pub(super) fn dot_i8_dotprod(a: &[i8], b: &[i8]) -> i32 {
         // SAFETY: `dot_i8_forms` hands this function out only on a CPU with `dotprod`
         unsafe { dot_in(a, b) }
@@ -534,6 +736,38 @@ mod tests {
             portable::dot_i8(&vec![-128; 700], &vec![127; 700]),
             -128 * 127 * 700
         );
+    }
+
+    /// Every four-row form gives the portable value of each of its rows, at every length (odd ones included), from slices that start
+    /// anywhere, and on the extremes.
+    #[test]
+    fn every_four_row_int8_form_equals_the_one_row_form() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let random: Vec<i8> = (0..8000)
+            .map(|_| (next(&mut seed) >> 33) as u8 as i8)
+            .collect();
+        let forms = dot_i8x4_forms();
+        assert_eq!(
+            forms.iter().map(|f| f.0).collect::<Vec<_>>(),
+            dot_i8_forms().iter().map(|f| f.0).collect::<Vec<_>>()
+        );
+        for n in (0..300).chain([767, 768, 769, 1024, 1536]) {
+            for from in 0..4 {
+                let a = &random[from..][..n];
+                let b = [1, 3, 5, 7].map(|k| &random[from + k + k * 500..][..n]);
+                for (name, f) in &forms {
+                    let want = b.map(|b| portable::dot_i8(a, b));
+                    assert_eq!(f(a, b), want, "{name} length {n} from {from}");
+                }
+            }
+        }
+        for (x, y) in [(-128i8, 127i8), (-128, -127), (-128, -128), (127, -128)] {
+            let (a, b) = (vec![x; 1537], vec![y; 1537]);
+            let want = portable::dot_i8(&a, &b);
+            for (name, f) in &forms {
+                assert_eq!(f(&a, [&b, &b, &b, &b]), [want; 4], "{name} {x} {y}");
+            }
+        }
     }
 
     /// The fp16 kernels and the widening give the portable bits, with normal, subnormal, and large words, at every length.

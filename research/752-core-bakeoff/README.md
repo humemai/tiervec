@@ -99,7 +99,7 @@ Each kit makes the exact answers of its own stream (`truth`). All three rounds a
 | 2 | RaBitQ and tiervec, DiskANN3 and FAISS, VSAG and Qdrant |
 | 3 | tiervec and VSAG, DiskANN3 and Qdrant, FAISS and RaBitQ |
 
-`tiervec-r1` of the first kit ran alone. It is not one of the three: beside tiervec's paired runs it shows what a neighbor costs. The aging runs (now `fair-752-aging-20261224b`, the same kit without the wait for the final) go between rounds 1 and 2. The order above and the paragraph below are the first kit's.
+`tiervec-r1` of the first kit was alone for its first 33 minutes (the load, the build, and the start of the stream). Then an untimed job took 4 efficiency cores, so by that kit's rule the run does not count. It is not one of the three: its first part, beside tiervec's paired runs, shows what a neighbor costs. The aging runs (now `fair-752-aging-20261224b`, the same kit without the wait for the final) go between rounds 1 and 2. The order above and the paragraph below are the first kit's.
 
 **Other programs.** The final's runs are alone on the host. Before each one the kit measures 60 seconds of the host's busy CPU time less its own, and refuses to start above 0.5 cores. It measures the same during the run, and a run with more than 0.5 cores on average, or more than 2 cores in any minute, does not count and is run again. `env.txt` has the figures and the load average before and after. The tuning runs may share the host, two at a time: they only choose between the settings of one library, and the one CPU figure that decides is a sum of CPU time, not a latency. What ran beside them is in `load.tsv`, and no figure of theirs is compared between libraries.
 

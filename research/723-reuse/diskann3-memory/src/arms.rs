@@ -95,6 +95,9 @@ pub fn kernel_of(kind: &str) -> (String, bool) {
     if crate::tv::KINDS.contains(&kind) {
         return crate::tv::kernel();
     }
+    if crate::vec1::KINDS.contains(&kind) {
+        return crate::vec1::kernel();
+    }
     #[cfg(target_arch = "x86_64")]
     let (level, ok) = {
         use std::arch::is_x86_feature_detected as f;
@@ -334,8 +337,14 @@ pub fn make(kind: &str, db: &Path, _n: usize) -> Res<Box<dyn Arm>> {
     if let Some(k) = crate::tv::KINDS.iter().find(|k| **k == kind) {
         return Ok(Box::new(crate::tv::TvArm::new(k, db)?));
     }
+    if let Some(k) = crate::vec1::KINDS.iter().find(|k| **k == kind) {
+        return Ok(Box::new(crate::vec1::Vec1Arm::new(k, db)?));
+    }
     if kind != "dkm" {
-        return Err("the arms of this folder are dkm and the tv- arms of tv.rs".into());
+        return Err(
+            "the arms of this folder are dkm, the tv- arms of tv.rs and the vec1- arms of vec1.rs"
+                .into(),
+        );
     }
     // the database of an earlier run at this path was removed by the harness; its snapshot goes too
     let _ = std::fs::remove_file(format!("{}.dkindex", db.display()));
@@ -353,6 +362,12 @@ pub fn make(kind: &str, db: &Path, _n: usize) -> Res<Box<dyn Arm>> {
 /// `opentime --db F`: the time to open the database that a run left (the snapshot and the log after it), and the memory then.
 pub fn opentime_cmd(a: &Args) -> Res<()> {
     let db = PathBuf::from(a.req("db"));
+    if let Some(k) = a
+        .get("arm")
+        .filter(|k| crate::vec1::KINDS.contains(&k.as_str()))
+    {
+        return crate::vec1::opentime(&k, &db);
+    }
     if let Some(k) = a.get("arm").filter(|k| k != "dkm") {
         return crate::tv::opentime(&k, &db);
     }

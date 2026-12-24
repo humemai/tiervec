@@ -89,6 +89,22 @@ The arms `tv-segments` and `tv-onegraph-t5000` ([`src/tv.rs`](src/tv.rs)) run ti
 | close and open | the open loads the file and replays the log | the open reads the manifest, the first search reads the segments; both are in `open_ms` |
 | graph | alpha 1.2, up to 41 links with slack | alpha 1.0, 32 links in layer 0, upper layers |
 
+## SQLite's vec1 on the same stream
+
+The arms `vec1-flat` and `vec1-ivf` ([`src/vec1.rs`](src/vec1.rs)) run SQLite's own vector extension on the stream of the other arms, to show whether a new engine clearly beats what HumemDB uses today. The source is the file that HumemDB ships ([`vec1/PIN`](vec1/PIN)), compiled against the harness's SQLite 3.55.0 (HumemDB runs it on 3.54.1), with a second AVX2 object as HumemDB builds it. The kit is [`kit-sqlmem/`](kit-sqlmem/).
+
+| arm | what it is |
+|---|---|
+| `vec1-flat` | what HumemDB's users get today: exact search, no training, `rebuild` with `{index:"flat"}` as HumemDB's vector index makes it |
+| `vec1-ivf` | an index that a user can train by hand, not HumemDB's default: `sqrt(N)` buckets, 64-byte OPQ codes, trained after the load on 100 rows per bucket (every third row at 100,000), 200 candidates reranked in SQL with `vec1_cos_distance`; the effort is `nprobe` |
+
+- The vectors are stored once, in vec1's own table. HumemDB's Cypher vector index also has them in the node table, a second copy that the arm does not count.
+- 200 candidates, not 100: at 100,000 rows, with every bucket probed, 100 candidates stopped at a recall@10 of 0.992 and 400 reached 1.000. At the target of 0.97 the two differed little (a laptop, not timed). 200 was not measured on its own, and nothing was measured at 1,000,000.
+- A vec1 query uses one thread. Training and a rebuild use 3. Compare the CPU row of the tables with that in mind.
+- vec1 has no background maintenance, and no model is retrained during the stream. A user would have to retrain as the data changes, and a `rebuild` takes SQLite's write lock for its whole run. `vec1retrain` measures a retrain and the recall before and after it, once, after the stream.
+- A search inside a write transaction does not see the rows of that transaction unless `SAVEPOINT s; RELEASE s` runs first (not run here; the stream does no such search).
+- A run that falls more than 30 s behind its schedule is stopped and reported as "aborted, too far behind".
+
 ## Rows read from the host
 
 A search used to read the 40 nearest graph candidates from `base`. It now reads them as tiervec's SQLite adapter does ([#723](https://github.com/humemai/tiervec/issues/723)): in the order of the least distance each can have, until that is above the `k`-th exact distance read so far, over the whole candidate list. The estimate is the distance from the query itself to the decoded code, and the bound is that estimate less what the code errors add on average (`dim delta^2 / 12` in squared L2; `delta`: the one step of DiskANN3's scalar quantizer), less 4 standard deviations of the rest (about `2 sqrt(D) delta / sqrt(12)`), halved for cosine as the distance is. Rows that drifted outside the range the quantizer was trained on can get estimates far too high, so the reading stops only while the rows read so far have kept to their deviations (root mean square of the overestimate, in deviations, at most 1.5 over at least 8 rows); the `test` command checks this with a drifted cluster under L2. `DKM_RERANK=40` alone runs the old behaviour; `DKM_SIGMAS` sets the 4. In the runs below the recall was that of reading the whole list at every effort. Of 32,000 candidates per metric at effort 320, the estimate lay more than 4 deviations above the exact distance for 4 (cosine) and 0 (L2). Under cosine the quantizer's clamping puts many estimates far below the exact distance, which costs reads and loses nothing. The [results](#results) of the kit above are from before this change.

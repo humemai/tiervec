@@ -1,7 +1,7 @@
 """One markdown table per size from run folders (result.jsonl, open.json, and host.json) of this kit:
     uv run --no-project python -I summarize.py [--smoke OPS] DIR [DIR ...]
 
-A column is one arm, a row one measure; with several runs of an arm a cell is the median and, in brackets, the least and the largest.
+A run of the arm vec1-ivf also has retrain.json (`vec1retrain`). A column is one arm, a row one measure; with several runs of an arm a cell is the median and, in brackets, the least and the largest.
 `call` is the time of the call; `due` is from the moment the operation was due (the limits of #723 are on `due`: recall@10 at least 0.95
 at every checkpoint, search p99 at most 100 ms, slowest operation at most 1 s; also no deleted row returned, every probed new row found,
 the whole stream done, no error of the maintenance). With --smoke the runs are also checked, and the program exits 1 when a check fails."""
@@ -12,20 +12,34 @@ import sys
 
 RECHECK = "8-bit codes, exact recheck from the host table"
 CODES = "codes only"
+FLAT = "vec1: exact, no training"
+IVF = "vec1: 64-byte OPQ codes, 200 candidates reranked by the exact vectors in vec1's own table"
 ARMS = [  # arm of the program, column, group
     ("dkm", "DiskANN3 background", RECHECK),
     ("tv-segments-recheck", "tiervec segments recheck", RECHECK),
     ("tv-onegraph-t5000-recheck", "tiervec onegraph recheck", RECHECK),
     ("tv-segments", "tiervec segments", CODES),
     ("tv-onegraph-t5000", "tiervec onegraph", CODES),
+    ("vec1-flat", "vec1 flat (HumemDB today)", FLAT),
+    ("vec1-ivf", "vec1 IVF (trained by hand)", IVF),
+]
+VEC1 = ["vec1-flat", "vec1-ivf"]
+# measures of vec1-ivf after the stream (retrain.json): printed only when a column has them
+AFTER = [  # name, key, decimals
+    ("after the stream: retrain, training s", "retrain_train_s", 1),
+    ("after the stream: retrain, rebuild s (holds the write lock)", "retrain_rebuild_s", 1),
+    ("recall@10 at the end of the stream, before the retrain", "recall_before_retrain", 3),
+    ("recall@10 after the retrain", "recall_after_retrain", 3),
 ]
 
 
 def measures(r, o, h):
     """name -> (value, decimals); a value that is None has no meaning for the arm"""
-    tv = r["kind"].startswith("tv-")
+    tv = r["kind"].startswith(("tv-", "vec1-"))  # the index is inside the database file
     bg = r["bg"]
     recall = min((c["recall"] for c in r["checkpoints"]), default=0.0)
+    # a vec1 run that was stopped before the first checkpoint has no recall in the stream
+    none_scored = r["kind"] in VEC1 and not r["checkpoints"]
     slow = max(r[k]["sched_max_us"] for k in ("search", "add", "update", "delete"))
     tuned = next(s["recall"] for s in r["sweep"] if s["setting"] == r["setting"])
     ok = (
@@ -36,8 +50,8 @@ def measures(r, o, h):
     side = 0.0 if tv else o["snapshot_bytes"] / 1e6
     m = {
         "meets the limits": (int(ok), None),
-        "lowest recall@10": (recall, 3),
-        "effort": (r["setting"], 0),
+        "lowest recall@10": (None if none_scored else recall, 3),
+        "effort": (None if r["kind"] == "vec1-flat" else r["setting"], 0),
         "recall@10 when the effort was chosen": (tuned, 3),
         "that recall reached the target": (int(r["target_met"]), None),
     }
@@ -69,9 +83,9 @@ def measures(r, o, h):
 
 
 def cell(values):
-    vs = [v for v, _ in values]
+    vs = [v for v, _ in values if v is not None]
     d = values[0][1]
-    if vs[0] is None:
+    if not vs:
         return "none"
     if d is None:  # yes or no
         return f"{sum(vs)} of {len(vs)}" if len(vs) > 1 else ("yes" if vs[0] else "no")
@@ -84,7 +98,7 @@ smoke_ops = None
 if args and args[0] == "--smoke":
     smoke_ops, args = int(args[1]), args[2:]
 
-runs, problems = {}, []  # (rows, ops) -> arm -> list of measures
+runs, problems, stopped = {}, [], []  # (rows, ops) -> arm -> list of measures
 for d in map(pathlib.Path, args):
     f = d / "result.jsonl"
     results = [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
@@ -94,7 +108,15 @@ for d in map(pathlib.Path, args):
         continue
     r, o = results[0], opens[0]
     h = json.loads((d / "host.json").read_text()) if (d / "host.json").exists() else {}
-    runs.setdefault((r["n"], r["ops"]), {}).setdefault(r["kind"], []).append(measures(r, o, h))
+    m = measures(r, o, h)
+    after = json.loads((d / "retrain.json").read_text()) if (d / "retrain.json").exists() else {}
+    m.update({name: (after.get(key), dec) for name, key, dec in AFTER})
+    runs.setdefault((r["n"], r["ops"]), {}).setdefault(r["kind"], []).append(m)
+    if r["kind"] in VEC1 and r["aborted_at_op"]:
+        stopped.append(
+            f"{d.name}: {r['kind']} aborted, too far behind, at operation {r['aborted_at_op']:,} of {r['ops']:,}; "
+            "its figures are up to there."
+        )
     if smoke_ops is not None:
         checks = {
             "every operation done": r["ops_done"] == smoke_ops and r["aborted_at_op"] == 0,
@@ -108,8 +130,8 @@ for d in map(pathlib.Path, args):
 
 if smoke_ops is not None:
     seen = sorted(k for arms in runs.values() for k in arms)
-    if seen != sorted(a for a, _, _ in ARMS):
-        problems.append(f"the smoke has the runs {seen}, not the five arms")
+    if seen not in (sorted(a for a, _, _ in ARMS if a not in VEC1), sorted(VEC1), sorted(a for a, _, _ in ARMS)):
+        problems.append(f"the smoke has the runs {seen}, not the five arms, the two vec1 arms, or all seven")
 for (n, ops), arms in sorted(runs.items()):
     cols = [(a, name, group) for a, name, group in ARMS if a in arms]
     print(f"\n{n:,} rows, {ops:,} operations. Compare only columns of one group.\n")
@@ -118,7 +140,14 @@ for (n, ops), arms in sorted(runs.items()):
     print("| group | " + " | ".join(group for _, _, group in cols) + " |")
     print("| runs | " + " | ".join(str(len(arms[a])) for a, _, _ in cols) + " |")
     for m in arms[cols[0][0]][0]:
+        if m in [name for name, _, _ in AFTER] and all(run[m][0] is None for a, _, _ in cols for run in arms[a]):
+            continue
         print(f"| {m} | " + " | ".join(cell([run[m] for run in arms[a]]) for a, _, _ in cols) + " |")
-for p in problems:
+if any(a in VEC1 for arms in runs.values() for a in arms):
+    print(
+        "\nThe vec1 columns keep the vectors once, in vec1's own table (no base table). They are what the other engines are set "
+        "against: read them beside either group, with the stored form in mind. A vec1 query uses one thread."
+    )
+for p in stopped + problems:
     print(p)
 sys.exit(1 if problems else 0)

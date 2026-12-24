@@ -20,6 +20,12 @@ crc32fast = "1"
 # the arms tv-segments and tv-onegraph-t5000 (src/tv.rs): tiervec's own SQLite adapter, on the same SQLite as the arm dkm
 tiervec = { path = "../../../rust", features = ["sqlite-bundled"] }
 bakeoff-stream = { path = "../../stream-common" }
+# the arms vec1-flat and vec1-ivf (src/vec1.rs): a direct dependency, so that build.rs sees DEP_SQLITE3_INCLUDE
+libsqlite3-sys = "0.41.0"
+
+[build-dependencies]
+cc = "1.13.0"
+sha2 = "0.11.3"
 
 [profile.release]
 debug = "line-tables-only"

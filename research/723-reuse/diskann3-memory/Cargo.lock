@@ -256,12 +256,15 @@ name = "diskann3-memory-proto"
 version = "0.0.0"
 dependencies = [
  "bakeoff-stream",
+ "cc",
  "crc32fast",
  "diskann",
  "diskann-quantization",
  "diskann-utils",
  "diskann-vector",
+ "libsqlite3-sys",
  "rusqlite",
+ "sha2",
  "tiervec",
 ]
 

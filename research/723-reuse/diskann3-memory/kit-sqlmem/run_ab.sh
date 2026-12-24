@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# The update test of humemai/tiervec#723: DiskANN3 (arm dkm) and tiervec's own SQLite adapter (arms tv-*, src/tv.rs) over the same table,
-# from one commit and one program. The Worker starts it as `bash ./run_ab.sh` with OUT=<label>.
+# The update test of humemai/tiervec#723 for SQLite's vec1 (arms vec1-flat and vec1-ivf, src/vec1.rs): the stream and the settings of the
+# kit of dkm and tiervec, so that summarize.py can put the results of the two side by side. The Worker starts it as `bash ./run_ab.sh` with OUT=<label>.
 #   build                   clone at the pin and build the program (untimed)
-#   smoke                   the write mix at 20,000 rows for the five arms: every operation done, no deleted row returned, new rows found,
-#                           rows scored at every checkpoint, for tiervec at least one seal and one merge, the open time after a close (untimed)
+#   smoke                   the write mix at 20,000 rows for the two arms: every operation done, no deleted row returned, new rows found,
+#                           rows scored at every checkpoint, the open time after a close, the retrain of vec1-ivf (untimed)
 #   truth-<size>-write      the exact answers of the stream (untimed)
 #   <size>-write-<arm>-r<i> one run: load, choice of the effort, the stream at 200 operations per second, then the open time of the database
-#                           it leaves; with a quota of 4 cores (timed). size 100k 1m, i 1 2 3,
-#                           arm dkm tv-seg tv-one tv-seg-rc tv-one-rc
+#                           it leaves, and for vec1-ivf a retrain; with a quota of 4 cores (timed).
+#                           size 100k 1m, i 1 2 3, arm vec1-flat vec1-ivf
 #   summary                 one table per size of every run of this kit
-# Results: results/$OUT/{result.jsonl, open.json, host.json, console.txt, env.txt}. host.json: what else used the host during a timed run.
+# Results: results/$OUT/{result.jsonl, open.json, retrain.json (vec1-ivf), host.json, console.txt, env.txt}. host.json: what else used the host during a timed run.
 # Exit: 0 ran (the table says whether the limits are met), 2 usage or SHA256SUMS, 3 the program failed, 4 precondition, 5 cpus.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; cd "$HERE"
@@ -18,8 +18,8 @@ sha256sum --quiet -c SHA256SUMS || { echo "the files differ from SHA256SUMS: cop
 set -a; . ./config.env; set +a
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 [[ "$KIT_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "KIT_SHA is not a commit: make the kit with make_kit.sh" >&2; exit 2; }
-ARMS=(dkm tv-seg tv-one tv-seg-rc tv-one-rc)
-RUN='^(100k|1m)-write-(dkm|tv-seg|tv-one|tv-seg-rc|tv-one-rc)-r([123])$'
+ARMS=(vec1-flat vec1-ivf)
+RUN='^(100k|1m)-write-(vec1-flat|vec1-ivf)-r([123])$'
 [[ "$OUT" =~ ^(build|smoke|summary|truth-(100k|1m)-write)$ || "$OUT" =~ $RUN ]] || { echo "unknown OUT $OUT" >&2; exit 2; }
 R="$HERE/results/$OUT"; mkdir -p "$R" "$WORK/tmp"
 export TMPDIR="$WORK/tmp" CARGO_BUILD_JOBS=4
@@ -46,24 +46,15 @@ truth_name() { echo "truth-write-$(field "$1" 2)-$(field "$1" 3).bin"; }
 gen() { # n ops out
     "$BIN" gen --metric "$METRIC" --pool "$POOL" --queries "$QUERIES" --n "$1" --ops "$2" --mix write --seed 1 --out "$3" >> "$R/console.txt" 2>&1
 }
-# the program's arm of an arm of this kit
-kind_of() {
-    case "$1" in
-        dkm) echo dkm ;;
-        tv-seg) echo tv-segments ;;
-        tv-one) echo tv-onegraph-t5000 ;;
-        tv-seg-rc) echo tv-segments-recheck ;;
-        tv-one-rc) echo tv-onegraph-t5000-recheck ;;
-        *) return 1 ;;
-    esac
-}
-run() { # n ops truth arm outdir; the database stays in $w until the open time is read
-    local kind; kind="$(kind_of "$4")"
-    # the settings of dkm come from the environment: the defaults of the program, but for these
-    local with=(env -u DKM_RERANK -u DKM_SIGMAS DKM_APPLY=background DKM_THREADS="$BUILD_THREADS")
-    "${with[@]}" "$BIN" stream --metric "$METRIC" --arm "$kind" --n "$1" --ops "$2" --mix write --rate 200 --target "$TARGET" --pool "$POOL" \
+run() { # n ops truth arm outdir; the database stays in $w until the open time is read and vec1-ivf is retrained
+    local db="$w/$4-write-$1-r1.db"
+    "$BIN" stream --metric "$METRIC" --arm "$4" --n "$1" --ops "$2" --mix write --rate 200 --target "$TARGET" --pool "$POOL" \
         --queries "$QUERIES" --truth "$3" --work "$w" --out "$5/result.jsonl" >> "$R/console.txt" 2>&1 &&
-        "${with[@]}" "$BIN" opentime --arm "$kind" --metric "$METRIC" --db "$w/$kind-write-$1-r1.db" 2>> "$R/console.txt" >> "$5/open.json"
+        "$BIN" opentime --arm "$4" --metric "$METRIC" --db "$db" 2>> "$R/console.txt" >> "$5/open.json" &&
+        if [ "$4" = vec1-ivf ]; then
+            "$BIN" vec1retrain --metric "$METRIC" --db "$db" --queries "$QUERIES" --truth "$3" --result "$5/result.jsonl" \
+                2>> "$R/console.txt" > "$5/retrain.json"
+        fi
 }
 # busy CPU time of the host, CPU time of this job's own control group, microseconds in which every task that ran waited for a disk
 cg="/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)"

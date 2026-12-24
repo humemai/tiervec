@@ -1,0 +1,9 @@
+# The vec1 that HumemDB ships, copied byte for byte (public domain, the SQLite blessing in its header).
+# source: humemai/humemdb, crates/humemdb/vec1/{vec1.c,underflow.patch} at origin/main 83cb37df2f08b41ca42735b452c655837fdc0418
+# (last change of that folder: f2244214b465820ca21df6eb05e3ba125825de8b)
+# vec1.c is ext/vec1/vec1.c of SQLite 3.54.1 with underflow.patch applied (the patch is already in the file; it is kept to show it).
+# HumemDB runs it on SQLite 3.54.1 (rusqlite 0.43). Here it is compiled against the SQLite of the harness, 3.55.0 (rusqlite 0.44),
+# so that every arm runs on one SQLite. build.rs checks the SHA-256.
+version=3540100
+vec1_sha256=79b58a01def1a9bd8045d685c5e5b0ac2c3804da9a589d241d9b73a3d83d6759
+underflow_patch_sha256=8cbb0f2bb1489f5187e539163480148663c48684623c06dac15cc0b8a2adfc66

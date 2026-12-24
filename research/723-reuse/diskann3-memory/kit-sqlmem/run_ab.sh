@@ -7,7 +7,7 @@
 #   truth-<size>-write      the exact answers of the stream (untimed)
 #   <size>-write-<arm>-r<i> one run: load, choice of the effort, the stream at 200 operations per second, then the open time of the database
 #                           it leaves; with a quota of 4 cores (timed). size 100k 1m, i 1 2 3,
-#                           arm dkm-background tv-segments tv-onegraph tv-segments-recheck tv-onegraph-recheck
+#                           arm dkm tv-seg tv-one tv-seg-rc tv-one-rc
 #   summary                 one table per size of every run of this kit
 # Results: results/$OUT/{result.jsonl, open.json, console.txt, env.txt}.
 # Exit: 0 ran (the table says whether the limits are met), 2 usage or SHA256SUMS, 3 the program failed, 4 precondition, 5 cpus.
@@ -18,8 +18,8 @@ sha256sum --quiet -c SHA256SUMS || { echo "the files differ from SHA256SUMS: cop
 set -a; . ./config.env; set +a
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 [[ "$KIT_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "KIT_SHA is not a commit: make the kit with make_kit.sh" >&2; exit 2; }
-ARMS=(dkm-background tv-segments tv-onegraph tv-segments-recheck tv-onegraph-recheck)
-RUN='^(100k|1m)-write-(dkm-background|tv-segments|tv-onegraph|tv-segments-recheck|tv-onegraph-recheck)-r([123])$'
+ARMS=(dkm tv-seg tv-one tv-seg-rc tv-one-rc)
+RUN='^(100k|1m)-write-(dkm|tv-seg|tv-one|tv-seg-rc|tv-one-rc)-r([123])$'
 [[ "$OUT" =~ ^(build|smoke|summary|truth-(100k|1m)-write)$ || "$OUT" =~ $RUN ]] || { echo "unknown OUT $OUT" >&2; exit 2; }
 R="$HERE/results/$OUT"; mkdir -p "$R" "$WORK/tmp"
 export TMPDIR="$WORK/tmp" CARGO_BUILD_JOBS=4
@@ -49,11 +49,11 @@ gen() { # n ops out
 # the program's arm of an arm of this kit
 kind_of() {
     case "$1" in
-        dkm-background) echo dkm ;;
-        tv-segments) echo tv-segments ;;
-        tv-onegraph) echo tv-onegraph-t5000 ;;
-        tv-segments-recheck) echo tv-segments-recheck ;;
-        tv-onegraph-recheck) echo tv-onegraph-t5000-recheck ;;
+        dkm) echo dkm ;;
+        tv-seg) echo tv-segments ;;
+        tv-one) echo tv-onegraph-t5000 ;;
+        tv-seg-rc) echo tv-segments-recheck ;;
+        tv-one-rc) echo tv-onegraph-t5000-recheck ;;
         *) return 1 ;;
     esac
 }

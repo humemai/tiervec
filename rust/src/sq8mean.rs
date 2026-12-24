@@ -39,6 +39,19 @@ impl MeanSum {
     }
 }
 
+/// What a cosine code distance multiplies its dot by: one over the length of the decoded row (`norm` is its square, as `quantize_about`
+/// keeps it). The rows of a cosine index have length 1, and the codes change that length a little, which moves every dot with the row by
+/// the same factor; dividing by it halves the error of the distance. 1.0 for a norm that no coded unit vector has (a zero row, whose
+/// decoded form is only rounding noise, or a value that is not finite).
+#[inline(always)]
+pub(crate) fn unit_scale(norm: f32) -> f32 {
+    if norm > 0.5 && norm < 2.0 {
+        1.0 / norm.sqrt()
+    } else {
+        1.0
+    }
+}
+
 /// the mean of rows of `dim` floats that are in graph form, one after another
 pub(crate) fn mean_of(rows: &[f32], dim: usize) -> Vec<f32> {
     let mut sum = MeanSum::new(dim);

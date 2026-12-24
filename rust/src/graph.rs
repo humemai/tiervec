@@ -13,6 +13,7 @@ use crate::rabitq::RabitqQuery;
 use crate::rabitq::records::OneBit;
 use crate::segment::{Metric, Segment, Sq8};
 use crate::source::VectorSource;
+use crate::sq8mean::unit_scale;
 use crate::sync::{AtomicU64, Ordering};
 
 /// The rows of a segment that a search must not return: a bit set that a tombstone file wrote, or the marks of a live tier read as of a
@@ -544,7 +545,11 @@ impl Search<'_> {
         let v = self.seg.row_into(row, &mut buf);
         match self.seg.info.metric {
             Metric::L2 => (k.l2)(query, v),
-            Metric::Cosine => 1.0 - (k.dot)(query, v),
+            // a codes-only row is read as the walk reads it, at length 1 (`unit_scale`)
+            Metric::Cosine => match self.seg.sq8.as_ref().filter(|_| self.seg.info.sq8_only) {
+                Some(sq8) => 1.0 - (k.dot)(query, v) * unit_scale(sq8.norm[row]),
+                None => 1.0 - (k.dot)(query, v),
+            },
             Metric::Dot => -(k.dot)(query, v),
         }
     }
@@ -622,7 +627,7 @@ impl Search<'_> {
         let dv = sq8.base[row] * self.query_sum + sq8.delta[row] * dot + self.shift;
         match self.seg.info.metric {
             Metric::L2 => self.query_norm - 2.0 * dv + sq8.norm[row],
-            Metric::Cosine => 1.0 - dv,
+            Metric::Cosine => 1.0 - dv * unit_scale(sq8.norm[row]),
             Metric::Dot => -dv,
         }
     }
@@ -680,7 +685,12 @@ impl Search<'_> {
             } else {
                 0.0
             };
-            unit * size + floor + query
+            // both forms multiply their dot by the same `unit_scale`, which scales what they differ by
+            let scale = match self.seg.info.metric {
+                Metric::Cosine => unit_scale(sq8.norm[row]).max(1.0),
+                Metric::L2 | Metric::Dot => 1.0,
+            };
+            (unit * size + floor + query) * scale
         }
     }
 
@@ -748,7 +758,7 @@ impl Search<'_> {
             let dv = sq8.base[row] * self.query_sum + sq8.delta[row] * dots[r] + self.shift;
             out[r] = match self.seg.info.metric {
                 Metric::L2 => self.query_norm - 2.0 * dv + sq8.norm[row],
-                Metric::Cosine => 1.0 - dv,
+                Metric::Cosine => 1.0 - dv * unit_scale(sq8.norm[row]),
                 Metric::Dot => -dv,
             };
         }

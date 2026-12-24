@@ -191,9 +191,11 @@ fn a_rescore_reads_the_host_column() {
     let ix = SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, config()).unwrap();
     assert!(ix.seal(&c).unwrap());
     // the triggers are what tells the index about a change: without them the row 42 stays a plain candidate of the segment, with the
-    // codes of its old vector, and only the rescore can see the new value that the host column holds
+    // codes of its old vector, and only the rescore can see the new value that the host column holds. The new value is near the old one:
+    // a search reads only the rows whose codes say that they can be among the nearest (issue #723)
     c.execute_batch("DROP TRIGGER x_tv_upd").unwrap();
-    let q = vector(77_777);
+    let mut q = vector(42);
+    q[0] += 0.01;
     c.execute(
         "UPDATE h SET v = ?1 WHERE id = 42",
         rusqlite::params![blob(&q)],

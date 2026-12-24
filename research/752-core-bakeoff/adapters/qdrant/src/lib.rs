@@ -2,7 +2,7 @@
 //! quantization and optimizer code of the Qdrant server, in process, as an `EdgeShard` in a directory. The server's network, consensus and background
 //! workers are not in it; optimization runs when the caller asks for it (`EdgeShard::optimize`), which is `bk_maintain` here.
 //!
-//! How the library stores writes (its code, version in `PIN`): new and changed points go into one appendable segment with no graph, searched exactly;
+//! How the library stores writes (its code, version in `PIN`): new and changed points go into one appendable segment with no graph, scanned by its `tq8` codes (in float32 with `sq8` or `none`);
 //! `optimize` builds HNSW segments from it (above 10,000 KB of vectors), merges segments, and rebuilds a segment when more than 0.2 of its points
 //! (and at least 1,000) are deleted (`vacuum`). A delete marks the point in every segment (`SegmentHolder`, `delete_points`); searches skip marked
 //! points; the space comes back at a vacuum or merge. An update of a point in an immutable segment marks it there and writes the new version into the
@@ -136,6 +136,9 @@ fn settings(o: &Params) -> R<Settings> {
         indexing_threshold_kb: shim::num(o, "indexing_threshold_kb", 0.0)? as usize,
         full_scan_threshold_kb: shim::num(o, "full_scan_threshold_kb", 0.0)? as usize,
     };
+    if quant != "sq8" && o.get("quantile").is_some_and(|v| !v.is_null()) {
+        return arg("params: `quantile` is a setting of the int8 codes (`quantization` sq8) only");
+    }
     if s.m == 0 || s.ef_construct == Some(0) || !(0.5..=1.0).contains(&s.quantile) {
         return arg("params: m and ef_construct are positive, quantile is 0.5 to 1");
     }

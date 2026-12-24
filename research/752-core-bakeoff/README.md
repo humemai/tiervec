@@ -680,7 +680,8 @@ One run of each at 100,000 vectors (20,000 operations; `aging` at 10,000 rows an
 | `params` | What |
 | --- | --- |
 | `{}` | Qdrant: 8-bit codes only; Lance: 8-bit codes with a recheck against float32 |
-| `{"rescore":false}` | 8-bit codes only (both libraries) |
+| `{"rescore":true}` | 8-bit codes with a recheck against float32 (Qdrant) |
+| `{"rescore":false}` | 8-bit codes only (Lance) |
 
 ### Check at 100,000 vectors (not a claim about either library)
 

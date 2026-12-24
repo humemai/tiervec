@@ -31,6 +31,10 @@
 //! count as the index's own memory.
 //!
 //!
+//! `quantization` `tq8only` is that 8-bit store with nothing beside it: the graph is built on it and it is searched directly.
+//! A search runs on the calling thread (`search_threads` 1, the crate's inline path); more threads search the segments in the crate's pool.
+//! `malloc_trim(0)` runs after the build and after the flush that releases replaced segments.
+//!
 //! The adapter adds no filter of its own: an id that the library returned after its delete would reach the driver.
 
 #[path = "../../rust-shim/cpu.rs"]
@@ -77,6 +81,10 @@ struct Settings {
     tq8: bool,
     /// 1-bit codes in front of a TurboQuant 8-bit vector store (no float32)
     tq1tq8: bool,
+    /// a TurboQuant 8-bit vector store and nothing beside it (no float32, no second codes)
+    tq8only: bool,
+    /// threads of the library's search pool; 1 searches on the calling thread
+    search_threads: usize,
     oversampling: Oversampling,
     quantile: f32,
     rescore: bool,
@@ -139,6 +147,18 @@ impl Opener {
     }
 }
 
+/// Gives freed heap memory back to the kernel, as the tiervec adapter does after its build and merges.
+fn trim_heap() {
+    #[cfg(target_env = "gnu")]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        // SAFETY: no pointers; glibc allows the call from any thread
+        unsafe { malloc_trim(0) };
+    }
+}
+
 pub struct Qdrant {
     // the shard is closed before its directory is removed: fields drop in this order
     shard: EdgeShard,
@@ -156,6 +176,9 @@ pub struct Qdrant {
     unflushed: AtomicBool,
     flushed_at: Mutex<Instant>,
     opener: Opener,
+    /// the segment directories as last listed (a new one is what an optimize that replaced something leaves)
+    seen_dirs: Mutex<HashSet<std::ffi::OsString>>,
+    build_flush_ms: AtomicU64,
     /// the live segments that have a graph, as of the last optimize that replaced something (the list is not read on the others)
     graphs: Mutex<HashSet<String>>,
     cleanups: AtomicU64,
@@ -171,10 +194,11 @@ fn settings(o: &Params) -> R<Settings> {
     let quant = shim::text(o, "quantization", "tq8")?;
     let tq8 = quant == "tq8";
     let tq1tq8 = quant == "tq1tq8";
+    let tq8only = quant == "tq8only";
     let sq8 = match quant.as_str() {
         "sq8" | "tq8" | "tq1tq8" => true,
-        "none" => false,
-        _ => return arg("params: `quantization` is tq8, sq8, tq1tq8, or none"),
+        "none" | "tq8only" => false,
+        _ => return arg("params: `quantization` is tq8, tq8only, sq8, tq1tq8, or none"),
     };
     // the library's defaults: no second look at full vectors after 8-bit codes, a second look at the 8-bit store after 1-bit codes
     let rescore = sq8 && shim::flag(o, "rescore", tq1tq8)?;
@@ -215,6 +239,8 @@ fn settings(o: &Params) -> R<Settings> {
         sq8,
         tq8,
         tq1tq8,
+        tq8only,
+        search_threads: shim::num(o, "search_threads", 1.0)? as usize,
         oversampling,
         quantile: shim::num(o, "quantile", 0.99)? as f32,
         rescore,
@@ -230,6 +256,9 @@ fn settings(o: &Params) -> R<Settings> {
     if quant != "sq8" && o.get("quantile").is_some_and(|v| !v.is_null()) {
         return arg("params: `quantile` is a setting of the int8 codes (`quantization` sq8) only");
     }
+    if s.search_threads == 0 {
+        return arg("params: `search_threads` is positive");
+    }
     if s.m == 0 || s.ef_construct == Some(0) || !(0.5..=1.0).contains(&s.quantile) {
         return arg("params: m and ef_construct are positive, quantile is 0.5 to 1");
     }
@@ -244,7 +273,7 @@ fn config(dim: usize, cosine: bool, s: &Settings, threads: usize) -> EdgeConfig 
         Distance::Euclid
     };
     let mut vector = EdgeVectorParams::builder(dim, distance).build();
-    if s.tq1tq8 {
+    if s.tq1tq8 || s.tq8only {
         vector.datatype = Some(VectorStorageDatatype::Turbo8);
     }
     if s.vectors_cold {
@@ -261,7 +290,7 @@ fn config(dim: usize, cosine: bool, s: &Settings, threads: usize) -> EdgeConfig 
             memory: Some(Memory::Pinned),
             ..Default::default()
         }),
-        max_search_threads: Some(threads),
+        max_search_threads: Some(s.search_threads),
         wal_enabled: Some(s.wal),
         ..Default::default()
     };
@@ -358,7 +387,9 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
 
 impl Qdrant {
     fn wrap(shard: EdgeShard, dir: shim::WorkDir, cosine: bool, set: Settings) -> Self {
-        Qdrant {
+        let ix = Qdrant {
+            seen_dirs: Mutex::new(HashSet::new()),
+            build_flush_ms: AtomicU64::new(0),
             shard,
             dir,
             cosine,
@@ -378,7 +409,9 @@ impl Qdrant {
             cleanup_cpu_us: AtomicU64::new(0),
             owners: Mutex::new(HashMap::new()),
             indexed: AtomicBool::new(false),
-        }
+        };
+        *ix.seen_dirs.lock().unwrap_or_else(|e| e.into_inner()) = ix.segment_dirs();
+        ix
     }
 
     fn upsert(&self, points: Vec<PointStructPersisted>) -> R<()> {
@@ -428,7 +461,12 @@ impl Qdrant {
             )?;
         }
         self.optimize()?;
-        self.flush()
+        let t = Instant::now();
+        self.flush()?;
+        self.build_flush_ms
+            .store(t.elapsed().as_millis() as u64, Ordering::Relaxed);
+        trim_heap();
+        Ok(())
     }
 
     fn query(
@@ -484,7 +522,6 @@ impl Qdrant {
         if self.idle_at.load(Ordering::SeqCst) == seen {
             return Ok(false);
         }
-        let dirs = self.segment_dirs();
         let t = Instant::now();
         let other = if std::thread::current().id() == self.opener.id {
             None
@@ -494,7 +531,14 @@ impl Qdrant {
         let (p0, o0) = (cpu_us(CLOCK_PROCESS_CPUTIME_ID), other.map_or(0, cpu_us));
         let did = self.shard.optimize().map_err(internal("optimize"))?;
         // the library answers false also when a rebuild left no points, though it replaced a segment (and wrote a new directory)
-        if !did && dirs == self.segment_dirs() {
+        let replaced = {
+            let now = self.segment_dirs();
+            let mut seen = self.seen_dirs.lock().unwrap_or_else(|e| e.into_inner());
+            let new = !now.is_subset(&seen);
+            *seen = now;
+            new
+        };
+        if !did && !replaced {
             self.idle_at.store(seen, Ordering::SeqCst);
             return Ok(false);
         }
@@ -581,6 +625,8 @@ impl Qdrant {
                     >= FLUSH_EVERY);
         if due {
             self.flush()?;
+            // the flush has just freed the replaced segments (and the optimize its working memory)
+            trim_heap();
         }
         Ok(due)
     }
@@ -594,7 +640,7 @@ impl Backend for Qdrant {
             "cpu_features": cpu::cpu_features(),
             "name": "qdrant-edge", "version": env!("QDRANT_EDGE_VERSION"), "commit": env!("QDRANT_EDGE_CHECKSUM"), "license": "Apache-2.0", "language": "rust",
             "metrics": ["l2", "cosine"], "code_widths": [32, 8],
-            "code_note": "params quantization=tq8 (default; TurboQuant 8 bit, codes pinned in RAM), sq8 (int8 scalar quantization, quantile 0.99, pinned), tq1tq8 (TurboQuant 1 bit pinned, then a check against a TurboQuant 8-bit vector store, no float32), or none; rows that are not yet in an HNSW segment are searched by their codes under tq8 and as float32 under sq8 and none",
+            "code_note": "params quantization=tq8 (default; TurboQuant 8 bit, codes pinned in RAM), sq8 (int8 scalar quantization, quantile 0.99, pinned), tq1tq8 (TurboQuant 1 bit pinned, then a check against a TurboQuant 8-bit vector store, no float32), tq8only (that 8-bit store alone, searched and indexed directly), or none; params search_threads (default 1: on the calling thread); rows that are not yet in an HNSW segment are searched by their codes under tq8 and as float32 under sq8 and none",
             "rerank": "tq8 and sq8: codes only (rescore false, default), or fp32 mapped, the whole beam (rescore true); tq1tq8: the 8-bit store (default), oversampling none (default), a factor, or beam",
             "vectors": "mapped", "borrows_vectors": false,
             "native_update": true, "native_delete": true,
@@ -714,22 +760,23 @@ impl Backend for Qdrant {
             "segments": info.as_ref().map(|i| i.segments_count),
             "points": info.as_ref().map(|i| i.points_count),
             "indexed_vectors": info.as_ref().map(|i| i.indexed_vectors_count),
-            "code_bits": if self.set.sq8 { 8 } else { 32 }, "rescore": self.set.rescore, "m": self.set.m, "m0": self.set.m * 2,
+            "code_bits": if self.set.sq8 || self.set.tq8only { 8 } else { 32 }, "search_threads": self.set.search_threads, "rescore": self.set.rescore, "m": self.set.m, "m0": self.set.m * 2,
             "ef_construct": self.set.ef_construct.unwrap_or_else(|| self.set.effort.unwrap_or_default().default_ef_construct()),
             "indexing_algorithm": self.set.algorithm, "indexing_effort": self.set.effort.unwrap_or_default(), "graph_memory": "pinned",
             "look_bits": if self.set.tq1tq8 { Some(1) } else { None },
             "oversampling": match self.set.oversampling { _ if !self.set.rescore => serde_json::json!("none"), Oversampling::Library => serde_json::json!("none"), Oversampling::Beam => serde_json::json!("beam"), Oversampling::Times(f) => serde_json::json!(f) },
-            "quantization": if self.set.tq1tq8 { "tq1tq8" } else if self.set.tq8 { "tq8" } else if self.set.sq8 { "sq8" } else { "none" }, "wal": self.set.wal, "vectors_cold": self.set.vectors_cold,
+            "quantization": if self.set.tq8only { "tq8only" } else if self.set.tq1tq8 { "tq1tq8" } else if self.set.tq8 { "tq8" } else if self.set.sq8 { "sq8" } else { "none" }, "wal": self.set.wal, "vectors_cold": self.set.vectors_cold,
             "optimizes": self.optimizes.load(Ordering::Relaxed), "optimize_ms": self.optimize_ms.load(Ordering::Relaxed),
             "full_cleanups": self.cleanups.load(Ordering::Relaxed), "full_cleanup_ms": self.cleanup_ms.load(Ordering::Relaxed),
             "full_cleanup_cpu_ms": self.cleanup_cpu_us.load(Ordering::Relaxed) / 1000,
             // nothing is owed after the drain, and then the directory holds the live segments only
             "flush_owed": self.unflushed.load(Ordering::SeqCst),
             "segment_dirs": self.segment_dirs().len(),
+            "build_flush_ms": self.build_flush_ms.load(Ordering::Relaxed),
             "flushes": self.flushes.load(Ordering::Relaxed), "flush_ms": self.flush_ms.load(Ordering::Relaxed), "dir_bytes": shim::dir_bytes(self.dir.path()),
             // the originals on disk, which `save` copies: every file of a vector_storage directory that is not of the quantized codes
-            // under tq1tq8 the files of the vector storage are the 8-bit store: no full vector is written
-            "saved_full_vector_bytes": if self.set.tq1tq8 { 0 } else { original_bytes(self.dir.path(), false) },
+            // under tq1tq8 and tq8only the files of the vector storage are the 8-bit store: no full vector is written
+            "saved_full_vector_bytes": if self.set.tq1tq8 || self.set.tq8only { 0 } else { original_bytes(self.dir.path(), false) },
         })
     }
 

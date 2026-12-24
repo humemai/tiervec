@@ -152,6 +152,8 @@ impl Search<'_> {
             s.results.push(-entry_distance, entry as u32);
         }
         let mut over = false;
+        let width = usize::from(if s.expand == 0 { EXPAND } else { s.expand }).min(MAX_EXPAND);
+        let mut front = [0usize; MAX_EXPAND];
         while !stopped {
             let c = if open {
                 let Some((estimate, c)) = s.candidates.top() else {
@@ -180,11 +182,47 @@ impl Search<'_> {
                 let Some(c) = sorted.pop() else { break };
                 c
             } as usize;
-            let (from, to) = (self.seg.off0[c] as usize, self.seg.off0[c + 1] as usize);
-            let list = self.seg.edges0.get(from..to).unwrap_or_default();
-            stopped = self.gather(s, list, pick);
+            // the rows of this step: the nearest, and as many of the next ones as the width allows and the walk would still expand
+            front[0] = c;
+            let mut taken = 1;
+            while taken < width {
+                let next = if open {
+                    let worst = pool.top().map(|(key, _)| -key);
+                    match s.candidates.top() {
+                        Some((estimate, next))
+                            if pool.len() < cap || worst.is_none_or(|w| estimate <= w) =>
+                        {
+                            s.candidates.pop();
+                            next
+                        }
+                        _ => break,
+                    }
+                } else {
+                    let Some(next) = sorted.pop() else { break };
+                    next
+                };
+                front[taken] = next as usize;
+                taken += 1;
+            }
+            let front = &front[..taken];
+            let list_of = |c: usize| {
+                let (from, to) = (self.seg.off0[c] as usize, self.seg.off0[c + 1] as usize);
+                self.seg.edges0.get(from..to).unwrap_or_default()
+            };
+            if ask {
+                for &c in &front[1..] {
+                    prefetch::range(list_of(c), 0, list_of(c).len());
+                }
+            }
+            pick.clear();
+            for &c in front {
+                stopped = self.gather(s, list_of(c), pick);
+                if stopped {
+                    break;
+                }
+                count_walk(0, 1);
+            }
             visited += pick.len();
-            count_walk(0, 1);
             count_walk(1, pick.len());
             if ask {
                 for &x in pick.iter() {

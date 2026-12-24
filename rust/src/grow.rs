@@ -5,7 +5,8 @@
 //! #796), as the codes and the 1-bit records are. A chunk is copied when the first of its rows is written. The other arrays are copied.
 //!
 //! An id that comes back takes the row that it left (the row is hidden, its id is not), so a segment never holds an id twice and its file is
-//! a normal segment file. The links that led to the old vector stay; they are links to some other row now, and the next compaction drops them.
+//! a normal segment file. The layer 0 links that led to the old vector are dropped; the upper layers keep theirs, which only guide the
+//! descent.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
@@ -290,16 +291,94 @@ impl Segment {
         self.set_list(x, l, &list);
     }
 
+    /// Takes the layer 0 links to the rows of `gone`, one bit a row, out of every list.
+    fn unlink(&mut self, gone: &[u64]) {
+        let is = |x: u32| gone[x as usize >> 6] >> (x & 63) & 1 != 0;
+        for r in 0..self.info.n as u32 {
+            if self.links0(r as usize).iter().any(|&x| is(x)) {
+                let list: Vec<u32> = self
+                    .links0(r as usize)
+                    .iter()
+                    .copied()
+                    .filter(|&x| !is(x))
+                    .collect();
+                self.set_links0(r, &list);
+            }
+        }
+    }
+
+    /// Gives every row that is not hidden and that no layer 0 list leads to a link from a near row: a pruned or a replaced list can have held
+    /// the last one. The near row gives up its farthest link whose target keeps another, when its list is full (`GraphBuilder::force_into`).
+    fn link_orphans(
+        &mut self,
+        cache: &mut Decoded,
+        hidden: &[u64],
+        scratch: &mut Scratch,
+        params: &SearchParams<'_>,
+    ) {
+        let n = self.info.n;
+        let mut indeg = vec![0u32; n];
+        for r in 0..n {
+            for &x in self.links0(r) {
+                indeg[x as usize] += 1;
+            }
+        }
+        let max = 2 * self.info.m as usize;
+        let entry = self.info.entry_row;
+        for row in 0..n {
+            if indeg[row] > 0 || row == entry || hidden[row >> 6] >> (row & 63) & 1 != 0 {
+                continue;
+            }
+            let from = cache.get(self, row as u32);
+            let own = self.links0(row);
+            let near = if own.is_empty() {
+                let hits = graph::search(
+                    self,
+                    &from,
+                    params,
+                    params.k,
+                    Some(graph::Hidden::Bits(hidden)),
+                    scratch,
+                );
+                hits.iter()
+                    .filter_map(|h| self.row_of(h.id))
+                    .find(|&x| x != row)
+                    .map(|x| x as u32)
+            } else {
+                ranked(self, cache, &from, own).first().map(|&(_, x)| x)
+            };
+            let Some(x) = near else { continue };
+            let mut list = self.links0(x as usize).to_vec();
+            if list.len() < max {
+                list.push(row as u32);
+            } else {
+                let at = cache.get(self, x);
+                let farthest = ranked(self, cache, &at, &list)
+                    .into_iter()
+                    .rev()
+                    .find(|&(_, y)| indeg[y as usize] > 1);
+                let Some(j) = farthest.and_then(|(_, y)| list.iter().position(|&l| l == y)) else {
+                    continue;
+                };
+                indeg[list[j] as usize] -= 1;
+                list[j] = row as u32;
+            }
+            self.set_links0(x, &list);
+            indeg[row] += 1;
+        }
+    }
+
     /// A segment with the rows of this one and `added`, in the order of their versions. `dead` marks, one bit a row, the rows that are
     /// hidden: no new link goes to one, and an id of `added` that this segment holds (in a hidden row) takes that row. Gives the segment
-    /// and the rows that were taken so. `tick` is asked every 32 rows and ends the growth with its error. The caller sets the 1-bit records
+    /// and the rows that were taken so. `tick` is told the rows linked so far every 32 rows and ends the growth with its error; it paces a
+    /// throttled seal. The caller sets the 1-bit records
     /// and the measured effort.
     pub(crate) fn grow(
         &self,
         added: &[Added<'_>],
         dead: &[u64],
         ef: usize,
-        tick: &dyn Fn() -> Result<(), Error>,
+        tick: &dyn Fn(u64) -> Result<(), Error>,
     ) -> Result<(Segment, Vec<u32>), Error> {
         let Some(q) = self.sq8.as_ref().filter(|_| takes(self)) else {
             return Err(Error::Argument(
@@ -429,27 +508,24 @@ impl Segment {
         for &r in &reused {
             hidden[r as usize >> 6] &= !(1 << (r & 63));
         }
-        // the rows that a taken row led to lead back to it for the old vector: not any more
-        for &r in &reused {
-            for x in out.links0(r as usize).to_vec() {
-                if out.links0(x as usize).contains(&r) {
-                    let list: Vec<u32> = out
-                        .links0(x as usize)
-                        .iter()
-                        .copied()
-                        .filter(|&y| y != r)
-                        .collect();
-                    out.set_links0(x, &list);
-                }
+        if !reused.is_empty() {
+            let mut gone = vec![0u64; end.div_ceil(64)];
+            for &r in &reused {
+                gone[r as usize >> 6] |= 1 << (r & 63);
+                out.set_links0(r, &[]);
             }
+            out.unlink(&gone);
         }
         let mut cache = Decoded(HashMap::new());
         let mut scratch = Scratch::new();
+        scratch.reserve(end);
         let params = SearchParams::new(ef, ef).compact_ef(ef);
         let mut linked = n;
+        // the rows of this growth that are linked
+        let mut done = vec![0u64; end.div_ceil(64)];
         for (i, (&(_, _, v), &row)) in added.iter().zip(&at).enumerate() {
-            if i % 32 == 0 {
-                tick()?;
+            if i > 0 && i % 32 == 0 {
+                tick(i as u64)?;
             }
             let lv = usize::from(out.level[row as usize]);
             let top = out.info.max_level;
@@ -465,7 +541,14 @@ impl Segment {
                 cur = near[0].1;
                 near.retain(|&(_, x)| x != row && hidden[x as usize >> 6] >> (x & 63) & 1 == 0);
                 let chosen = select(&out, &mut cache, &near, m, false);
+                // the links that rows of this growth made to a taken row stay
+                let back = out.upper(row, l).to_vec();
                 out.set_upper(row, l, &chosen);
+                for y in back {
+                    if done[y as usize >> 6] >> (y & 63) & 1 != 0 {
+                        out.add_link(&mut cache, row, l, y);
+                    }
+                }
                 up.extend(chosen.into_iter().map(|x| (x, l)));
             }
             // layer 0: the walk of a search, which sees the rows that are linked
@@ -489,21 +572,16 @@ impl Segment {
             let from = cache.get(&out, row);
             let near = ranked(&out, &mut cache, &from, &found);
             let chosen = select(&out, &mut cache, &near, m, false);
+            // the links that rows of this growth made to a taken row stay
+            let back = out.links0(row as usize).to_vec();
             out.set_links0(row, &chosen);
+            for y in back {
+                out.add_link(&mut cache, row, 0, y);
+            }
             for &x in &chosen {
                 out.add_link(&mut cache, x, 0, row);
             }
-            // a row that no list leads to is never found: the nearest takes it in the place of its farthest link
-            if let Some(&x) = chosen.first()
-                && !chosen
-                    .iter()
-                    .any(|&x| out.links0(x as usize).contains(&row))
-            {
-                let mut list = out.links0(x as usize).to_vec();
-                list.pop();
-                list.push(row);
-                out.set_links0(x, &list);
-            }
+            done[row as usize >> 6] |= 1 << (row & 63);
             for (x, l) in up {
                 if l <= usize::from(out.level[x as usize]) {
                     out.add_link(&mut cache, x, l, row);
@@ -515,7 +593,8 @@ impl Segment {
                 out.info.entry_row = row as usize;
             }
         }
-        tick()?;
+        out.link_orphans(&mut cache, &hidden, &mut scratch, &params);
+        tick(added.len() as u64)?;
         // the length of the file, which sizes a permit: nothing reads it as the length of a file that exists
         out.info.file_length =
             self.info.file_length + (end - n) as u64 * self.info.file_length / n.max(1) as u64;

@@ -423,6 +423,14 @@ impl Scratch {
         self.poll_left = 0;
     }
 
+    /// room for walks of graphs of up to `n` rows, for a caller whose graph gains a row at a time (`grow.rs`)
+    pub(crate) fn reserve(&mut self, n: usize) {
+        if self.stamp.len() < n {
+            self.stamp = vec![0; n];
+            self.walk = 0;
+        }
+    }
+
     fn start_walk(&mut self, n: usize) {
         if self.stamp.len() < n {
             self.stamp = vec![0; n];

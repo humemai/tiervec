@@ -1276,7 +1276,7 @@ impl TieredIndex {
         automatic: bool,
         beside: bool,
     ) -> Result<(Sealed, u64, Option<Permit>), Error> {
-        let (rows, mut cfg, how, permit) = match self.freeze_gated(automatic)? {
+        let (rows, mut cfg, how, permit) = match self.freeze_gated(automatic, beside)? {
             Frozen::Ready(Some(p)) => p,
             Frozen::Ready(None) => return Ok((Sealed::Idle, 0, None)),
             Frozen::NotDue => return Ok((Sealed::NotDue, 0, None)),
@@ -1317,14 +1317,14 @@ impl TieredIndex {
     /// under the work lock: freezes the active tail (or takes the one a failed seal left) and returns its live rows and the settings
     #[cfg(test)]
     fn freeze(&self) -> Result<Option<FrozenParts>, Error> {
-        match self.freeze_gated(false)? {
+        match self.freeze_gated(false, false)? {
             Frozen::Ready(parts) => Ok(parts),
             Frozen::NotDue | Frozen::Cut => Ok(None), // only an automatic call is gated
         }
     }
 
     /// `freeze`; with `automatic` the gate is checked under the write lock before the tail moves
-    fn freeze_gated(&self, automatic: bool) -> Result<Frozen, Error> {
+    fn freeze_gated(&self, automatic: bool, beside: bool) -> Result<Frozen, Error> {
         let mut w = lock(&self.write);
         self.check_open()?;
         if automatic {
@@ -1352,7 +1352,9 @@ impl TieredIndex {
         let how = self.layout_of(&w);
         let mut pinned = self.pinned(&w.cfg, how);
         let mut asked = self.check_budget(&w, rows, &pinned, how, "a seal", Build::Seal)?;
-        asked.0 += self.grow_extra(&w, &pinned, how, rows);
+        if !beside {
+            asked.0 += self.grow_extra(&w, &pinned, how, rows); // a seal beside a merge grows nothing
+        }
         let (permit, records) = self.permit(BuildKind::Seal, asked, "a seal", rows)?;
         pinned.one_bit_walk = records > 0; // carried through the build
         if w.frozen.is_none() {

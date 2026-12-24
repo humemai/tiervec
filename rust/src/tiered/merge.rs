@@ -201,7 +201,7 @@ pub(crate) fn pick(segs: &[Shape], force: bool, cap: usize, cfg: &Config) -> Opt
 /// compaction left, is folded into it at once. The SQLite adapter, which grows no graph, asks `pick`.
 fn pick_in_tier(segs: &[Shape], force: bool, cap: usize, cfg: &Config) -> Option<Vec<usize>> {
     let fits = || segs.iter().map(Shape::live).sum::<usize>() <= cap;
-    if !force && cfg.merge_mode == MergeMode::Grow && segs.len() >= 2 && fits() {
+    if !force && cfg.grows() && segs.len() >= 2 && fits() {
         return Some((0..segs.len()).collect());
     }
     pick(segs, force, cap, cfg)
@@ -349,12 +349,12 @@ impl TieredIndex {
                     base_churn: 0,
                 };
                 // under `Grow` the graph is copied also for one segment, whatever its hidden share: that is its compaction
-                match w.cfg.merge_mode {
-                    MergeMode::Rebuild => false,
-                    MergeMode::Insert => {
-                        idx.len() > 1 && reuse.churn(w.cfg.dead_fraction, f64::INFINITY).is_some()
-                    }
-                    MergeMode::Grow => !force && reuse.churn(1.0, f64::INFINITY).is_some(),
+                if w.cfg.grows() {
+                    !force && reuse.churn(1.0, f64::INFINITY).is_some()
+                } else {
+                    w.cfg.merge_mode != MergeMode::Rebuild
+                        && idx.len() > 1
+                        && reuse.churn(w.cfg.dead_fraction, f64::INFINITY).is_some()
                 }
             });
             // whether the merge takes the largest segment of the tier

@@ -7,11 +7,7 @@ use crate::effort::grown_effort;
 impl TieredIndex {
     /// whether this configuration grows its large graph
     fn grows(cfg: &Config, how: Layout) -> bool {
-        cfg.merge_mode == crate::config::MergeMode::Grow
-            && how.sq8
-            && cfg.graph.sq8_only
-            && cfg.graph.rabitq_bits == 0
-            && cfg.graph.outside_draws == 0
+        cfg.grows() && how.sq8
     }
 
     /// the segment that a seal of `rows` rows grows: the one with the most live rows of those that can be grown and have room
@@ -66,9 +62,10 @@ impl TieredIndex {
             .map(|(id, ver, v)| (*id, *ver, v.as_ref()))
             .collect();
         let closed = || self.closed.load(Ordering::Acquire);
+        let (started, rate) = (std::time::Instant::now(), self.seal_rate_per_sec());
         let ef = cfg.graph.ef_construction as usize;
-        let (mut segment, taken) = base.segment.grow(&added, &hidden, ef, &|| {
-            if closed() { Err(Error::Closed) } else { Ok(()) }
+        let (mut segment, taken) = base.segment.grow(&added, &hidden, ef, &|linked| {
+            self.batch_done(started, linked, rate)
         })?;
         // the records of the base, with those of the rows that were written
         let held = base.segment.one_bit.load().as_ref().clone();

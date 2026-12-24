@@ -301,6 +301,16 @@ impl Config {
         Ok(())
     }
 
+    /// whether this configuration keeps one graph and grows it (`MergeMode::Grow`); under `Grow` with other settings `Insert` applies
+    pub(crate) fn grows(&self) -> bool {
+        let g = &self.graph;
+        self.merge_mode == MergeMode::Grow
+            && g.sq8
+            && g.sq8_only
+            && g.rabitq_bits == 0
+            && g.outside_draws == 0
+    }
+
     /// The text form (`Config.toMap`): the Java keys and values. `from_map` of the result equals this configuration.
     pub fn to_map(&self) -> Vec<(&'static str, String)> {
         let g = &self.graph;

@@ -86,8 +86,10 @@ impl SealedPart {
     pub(crate) fn grown(segment: Segment, base: &SealedPart, taken: &[u32]) -> SealedPart {
         let part = SealedPart::fresh(segment, None);
         let mut dead = 0;
+        let mut taken = taken.to_vec();
+        taken.sort_unstable();
         for (row, mark) in base.hidden_marks() {
-            if taken.contains(&(row as u32)) {
+            if taken.binary_search(&(row as u32)).is_ok() {
                 continue;
             }
             part.marks[row].store(mark, Ordering::Release);

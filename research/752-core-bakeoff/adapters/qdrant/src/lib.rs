@@ -200,6 +200,9 @@ fn settings(o: &Params) -> R<Settings> {
         "none" | "tq8only" => false,
         _ => return arg("params: `quantization` is tq8, tq8only, sq8, tq1tq8, or none"),
     };
+    if !sq8 && shim::flag(o, "rescore", false)? {
+        return arg("params: `rescore` needs tq8, sq8, or tq1tq8");
+    }
     // the library's defaults: no second look at full vectors after 8-bit codes, a second look at the 8-bit store after 1-bit codes
     let rescore = sq8 && shim::flag(o, "rescore", tq1tq8)?;
     let oversampling = match o.get("oversampling") {
@@ -639,9 +642,9 @@ impl Backend for Qdrant {
         serde_json::json!({
             "cpu_features": cpu::cpu_features(),
             "name": "qdrant-edge", "version": env!("QDRANT_EDGE_VERSION"), "commit": env!("QDRANT_EDGE_CHECKSUM"), "license": "Apache-2.0", "language": "rust",
-            "metrics": ["l2", "cosine"], "code_widths": [32, 8],
-            "code_note": "params quantization=tq8 (default; TurboQuant 8 bit, codes pinned in RAM), sq8 (int8 scalar quantization, quantile 0.99, pinned), tq1tq8 (TurboQuant 1 bit pinned, then a check against a TurboQuant 8-bit vector store, no float32), tq8only (that 8-bit store alone, searched and indexed directly), or none; params search_threads (default 1: on the calling thread); rows that are not yet in an HNSW segment are searched by their codes under tq8 and as float32 under sq8 and none",
-            "rerank": "tq8 and sq8: codes only (rescore false, default), or fp32 mapped, the whole beam (rescore true); tq1tq8: the 8-bit store (default), oversampling none (default), a factor, or beam",
+            "metrics": ["l2", "cosine"], "code_widths": [32, 8, 1],
+            "code_note": "params quantization=tq8 (default; TurboQuant 8 bit, codes pinned in RAM), sq8 (int8 scalar quantization, quantile 0.99, pinned), tq1tq8 (TurboQuant 1 bit pinned, then a check against a TurboQuant 8-bit vector store, no float32), tq8only (that 8-bit store alone, searched and indexed directly), or none; params search_threads (default 1: on the calling thread); rows that are not yet in an HNSW segment are searched by their codes under tq8, tq8only (the 8-bit store), and tq1tq8, and as float32 under sq8 and none",
+            "rerank": "tq8only and none: none; tq8 and sq8: codes only (rescore false, default), or fp32 mapped, the whole beam (rescore true); tq1tq8: the 8-bit store (default), oversampling none (default), a factor, or beam",
             "vectors": "mapped", "borrows_vectors": false,
             "native_update": true, "native_delete": true,
             "delete_note": "DeletePoints marks the point in every segment and searches skip it; the space comes back when bk_maintain (EdgeShard::optimize, and a flush at most every 5 s) vacuums a segment with more than 0.2 deleted and at least 1,000 points, or merges segments",
@@ -674,7 +677,7 @@ impl Backend for Qdrant {
         let dir = shim::WorkDir::new(o, "bk-qdrant")?;
         let data = dir.path().join("shard");
         copy_tree(path, &data).map_err(|e| (E_IO, format!("copy {}: {e}", path.display())))?;
-        let shard = EdgeShard::load(&data, None).map_err(|e| (E_IO, format!("load: {e}")))?;
+        let mut shard = EdgeShard::load(&data, None).map_err(|e| (E_IO, format!("load: {e}")))?;
         {
             let c = shard.config();
             let want = if cosine {
@@ -694,6 +697,17 @@ impl Backend for Qdrant {
             {
                 return arg("params: `quantization` differs from the saved index");
             }
+        }
+        // the saved config sizes the search pool: open again with the asked size, and everything else as saved
+        let saved = shard.config().clone();
+        if saved.max_search_threads != Some(set.search_threads) {
+            drop(shard);
+            let asked = EdgeConfig {
+                max_search_threads: Some(set.search_threads),
+                ..saved
+            };
+            shard =
+                EdgeShard::load(&data, Some(asked)).map_err(|e| (E_IO, format!("load: {e}")))?;
         }
         let mut ids = Vec::new();
         let mut offset = None;

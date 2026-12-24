@@ -60,6 +60,7 @@ mod host;
 mod index;
 mod ivf;
 mod kernel;
+mod links;
 mod lock;
 mod manifest;
 mod mapped;

@@ -65,29 +65,33 @@ programs() { local l files=("$D"); for l in $LIBRARIES; do files+=("$(so_of "$l"
 # The driver's RssAnon passes N*3072 bytes while it computes the tuning answers and falls again before the build: then the lock is free.
 release_after_answers() { # pid
     local kib high=0
+    ANSWERED=0
     while kill -0 "$1" 2> /dev/null; do
         kib="$(awk '/^RssAnon:/{print $2}' "/proc/$1/status" 2> /dev/null || true)"
         [ "${kib:-0}" -lt $((N * 3 / 2)) ] || high=1
         [ -n "$kib" ] || break  # it has exited
-        if [ "$high" = 1 ] && [ "$kib" -lt $((N * 3 / 4)) ]; then break; fi
+        if [ "$high" = 1 ] && [ "$kib" -lt $((N * 3 / 4)) ]; then ANSWERED=1; break; fi
         sleep 2
     done
     flock -u 8
 }
+
+DRIVER=""
+trap '[ -z "$DRIVER" ] || kill "$DRIVER" 2> /dev/null || true' EXIT
+trap 'exit 143' INT TERM
+lock_answers() { exec 8> "$WORK/answers.lock"; echo "$(date -Is) waiting for the answers lock" >> "$R/env.txt"; flock 8; echo "$(date -Is) has it" >> "$R/env.txt"; }
 
 one() { # table name n ops truth out extra... : one run of the row `name` of a settings table
     local table="$1" s="$2" n="$3" ops="$4" t="$5" o="$6" lib params w pid rc=0; shift 6
     lib="$(awk -F'\t' -v s="$s" '$1==s{print $2}' "$table")"; params="$(awk -F'\t' -v s="$s" '$1==s{print $3}' "$table")"
     [ -n "$lib" ] || { echo "no setting $s in $table" >&2; return 2; }
     w="$WORK/run/$OUT-$s"; rm -rf "$w"; mkdir -p "$w"
-    exec 8> "$WORK/answers.lock"
-    [ "$n" != "$N" ] || { echo "$(date -Is) waiting for the answers lock" >> "$R/env.txt"; flock 8; echo "$(date -Is) has it" >> "$R/env.txt"; }
     TMPDIR="$w" "$D" run --adapter "$(so_of "$lib")" --pool "$POOL" --queries "$QUERIES" --truth "$t" --n "$n" --ops "$ops" --seed "$SEED" --mix write --metric cos \
         --threads 3 --effort-grid "$EFFORT_GRID" --label "${LABEL:-$s}" --params "$params" --work "$w" --out "$o" "$@" >> "$R/console.txt" 2>&1 8>&- 9>&- &
-    pid=$!
-    [ "$n" != "$N" ] || release_after_answers "$pid"
+    pid=$!; DRIVER="$pid"
+    [ "$n" != "$N" ] || release_after_answers "$pid"  # the caller holds the lock
     wait "$pid" || rc=3
-    exec 8>&-
+    DRIVER=""
     rm -rf "$w"; return "$rc"
 }
 
@@ -101,6 +105,9 @@ timed() { # table name : the quiet rule around one counted run
     [ -s "$POOL" ] || refuse "no pool file $POOL"
     programs | cmp -s - "$WORK/programs.sha256" || refuse "the programs are not those of the smoke run"
     cat "$WORK/programs.sha256" >> "$R/env.txt"
+    local max; max="$(cat "$cg/memory.max" 2> /dev/null || echo max)"  # the claim's own limit, not what neighbours use
+    [ "$max" = max ] || [ "$max" -ge $((N * 3072 + 3 * (1 << 30))) ] || refuse "a memory limit of $max bytes cannot hold the tuning answers"
+    lock_answers  # before the quiet minute and the load record: the wait is not part of the run
     a="$(snap)"; sleep "$QUIET_SECONDS"; before="$(other_cores "$a" "$(snap)")"
     echo "other cores before $before, loadavg $(cat /proc/loadavg)" >> "$R/env.txt"
     : > "$R/result.jsonl"
@@ -108,7 +115,9 @@ timed() { # table name : the quiet rule around one counted run
     a="$(snap)"; LABEL="$OUT" one "$table" "$s" "$N" "$OPS" "$TRUTH" "$R/result.jsonl" --cpus "$allowed" 9>&- || rc=$?
     b="$(snap)"; kill "$mon" 2> /dev/null || true; wait "$mon" 2> /dev/null || true
     mean="$(other_cores "$a" "$b")"; spike="$(cut -f2 "$R/load.tsv" | sort -g | tail -n 1)"
+    exec 8>&-
     echo "other cores during the run: mean $mean, largest minute ${spike:-none}, loadavg after $(cat /proc/loadavg)" >> "$R/env.txt"
+    [ "$rc" = 0 ] || [ "$ANSWERED" = 1 ] || refuse "$s: the driver stopped before the index was opened (see console.txt): run it again"
     if [ "$rc" != 0 ] || [ "$(wc -l < "$R/result.jsonl")" != 1 ]; then echo "program failed" > "$R/RAN"; fail "$s: no result row (exit $rc)"; fi
     echo "result" > "$R/RAN"
     uv run --no-project python -I "$B/summarize.py" "$R/result.jsonl" | tee -a "$R/console.txt"
@@ -118,7 +127,7 @@ case "$OUT" in
     pool)
         [ ! -f "$POOL" ] || refuse "the pool file exists: $POOL"
         io=(); command -v ionice > /dev/null && io=(ionice -c 3)
-        set -o pipefail; "${io[@]}" nice -n 19 bash ./build.sh "$POOL" 2>&1 | tee -a "$R/console.txt" || fail pool ;;
+        set -o pipefail; "${io[@]}" nice -n 19 bash ./build.sh "$POOL" 2>&1 | tee -a "$R/console.txt" || fail pool "${PIPESTATUS[0]}" ;;
     truth)
         [ -s "$POOL" ] || refuse "run OUT=pool first"
         [ ! -f "$TRUTH" ] || refuse "the truth file exists: $TRUTH"

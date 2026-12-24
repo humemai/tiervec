@@ -3,7 +3,7 @@
 The pool: R rows of the source pool from row S on. The queries: the same queries in another order: places 0..99 (scored) hold old queries
 2000..2099, the last 1,000 places (they choose the effort) hold old queries 3000..3999, and the others fill the rest, in an order drawn from the seed.
 Earlier runs of the bake-off loaded and wrote rows below --used-rows, scored old queries 0..499, and chose the effort on old queries 4000..4999.
-Both new files are checked against that, by place and by content, and nothing is written over an existing file until its copy is complete.
+Both new files are checked against that, by place and by content, and nothing is written over an existing file until every check has passed.
 """
 
 import argparse
@@ -53,7 +53,6 @@ def write(path, n, d, chunks):
         for b in chunks:
             f.write(b)
             sha.update(b)
-    os.replace(f"{path}.tmp", path)
     return sha.hexdigest()
 
 
@@ -100,6 +99,9 @@ def main():
     if by_place or by_content:
         sys.exit("a scored or effort query was used before")
     query_sha = write(a.out_queries, nq, d, (old[i] for i in order))
+    # only now, with every check passed, do the files take their names
+    for path in (a.out_pool, a.out_queries):
+        os.replace(f"{path}.tmp", path)
     for path, n in ((a.out_pool, a.rows), (a.out_queries, nq)):
         if header(path) != (n, d):
             sys.exit(f"{path}: wrong header")

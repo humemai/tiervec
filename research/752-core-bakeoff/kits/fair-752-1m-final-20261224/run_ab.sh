@@ -51,9 +51,9 @@ programs_so() { # library: the one that the fair round built
         *) echo "$B/adapters/$1/build/libbk_$1.so" ;;
     esac
 }
-tiervec_dir() { echo "$WORK/tiervec/$1"; } # commit
+tiervec_dir() { echo "$WORK/tiervec/$FROZEN_SHA/$1"; } # commit
 tiervec_so() { echo "$(tiervec_dir "$1")/research/752-core-bakeoff/adapters/tiervec/target/release/libbk_tiervec.so"; }
-ADAPTERS="$WORK/adapters/$ADAPTERS_SHA"
+ADAPTERS="$WORK/adapters/$FROZEN_SHA-$ADAPTERS_SHA"
 
 # --- the names: versions.tsv (name, commit, params, NAMED on one line) and picked.tsv (library, params) ---
 declare -A KIND=() COMMIT=() PARAMS=() LINE=()
@@ -156,7 +156,9 @@ case "$OUT" in
                 dir="$ADAPTERS/src/$a/$l"
                 case "$l" in
                     qdrant | diskann3) crate "$dir" || { tail -n 30 "$R/build.log"; fail "build of $l"; }; so="$dir/target/release/libbk_$l.so" ;;
-                    *) make -C "$dir" >> "$R/build.log" 2>&1 || { tail -n 30 "$R/build.log"; fail "build of $l"; }; so="$dir/build/libbk_$l.so" ;;
+                    *)  # RaBitQ's Makefile builds its library under RABITQ_ROOT, which is in PROGRAMS: here it goes into the kit's own work folder
+                        over=(); [ "$l" != rabitq ] || over=(BUILD="$ADAPTERS/rabitq-build")
+                        make -C "$dir" "${over[@]}" >> "$R/build.log" 2>&1 || { tail -n 30 "$R/build.log"; fail "build of $l"; }; so="$dir/build/libbk_$l.so" ;;
                 esac
                 echo "$l: built at $ADAPTERS_SHA" | tee -a "$R/console.txt"
             fi
@@ -167,8 +169,10 @@ case "$OUT" in
         for s in "${VERSIONS[@]}" "${PICKED[@]}"; do echo "$s $(sha256sum < "$(so_of "$s")" | cut -c1-16) $(so_of "$s")"; done | tee -a "$R/console.txt" ;;
     data)
         [ ! -f "$HERE/results/NAMED" ] || refuse "runs exist: the data does not change under them"
+        # answers and smoke passes of the files that were there before must not outlive them
+        rm -f "${TRUTH:?}" "${HERE:?}/results/smoke/PASS"
         uv run --no-project python -I -B "$HERE/data.py" --pool "$POOL_SOURCE" --queries "$QUERIES_SOURCE" --start "$NEW_START" --rows "$((N + OPS))" \
-            --used-rows "$USED_ROWS" --seed "$SEED" --out-pool "$POOL_NEW" --out-queries "$QUERIES_NEW" 2>&1 | tee -a "$R/console.txt" ;;
+            --used-rows "$USED_ROWS" --seed "$SEED" --out-pool "$POOL_NEW" --out-queries "$QUERIES_NEW" 2>&1 | tee -a "$R/console.txt" || fail data ;;
     truth)
         [ -s "$POOL_NEW" ] && [ -s "$QUERIES_NEW" ] || refuse "run OUT=data first"
         "$D" gen --pool "$POOL_NEW" --queries "$QUERIES_NEW" --n "$N" --ops "$OPS" --mix write --metric cos --seed "$SEED" --out "$TRUTH.tmp" >> "$R/console.txt" 2>&1 &&
@@ -219,7 +223,8 @@ case "$OUT" in
             [ -z "$stray" ] || refuse "the claim is not on performance cores only: $allowed" 5
         fi
         exec 9> "$R/lock"; flock -n 9 || refuse "$OUT is running already"
-        [ -f "$HERE/results/NAMED" ] || echo "${NAMED[0]}" > "$HERE/results/NAMED"
+        # whole or not at all: a run that starts beside this one must not read an empty mark
+        [ -f "$HERE/results/NAMED" ] || { echo "${NAMED[0]}" > "$R/NAMED.tmp" && mv "$R/NAMED.tmp" "$HERE/results/NAMED"; }
         [ ! -f "$R/env.txt" ] || cat "$R/env.txt" >> "$R/attempts.log"
         { date -Is; hostname; echo "label $OUT driver $FROZEN_SHA adapters $ADAPTERS_SHA commit ${COMMIT[$s]:--} named ${NAMED[0]} quota $q cpus $allowed"
           echo "params ${PARAMS[$s]}"; echo "cpu.max $(cat "$cg/cpu.max" 2> /dev/null || echo unknown)"; cat /proc/loadavg

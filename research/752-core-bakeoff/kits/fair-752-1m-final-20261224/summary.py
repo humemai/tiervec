@@ -34,7 +34,6 @@ ROWS = [
     ("of it full vectors (MB)", lambda r: None if r.get("size_end_full_vector_bytes") is None else r["size_end_full_vector_bytes"] / 1e6, 0),
     ("held back by the quota (s)", lambda r: r["_held"], 1),
     ("other cores, largest minute", lambda r: r["_other"], 1),
-    ("deleted rows returned", lambda r: r["violations_deleted_returned"], 0),
 ]
 
 
@@ -48,7 +47,7 @@ def main():
     table, notes = {}, []
     for entry in names.read_text().splitlines():
         name, kind, line = entry.split("\t", 2)
-        runs, stopped = [], 0
+        runs, stopped, failed, deleted = [], 0, 0, 0
         for number in range(1, 6):
             d = kit / "results" / f"{name}-r{number}"
             state = (d / "RAN").read_text().strip() if (d / "RAN").exists() else None
@@ -61,6 +60,8 @@ def main():
                 continue
             if state != "result":
                 notes.append(f"{name}-r{number}: FAILED, {state}")
+                failed += 1
+                deleted += state == "a deleted row came back"
                 continue
             r = json.loads((d / "result.jsonl").read_text())
             r["_held"] = held((d / "env.txt").read_text())
@@ -71,17 +72,20 @@ def main():
                 notes.append(f"{name}-r{number}: stopped early at {r['ops_done']} of {r['ops']} operations")
                 continue
             runs.append(r)
-        table[name] = (kind, runs, stopped)
+        table[name] = (runs, stopped, failed, deleted)
     print(f"Named version: **{named}**. Driver and tiervec adapter: `{sys.argv[4]}`. Adapters of the other libraries: `{sys.argv[5]}`.\n")
     head = [f"{n} (named)" if n == named else n for n in table]
     print("| | " + " | ".join(head) + " |\n|---|" + "---|" * len(head))
-    print("| counted runs | " + " | ".join(str(len(runs)) for _, runs, _ in table.values()) + " |")
-    print("| stopped early | " + " | ".join(str(stopped) for *_, stopped in table.values()) + " |")
-    print("| runs that met the limits | " + " | ".join(f"{sum(bool(r['meets_limits']) for r in runs)} of {len(runs) + s}" for _, runs, s in table.values()) + " |")
-    print("| runs that missed the tuning target | " + " | ".join(str(sum(r["target_met"] is False for r in runs)) for _, runs, _ in table.values()) + " |")
+    columns = list(table.values())
+    print("| counted runs | " + " | ".join(str(len(runs)) for runs, *_ in columns) + " |")
+    print("| stopped early | " + " | ".join(str(stopped) for _, stopped, _, _ in columns) + " |")
+    print("| failed runs | " + " | ".join(str(failed) for _, _, failed, _ in columns) + " |")
+    print("| runs that returned a deleted row (failed) | " + " | ".join(str(deleted) for *_, deleted in columns) + " |")
+    print("| runs that met the limits | " + " | ".join(f"{sum(bool(r['meets_limits']) for r in runs)} of {len(runs) + s + f}" for runs, s, f, _ in columns) + " |")
+    print("| runs that missed the tuning target | " + " | ".join(str(sum(r["target_met"] is False for r in runs)) for runs, *_ in columns) + " |")
     for title, get, digits in ROWS:
         cells = []
-        for _, runs, _ in table.values():
+        for runs, *_ in columns:
             v = [x for r in runs if (x := get(r)) is not None]
             if not v:
                 cells.append("not measured")

@@ -352,8 +352,9 @@ def repeats(cells, names, rows):
     for n in names:
         cell = cells.get(n, {"runs": [], "stopped": 0, "failed": []})
         count = len(cell["runs"]) + cell["stopped"] + len(cell["failed"])
-        if count < 3:
-            print(f"- {n}: {count} of the first 3 runs, {3 - count} to go")
+        first = len(cell.get("first", {}))  # the counted runs of rounds 1 to 3, by label
+        if first < 3:
+            print(f"- {n}: {first} of the first 3 runs, {3 - first} to go")
             continue
         three = [r for r in cell["runs"] if r["label"].endswith(("-r1", "-r2", "-r3"))]  # by label: a later round never moves in
         why = []

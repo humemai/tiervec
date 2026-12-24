@@ -46,6 +46,11 @@ def cost(r):
     return sqrt(median(c["idle_p50_us"] for c in r["checkpoints"]) * r["cpu_s_per_1000_ops"])
 
 
+def unfinished(r):
+    """The driver stopped waiting for the maintenance owed at the end: the CPU figure is a lower bound."""
+    return not r["maintain"]["drain"]["complete"]
+
+
 def pick(runs):
     """runs: (name, result or None) in the order of the file. Returns (name, why)."""
     ended = [(n, r) for n, r in runs if r and clean(r)]
@@ -56,7 +61,9 @@ def pick(runs):
         top = max(min(c["recall"] for c in r["checkpoints"]) for _, r in ended)
         good = [(n, r) for n, r in ended if min(c["recall"] for c in r["checkpoints"]) >= top - RECALL_MARGIN]
         word = "NONE MEETS EVERY LIMIT, the cheapest near the highest recall"
-    name, r = min(good, key=lambda x: cost(x[1]))  # min keeps the first of equals
+    name, r = min(good, key=lambda x: (unfinished(x[1]), cost(x[1])))  # a CPU lower bound never wins; min keeps the first of equals
+    if unfinished(r):
+        word += ", CLEANUP NOT FINISHED in every such run (CPU is a lower bound)"
     return name, f"{word}: geometric mean {cost(r):.3f}"
 
 

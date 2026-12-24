@@ -1,2 +1,6 @@
 # tiervec versions, up to 6 lines: name<TAB>40-digit commit<TAB>params. Not in SHA256SUMS: fill in before the first run of a name. A changed line needs a new name.
 base	eed77cb7d50fe618e730a7cda97e863846f6b327	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT"}
+beam500	b56d1132aaf269452092f343643e3ccf519d41b8	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500}
+beam	b56d1132aaf269452092f343643e3ccf519d41b8	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT"}
+tail500	eed77cb7d50fe618e730a7cda97e863846f6b327	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500}
+onegraph	eed77cb7d50fe618e730a7cda97e863846f6b327	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","maxSegments":1,"tailLimit":5000}

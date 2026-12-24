@@ -66,6 +66,11 @@ def met_limits(r):
     return bool(r["meets_limits"])
 
 
+def unfinished(r):
+    """The driver stopped waiting for the maintenance owed at the end (its cap), so the CPU figure is a lower bound."""
+    return not r["maintain"]["drain"]["complete"]
+
+
 def missed_target(r):
     return r["target_met"] is False
 
@@ -198,7 +203,7 @@ def read(kit, names):
             notes.append(f"{d.name}: a result of another driver version, left out")
             continue
         if not r["maintain"]["drain"]["complete"]:
-            notes.append(f"{d.name} on {host}: maintenance was still owed when the driver stopped waiting: its CPU figure is too low")
+            notes.append(f"{d.name} on {host}: cleanup not finished: maintenance was still owed when the driver stopped waiting, so its CPU figure is a lower bound")
         if stopped_early(r):
             cell["stopped"] += 1
             notes.append(f"{d.name} on {host}: stopped early at {r['ops_done']} of {r['ops']} operations")
@@ -215,6 +220,7 @@ def table(cells, names, rows, counts_too=True):
         print("| runs (all count) | " + " | ".join(str(counts[n]) for n in shown) + " |")
         print("| stopped early (not in the medians) | " + " | ".join(str(cells[n]["stopped"]) for n in shown) + " |")
         print("| crashed or returned a deleted row | " + " | ".join(str(len(cells[n]["failed"])) for n in shown) + " |")
+        print("| runs with cleanup not finished | " + " | ".join(str(sum(unfinished(r) for r in cells[n]["runs"])) for n in shown) + " |")
         print("| runs that met the limits | " + " | ".join(f"{sum(met_limits(r) for r in cells[n]['runs'])} of {counts[n]}" for n in shown) + " |")
         print("| runs that missed the recall target of the effort rule | " + " | ".join(str(sum(missed_target(r) for r in cells[n]["runs"])) for n in shown) + " |")
     for title, get, digits, kind in rows:
@@ -238,8 +244,28 @@ def table(cells, names, rows, counts_too=True):
                 text += " tie"
             if kind in ("ms", "rule") and counts[n] >= 5 and over(v, kind) is not None:
                 text += " **varies**"
+            if title == CPU[0] and any(unfinished(r) for r in cells[n]["runs"]):
+                text = f"≥ {text}, cleanup not finished"
             out.append(text)
         print(f"| {title} | " + " | ".join(out) + " |")
+    print()
+
+
+def by_checkpoint(cells, names):
+    """recall@10 at each checkpoint of an aging table: the median of the runs, and the lowest run when they differ."""
+    shown = [n for n in names if n in cells and cells[n]["runs"]]
+    if not shown:
+        return
+    print("recall@10 at each checkpoint (median of the runs, the lowest run in brackets when lower):\n")
+    print("| checkpoint | " + " | ".join(shown) + " |\n|---|" + "---|" * len(shown))
+    longest = max((r["checkpoints"] for n in shown for r in cells[n]["runs"]), key=len)
+    for i, c in enumerate(longest):
+        out = []
+        for n in shown:
+            v = [r["checkpoints"][i]["recall"] for r in cells[n]["runs"] if i < len(r["checkpoints"])]
+            low = f" ({min(v):.4f})" if v and min(v) < median(v) else ""
+            out.append(f"{median(v):.4f}{low}" if v else "not measured")
+        print(f"| {i}: {c.get('label', 'tenth')} at operation {c['op']} | " + " | ".join(out) + " |")
     print()
 
 
@@ -283,7 +309,9 @@ DROP_RULE = (
     "at the end; own memory is its largest anonymous peak without the driver's share. No worse allows 10% when one of the two "
     "has one run, 5% on medians later; times under 0.1 ms are equal when they differ by less than 0.02 ms. A limit failed in the only run is repeated "
     "once; two failures drop. After round 3, when more than three candidates other than tiervec are left, they are ranked by the geometric mean of "
-    "back-to-back search p50, CPU, and peak own memory, and the first three stay. An index that cannot be saved has no disk figure: not a reason to drop."
+    "back-to-back search p50, CPU, and peak own memory, and the first three stay. An index that cannot be saved has no disk figure: not a reason to drop. A run whose cleanup was not finished when the driver "
+    "stopped waiting has a CPU figure that is a lower bound: its candidate drops nobody, its CPU counts as the highest in the ranking, and the pick takes "
+    "its setting only when none finished."
 )
 # main measures where less is better: title, figure of a run, is a time in ms
 MAIN = [
@@ -304,6 +332,7 @@ def figures(cell):
     failures = len(cell["failed"]) + cell["stopped"] + sum(not met_limits(r) for r in runs)
     total = len(runs) + cell["stopped"] + len(cell["failed"])
     out = {"runs": len(runs), "total": total, "failures": failures, "meets": bool(runs) and not failures}
+    out["unfinished"] = any(unfinished(r) for r in runs)
     if runs:
         out["recall"] = median(min(recalls(r)) for r in runs)
         for title, get, _ in MAIN:
@@ -315,6 +344,10 @@ def figures(cell):
 def beats(y, x):
     """Whether y is, in one table, no worse than x in every main measure and BETTER times better in at least two."""
     margin = NO_WORSE_ONE_RUN if min(y["runs"], x["runs"]) == 1 else NO_WORSE_MEDIANS
+    # y's CPU is a lower bound: that it is no worse than x cannot be shown, so y drops nobody. An x with a lower bound needs nothing else: a y that is
+    # no worse than, or better than, the bound is so against the true figure too.
+    if y.get("unfinished"):
+        return False
     if y["recall"] < x["recall"] - TIE:
         return False
     better = 0
@@ -366,7 +399,16 @@ def drop(size, groups, candidates, versions):
     if len(others) > KEPT_OTHERS and done:
 
         def score(n):
-            v = [t[n][m] for ts in tables.values() for t in ts if n in t and t[n]["runs"] for m in RANKED]
+            v = []
+            for ts in tables.values():
+                for t in ts:
+                    if n not in t or not t[n]["runs"]:
+                        continue
+                    for m in RANKED:
+                        value = t[n][m]
+                        if m == "CPU" and t[n]["unfinished"]:  # a lower bound never wins a place: it counts as the highest of the table
+                            value = max(t[o]["CPU"] for o in others if o in t and t[o]["runs"])
+                        v.append(value)
             return prod(v) ** (1 / len(v))
 
         for place, n in enumerate(sorted(others, key=score), 1):
@@ -423,6 +465,8 @@ def main():
     for (size, test, host, core), cells in sorted(groups.items(), key=order):
         print(f"## {size}, {test} stream, {host}, {cores[core]}\n")
         table(cells, every, ROWS + (AGING_ROWS if test == "aging" else []))
+        if test == "aging":
+            by_checkpoint(cells, every)
         print("Searches inside the paced stream, apart:\n")
         table(cells, every, PACED_ROWS, counts_too=False)
         repeats(cells, asked(names, chosen, size))

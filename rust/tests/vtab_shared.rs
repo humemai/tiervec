@@ -10,6 +10,7 @@ use std::sync::{Barrier, Mutex};
 
 use rusqlite::{Connection, params};
 use tiervec::vtab::Upkeep;
+use tiervec::{Config, SqliteIndex};
 
 struct Counting;
 static LIVE: AtomicUsize = AtomicUsize::new(0);
@@ -222,6 +223,39 @@ fn four_connections_hold_one_copy_and_the_last_one_frees_it() {
     println!("after the last one closed: {left} bytes");
     assert!(left < of_one / 10, "{left} of {of_one}");
     let _ = std::fs::remove_file(path.with_extension("link"));
+}
+
+#[test]
+fn a_merge_leaves_no_old_segments_behind() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (path, _files) = file("merge");
+    let c = open(&path);
+    make(&c, 20_000, 0);
+    c.execute_batch("BEGIN").unwrap();
+    for i in 20_001..=23_000 {
+        add(&c, i, i);
+    }
+    c.execute_batch("COMMIT").unwrap();
+    // sealed by a handle of the adapter, which does not merge: two segments
+    let other = open(&path);
+    let mut cfg = Config::defaults();
+    cfg.graph.sq8 = true;
+    let ix = SqliteIndex::open(&other, "t", cfg).unwrap();
+    assert!(ix.seal(&other).unwrap());
+    assert_eq!(ix.segment_count(&other).unwrap(), 2);
+    let reader = open(&path);
+    let before = LIVE.load(Ordering::Relaxed);
+    assert_eq!(first(&reader, 22_000), 22_000);
+    let two = LIVE.load(Ordering::Relaxed) - before;
+    assert!(ix.merge_now(&other).unwrap());
+    assert_eq!(ix.segment_count(&other).unwrap(), 1);
+    drop(ix);
+    for _ in 0..3 {
+        assert_eq!(first(&reader, 22_000), 22_000);
+    }
+    let one = LIVE.load(Ordering::Relaxed) - before;
+    println!("before the merge {two} bytes, after it {one}");
+    assert!(one < two + two / 2, "{two} {one}");
 }
 
 #[test]

@@ -362,6 +362,19 @@ fn the_upkeep_seals_and_merges_what_the_writes_left_in_the_tail() {
     .unwrap();
     upkeep.maintain(&other, "t").unwrap();
     upkeep.maintain(&other, "never_was").unwrap();
+    // a table name in another case is the same table
+    c.execute_batch("CREATE VIRTUAL TABLE Docs2 USING vec1(vector); INSERT INTO Docs2(cmd, arg) VALUES ('rebuild', '{index:\"graph\"}')")
+        .unwrap();
+    c.execute_batch("BEGIN").unwrap();
+    for i in 1..=2100 {
+        c.execute(
+            "INSERT INTO Docs2(rowid, vector) VALUES (?1, ?2)",
+            params![i, blob(i)],
+        )
+        .unwrap();
+    }
+    c.execute_batch("COMMIT").unwrap();
+    assert_eq!(upkeep.maintain(&other, "docs2").unwrap().sealed, 1);
 }
 
 #[test]

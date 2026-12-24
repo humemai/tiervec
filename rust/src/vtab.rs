@@ -36,7 +36,7 @@ use rusqlite::vtab::{
     Updates, VTab, VTabConfig, VTabConnection, VTabCursor, VTabKind, sqlite3_vtab,
     sqlite3_vtab_cursor,
 };
-use rusqlite::{Connection, Error, Result, fallible_streaming_iterator, ffi};
+use rusqlite::{Connection, Error, OptionalExtension, Result, fallible_streaming_iterator, ffi};
 
 use crate::config::Config;
 use crate::graph::{IdFilter, Scratch, SearchParams};
@@ -142,6 +142,9 @@ fn read_conf(conn: &Connection, conf_table: &str) -> Result<Conf> {
         generation,
     })
 }
+
+/// the hits of a graph walk as (id, distance), and how many ids its filter allowed
+type Walked = (Vec<(i64, f64)>, Option<usize>);
 
 /// A database file, a table in it, and a generation of the table's index
 type IndexKey = ((u64, u64, std::path::PathBuf), String, i64);
@@ -637,13 +640,11 @@ impl Tab {
             return Ok(Vec::new());
         }
         if c.graph && c.built && !streaming && !self.most_rows(k as usize)? {
-            let hits = self.search_graph(c, query, k as usize, nprobe, filters, rowids.as_ref())?;
+            let (hits, allowed) =
+                self.search_graph(c, query, k as usize, nprobe, filters, rowids.as_ref())?;
             // a walk can end before it has every row it was asked for (a row that no link leads to, or a K above the rows there are): the
             // scan below then answers, so that a K of every row gives every row
-            let most = rowids
-                .as_ref()
-                .map_or(k as usize, |r| r.len().min(k as usize));
-            if hits.len() >= most {
+            if hits.len() >= allowed.map_or(k as usize, |n| n.min(k as usize)) {
                 return Ok(hits);
             }
         }
@@ -699,7 +700,7 @@ impl Tab {
         nprobe: Option<f64>,
         filters: &[Filter],
         rowids: Option<&HashSet<i64>>,
-    ) -> Result<Vec<(i64, f64)>> {
+    ) -> Result<Walked> {
         let q: Vec<f32> = query
             .as_chunks::<4>()
             .0
@@ -723,8 +724,9 @@ impl Tab {
             }
             Some(Allowed(ids))
         };
-        if allowed.as_ref().is_some_and(|a| a.0.is_empty()) {
-            return Ok(Vec::new());
+        let count = allowed.as_ref().map(|a| a.0.len());
+        if count == Some(0) {
+            return Ok((Vec::new(), count));
         }
         let hits = self.with_index(c, |ix| {
             let _scope = InStatement::enter();
@@ -739,7 +741,7 @@ impl Tab {
             ix.search(&self.conn, &q, &sp, &mut Scratch::new())
                 .map_err(lib_err)
         })?;
-        Ok(hits
+        let hits = hits
             .into_iter()
             .map(|h| {
                 let d = match c.dist {
@@ -748,7 +750,8 @@ impl Tab {
                 };
                 (h.id, d)
             })
-            .collect())
+            .collect();
+        Ok((hits, count))
     }
 
     // ---- writes ----
@@ -905,10 +908,16 @@ impl Tab {
             return self.write_conf(&next);
         }
         let _scope = InStatement::enter();
-        self.own_index()?
-            .seal(&self.conn)
-            .map(|_| ())
-            .map_err(|e| self.heal(c, lib_err(e)))
+        let ix = self.own_index()?;
+        let before = self.conn.total_changes();
+        ix.seal(&self.conn).map(|_| ()).map_err(|e| {
+            // a seal that failed before it wrote leaves the index as it was
+            if self.conn.total_changes() == before {
+                lib_err(e)
+            } else {
+                self.heal(c, lib_err(e))
+            }
+        })
     }
 
     /// A statement of one row has no statement journal in SQLite, so when `build` or the seal of `maintain` fails after it wrote, the writes
@@ -1717,19 +1726,24 @@ impl Upkeep {
         if self.stopping.load(Ordering::SeqCst) {
             return Err(SqliteError::Stopped);
         }
-        let conf_table = format!("\"main\".{}", quote(&format!("{table}_tv_conf")));
-        let exists: bool = conn.query_row(
-            "SELECT count(*) > 0 FROM main.sqlite_schema WHERE type = 'table' AND name = ?1",
-            [format!("{table}_tv_conf")],
-            |r| r.get(0),
-        )?;
-        if !exists {
+        // the name as the schema has it: table names ignore case, and the handles and the index's tables go by the name of `CREATE`
+        let stored: Option<String> = conn
+            .query_row(
+                "SELECT name FROM main.sqlite_schema WHERE type = 'table' AND name = ?1 COLLATE NOCASE",
+                [format!("{table}_tv_conf")],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(stored) = stored else {
             self.open
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .remove(table);
+                .remove(&table.to_ascii_lowercase());
             return Ok(Maintained::default());
-        }
+        };
+        let table = &stored[..table.len()];
+        let key = table.to_ascii_lowercase();
+        let conf_table = format!("\"main\".{}", quote(&stored));
         let mut c = read_conf(conn, &conf_table)?;
         if !c.graph || c.dim == 0 {
             return Ok(Maintained::default());
@@ -1764,21 +1778,36 @@ impl Upkeep {
             .open
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(table)
+            .get(&key)
             .filter(|(g, _)| *g == c.generation)
             .map(|(_, ix)| Arc::clone(ix));
-        let result = match kept {
-            Some(ix) => ix.maintain(conn),
-            None => shared_index(conn, table, c.generation).and_then(|ix| {
-                {
-                    let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
-                    // under the lock, so that a stop cannot fall between
-                    ix.stop_maintenance(self.stopping.load(Ordering::SeqCst));
-                    open.insert(table.to_string(), (c.generation, Arc::clone(&ix)));
+        let ix = match kept {
+            Some(ix) => Ok(ix),
+            None => {
+                // the conf row and the handle are read in one snapshot: a rebuild committed between them would put the handle of
+                // the new index under the generation of the old one
+                let tx = rusqlite::Transaction::new_unchecked(
+                    conn,
+                    rusqlite::TransactionBehavior::Deferred,
+                )?;
+                c = read_conf(&tx, &conf_table)?;
+                if !c.graph || !c.built {
+                    return Ok(Maintained::default());
                 }
-                ix.maintain(conn)
-            }),
+                shared_index(&tx, table, c.generation).inspect(|ix| {
+                    let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+                    open.insert(key, (c.generation, Arc::clone(ix)));
+                })
+            }
         };
+        let result = ix.and_then(|ix| {
+            {
+                // under the lock of `stop`, so that a stop cannot fall between
+                let _open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+                ix.stop_maintenance(self.stopping.load(Ordering::SeqCst));
+            }
+            ix.maintain(conn)
+        });
         match result {
             Err(e) if !matches!(e, SqliteError::Stopped) => {
                 // the table was dropped or made again while the round ran
@@ -2049,6 +2078,15 @@ fn register_functions(conn: &Connection, prefix: &str, shared: &Shared) -> Resul
 /// connection has no `vec1` of its own (no function `vec1_l2_distance`) also the module `vec1` and the functions of `vec1`, so that SQL
 /// written for `vec1` runs unchanged. A table of the real `vec1` is not opened here: its storage is its own.
 pub fn register(conn: &Connection) -> Result<()> {
+    // a second call would give the module settings that the functions of the first do not set
+    let done: bool = conn.query_row(
+        "SELECT count(*) > 0 FROM pragma_function_list WHERE name = 'tiervec_l2_distance'",
+        [],
+        |r| r.get(0),
+    )?;
+    if done {
+        return Ok(());
+    }
     let shared: Shared = Arc::new(Mutex::new(Settings {
         nprobe: None,
         nthread: 1,

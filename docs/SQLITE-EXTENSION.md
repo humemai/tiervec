@@ -40,7 +40,7 @@ INSERT INTO t(cmd, arg) VALUES ('rebuild', '{index:"graph"}');
 | `INSERT`, `UPDATE`, `DELETE`, rowid lookups, full scans | done | vector size 2 to 4096, fixed by the first row |
 | Search with `K` as an integer, as `'{K:..., nprobe:...}'`, and as `LIMIT` | done | same rules for when `LIMIT` is pushed down; K up to 33,554,432 |
 | Hidden `distance`, ascending order | done | squared L2 or cosine distance, ties by rowid |
-| Metadata filters pushed into the search (`=`, `<`, `<=`, `>`, `>=`, `<>`, `IS`, `IS NOT`, `IN`) | done | with a graph index the allowed ids are collected by SQL and the search runs under that filter |
+| Metadata filters pushed into the search (`=`, `<`, `<=`, `>`, `>=`, `IS`, `IS NULL`, `IS NOT NULL`, `IN`) | done | `<>` and `IS NOT` a value filter the answer afterwards, as in `vec1`; with a graph index the allowed ids are collected by SQL and the search runs under that filter |
 | `rowid IN (...)` in a search | different | the search runs among the listed rows (below) |
 | `vec1_l2_distance`, `vec1_cos_distance`, `vec1_from_json`, `vec1_to_json` (also `vec1_to_json_f`) | done | same text format (`%.9g`) |
 | `INSERT INTO t(cmd, arg) VALUES ('rebuild', NULL)` and `'{index:"none"\|"flat", distance:"l2"\|"cos"}'` | done | exact, with the settings of the table; `NULL` keeps them |

@@ -396,6 +396,7 @@ def clean_run(
     driver=DRIVER,
     override="",
     under="results",
+    rest=None,
 ):
     name = name or folder.split("-")[0]
     said = (
@@ -405,7 +406,7 @@ def clean_run(
     )
     d = kit / under / folder
     d.mkdir(parents=True)
-    (d / "LINE").write_text(said + " size x\n")
+    (d / "LINE").write_text(said + (rest or (" n 100000 ops default" if folder.count("-") == 2 else " size x")) + "\n")
     (d / "HOST").write_text(host + "\n")
     resources = "resources: cpu 2, core type p, cpu.max 200000 100000, memory.max 1, memory_gb 5, expect_gb 2.5, threads 2, WORK /bulk/x/y on device 9"
     quota = "quota before the run: nr_periods 1 nr_throttled 2 throttled_usec 1000000\nquota after the run: nr_periods 9 nr_throttled 5 throttled_usec 3000000"
@@ -436,10 +437,13 @@ def test_the_clean_round_is_imported_whole_and_shown_by_size_test_host_and_core(
             under="peers/mini",
         )
         clean_run(kit, "faiss-s1-write", clean_line(), name="faiss-s1")
+        clean_run(kit, "faiss-s2-write", None, state="program failed", name="faiss-s2", rest=" n 1000000 ops default")
         (kit / "results" / "pick").mkdir()
         (kit / "results" / "pick" / "picked.tsv").write_text("faiss-s1\tfaiss\t{}\n")
+        rabitq = clean_line(adapter_stats_load={"rebuilds": 1}, adapter_stats_end={"rebuilds": 14})
+        clean_run(kit, "rabitq-100k-write-p-r1", rabitq, params='{"nbits":8}')
         written, skipped = import_run.import_clean(kit, results=out)
-        assert not skipped and len(written) == 9, (written, skipped)
+        assert not skipped and len(written) == 11, (written, skipped)
         stored = json.loads((out / kit.name / "ex63" / "faiss-100k-write-p-r1.json").read_text())
         assert (
             stored["result"]["work_dir"] == "<path>/x"
@@ -458,7 +462,8 @@ def test_the_clean_round_is_imported_whole_and_shown_by_size_test_host_and_core(
         # a failed one and one that stopped early keep their rows, in every table
         assert "**failed** in 1 of 1: program failed" in write and "**stopped early** in 1 of 1" in write
         assert write.count("\n| `vsag` |") == 5 and write.count("\n| `base` |") == 5
-        assert "1 of 50" not in write and "| not reported |" in write and "Equal resources: yes, all 7 runs" in write
+        assert "1 of 50" not in write and "| not reported |" in write and "Equal resources: yes, all 8 runs" in write
+        assert "| 13 rebuilds |" in write
         # a candidate without a run on this table is there too
         aging = text.split("### 100k, aging, mini")[1].split("### ")[0]
         assert "-0.0123" in aging and "| `vsag` | - |" in aging and "no counted run" in aging
@@ -468,6 +473,13 @@ def test_the_clean_round_is_imported_whole_and_shown_by_size_test_host_and_core(
             and "they do not compare the libraries" in text
         )
         import_run.clean.main_drop(out, kit.name, "faiss", "100k", 3, "another is no worse")
+        assert "no candidate vsga" in refused(
+            lambda: import_run.clean.main_drop(out, kit.name, "vsga", "100k", 3, "typo")
+        )
+        # --host does not move a run whose HOST file names its host
+        import_run.import_clean(kit, "mini", out)
+        assert (out / kit.name / "ex63" / "faiss-100k-write-p-r1.json").exists()
+        assert not (out / kit.name / "mini" / "faiss-100k-write-p-r1.json").exists()
         dropped = "\n".join(m.clean.render(out, m.library, m.stored_form))
         assert "**dropped after round 3**: another is no worse" in dropped and "0.500 (0.500 to 0.600)" in dropped
 

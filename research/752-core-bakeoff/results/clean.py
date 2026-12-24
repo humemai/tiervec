@@ -98,6 +98,8 @@ def build(folder, kit, neutral, host=None):
         if result.get("result_version") != RESULT_VERSION:
             raise Skip(f"result_version {result.get('result_version')}, this kit takes {RESULT_VERSION} only")
     raw_host = (folder / "HOST").read_text().strip() if (folder / "HOST").exists() else ""
+    # --host only stands in for a HOST file that names none: it never moves the runs of another host
+    known = next((key for key in HOSTS if key in raw_host.lower()), None)
     name = said["name"]
     adapter = "tiervec" if said["commit"] else adapter_of_name(name)
     record = {
@@ -108,7 +110,7 @@ def build(folder, kit, neutral, host=None):
         "size": main["size"] if main else None,
         "core": main["core"] if main else "p",
         "round": int(main["round"]) if main else 1,
-        "host": host or host_of(raw_host),
+        "host": known or host or host_of(raw_host),
         "adapter": adapter,
         "version": result["adapter"]["version"] if result else None,
         "commit": said["commit"] or (result["adapter"]["commit"] if result else None),
@@ -121,8 +123,11 @@ def build(folder, kit, neutral, host=None):
     }
     if main and result and result["n"] != SIZES.get(main["size"]):
         raise Skip(f"n {result['n']} is not the size {main['size']} of the folder")
-    if setting:
-        record["size"] = next((s for s, n in SIZES.items() if result and result["n"] == n), "100k")
+    if setting:  # the rows of its line: a failed run has no result line to say it
+        rows = re.search(r" n (\d+) ", said["rest"])
+        record["size"] = next((s for s, n in SIZES.items() if rows and int(rows[1]) == n), None)
+        if record["size"] is None:
+            raise Skip(f"LINE of a settings run gives no known size: {line!r}")
     return record
 
 
@@ -185,6 +190,38 @@ def aged(r):
     return ((r.get("aging") or {}).get("fresh_control") or {}).get("aged_minus_fresh")
 
 
+# what each adapter counts as a cleanup, for a driver line without full_cleanups; DiskANN3 has no such step
+CLEANUPS = {
+    "faiss": "rebuilds",
+    "rabitq": "rebuilds",
+    "qdrant": "optimizes",
+    "tiervec": "big_merges",
+    "vsag": "force_removes",
+}
+
+
+def cleanups(runs):
+    """The cleanups of the stream as text: the driver's figure, else the adapter's own counter with its name."""
+    said, kinds = [], set()
+    for r in counted(runs):
+        n = r["maintain"]["full_cleanups"]
+        if n is None:
+            end, load = r.get("adapter_stats_end") or {}, r.get("adapter_stats_load") or {}
+            key = next(
+                (k for a, k in CLEANUPS.items() if r["adapter"]["name"].lower().startswith(a) and k in end), None
+            )
+            if key is None:
+                continue
+            n = end[key] - load.get(key, 0)
+            kinds.add(" " + key.replace("_", " "))
+        said.append(n)
+    if not said:
+        return "not reported" if counted(runs) else "-"
+    low, high = min(said), max(said)
+    text = f"{median(said):.0f}" + (f" ({low} to {high})" if low != high else "")
+    return text + "".join(sorted(kinds))
+
+
 def stopped_early(r):
     return bool(r["aborted_at_op"]) or r["ops_done"] < r["ops"]
 
@@ -221,7 +258,7 @@ AFTER = [
     ("of asked", lambda r: r["probe_checked"], 0, ""),
     ("New rows missed later", lambda r: r["late_probe_not_found"], 0, ""),
     ("of asked again", lambda r: r["late_probe_checked"], 0, ""),
-    ("Full cleanups", lambda r: r["maintain"]["full_cleanups"], 0, ""),
+    ("Cleanups", None, 0, "cleanups"),
     ("Final drain s", lambda r: r["maintain"]["drain"]["wall_s"], 1, ""),
     ("Final drain CPU s", lambda r: r["maintain"]["drain"]["cpu_s"], 1, ""),
 ]
@@ -248,6 +285,8 @@ def counted(runs):
 def cell(runs, figure, digits, rule):
     if not runs:
         return "-"
+    if rule == "cleanups":
+        return cleanups(runs)
     values = [x for r in counted(runs) if (x := figure(r)) is not None]
     if not values:
         return "-" if not counted(runs) else "not reported"
@@ -406,6 +445,7 @@ Figures of the clean round ([`{kit}`](results/{kit})). Every table holds one siz
 - **Recall** is over 1,000 queries at each checkpoint, on rows and queries that no earlier run used.
 - **CPU s per 1,000 ops** is the library's own, with the maintenance it still owed after the last operation. The test program's checking searches are not in it.
 - **Peak own memory** is anonymous memory above the test program's share, the largest of the build, the choice of effort, and the stream. **Own mapped files** and **vectors the caller must keep** come on top of it.
+- **Cleanups** are rebuilds (FAISS, RaBitQ-Library), optimizes (Qdrant), big merges (tiervec), or force removes (vsag), as each adapter counts them. DiskANN3 has no such step.
 - **Slowest call** and the add, update, and delete times count from the moment an operation was due.
 - tiervec also holds a 1-bit code of every row for its graph walk by default, and only its newest rows are searched as 32-bit floats.
 """
@@ -427,6 +467,10 @@ def render(results, library, stored_form):
 
 
 def main_drop(results, kit, name, size, after, reason):
+    known = load(results)[kit]
+    names = {(r["name"], r["size"]) for r in known["runs"] if r["test"] != "settings"} | set(known["names"])
+    if (name, size) not in names:
+        raise SystemExit(f"no candidate {name} at {size} in {kit}: neither a run nor names.tsv has it")
     path = results / kit / "dropped.tsv"
     rows = [r for r in tsv(path, 4) if (r[0], r[1]) != (name, size)]
     rows.append([name, size, str(after), " ".join(reason.split()).replace("|", "/")])

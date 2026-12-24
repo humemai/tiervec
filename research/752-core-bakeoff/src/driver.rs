@@ -832,9 +832,10 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         pace.untimed(u0.elapsed());
     }
     let stream_s = pace.elapsed().as_secs_f64();
-    let stream_cpu = cpu_s() - cpu0;
     // rows the adapter still holds that are no longer live, before and after what it owes; null when it does not say
     let dead_at_stream_end = as_json(&idx.stats()?)["dead_rows"].clone();
+    // read right before the drain starts its own reading, so that maintenance that runs beside bk_stats is counted
+    let stream_cpu = cpu_s() - cpu0;
     // the work that the adapter still owes counts too
     let drain = maint.drain(max_drain);
     let per_1k = |s: f64| s / done.max(1) as f64 * 1000.0;

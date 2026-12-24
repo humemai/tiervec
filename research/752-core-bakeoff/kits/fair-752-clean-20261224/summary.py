@@ -242,6 +242,7 @@ def read(kit, names):
         r = json.loads((d / "result.jsonl").read_text())
         r["label"] = d.name
         if r.get("result_version") != 2:
+            first_three.pop(d.name, None)
             notes.append(f"{d.name}: a result of another driver version, left out")
             continue
         if not r["maintain"]["drain"]["complete"]:
@@ -354,7 +355,7 @@ def repeats(cells, names, rows):
         if count < 3:
             print(f"- {n}: {count} of the first 3 runs, {3 - count} to go")
             continue
-        three = cell["runs"][:3]
+        three = [r for r in cell["runs"] if r["label"].endswith(("-r1", "-r2", "-r3"))]  # by label: a later round never moves in
         why = []
         for title, get, _, kind in rows:
             if kind not in ("ms", "rule"):
@@ -555,7 +556,8 @@ def better_than_lead(groups, size, names):
         def score(f):
             return (f["back-to-back"] * f["CPU"]) ** 0.5
 
-        if pairs and all(a["meets"] for a, _ in pairs) and prod(score(a) / score(b) for a, b in pairs) < 1:
+        # a CPU figure that is only a lower bound never wins, as in the pick rule
+        if pairs and all(a["meets"] and not a["unfinished"] for a, _ in pairs) and prod(score(a) / score(b) for a, b in pairs) < 1:
             out.append(n)
     return out
 

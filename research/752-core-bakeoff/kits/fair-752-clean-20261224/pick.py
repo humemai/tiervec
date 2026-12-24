@@ -248,11 +248,11 @@ def core_table(library, names, found, usual):
         word = {"p": "performance", "e": "efficiency"}[core] + " cores" + (" (the pick's)" if core == usual else "")
         said = []
         for n, r in two:
-            doubled = any(r2 and doublings(r2) for r2 in found[n, core])
-            marks = ("" if r["meets_limits"] else " (not every limit)") + (" (capacity doubled: not taken)" if doubled else "")
+            out_of_the_pick = any(r2 and doublings(r2) for r2 in found.get((n, usual), []))  # as the pick: the usual core type's runs
+            marks = ("" if r["meets_limits"] else " (not every limit)") + (" (capacity doubled: not taken)" if out_of_the_pick else "")
             said.append(f"{n} {cost(r):.3f}{marks} (runs {len(found[n, core])})")
         print(f"{library}: best on {word}: " + ", ".join(said))
-    common = [n for n in names if all((n, c) in found for c in cores)]
+    common = [n for n in names if all((n, c) in found and (r := merged(found[n, c])) and clean(r) for c in cores)]
     if len(cores) == 2 and len(common) >= 2:
         first, second = ([n for n, _ in best_two([(n, merged(found[n, c])) for n in common])] for c in cores)
         if first != second:

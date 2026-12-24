@@ -402,8 +402,7 @@ pub(crate) fn tune_effort(
             for &g in grid {
                 measure(g, false)?;
             }
-            let (r, _) = recall_on(idx, tune, tune_truth, e, 1)?;
-            (e, r >= target)
+            (e, measure(e, false)? >= target)
         }
         None => {
             let (e, _, met) = search_effort(grid, target, measure)?;
@@ -508,6 +507,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         }
     };
     let (scored, tune) = ranges.queries(&qs);
+    let asked = ranges.stream_queries();
     let init = w.initial();
     if !init
         .iter()
@@ -666,7 +666,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         // not the library's
         let r0 = driver_clock.s();
         let (class, source) = match op {
-            Op::Search(qi) => (0, Some(qs[qi].as_slice())),
+            Op::Search(qi) => (0, Some(qs[asked[qi % asked.len()]].as_slice())),
             Op::Add(_, pi) => (1, Some(pool.row(pi))),
             Op::Update(_, pi) => (2, Some(pool.row(pi))),
             Op::Delete(_) => (3, None),
@@ -753,7 +753,8 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         if probe.is_some() || late_due || checkpoint.is_some() || i % 500 == 0 {
             // no maintenance call starts while a checkpoint is scored: the time it takes is not part of the stream
             maint.hold(checkpoint.is_some());
-            let quiet = maint.quiet();
+            // the process's CPU is the driver's only when no maintenance call runs and the library has no threads of its own at work
+            let quiet = !caps.background_work && maint.quiet();
             let c0 = if quiet { cpu_s() } else { driver_clock.s() };
             // untimed: a row must be found right after its write, and again later (the vector queried is its own)
             let found = |id: u32, pi: usize| -> Res<(bool, bool)> {
@@ -906,7 +907,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         "arm": label, "kind": "core", "adapter": caps.raw, "vectors_borrowed": caps.borrows_vectors, "params": pj, "metric": metric_name,
         "aborted_at_op": aborted, "ops_done": done, "cpu_s_per_1000_ops": cpu_per_1k, "cpu_s_per_1000_ops_with_untimed_without_drain": per_1k(stream_cpu),
         "cpu": {"stream_s": stream_cpu, "untimed_s": untimed_cpu, "driver_reads_s": read_cpu, "drain_s": drain.cpu_s, "untimed_blocks_measured_on_the_driver_thread_only": blocks_by_thread,
-            "note": "cpu_s_per_1000_ops = (stream_s - untimed_s - driver_reads_s + drain_s) / ops_done * 1000; a block beside maintenance counts the driver thread only, so search worker threads of an adapter stay in"},
+            "note": "cpu_s_per_1000_ops = (stream_s - untimed_s - driver_reads_s + drain_s) / ops_done * 1000; a block beside maintenance, and every block of an adapter with background_work, counts the driver thread only, so search worker threads of the adapter stay in"},
         "result_version": truth::VERSION, "truth": head,
         "mix": mix, "rate": rate, "n": n, "ops": ops, "seed": seed, "rep": rep, "threads": threads,
         "setting": effort, "effort_rule": if fixed_effort.is_some() { "fixed" } else { "least effort with tune recall@10 >= target, else within 0.002 of the best, at least 0.95 when the best is" },

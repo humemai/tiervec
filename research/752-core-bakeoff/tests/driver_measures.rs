@@ -224,7 +224,14 @@ fn a_page_fault_of_the_pool_is_not_the_librarys_time() {
     );
     let r: Value = serde_json::from_str(std::fs::read_to_string(out).unwrap().trim()).unwrap();
     let of = |k: &str| f(&r["add"]["driver_read"][k]) + f(&r["update"]["driver_read"][k]);
-    assert!(of("major_faults") > 0.0, "{} {}", r["add"], r["update"]);
+    // a file system in memory keeps its pages whatever it is told: there is then no fault to see
+    let fs = Command::new("stat")
+        .args(["-f", "-c", "%T", &pool])
+        .output()
+        .unwrap();
+    if String::from_utf8_lossy(&fs.stdout).trim() != "tmpfs" {
+        assert!(of("major_faults") > 0.0, "{} {}", r["add"], r["update"]);
+    }
     assert_eq!(r["add"]["call_major_faults"], 0, "{}", r["add"]);
     assert_eq!(r["update"]["call_major_faults"], 0, "{}", r["update"]);
     assert_eq!(f(&r["add"]["driver_read"]["n"]), f(&r["add"]["n"]));

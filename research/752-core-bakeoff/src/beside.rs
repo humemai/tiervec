@@ -471,6 +471,7 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
     let dim = pool.d;
     let qs = read_queries(&a.req("queries"), 5000)?;
     let (scored, tune) = ranges.queries(&qs);
+    let asked = ranges.stream_queries();
     let mut w = Workload::new(seed, n, 5000, &mix);
     let ids0: Vec<u64> = w.initial().iter().map(|(id, _)| *id as u64).collect();
     let tune_truth = exact(&bin, &tune, &w.map, metric == 0);
@@ -556,7 +557,7 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
         let (mut writes, mut searches) = (Vec::new(), Vec::new());
         for i in (c - 1) * (ops / 10) + 1..=c * (ops / 10) {
             match w.next_op() {
-                Op::Search(qi) => searches.push((i, qi)),
+                Op::Search(qi) => searches.push((i, asked[qi % asked.len()])),
                 op => writes.push((i, op)),
             }
         }

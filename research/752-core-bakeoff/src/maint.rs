@@ -8,6 +8,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// An idle process: less than a tenth of a core over a window.
+const IDLE_WINDOW: Duration = Duration::from_millis(500);
+const IDLE_CPU_S: f64 = 0.05;
+
 #[derive(Default)]
 struct Shared {
     stop: Arc<AtomicBool>,
@@ -23,7 +27,7 @@ struct Shared {
 }
 impl Shared {
     /// One call. `other` reads the CPU of the driver thread when the call runs beside it: the call's CPU is that of the whole process without
-    /// it, so that worker threads of a rebuild count.
+    /// it, so that worker threads of a rebuild count; so do any other threads at work during the call, which makes the figure an upper bound.
     fn call(&self, idx: &Index, other: Option<&ThreadClock>) -> Option<bool> {
         let t = Instant::now();
         let (p0, o0) = (cpu_s(), other.map_or(0.0, ThreadClock::s));
@@ -138,6 +142,15 @@ impl Maint {
                     break;
                 }
             }
+        }
+        // threads of the library's own may still be at what the last calls started: wait until the process is idle
+        while self.idx.caps().background_work && complete {
+            let p = cpu_s();
+            std::thread::sleep(IDLE_WINDOW);
+            if cpu_s() - p < IDLE_CPU_S {
+                break;
+            }
+            complete = t.elapsed() <= max;
         }
         Drain {
             wall_s: t.elapsed().as_secs_f64(),

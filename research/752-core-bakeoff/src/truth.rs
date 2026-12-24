@@ -3,7 +3,7 @@
 //! arguments and refuse a file whose header differs, so that answers of another stream, pool, or query range cannot be scored against.
 use crate::Args;
 use bakeoff_stream::Res;
-use bakeoff_stream::aging::{Aging, AgingSpec, SCORED as AGING_FIRST_STREAM_QUERY};
+use bakeoff_stream::aging::{Aging, AgingSpec};
 use bakeoff_stream::data::{Bin, K, Op, Workload, check_ops, exact, read_queries};
 use serde_json::{Value, json};
 use std::fs::File;
@@ -11,8 +11,7 @@ use std::io::Write;
 
 const MAGIC: &[u8; 4] = b"BKT2";
 pub const VERSION: u64 = 2;
-/// Rows of the query file. The stream's own searches read them too (the frozen mixes queries 100 and up, aging 500 and up): they are timed
-/// and never scored.
+/// Rows of the query file. The stream's own searches read the ones that are neither scored nor tuned on (`Ranges::stream_queries`).
 const QUERY_ROWS: usize = 5000;
 
 /// The stream: `--n`, `--ops`, `--seed`, `--mix`, and `--settle-ops` of the aging stream.
@@ -178,7 +177,22 @@ impl Ranges {
         if r.first_scored < r.first_tune + r.tune && r.first_tune < r.first_scored + r.scored {
             return Err("the scored queries and the tuning queries overlap: the effort is never chosen on a scored query".into());
         }
+        if r.stream_queries().is_empty() {
+            return Err(
+                "the scored and the tuning queries leave none for the stream's own searches".into(),
+            );
+        }
         Ok(r)
+    }
+    /// The rows of the query file that the stream's searches read: those that are neither scored nor tuned on, so that no checkpoint asks
+    /// a query that the index has already answered. The stream's search number `q` reads entry `q % len`.
+    pub fn stream_queries(&self) -> Vec<usize> {
+        (0..QUERY_ROWS)
+            .filter(|i| {
+                !(self.first_scored..self.first_scored + self.scored).contains(i)
+                    && !(self.first_tune..self.first_tune + self.tune).contains(i)
+            })
+            .collect()
     }
     /// The (scored, tuning) queries.
     pub fn queries(&self, all: &[Vec<f32>]) -> (Vec<Vec<f32>>, Vec<Vec<f32>>) {
@@ -244,7 +258,7 @@ pub fn header(
         "settle_ops": s.aging().map(|spec| spec.settle_ops), "checkpoints": checkpoints,
         "first_row": first, "rows": shape.rows,
         "first_scored_query": r.first_scored, "scored_queries": r.scored, "first_tune_query": r.first_tune, "tune_queries": r.tune,
-        "stream_queries_from": if s.aging().is_some() { AGING_FIRST_STREAM_QUERY } else { 100 },
+        "stream_queries": "neither scored nor tuned on",
         "pool": fingerprint(pool, &[first, first + shape.rows / 2, first + shape.rows - 1])?,
         "queries": fingerprint(queries, &[r.first_scored, r.first_tune, QUERY_ROWS - 1])?,
     }))
@@ -415,6 +429,8 @@ mod tests {
     fn query_ranges_must_not_overlap() {
         let r = Ranges::from_args(&args(&[])).unwrap();
         assert_eq!((r.first_scored, r.scored, r.first_tune), (0, 1000, 4000));
+        let stream = r.stream_queries();
+        assert_eq!((stream.len(), stream[0], stream[2999]), (3000, 1000, 3999));
         assert!(Ranges::from_args(&args(&[("first-tune-query", "999")])).is_err());
         assert!(Ranges::from_args(&args(&[("first-scored-query", "4500")])).is_err());
         assert!(

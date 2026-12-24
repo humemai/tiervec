@@ -249,9 +249,10 @@ void graph_build(const bk_index* h, Graph& g, size_t n, At at, const float* cont
 }
 
 // Logged writes a rebuild replays under the exclusive lock at a time. An add through the codes costs 1 to 2 ms, so a step holds searches back
-// for a few ms. kFreeRounds rounds of replay run outside the lock before the replay starts to hold the writes back.
+// for a few ms. Each round replays outside the lock what came in during the one before. Only writes that arrive faster than the replay keep it
+// going for kMaxRounds; then the whole backlog is replayed under the lock, so that a rebuild always ends.
 constexpr size_t kReplayStep = 4;
-constexpr int kFreeRounds = 64;
+constexpr int kMaxRounds = 64;
 
 void apply(const bk_index* h, Graph& g, const std::vector<LogOp>& ops) {
   for (const auto& op : ops) {
@@ -474,7 +475,7 @@ int bk_maintain(bk_index* h, uint64_t, uint32_t* did_work) {
       std::vector<LogOp> ops;
       {
         Lock lk(h->mu);
-        if (h->log.size() <= kReplayStep) {
+        if (h->log.size() <= kReplayStep || round >= kMaxRounds) {
           apply(h, fresh, h->log);
           h->log.clear();
           h->rebuilding = false;
@@ -483,13 +484,6 @@ int bk_maintain(bk_index* h, uint64_t, uint32_t* did_work) {
           ++h->rebuilds;
           h->rows_rebuilt += rows.size();
           break;
-        }
-        if (round >= kFreeRounds) {
-          // writes arrive faster than the replay: hold them back for one step at a time, so that searches get in between
-          const auto end = h->log.begin() + kReplayStep;
-          apply(h, fresh, std::vector<LogOp>(h->log.begin(), end));
-          h->log.erase(h->log.begin(), end);
-          continue;
         }
         ops.swap(h->log);
       }
@@ -514,11 +508,11 @@ int bk_stats(bk_index* h, char* buf, size_t cap, size_t* needed) {
   const size_t capacity = g.ix && !g.ext.empty() ? g.ix->capacity() : 0;
   // an estimate: codes, 2 M base links and about 32 bytes of factors and ids per slot
   const uint64_t bytes = (uint64_t)capacity * (h->pdim * h->prm.nbits / 8 + 2 * h->prm.M * 4 + 32);
-  // the library stores codes and no raw vector, so a save holds no full-precision vector
   // the vectors of the live rows that the caller has to keep for a rebuild (none for rows of a loaded index)
   uint64_t borrowed = 0;
   for (size_t i = 0; i < g.ptr.size(); ++i)
     if (!g.dead[i] && g.ptr[i]) borrowed += (uint64_t)h->dim * sizeof(float);
+  // the library stores codes and no raw vector, so a save holds no full-precision vector
   const std::string s = "{\"borrowed_bytes\":" + std::to_string(borrowed) + ",\"saved_full_vector_bytes\":0,\"code_bits\":" + std::to_string(h->prm.nbits) + ",\"live\":" + std::to_string(g.live.size()) +
                         ",\"stored\":" + std::to_string(g.ext.size()) + ",\"dead_rows\":" + std::to_string(g.n_dead) +
                         ",\"capacity\":" + std::to_string(capacity) + ",\"M\":" + std::to_string(h->prm.M) +
@@ -562,7 +556,13 @@ int bk_save(bk_index* h, const char* path) {
   }
 }
 
-const char* bk_last_error(bk_index* h) { return h ? h->err.c_str() : tls_error.c_str(); }
+const char* bk_last_error(bk_index* h) {
+  if (!h) return tls_error.c_str();
+  // a copy: bk_maintain may set the text on its own thread while the caller reads it
+  std::lock_guard<std::mutex> lk(h->err_mu);
+  tls_error = h->err;
+  return tls_error.c_str();
+}
 
 int bk_close(bk_index* h) {
   try { delete h; } catch (...) {}

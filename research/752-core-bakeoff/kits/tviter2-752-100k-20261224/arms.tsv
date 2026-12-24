@@ -10,3 +10,4 @@ beam500	b56d1132aaf269452092f343643e3ccf519d41b8	{"graph.sq8":true,"graph.sq8Onl
 m32	eed77cb7d50fe618e730a7cda97e863846f6b327	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","graph.M":32}
 beamint500	df9bb0ab656d3a665863130eeb8f918ff9be8c35	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500}	beam500
 beamint500r5	df9bb0ab656d3a665863130eeb8f918ff9be8c35	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500,"mergeTriggerRatio":0.05}	beamint500
+beamprop500	385ce502a6e40a5d962d3e7d79b41db037761079	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500}	beamint500

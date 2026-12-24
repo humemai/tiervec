@@ -11,3 +11,5 @@ m32	eed77cb7d50fe618e730a7cda97e863846f6b327	{"graph.sq8":true,"graph.sq8Only":t
 beamint500	df9bb0ab656d3a665863130eeb8f918ff9be8c35	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500}	beam500
 beamint500r5	df9bb0ab656d3a665863130eeb8f918ff9be8c35	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500,"mergeTriggerRatio":0.05}	beamint500
 beamprop500	385ce502a6e40a5d962d3e7d79b41db037761079	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500}	beamint500
+pop500	105021e84bfa53059180924c086c9d71ba98234d	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500}	beamprop500
+efc100	385ce502a6e40a5d962d3e7d79b41db037761079	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500,"graph.efConstruction":100}	beamprop500

@@ -99,6 +99,62 @@ fn codes_made_from_a_segment_are_those_of_the_build() {
     }
 }
 
+/// a codes-only cosine segment reads each decoded row at length 1 (`unit_scale`): the score of a hit is the cosine of the query and the row
+#[test]
+fn a_codes_only_cosine_score_is_that_of_the_decoded_row_at_length_one() {
+    use crate::graph::{Scratch, SearchParams};
+    let kernel = Kernel::of(SumOrder::Scalar);
+    for centered in [false, true] {
+        let mut p = GraphParams::defaults();
+        p.sq8 = true;
+        p.sq8_centered = Some(centered);
+        let mut b = GraphBuilder::new(DIM, Metric::Cosine, kernel, &p).unwrap();
+        let rows: Vec<Vec<f32>> = (0..100)
+            .map(|i| {
+                let v = vec_of(i);
+                let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+                v.iter().map(|x| x / n).collect()
+            })
+            .collect();
+        b.add_many(
+            100,
+            &|i| (i as i64, rows[i].as_slice()),
+            false,
+            1,
+            &mut Pace::new(),
+            &|_, _| Ok(()),
+        )
+        .unwrap();
+        let mut seg = segment_of(
+            b.finish(),
+            DIM,
+            Metric::Cosine,
+            p,
+            &[0; 100],
+            SumOrder::Scalar,
+        )
+        .unwrap();
+        seg.vectors = Vectors::Codes;
+        seg.info.sq8_only = true;
+        let q = &rows[7];
+        let mut s = Scratch::new();
+        let hits = seg.search(q, &SearchParams::new(10, 50), &mut s).unwrap();
+        assert_eq!(hits.len(), 10);
+        for h in hits {
+            let v = seg.row_vector(h.id as usize);
+            let dot: f32 = q.iter().zip(v.iter()).map(|(a, b)| a * b).sum();
+            let length = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+            assert!(
+                (h.score - dot / length).abs() < 1e-5,
+                "centered {centered}, row {}: {} against {}",
+                h.id,
+                h.score,
+                dot / length
+            );
+        }
+    }
+}
+
 /// The graph-level numbers of research/779-sq8-mean: recall@10 and distances per query at equal `ef`, with the flag off and on, for the walk on
 /// codes with the rescore in fp32 and for codes only. A measurement, not a test: nothing is asserted and nothing is timed.
 ///

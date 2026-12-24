@@ -23,6 +23,7 @@ use crate::mapped::HalfWords;
 use crate::rows::Rows as Chunked;
 use crate::segment::{Metric, Segment, SegmentInfo, f16_to_f32};
 use crate::source::VectorSource;
+use crate::sq8mean::unit_scale;
 #[cfg(test)]
 use crate::writer::built_image_with;
 use std::path::Path;
@@ -124,7 +125,17 @@ struct OwnRows<'a>(&'a Segment);
 
 impl Rows for OwnRows<'_> {
     fn row<'a>(&'a self, row: usize, buf: &'a mut Vec<f32>) -> &'a [f32] {
-        self.0.row_into(row, buf)
+        let i = &self.0.info;
+        match self.0.sq8.as_ref() {
+            // the exact scan ranks a codes-only cosine row as a search does: at length 1 (`unit_scale`)
+            Some(sq8) if i.sq8_only && i.metric == Metric::Cosine => {
+                self.0.row_into(row, buf);
+                let scale = unit_scale(sq8.norm[row]);
+                buf.iter_mut().for_each(|x| *x *= scale);
+                buf
+            }
+            _ => self.0.row_into(row, buf),
+        }
     }
 }
 
@@ -1049,6 +1060,26 @@ mod tests {
             seg.set_measured(effort, changed);
             assert_eq!(seg.info.file_length, seg.to_image().len() as u64);
             assert_eq!(seg.info.file_length == plain, changed == 0);
+        }
+    }
+
+    /// the exact scan of a codes-only cosine segment reads each decoded row at length 1, as the walk and the rescore do
+    #[test]
+    #[cfg_attr(miri, ignore = "builds graphs")]
+    fn the_exact_scan_reads_codes_only_cosine_rows_at_length_one() {
+        let v = rows(200);
+        let (b, p) = built(&v, Metric::Cosine);
+        let vers = [0; 200];
+        let mut seg =
+            Segment::from_built(b, DIM, Metric::Cosine, p, &vers, false, SumOrder::Scalar)
+                .expect("a segment");
+        seg.vectors = crate::mapped::Vectors::Codes;
+        seg.info.sq8_only = true;
+        let (own, mut buf) = (OwnRows(&seg), Vec::new());
+        for r in 0..200 {
+            let row = own.row(r, &mut buf);
+            let length: f32 = row.iter().map(|x| x * x).sum::<f32>().sqrt();
+            assert!((length - 1.0).abs() < 1e-5, "row {r}: {length}");
         }
     }
 

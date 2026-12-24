@@ -438,6 +438,12 @@ case "$OUT" in
         done
         [ "${#bad[@]}" = 0 ] || fail "smoke failed: ${bad[*]}" ;;
     order)
+        # the settings step: the settings of all libraries and the tiervec versions in one mixed order, each library's runs spread evenly over it, so that
+        # none runs last as a block; four at once
+        if ! picked_is_current && [ "$HOST_LABEL" = "$PICK_HOST" ]; then
+            for s in "${!SETTING[@]}"; do echo "${SETLIB[$s]} $s"; done | LC_ALL=C sort | awk '{n[$1]++; row[NR] = $1 " " n[$1] " " $2} END {for (i = 1; i <= NR; i++) {split(row[i], a, " "); printf "%.6f %s %s-write\n", (a[2] - 0.5) / n[a[1]], a[1], a[3]}}' |
+                LC_ALL=C sort | awk 'BEGIN {print "settings step, before pick, in this order, four at a time (est_hours 0.2 a run):"} {printf "%s%s", (NR % 4 == 1 ? "  " : " "), $3; if (NR % 4 == 0) print ""} END {if (NR % 4) print ""}' | tee "$R/settings-order.txt"
+        fi
         base=(); extra=(); use=()
         picked_is_current || base+=(tiervec)
         for n in "${NAMES[@]}"; do

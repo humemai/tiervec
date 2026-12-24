@@ -136,6 +136,9 @@ def test_the_tuning_runs_have_their_own_section_with_the_picked_settings():
         assert f"`{name}` (eligible)" in text
     for name in ("vsag-s6", "qdrant-s4"):
         assert f"`{name}` (no setting is eligible" in text
+    # a run without a result line, one that hung, does not stop the page
+    hung = json.loads(json.dumps(runs[0])) | {"run": "tiervec-s7-write", "result": None, "stop_reason": "it hung", "n": 100_000}
+    assert "`tiervec-s4` (eligible)" in m.render(runs + [hung])
 
 
 def test_a_stopped_run_of_another_size_stays_out_of_the_main_table():

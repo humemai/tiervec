@@ -358,9 +358,11 @@ TUNED = ("tiervec", "faiss", "diskann3", "rabitq", "vsag", "qdrant")
 
 def tuning_intro(runs):
     """What stands above the tables of the tuning runs, with the setting of each library by the rule of pick.py."""
+    lines = [r["result"] for r in runs if r.get("result")]
+    ops = f" of {one_of(lines, 'ops'):,} operations" if lines else ""
     out = [
         "These are the tuning runs of the [fair round](README.md#the-fair-round-the-rules-written-before-its-runs): "
-        f"one run of each setting, {len(runs):,} runs with the repeats, each of {one_of([r['result'] for r in runs], 'ops'):,} operations, with up to two runs beside each other on a shared "
+        f"one run of each setting, {len(runs):,} runs with the repeats, each{ops}, with up to two runs beside each other on a shared "
         "machine, and seed 2. **They are only for choosing the settings of each library. They do not compare the libraries.** "
         "A run that was repeated on newer code is marked as replaced.\n",
         "Picked by the rule of [`pick.py`](results/pick.py):\n",
@@ -379,6 +381,9 @@ def tuning_intro(runs):
                 missed.append("it missed the tuning target of recall 0.97")
             if r and r["recall_min"] < pick.RECALL_LIMIT:
                 missed.append(f"its lowest recall {r['recall_min']:.3f} is under the limit of {pick.RECALL_LIMIT}")
+            state, text = status(here[f"{name}-write"])
+            if not missed and state != "met":
+                missed.append(text)
             said = "no setting is eligible" + (": " + " and ".join(missed) if missed else "")
         out.append(f"- {NAMES[adapter]}: `{name}` ({said}).")
     return out + [""]

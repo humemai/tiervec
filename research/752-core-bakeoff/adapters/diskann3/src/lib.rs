@@ -69,7 +69,8 @@ trait Core: Send + Sync {
     fn insert(&self, v: &[f32], id: u64) -> Result<(), String>;
     fn delete(&self, id: u64) -> Result<(), String>;
     fn search(&self, q: &[f32], knn: Knn, ids: &mut [u64], d: &mut [f32]) -> Result<usize, String>;
-    fn reclaim(&self) -> usize;
+    /// None: the epoch could not move.
+    fn reclaim(&self) -> Option<usize>;
     /// The library's own filtered search: `Read::filtered` with a predicate over the ids, then `inline_filtered`, with the adaptive beam at
     /// the values of the library's integration benchmarks (100 samples, at most 16 times L).
     fn search_filtered(
@@ -121,8 +122,8 @@ macro_rules! impl_core {
                     .map_err(|e| e.to_string())?;
                 Ok(out.current_len())
             }
-            fn reclaim(&self) -> usize {
-                self.try_reclaim().unwrap_or(0)
+            fn reclaim(&self) -> Option<usize> {
+                self.try_reclaim()
             }
         }
     };
@@ -217,13 +218,21 @@ pub struct bk_index {
     tags: RwLock<Tags>,
     reclaimed: AtomicUsize,
     removed: AtomicUsize,
+    /// for `dead_rows`: removes known to be free because the epoch then moved `RECLAIM_ROUNDS` times with nothing left to reclaim
+    settled: AtomicUsize,
+    /// those rounds so far, and `removed` as it was when they began
+    quiet: Mutex<(usize, usize)>,
     /// adds that found no free slot and waited for retired ones
     slot_waits: AtomicUsize,
     params_text: String,
 }
 
-/// Rounds of 1 ms that an add waits for retired slots before it says that the index is full: longer than any search holds its guard.
-const SLOT_WAIT_ROUNDS: usize = 200;
+/// How long an add waits for retired slots before it says that the index is full: longer than any search holds its guard.
+const SLOT_WAIT: std::time::Duration = std::time::Duration::from_millis(200);
+/// The library's `Registry::RECLAIM_DEPTH`: a retired slot is free after that many moves of the epoch.
+const RECLAIM_ROUNDS: usize = 3;
+/// The library's error when `insert` finds no free slot (it leaves nothing behind then).
+const NO_SLOT: &str = "could not allocate a new slot";
 
 /// glibc keeps freed memory resident; the build frees its workers' scratch and the training sample.
 fn trim_heap() {
@@ -529,6 +538,8 @@ pub unsafe extern "C" fn bk_open(
             tags: RwLock::new(Tags::default()),
             reclaimed: AtomicUsize::new(0),
             removed: AtomicUsize::new(0),
+            settled: AtomicUsize::new(0),
+            quiet: Mutex::new((0, 0)),
             slot_waits: AtomicUsize::new(0),
             params_text: text,
         });
@@ -559,6 +570,8 @@ pub unsafe extern "C" fn bk_load(
 fn ensure_capacity(ix: &bk_index, rows: usize) -> usize {
     let c = ix.capacity.load(Ordering::Relaxed);
     if c > 0 {
+        // a build larger than the capacity asked for: the library is made for the rows, and that is what is full
+        ix.capacity.store(c.max(rows), Ordering::Relaxed);
         return c.max(rows);
     }
     // no hint: room for the rows and some growth
@@ -709,19 +722,20 @@ unsafe fn add_row(h: *mut bk_index, id: u64, vector: *const f32, tag: u32) -> c_
         // Fewer live rows than slots and still no room: removed rows hold slots until the library's epoch has moved on (bk_maintain does that,
         // and so does this). A refused insert leaves nothing behind, so it is tried again.
         let cap = ix.capacity.load(Ordering::Relaxed);
-        if inserted.is_err() && live.len() < cap {
+        let no_slot = |r: &Result<(), String>| matches!(r, Err(e) if e.contains(NO_SLOT));
+        if no_slot(&inserted) && live.len() < cap {
             ix.slot_waits.fetch_add(1, Ordering::Relaxed);
-            for round in 0..SLOT_WAIT_ROUNDS {
-                for _ in 0..3 {
-                    ix.reclaimed.fetch_add(core.reclaim(), Ordering::Relaxed);
+            let t = std::time::Instant::now();
+            loop {
+                for _ in 0..RECLAIM_ROUNDS {
+                    ix.reclaimed
+                        .fetch_add(core.reclaim().unwrap_or(0), Ordering::Relaxed);
                 }
                 inserted = core.insert(v, id);
-                if inserted.is_ok() {
+                if !no_slot(&inserted) || t.elapsed() >= SLOT_WAIT {
                     break;
                 }
-                if round > 0 {
-                    std::thread::sleep(std::time::Duration::from_millis(1));
-                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
             }
         }
         inserted.map_err(|e| {
@@ -730,7 +744,7 @@ unsafe fn add_row(h: *mut bk_index, id: u64, vector: *const f32, tag: u32) -> c_
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(id);
             // the library's message when its slots are used up
-            if live.len() >= cap || e.to_lowercase().contains("capacity") {
+            if live.len() >= cap || e.contains(NO_SLOT) {
                 (
                     E_FULL,
                     format!("insert: the index is full ({} live rows, capacity {cap}): {e}", live.len()),
@@ -927,7 +941,24 @@ pub unsafe extern "C" fn bk_maintain(
         // SAFETY: writable
         unsafe { *did_work = 0 };
         if let Some(core) = ix.core.get() {
-            let n = core.reclaim();
+            let before = ix.removed.load(Ordering::Relaxed);
+            let moved = core.reclaim();
+            let n = moved.unwrap_or(0);
+            let mut quiet = ix.quiet.lock().unwrap_or_else(|e| e.into_inner());
+            match moved {
+                Some(0) => {
+                    if quiet.0 == 0 {
+                        quiet.1 = before;
+                    }
+                    quiet.0 += 1;
+                    if quiet.0 >= RECLAIM_ROUNDS {
+                        ix.settled.fetch_max(quiet.1, Ordering::Relaxed);
+                        quiet.0 = 0;
+                    }
+                }
+                Some(_) => quiet.0 = 0,
+                None => {}
+            }
             if n > 0 {
                 ix.reclaimed.fetch_add(n, Ordering::Relaxed);
                 // SAFETY: writable
@@ -949,11 +980,16 @@ pub unsafe extern "C" fn bk_stats(
         let ix = handle(h)?;
         let live = ix.live.lock().unwrap_or_else(|e| e.into_inner()).len();
         let p = &ix.params;
-        // retired slots that are not yet free. An add that drains the library's queue itself is not counted by us, hence the upper bound.
+        // retired slots that are not yet free: an upper bound until the epoch has moved with nothing left, because an add that drains the
+        // library's queue itself is not counted by us.
         let dead = ix
             .removed
             .load(Ordering::Relaxed)
-            .saturating_sub(ix.reclaimed.load(Ordering::Relaxed))
+            .saturating_sub(
+                ix.reclaimed
+                    .load(Ordering::Relaxed)
+                    .max(ix.settled.load(Ordering::Relaxed)),
+            )
             .min(ix.capacity.load(Ordering::Relaxed).saturating_sub(live));
         let v = serde_json::json!({
             "dead_rows": dead, "slot_waits": ix.slot_waits.load(Ordering::Relaxed),
@@ -1145,6 +1181,14 @@ mod tests {
             let stop = std::sync::atomic::AtomicBool::new(false);
             let addr = h as usize;
             std::thread::scope(|s| {
+                // also when an assertion fails: the scope waits for the maintenance loop
+                struct Stop<'a>(&'a std::sync::atomic::AtomicBool);
+                impl Drop for Stop<'_> {
+                    fn drop(&mut self) {
+                        self.0.store(true, Ordering::Relaxed);
+                    }
+                }
+                let _stop = Stop(&stop);
                 if maintain {
                     s.spawn(|| {
                         let mut did = 0u32;
@@ -1158,7 +1202,6 @@ mod tests {
                     let v = data.as_ptr().add((n + i) * dim);
                     assert_eq!(bk_add(h, (n + i) as u64 + 1, v), 0, "row {i}, margin {margin}");
                 }
-                stop.store(true, Ordering::Relaxed);
             });
             // full: margin more rows fit, the next one is refused with BK_E_FULL, and a remove makes room again
             let v = data.as_ptr();

@@ -18,6 +18,7 @@ mod memprobe {
 }
 mod filter;
 mod recheck;
+mod replaycheck;
 #[path = "../../diskann3/src/run.rs"]
 mod run;
 mod tests;
@@ -91,6 +92,7 @@ fn main() {
         "filterdb" => filter::db_cmd(&a),
         "filterrun" => filter::run_cmd(&a),
         "recheck" => recheck::recheck_cmd(&a),
+        "replaycheck" => replaycheck::replaycheck_cmd(&a),
         "filtercheck" => filtercheck::filtercheck_cmd(&a),
         "test" => tests::test_cmd(&a),
         "killer" => tests::killer_cmd(&a),

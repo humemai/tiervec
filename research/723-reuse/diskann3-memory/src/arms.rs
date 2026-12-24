@@ -1,7 +1,7 @@
 //! The arm `dkm` behind the interface that the harness of `../diskann3` calls. Same database settings as its arms (WAL, synchronous
 //! NORMAL, 256 MiB page cache or `DK_CACHE_MIB`, one transaction per write, a busy handler that polls every 250 us).
 //! Settings from the environment: `DKM_SIGMAS` (4; see `Options::sigmas`), `DKM_RERANK` (the whole list; set alone, it turns the bound off
-//! and reads the first N candidates, 40 before the bound), `DKM_THREADS` (of a build; the CPUs seen), `DKM_SNAPSHOT_SHARE` (0.1), `DKM_ALPHA` (1.2), `DKM_SATURATE` (1), `DKM_DEGREE` (32), `DKM_L_BUILD` (200),
+//! and reads the first N candidates, 40 before the bound), `DKM_THREADS` (of a build; the CPUs seen), `DKM_SNAPSHOT_SHARE` (0.1), `DKM_SAVE_ON_CLOSE` (1), `DKM_ALPHA` (1.2), `DKM_SATURATE` (1), `DKM_DEGREE` (32), `DKM_L_BUILD` (200),
 //! `DKM_APPLY` (`background`, `commit`, or a number of rows up to which a commit applies them itself).
 use crate::data::{Bin, K};
 use crate::{Args, Res};
@@ -64,6 +64,7 @@ pub fn options(dim: usize) -> Options {
     o.sigmas = env("DKM_SIGMAS", o.sigmas);
     o.threads = env("DKM_THREADS", o.threads);
     o.snapshot_share = env("DKM_SNAPSHOT_SHARE", o.snapshot_share);
+    o.save_on_close = env("DKM_SAVE_ON_CLOSE", 1u8) != 0;
     o.build.alpha = env("DKM_ALPHA", o.build.alpha);
     o.build.degree = env("DKM_DEGREE", o.build.degree);
     o.build.l_build = env("DKM_L_BUILD", o.build.l_build);
@@ -292,7 +293,7 @@ impl Arm for DkmArm {
         let s = ix.stats();
         let (n, max) = self.during_snapshot.get();
         format!(
-            "{{\"opened_from\":\"{}\",\"open_ms\":{:.0},\"snapshots\":{},\"snapshot_ms_total\":{:.0},\"snapshot_ms_max\":{:.0},\"snapshot_bytes_last\":{},\"snapshot_bytes_total\":{},\"trim_busy\":{},\"passes\":{},\"errors\":{},\"last_error\":\"{}\",\"pending_max\":{},\"searches_during_snapshot\":{n},\"search_max_us_during_snapshot\":{max},\"rerank\":{},\"sigmas\":{},\"rows_per_search\":{:.2},\"apply\":\"{:?}\",\"list_by_tenth\":{},\"shape\":{}}}",
+            "{{\"opened_from\":\"{}\",\"open_ms\":{:.0},\"snapshots\":{},\"snapshot_ms_total\":{:.0},\"snapshot_ms_max\":{:.0},\"snapshot_bytes_last\":{},\"snapshot_bytes_total\":{},\"trim_busy\":{},\"passes\":{},\"errors\":{},\"full_scans\":{},\"reloads\":{},\"last_error\":\"{}\",\"pending_max\":{},\"searches_during_snapshot\":{n},\"search_max_us_during_snapshot\":{max},\"rerank\":{},\"sigmas\":{},\"rows_per_search\":{:.2},\"apply\":\"{:?}\",\"list_by_tenth\":{},\"shape\":{}}}",
             s.opened_from,
             s.open_ms,
             s.snapshots,
@@ -303,6 +304,8 @@ impl Arm for DkmArm {
             s.trim_busy,
             s.passes,
             s.errors,
+            s.full_scans,
+            s.reloads,
             s.last_error
                 .replace(|c: char| c == '"' || c == '\\' || c.is_control(), "'"),
             ix.pending_max(),

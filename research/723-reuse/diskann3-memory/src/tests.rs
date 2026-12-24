@@ -754,6 +754,25 @@ impl T {
         Ok(())
     }
 
+    /// A clean close saves what changed, so the next open replays nothing.
+    fn save_on_close(&mut self) -> Res<()> {
+        let c = self.fresh(self.n)?;
+        let ix = self.manual()?;
+        self.churn(&c, &mut Rng(41), 40, None)?;
+        Self::settle(&ix)?;
+        drop(ix);
+        let ix = self.manual()?;
+        let s = ix.stats();
+        self.check(
+            s.opened_from == "snapshot" && s.replayed == 0,
+            format!(
+                "open after a close: opened from {}, {} log rows applied",
+                s.opened_from, s.replayed
+            ),
+        );
+        self.state(&ix, &c, "after the close and open")
+    }
+
     fn growing_from_empty(&mut self) -> Res<()> {
         let c = self.fresh(0)?;
         let ix = self.manual()?;
@@ -882,7 +901,10 @@ pub fn test_cmd(a: &Args) -> Res<()> {
     // the child opens the pool under one name
     let link = work.join("pool");
     let _ = std::fs::remove_file(&link);
+    #[cfg(unix)]
     std::os::unix::fs::symlink(std::fs::canonicalize(&pool)?, &link)?;
+    #[cfg(windows)]
+    std::fs::hard_link(&pool, &link)?;
     let mut t = T {
         bin: Bin::open(&pool)?,
         db: work.join("t.db"),
@@ -899,6 +921,7 @@ pub fn test_cmd(a: &Args) -> Res<()> {
     t.second_index()?;
     t.backup_older_than_the_saved_rows()?;
     t.filtered()?;
+    t.save_on_close()?;
     t.bounded_recheck()?;
     t.drifted_cluster()?;
     t.growing_from_empty()?;

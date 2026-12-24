@@ -6,7 +6,8 @@
 //! the last `H`; `INDEX` is that one sealed graph without a tail. With `--tiers-dir`, the held rows are then added: all but the last 2,000
 //! are sealed into a second graph, and 2,000 stay in the tail.
 //! `walk_study run --data DIR --dir INDEX [--efs a,b] [--rounds R] [--sealed-only]`: recall@10, the median CPU time of a query, and, with
-//! `--features walk-count`, the counts of a walk. With `PERF_CTL` naming the control fifo of `perf stat`, only the searches are counted.
+//! `--features walk-count`, the counts of a walk on 1-bit records
+//! (a walk on the 8-bit codes counts only its upper layers). With `PERF_CTL` naming the control fifo of `perf stat`, only the searches are counted.
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 
@@ -213,13 +214,15 @@ fn run() {
 }
 
 /// `walk_study ab`: the queries run without and with the switch `--b` in blocks of 100, the two taking turns, and a block takes the other
-/// one in the next round, so that neither reads what the other has just read and both see the same machine. The mean CPU time of a query.
+/// one in the next round (with `--no-records` as in `run`; always with the tail), so that neither reads what the other has just read and both see the same machine. The mean CPU time of a query.
 fn ab() {
     let (queries, _, dim) = rows(&format!("{}/q.bin", arg("--data", "")));
     let queries: Vec<f32> = queries.flatten().collect();
     let rounds: usize = arg("--rounds", "10").parse().unwrap();
     let t = TieredIndex::open(arg("--dir", "walk-index"), config()).unwrap();
-    while t.maintain_step().unwrap().is_some() {}
+    if !std::env::args().any(|a| a == "--no-records") {
+        while t.maintain_step().unwrap().is_some() {}
+    }
     let mut s = Scratch::new();
     println!("ef\ta_mean_us\tb_mean_us\tb_over_a");
     for ef in arg("--efs", "192").split(',') {

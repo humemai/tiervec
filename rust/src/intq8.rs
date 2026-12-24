@@ -14,13 +14,14 @@ pub(crate) struct IntQuery {
 }
 
 impl IntQuery {
-    /// `None` for a query that is zero or not finite: the float kernel answers
+    /// `None` for a query that is zero, not finite, or so small that the squares of what the rounding loses underflow (`error` would read
+    /// 0): the float kernel answers
     pub(crate) fn new(q: &[f32]) -> Option<IntQuery> {
         if !q.iter().all(|x| x.is_finite()) {
             return None;
         }
         let max = q.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
-        if max <= 0.0 {
+        if max < 1e-12 {
             return None;
         }
         // a lane of an accumulator takes 2 products of every 16 dimensions, so `dim / 8` of them, each at most `limit * 128`

@@ -73,6 +73,7 @@ SELECT rowid FROM t(vec1_from_json('[50,50,50,50]'), 10) WHERE size = 3 + 1;
 SELECT rowid FROM t(vec1_from_json('[50,50,50,50]'), 10) WHERE size = '3';
 SELECT rowid FROM t(vec1_from_json('[50,50,50,50]'), 6) WHERE color = 'red' OR color = 'blue';
 SELECT rowid FROM t(vec1_from_json('[50,50,50,50]'), 6) WHERE rowid > 30;
+--@differs tiervec searches among the listed rowids; vec1 searches all rows and then drops the others
 SELECT rowid FROM t(vec1_from_json('[50,50,50,50]'), 6) WHERE rowid IN (3, 4, 5, 6, 7, 8);
 SELECT rowid FROM t(vec1_from_json('[50,50,50,50]'), 6) WHERE rowid % 2 = 0;
 -- a query vector that is refused

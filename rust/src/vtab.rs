@@ -16,12 +16,16 @@
 //! the segments and the exact tail. The calls into [`SqliteIndex`] run in the statement of the virtual table, where SQLite refuses a
 //! savepoint, so they run under an `InStatement` guard (see `sqlite.rs`).
 //!
+//! `rowid IN (...)` in a search restricts it to those rows. [`Upkeep`] is the sealing and merging that a thread of the host calls with a
+//! connection of its own, since neither can run inside a statement.
+//!
 //! The module is registered with [`register`] on the connection. The loadable extension (`rust/sqlite-ext`) calls the same function.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, c_int};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fallible_streaming_iterator::FallibleStreamingIterator;
@@ -37,7 +41,7 @@ use rusqlite::{Connection, Error, Result, fallible_streaming_iterator, ffi};
 use crate::config::Config;
 use crate::graph::{IdFilter, Scratch, SearchParams};
 use crate::segment::Metric;
-use crate::sqlite::{InStatement, SqliteError, SqliteIndex};
+use crate::sqlite::{InStatement, Maintained, SqliteError, SqliteIndex};
 
 /// the largest K of a search, as in `vec1`
 const MAX_K: i64 = 32 * 1024 * 1024;
@@ -51,6 +55,8 @@ const MAX_META: usize = 256;
 /// the beam of the graph search at `nprobe` 1.0, and the number of virtual buckets that an integer `nprobe` counts in (see `nprobe_to_ef`)
 const EF_FULL: f64 = 4096.0;
 const VIRTUAL_BUCKETS: f64 = 1024.0;
+/// the `nprobe` that `vec1_config` reports while none was set; a search then names no effort (see `Tab::search_graph`)
+const NPROBE_DEFAULT: f64 = 0.05;
 /// the rows of a full scan that one query reads
 const SCAN_BATCH: usize = 256;
 /// the bounds of the `blocksize` commands of `vec1`, which this module checks and then ignores
@@ -72,7 +78,8 @@ fn lib_err(e: SqliteError) -> Error {
 /// What `vec1_config` sets: per connection, shared by every table and every function of it.
 #[derive(Debug)]
 struct Settings {
-    nprobe: f64,
+    /// `None` until `vec1_config('nprobe', ...)` sets it
+    nprobe: Option<f64>,
     nthread: i64,
     hwtimer: bool,
 }
@@ -119,6 +126,34 @@ struct Conf {
     graph: bool,
     built: bool,
     generation: i64,
+}
+
+fn read_conf(conn: &Connection, conf_table: &str) -> Result<Conf> {
+    let (dim, dist, mode, built, generation): (i64, i64, i64, i64, i64) = conn.query_row(
+        &format!("SELECT dim, dist, mode, built, gen FROM {conf_table} WHERE k = 1"),
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+    )?;
+    Ok(Conf {
+        dim: dim as usize,
+        dist: if dist == 1 { Dist::Cos } else { Dist::L2 },
+        graph: mode == 1,
+        built: built == 1,
+        generation,
+    })
+}
+
+fn write_conf(conn: &Connection, conf_table: &str, c: &Conf) -> Result<()> {
+    conn.execute(
+        &format!("UPDATE {conf_table} SET dist = ?1, mode = ?2, built = ?3, gen = ?4 WHERE k = 1"),
+        [
+            c.dist.code(),
+            i64::from(c.graph),
+            i64::from(c.built),
+            c.generation,
+        ],
+    )?;
+    Ok(())
 }
 
 /// the index of a graph table: made by `rebuild`, the same for every connection
@@ -440,15 +475,7 @@ struct Row {
 
 impl Tab {
     fn conf(&self) -> Result<Conf> {
-        let (dim, dist, mode, built, generation): (i64, i64, i64, i64, i64) = self.conn.query_row(
-            &format!(
-                "SELECT dim, dist, mode, built, gen FROM {} WHERE k = 1",
-                self.conf_table
-            ),
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-        )
-        .map_err(|e| {
+        read_conf(&self.conn, &self.conf_table).map_err(|e| {
             // `xRename` is not in rusqlite: SQLite renames the table and the shadow tables keep their names. The table connects (so that
             // ALTER TABLE can rename it back, and DROP TABLE works) and says what happened when it is used.
             if e.to_string().contains("no such table") {
@@ -459,13 +486,6 @@ impl Tab {
             } else {
                 e
             }
-        })?;
-        Ok(Conf {
-            dim: dim as usize,
-            dist: if dist == 1 { Dist::Cos } else { Dist::L2 },
-            graph: mode == 1,
-            built: built == 1,
-            generation,
         })
     }
 
@@ -526,25 +546,38 @@ impl Tab {
         f(ix)
     }
 
-    /// the vectors of a search: the rows nearest the query, as (id, distance), ascending
+    /// the vectors of a search: the rows nearest the query, as (id, distance), ascending. `rowids` is the set of `rowid IN (...)`
+    #[allow(clippy::too_many_arguments)]
     fn search(
         &self,
         c: &Conf,
         query: &[u8],
         k: i64,
         streaming: bool,
-        nprobe: f64,
+        nprobe: Option<f64>,
         filters: &[Filter],
+        rowids: Option<HashSet<i64>>,
     ) -> Result<Vec<(i64, f64)>> {
-        if k == 0 {
+        if k == 0 || rowids.as_ref().is_some_and(HashSet::is_empty) {
             return Ok(Vec::new());
         }
-        if c.graph && c.built && !streaming {
-            return self.search_graph(c, query, k as usize, nprobe, filters);
+        if c.graph && c.built && !streaming && !self.most_rows(k as usize)? {
+            return self.search_graph(c, query, k as usize, nprobe, filters, rowids);
         }
         // exact: the rows in the order of the distance function, ties by id
         let mut params = vec![Value::Blob(query.to_vec())];
-        let filter_sql = where_sql(filters, &mut params);
+        let mut filter_sql = where_sql(filters, &mut params);
+        if let Some(ids) = &rowids {
+            // one parameter for any number of ids
+            let list: Vec<String> = ids.iter().map(i64::to_string).collect();
+            params.push(Value::Text(format!("[{}]", list.join(","))));
+            filter_sql.push_str(if filter_sql.is_empty() {
+                " WHERE "
+            } else {
+                " AND "
+            });
+            filter_sql.push_str("id IN (SELECT value FROM json_each(?))");
+        }
         self.check_variables(params.len())?;
         let limit = if streaming { -1 } else { k };
         let mut st = self.conn.prepare(&format!(
@@ -561,13 +594,28 @@ impl Tab {
         Ok(out)
     }
 
+    /// A search that asks for half of the table or more (a host that ranks every row) is served better by the exact scan than by a
+    /// graph walk. The rows are counted only for a K above the widest beam of an `nprobe`.
+    fn most_rows(&self, k: usize) -> Result<bool> {
+        if k <= EF_FULL as usize {
+            return Ok(false);
+        }
+        let n: i64 = self.conn.query_row(
+            &format!("SELECT count(*) FROM {}", self.base_table),
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(n as u64 <= 2 * k as u64)
+    }
+
     fn search_graph(
         &self,
         c: &Conf,
         query: &[u8],
         k: usize,
-        nprobe: f64,
+        nprobe: Option<f64>,
         filters: &[Filter],
+        rowids: Option<HashSet<i64>>,
     ) -> Result<Vec<(i64, f64)>> {
         let q: Vec<f32> = query
             .as_chunks::<4>()
@@ -576,7 +624,7 @@ impl Tab {
             .map(|b| f32::from_le_bytes(*b))
             .collect();
         let allowed = if filters.is_empty() {
-            None
+            rowids.map(Allowed)
         } else {
             let mut params = Vec::new();
             let filter_sql = where_sql(filters, &mut params);
@@ -584,20 +632,27 @@ impl Tab {
             let mut st = self
                 .conn
                 .prepare(&format!("SELECT id FROM {}{filter_sql}", self.base_table))?;
-            let ids = st
+            let mut ids = st
                 .query_map(rusqlite::params_from_iter(params.iter()), |r| r.get(0))?
                 .collect::<std::result::Result<HashSet<i64>, _>>()?;
-            if ids.is_empty() {
-                return Ok(Vec::new());
+            if let Some(of) = &rowids {
+                ids.retain(|id| of.contains(id));
             }
             Some(Allowed(ids))
         };
-        let mut sp = SearchParams::new(k, nprobe_to_ef(nprobe, k));
-        if let Some(a) = &allowed {
-            sp = sp.filter(a);
+        if allowed.as_ref().is_some_and(|a| a.0.is_empty()) {
+            return Ok(Vec::new());
         }
         let hits = self.with_index(c, |ix| {
             let _scope = InStatement::enter();
+            // a search that names no `nprobe` leaves the effort to the index: the beam that each segment measured when it was built
+            let mut sp = match nprobe {
+                Some(n) => SearchParams::new(k, nprobe_to_ef(n, k)),
+                None => ix.default_params(k),
+            };
+            if let Some(a) = &allowed {
+                sp = sp.filter(a);
+            }
             ix.search(&self.conn, &q, &sp, &mut Scratch::new())
                 .map_err(lib_err)
         })?;
@@ -870,19 +925,7 @@ impl Tab {
     }
 
     fn write_conf(&self, c: &Conf) -> Result<()> {
-        self.conn.execute(
-            &format!(
-                "UPDATE {} SET dist = ?1, mode = ?2, built = ?3, gen = ?4 WHERE k = 1",
-                self.conf_table
-            ),
-            [
-                c.dist.code(),
-                i64::from(c.graph),
-                i64::from(c.built),
-                c.generation,
-            ],
-        )?;
-        Ok(())
+        write_conf(&self.conn, &self.conf_table, c)
     }
 }
 
@@ -1007,6 +1050,16 @@ unsafe impl VTab for Tab {
                 if !c.usable {
                     continue;
                 }
+                // `rowid IN (...)` restricts the search, with the whole list taken at once. Not `rowid = x`: a join uses that one to
+                // look rows up, and a search that took it would answer every row of the join instead of the K nearest
+                if c.col < 0 && eq(c) && info.is_in_constraint(i)? {
+                    info.set_in_constraint(i, true)?;
+                    idx.push('R');
+                    argv += 1;
+                    let mut u = info.constraint_usage(i);
+                    u.set_argv_index(argv);
+                    u.set_omit(true);
+                }
                 if c.col > VECTOR {
                     let Ok(collation) = info.collation(i) else {
                         continue;
@@ -1043,6 +1096,8 @@ unsafe impl VTab for Tab {
                 u.set_argv_index(argv);
                 u.set_omit(true);
             }
+            // a plan that takes the list must win over one that leaves it to SQLite, which would filter only the K rows found
+            info.set_estimated_cost(if idx.contains('R') { 1e3 } else { 1e6 });
             info.set_idx_str(&idx)?;
         } else if let Some(r) = rowid {
             info.set_idx_num(if uses_distance { 3 } else { 2 });
@@ -1127,7 +1182,7 @@ fn make(
         nmeta,
         settings: aux.cloned().unwrap_or_else(|| {
             Arc::new(Mutex::new(Settings {
-                nprobe: 0.05,
+                nprobe: None,
                 nthread: 1,
                 hwtimer: false,
             }))
@@ -1312,6 +1367,7 @@ impl Cur<'_> {
         let query = argv[0];
         let (mut k, mut streaming) = (K_UNSET, false);
         let mut nprobe = settings(&t.settings).nprobe;
+        let mut rowids: Option<HashSet<i64>> = None;
         // the size of the query vector is checked when the table has one
         let qbytes = value_bytes(&query);
         if c.dim != 0 && qbytes != c.dim * 4 {
@@ -1338,7 +1394,7 @@ impl Cur<'_> {
                             if as_f64(&v) <= 0.0 {
                                 return fail("nprobe must be a numeric value greater than 0.0");
                             }
-                            nprobe = as_f64(&v);
+                            nprobe = Some(as_f64(&v));
                         }
                         1 => k = if let Num::Int(i) = v { i } else { -1 },
                         2 => streaming = as_f64(&v) as i64 != 0,
@@ -1357,6 +1413,20 @@ impl Cur<'_> {
             next += 1;
             if ch == 'L' {
                 limit_arg = Some(a);
+                continue;
+            }
+            if ch == 'R' {
+                let mut ids = HashSet::new();
+                let mut it = args.in_values(next - 1)?;
+                while let Some(v) = it.next()? {
+                    // as the INTEGER PRIMARY KEY compares: 5.0 and '5' are the row 5, a NULL or any other value is no row
+                    let id = match integer_arg(&v.get_raw()) {
+                        Some(i) if rowids.as_ref().is_none_or(|r| r.contains(&i)) => i,
+                        _ => continue,
+                    };
+                    ids.insert(id);
+                }
+                rowids = Some(ids);
                 continue;
             }
             let op = Op::of_letter(ch).expect("an idxStr of best_index");
@@ -1405,7 +1475,15 @@ impl Cur<'_> {
         self.hits = if c.dim == 0 {
             Vec::new()
         } else {
-            t.search(&c, value_bytes_of(&query), k, streaming, nprobe, &filters)?
+            t.search(
+                &c,
+                value_bytes_of(&query),
+                k,
+                streaming,
+                nprobe,
+                &filters,
+                rowids,
+            )?
         };
         self.pos = 0;
         *self.current.borrow_mut() = None;
@@ -1521,6 +1599,125 @@ unsafe impl VTabCursor for Cur<'_> {
         match self.plan {
             Plan::Search => Ok(self.hits[self.pos].0),
             _ => Ok(self.rows[self.pos].id),
+        }
+    }
+}
+
+// ---- upkeep ----------------------------------------------------------------------------------------------------------------------------
+
+/// The upkeep of graph tables, for a thread of the host with a connection of its own. A write of the host only adds to the exact
+/// tail of a graph table; [`Upkeep::maintain`] seals the tail and merges segments, and holds the write lock only for the short
+/// transactions of [`SqliteIndex::maintain`]. It keeps the open index of each table between calls, so keep one `Upkeep` for the
+/// life of the database. One `Upkeep` is for one database file.
+#[derive(Default)]
+pub struct Upkeep {
+    stopping: AtomicBool,
+    open: Mutex<HashMap<String, (i64, Arc<SqliteIndex>)>>,
+}
+
+impl Upkeep {
+    pub fn new() -> Upkeep {
+        Upkeep::default()
+    }
+
+    /// Stops a running [`Upkeep::maintain`] from any thread, and refuses the next ones, until `stop(false)`. A stopped call returns
+    /// [`SqliteError::Stopped`] (or the counts of what it had published). See [`SqliteIndex::stop_maintenance`] for how fast.
+    pub fn stop(&self, stop: bool) {
+        self.stopping.store(stop, Ordering::SeqCst);
+        for (_, ix) in self.open.lock().unwrap_or_else(|e| e.into_inner()).values() {
+            ix.stop_maintenance(stop);
+        }
+    }
+
+    /// One round of upkeep of `table`, on a connection outside a transaction. A table that is not there, or is not a graph table,
+    /// has nothing to do. A table that another connection dropped or rebuilt while the round ran gives no error: the next call
+    /// sees the new one. The connection needs no [`register`], but a busy timeout, since the round writes beside the host.
+    pub fn maintain(
+        &self,
+        conn: &Connection,
+        table: &str,
+    ) -> std::result::Result<Maintained, SqliteError> {
+        if !ident_ok(table) || !conn.is_autocommit() {
+            return Err(crate::error::Error::Argument(
+                "maintain takes the name of a table and a connection outside a transaction".into(),
+            )
+            .into());
+        }
+        if self.stopping.load(Ordering::SeqCst) {
+            return Err(SqliteError::Stopped);
+        }
+        let conf_table = format!("\"main\".{}", quote(&format!("{table}_tv_conf")));
+        let exists: bool = conn.query_row(
+            "SELECT count(*) > 0 FROM main.sqlite_schema WHERE type = 'table' AND name = ?1",
+            [format!("{table}_tv_conf")],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            self.open
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(table);
+            return Ok(Maintained::default());
+        }
+        let mut c = read_conf(conn, &conf_table)?;
+        if !c.graph || c.dim == 0 {
+            return Ok(Maintained::default());
+        }
+        if !c.built {
+            // a table that was rebuilt while it was empty: the index is made empty here, and sealed below
+            let tx = rusqlite::Transaction::new_unchecked(
+                conn,
+                rusqlite::TransactionBehavior::Immediate,
+            )?;
+            c = read_conf(&tx, &conf_table)?;
+            if c.graph && !c.built && c.dim > 0 {
+                SqliteIndex::create_over(
+                    &tx,
+                    table,
+                    &format!("{table}_tv_base"),
+                    "v",
+                    c.dim,
+                    c.dist.metric(),
+                    index_config(),
+                )?;
+                c.built = true;
+                c.generation = tx.query_row("SELECT random()", [], |r| r.get(0))?;
+                write_conf(&tx, &conf_table, &c)?;
+            }
+            tx.commit()?;
+            if !c.graph || !c.built {
+                return Ok(Maintained::default());
+            }
+        }
+        let kept = self
+            .open
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(table)
+            .filter(|(g, _)| *g == c.generation)
+            .map(|(_, ix)| Arc::clone(ix));
+        let result = match kept {
+            Some(ix) => ix.maintain(conn),
+            None => SqliteIndex::open(conn, table, index_config()).and_then(|ix| {
+                let ix = Arc::new(ix);
+                {
+                    let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+                    // under the lock, so that a stop cannot fall between
+                    ix.stop_maintenance(self.stopping.load(Ordering::SeqCst));
+                    open.insert(table.to_string(), (c.generation, Arc::clone(&ix)));
+                }
+                ix.maintain(conn)
+            }),
+        };
+        match result {
+            Err(e) if !matches!(e, SqliteError::Stopped) => {
+                // the table was dropped or made again while the round ran
+                match read_conf(conn, &conf_table) {
+                    Ok(now) if now.generation == c.generation => Err(e),
+                    _ => Ok(Maintained::default()),
+                }
+            }
+            other => other,
         }
     }
 }
@@ -1721,9 +1918,9 @@ fn config_function(ctx: &FnContext<'_>, shared: &Shared) -> Result<Value> {
             if n <= 0.0 {
                 return fail_fn("nprobe must be a numeric value greater than 0.0");
             }
-            s.nprobe = n;
+            s.nprobe = Some(n);
         }
-        Ok(Value::Real(s.nprobe))
+        Ok(Value::Real(s.nprobe.unwrap_or(NPROBE_DEFAULT)))
     } else if name.eq_ignore_ascii_case("hwtimer") {
         if let Some(v) = value {
             // there is no hardware timer to read: the setting is kept and means nothing
@@ -1783,7 +1980,7 @@ fn register_functions(conn: &Connection, prefix: &str, shared: &Shared) -> Resul
 /// written for `vec1` runs unchanged. A table of the real `vec1` is not opened here: its storage is its own.
 pub fn register(conn: &Connection) -> Result<()> {
     let shared: Shared = Arc::new(Mutex::new(Settings {
-        nprobe: 0.05,
+        nprobe: None,
         nthread: 1,
         hwtimer: false,
     }));

@@ -2070,6 +2070,11 @@ impl SqliteIndex {
         self.metric = metric;
         self.instance = instance;
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        // what the last searches kept is of the old index
+        *self.kept.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.kept_tail.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.kept_marks.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.kept_changed.lock().unwrap_or_else(|e| e.into_inner()) = None;
         Ok(())
     }
 

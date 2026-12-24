@@ -162,7 +162,7 @@ impl<'a> SearchParams<'a> {
     }
 
     /// Research arm: on by default. When on, a segment that holds codes alone (`graph.sq8Only`) and has fewer live rows than the largest segment of the
-    /// search walks with the beam `max(k, ceil(beam * sqrt(live rows / live rows of the largest)))` instead of the full beam: its best rows
+    /// search walks with the beam `max(k, ceil(beam * (live rows / live rows of the largest)^0.75))` instead of the full beam: its best rows
     /// compete with those of the larger segments, so it needs to find fewer of its own. The narrowed beam may be below `compactEfSearch` and
     /// below the beam that the segment's build measured. It does nothing in a search with a filter. A trade that was measured on one data
     /// set only.

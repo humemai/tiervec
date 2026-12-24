@@ -274,7 +274,9 @@ pub(crate) fn search_sources<'a>(
                 let beam = params.beam_of(segment);
                 efr = efr.max(beam); // the rows that the tier rescores are not narrowed
                 let beam = if segment.info().sq8_only && source.live < largest {
-                    let share = (source.live as f64 / largest as f64).sqrt();
+                    let ratio = source.live as f64 / largest as f64;
+                    // ratio^0.75, from square roots, which give the same bits on every target
+                    let share = (ratio * ratio * ratio).sqrt().sqrt();
                     ((beam as f64 * share).ceil() as usize).max(params.k)
                 } else {
                     beam

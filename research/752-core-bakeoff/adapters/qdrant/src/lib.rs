@@ -12,7 +12,14 @@
 //! Replaced segments are released (files and memory) only by a flush. The server flushes in the background every 5 s; the public API of the
 //! crate has only a synchronous flush, which holds the read lock of every segment while it syncs, so a write can wait for it. `bk_maintain`
 //! therefore flushes only when an optimize has replaced something, and at most once in 5 s. Nothing else is synced while the stream runs:
-//! without a write-ahead log the writes since the last flush are durable at `bk_save`, as with the other adapters.
+//! without a write-ahead log the writes since the last flush are durable at `bk_save`, as with the other adapters. The interface has no call that
+//! says the stream is over, but with `maintain_concurrent` the driver calls `bk_maintain` on a second thread during the stream and on its own
+//! thread (the one that opened the index) only in the drain after it, so a `bk_maintain` on that thread flushes what is owed without the 5 s
+//! wait. (Saying "there is work" until the 5 s are over instead would make the driver spin on it.)
+//!
+//! `full_cleanups` in `bk_stats` counts the optimizes that replaced a segment that already had a graph (a vacuum, a merge, or an indexing that
+//! takes a built segment in with it), told from the library's list of live segments before and after; `full_cleanup_ms` is their wall time and
+//! `full_cleanup_cpu_ms` the CPU of the process during them without the driver thread, an upper bound when searches run beside them.
 //!
 //! Defaults are the library's: the graph builder `auto` (PiPNN for large segments, HNSW for the rest), indexing effort `medium`, no rescoring
 //! of the 8-bit codes.
@@ -28,11 +35,12 @@
 
 #[path = "../../rust-shim/cpu.rs"]
 mod cpu;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 use qdrant_edge::{
@@ -92,6 +100,45 @@ enum Oversampling {
     Times(f64),
 }
 
+#[repr(C)]
+struct Timespec {
+    s: i64,
+    n: i64,
+}
+unsafe extern "C" {
+    fn clock_gettime(clock: i32, t: *mut Timespec) -> i32;
+    fn pthread_self() -> usize;
+    fn pthread_getcpuclockid(thread: usize, clock: *mut i32) -> i32;
+}
+const CLOCK_PROCESS_CPUTIME_ID: i32 = 2;
+
+fn cpu_us(clock: i32) -> u64 {
+    let mut t = Timespec { s: 0, n: 0 };
+    // SAFETY: room for one timespec
+    if unsafe { clock_gettime(clock, &mut t) } != 0 {
+        return 0;
+    }
+    t.s as u64 * 1_000_000 + t.n as u64 / 1000
+}
+
+/// The thread that opened the index (the driver's) and its CPU clock.
+struct Opener {
+    id: ThreadId,
+    clock: Option<i32>,
+}
+
+impl Opener {
+    fn here() -> Self {
+        let mut clock = 0;
+        // SAFETY: the calling thread, and room for one clock id
+        let ok = unsafe { pthread_getcpuclockid(pthread_self(), &mut clock) } == 0;
+        Opener {
+            id: std::thread::current().id(),
+            clock: ok.then_some(clock),
+        }
+    }
+}
+
 pub struct Qdrant {
     // the shard is closed before its directory is removed: fields drop in this order
     shard: EdgeShard,
@@ -108,6 +155,12 @@ pub struct Qdrant {
     /// set by an optimize that did work, cleared by the flush that releases what it replaced; with the time of the last flush
     unflushed: AtomicBool,
     flushed_at: Mutex<Instant>,
+    opener: Opener,
+    /// the live segments that have a graph, as of the last optimize that replaced something (the list is not read on the others)
+    graphs: Mutex<HashSet<String>>,
+    cleanups: AtomicU64,
+    cleanup_ms: AtomicU64,
+    cleanup_cpu_us: AtomicU64,
     /// the owner of every row of a filtered test: a write sends the whole point, so an update sends the owner again
     owners: Mutex<HashMap<u64, u32>>,
     /// set once the payload index of the owner exists
@@ -318,6 +371,11 @@ impl Qdrant {
             flushes: AtomicU64::new(0),
             unflushed: AtomicBool::new(false),
             flushed_at: Mutex::new(Instant::now()),
+            opener: Opener::here(),
+            graphs: Mutex::new(HashSet::new()),
+            cleanups: AtomicU64::new(0),
+            cleanup_ms: AtomicU64::new(0),
+            cleanup_cpu_us: AtomicU64::new(0),
             owners: Mutex::new(HashMap::new()),
             indexed: AtomicBool::new(false),
         }
@@ -426,17 +484,77 @@ impl Qdrant {
         if self.idle_at.load(Ordering::SeqCst) == seen {
             return Ok(false);
         }
+        let dirs = self.segment_dirs();
         let t = Instant::now();
+        let other = if std::thread::current().id() == self.opener.id {
+            None
+        } else {
+            self.opener.clock
+        };
+        let (p0, o0) = (cpu_us(CLOCK_PROCESS_CPUTIME_ID), other.map_or(0, cpu_us));
         let did = self.shard.optimize().map_err(internal("optimize"))?;
-        if !did {
+        // the library answers false also when a rebuild left no points, though it replaced a segment (and wrote a new directory)
+        if !did && dirs == self.segment_dirs() {
             self.idle_at.store(seen, Ordering::SeqCst);
             return Ok(false);
         }
         self.optimizes.fetch_add(1, Ordering::Relaxed);
-        self.optimize_ms
-            .fetch_add(t.elapsed().as_millis() as u64, Ordering::Relaxed);
+        let ms = t.elapsed().as_millis() as u64;
+        self.optimize_ms.fetch_add(ms, Ordering::Relaxed);
+        let cpu = (cpu_us(CLOCK_PROCESS_CPUTIME_ID) - p0)
+            .saturating_sub(other.map_or(0, cpu_us).saturating_sub(o0));
+        let graphs = self.graph_segments()?;
+        let mut before = self.graphs.lock().unwrap_or_else(|e| e.into_inner());
+        if !before.is_subset(&graphs) {
+            self.cleanups.fetch_add(1, Ordering::Relaxed);
+            self.cleanup_ms.fetch_add(ms, Ordering::Relaxed);
+            self.cleanup_cpu_us.fetch_add(cpu, Ordering::Relaxed);
+        }
+        *before = graphs;
         self.unflushed.store(true, Ordering::SeqCst);
         Ok(true)
+    }
+
+    /// The directory names of the segments: the live ones and those a flush has not yet removed.
+    fn segment_dirs(&self) -> HashSet<std::ffi::OsString> {
+        std::fs::read_dir(self.shard.path().join("segments"))
+            .map(|d| {
+                d.flatten()
+                    .filter(|e| e.path().is_dir())
+                    .map(|e| e.file_name())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The library's live segments by id, each with whether it has a graph (a file of graph links).
+    fn live_segments(&self) -> R<HashMap<String, bool>> {
+        let manifest = self
+            .shard
+            .snapshot_manifest()
+            .map_err(internal("snapshot manifest"))?;
+        let v = serde_json::to_value(manifest)
+            .map_err(|e| (shim::E_INTERNAL, format!("snapshot manifest: {e}")))?;
+        let Some(segments) = v["segments"].as_object() else {
+            return Err((shim::E_INTERNAL, "a manifest without segments".to_string()));
+        };
+        Ok(segments
+            .iter()
+            .map(|(id, s)| {
+                let graph = s["file_versions"]
+                    .as_object()
+                    .is_some_and(|f| f.keys().any(|name| name.contains("links")));
+                (id.clone(), graph)
+            })
+            .collect())
+    }
+
+    fn graph_segments(&self) -> R<HashSet<String>> {
+        Ok(self
+            .live_segments()?
+            .into_iter()
+            .filter_map(|(id, graph)| graph.then_some(id))
+            .collect())
     }
 
     fn flush(&self) -> R<()> {
@@ -450,15 +568,17 @@ impl Qdrant {
         Ok(())
     }
 
-    /// The flush that releases replaced segments, when one is due (see the header). True when it flushed.
+    /// The flush that releases replaced segments, when one is due (see the header): 5 s after the last, or at once in the drain. True when
+    /// it flushed.
     fn flush_if_due(&self) -> R<bool> {
         let due = self.unflushed.load(Ordering::SeqCst)
-            && self
-                .flushed_at
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .elapsed()
-                >= FLUSH_EVERY;
+            && (std::thread::current().id() == self.opener.id
+                || self
+                    .flushed_at
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .elapsed()
+                    >= FLUSH_EVERY);
         if due {
             self.flush()?;
         }
@@ -547,7 +667,9 @@ impl Backend for Qdrant {
                 break;
             }
         }
-        Ok((Self::wrap(shard, dir, cosine, set), ids))
+        let ix = Self::wrap(shard, dir, cosine, set);
+        *ix.graphs.lock().unwrap_or_else(|e| e.into_inner()) = ix.graph_segments()?;
+        Ok((ix, ids))
     }
 
     fn build(&self, ids: &[u64], vectors: &[f32]) -> R<()> {
@@ -599,6 +721,11 @@ impl Backend for Qdrant {
             "oversampling": match self.set.oversampling { _ if !self.set.rescore => serde_json::json!("none"), Oversampling::Library => serde_json::json!("none"), Oversampling::Beam => serde_json::json!("beam"), Oversampling::Times(f) => serde_json::json!(f) },
             "quantization": if self.set.tq1tq8 { "tq1tq8" } else if self.set.tq8 { "tq8" } else if self.set.sq8 { "sq8" } else { "none" }, "wal": self.set.wal, "vectors_cold": self.set.vectors_cold,
             "optimizes": self.optimizes.load(Ordering::Relaxed), "optimize_ms": self.optimize_ms.load(Ordering::Relaxed),
+            "full_cleanups": self.cleanups.load(Ordering::Relaxed), "full_cleanup_ms": self.cleanup_ms.load(Ordering::Relaxed),
+            "full_cleanup_cpu_ms": self.cleanup_cpu_us.load(Ordering::Relaxed) / 1000,
+            // nothing is owed after the drain, and then the directory holds the live segments only
+            "flush_owed": self.unflushed.load(Ordering::SeqCst),
+            "segment_dirs": self.segment_dirs().len(),
             "flushes": self.flushes.load(Ordering::Relaxed), "flush_ms": self.flush_ms.load(Ordering::Relaxed), "dir_bytes": shim::dir_bytes(self.dir.path()),
             // the originals on disk, which `save` copies: every file of a vector_storage directory that is not of the quantized codes
             // under tq1tq8 the files of the vector storage are the 8-bit store: no full vector is written

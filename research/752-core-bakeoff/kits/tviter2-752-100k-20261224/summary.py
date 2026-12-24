@@ -4,10 +4,11 @@ The effort is fixed and part of the label, so an arm is a short curve of recall 
 hosts (peers/<host>/, a copy of their results folder). One section for each stream, host, and core type. A comparison arm is the 4th column of
 arms.tsv, else `base`, always on the same host and core type. A difference is `clear` only when both sides have at least three runs and every run of
 one side is above every run of the other at the same effort. A run counts when its RAN says `result`, it was made with the arm's present line of
-arms.tsv, at the effort of its label, and the driver did not stop it early.
+arms.tsv, at the effort of its label and the size of config.env, and the driver did not stop it early.
 """
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -129,6 +130,8 @@ def read_runs(kit, seed2, arms):
         r = json.loads((d / "result.jsonl").read_text())
         if r["setting"] != int(effort):
             notes.append(f"{host} {d.name}: ran at effort {r['setting']}, left out")
+        elif r["n"] != int(os.environ["N"]) or r["ops"] != int(os.environ["WRITE_OPS" if mix == "write" else "AGING_OPS"]):
+            notes.append(f"{host} {d.name}: another size ({r['n']} vectors, {r['ops']} operations), left out")
         elif r["aborted_at_op"] or r["ops_done"] < r["ops"]:
             notes.append(f"{host} {d.name}: stopped early at {r['ops_done']} of {r['ops']} operations")
         else:
@@ -158,7 +161,7 @@ def detail_table(runs, name, other):
         for e in efforts:
             a, b = values(runs[name][e], get), values(ref.get(e, []), get)
             diff = compare(a, b)
-            cells.append(cell(a, digits) + (f" vs {cell(b, digits)}: {diff}" if diff else ""))
+            cells.append(cell(a, digits) + (f" vs {cell(b, digits)}" if b else "") + (f": {diff}" if diff else ""))
         print(f"| {title} | " + " | ".join(cells) + " |")
     print()
 

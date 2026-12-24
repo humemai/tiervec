@@ -15,15 +15,16 @@ Add an arm: append one line to arms.tsv (tabs; the file is not in SHA256SUMS), t
 A changed line needs a new name: results made with another line are left out of the summary.
 
 Write stream: three rounds, three groups of four in each. A group is two arms, each at 96 and 120; a line of four goes on when its run ends. Written as arm:effort, run as <arm>-write-<c>-f<effort>-rN.
-  r1: (base:96 main:96 base:120 main:120) (loop:96 tail500:96 loop:120 tail500:120) (tail1000:96 onegraph:96 tail1000:120 onegraph:120)
-  r2: (loop:120 base:120 loop:96 base:96) (onegraph:120 main:120 onegraph:96 main:96) (tail500:120 tail1000:120 tail500:96 tail1000:96)
-  r3: (tail1000:96 loop:96 tail1000:120 loop:120) (tail500:96 onegraph:96 tail500:120 onegraph:120) (main:96 base:96 main:120 base:120)
+  r1: (loop:96 main:96 loop:120 main:120) (tail500:96 base:96 tail500:120 base:120) (tail1000:96 onegraph:96 tail1000:120 onegraph:120)
+  r2: (tail1000:120 base:120 tail1000:96 base:96) (main:120 loop:120 main:96 loop:96) (onegraph:120 tail500:120 onegraph:96 tail500:96)
+  r3: (onegraph:96 base:96 onegraph:120 base:120) (tail500:96 tail1000:96 tail500:120 tail1000:120) (main:96 loop:96 main:120 loop:120)
+loop shares a group with main in every round, and tail500, tail1000, and onegraph each share one with base.
 Aging stream, the same groups and rounds, with 320 in place of 96 and 240 in place of 120: <arm>-aging-<c>-f<effort>-rN.
 An arm added later goes into a group with its comparison arm, three rounds, first in one of them.
 Start with all write runs and aging r1.
 
 Summary: one section per stream, host, and core type. A curve table (recall mean and lowest, search and back-to-back p50 and p99 for each arm and effort), then for each arm the search times at equal mean recall by linear interpolation (marked EXTRAPOLATED when the two arms' recalls do not overlap) and every measure at the same effort, with the difference in percent. "clear": at least three runs on both sides and every run of one side above every run of the other.
 
-Seed 2 is held back: run truth-seed2 and the <arm>-seed2-... labels only for base and the arms that win with seed 1, then summary-seed2.
+Seed 2 is held back: run truth-seed2 and the <arm>-seed2-... labels only for the arms that win with seed 1, their comparison arms, and base, then summary-seed2.
 
 SHA256SUMS holds README.txt, config.env, run_ab.sh, and summary.py. They change only before the first run.

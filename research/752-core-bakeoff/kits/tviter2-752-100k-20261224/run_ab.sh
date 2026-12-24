@@ -36,19 +36,22 @@ SRC="$WORK/src"; TREE="$WORK/build-$FROZEN_SHA"; FROZEN="$TREE/frozen/research/7
 so_of() { echo "$TREE/arms/$1/research/752-core-bakeoff/adapters/tiervec/target/release/libbk_tiervec.so"; } # commit
 
 # --- arms.tsv: name, commit, params, and optionally the arm it is also compared with ---
-declare -A COMMIT=() PARAMS=() LINE=()
+declare -A COMMIT=() PARAMS=() LINE=() AGAINST=()
 ARMS=()
 while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in '' | '#'*) continue ;; esac
     [[ "$line" != *$'\t\t'* ]] || refuse "arms.tsv: one tab between the columns: $line" 2
-    IFS=$'\t' read -r name commit params _against <<< "$line"
+    IFS=$'\t' read -r name commit params against <<< "$line"
     [[ "$name" =~ ^[a-z0-9]+$ && "$name" != summary && "$name" != seed2 ]] || refuse "arms.tsv: bad arm name '$name' (letters and digits)" 2
     [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || refuse "arms.tsv: $name: the commit is 40 hex digits" 2
     [[ "$params" == \{*\} ]] || refuse "arms.tsv: $name: the params are one JSON object (tabs between the columns)" 2
     [ -z "${COMMIT[$name]:-}" ] || refuse "arms.tsv: $name is there twice" 2
-    ARMS+=("$name"); COMMIT[$name]="$commit"; PARAMS[$name]="$params"; LINE[$name]="$name"$'\t'"$commit"$'\t'"$params"
+    ARMS+=("$name"); COMMIT[$name]="$commit"; PARAMS[$name]="$params"; AGAINST[$name]="$against"; LINE[$name]="$name"$'\t'"$commit"$'\t'"$params"
 done < arms.tsv
 [ -n "${COMMIT[base]:-}" ] || refuse "arms.tsv has no arm 'base'" 2
+for name in "${ARMS[@]}"; do
+    [ -z "${AGAINST[$name]}" ] || [ -n "${COMMIT[${AGAINST[$name]}]:-}" ] || refuse "arms.tsv: $name is compared with '${AGAINST[$name]}', which is no arm" 2
+done
 built() { [ -f "$TREE/arms/$1/BUILT" ] && [ -x "$D" ] && [ -s "$(so_of "$1")" ]; } # commit
 
 # --- the load of other programs: busy CPU time of the host minus the CPU time of this job's own control group ---
@@ -129,16 +132,17 @@ case "$OUT" in
         [ -x "$D" ] || refuse "run OUT=build first"
         t="$WORK/tmp/truth-smoke.bin"
         "$D" gen --pool "$POOL" --queries "$QUERIES" --n "$SMOKE_N" --ops "$SMOKE_OPS" --mix write --metric cos --seed 1 --out "$t" >> "$R/console.txt" 2>&1 || fail truth
-        missing=()
+        missing=(); bad=()
         for arm in "${ARMS[@]}"; do
             [ "$(cat "$R/$arm.pass" 2> /dev/null)" != "${LINE[$arm]}" ] || continue
             built "${COMMIT[$arm]}" || { missing+=("$arm"); continue; }
             rm -f "${R:?}/${arm:?}.pass" "${R:?}/${arm:?}.jsonl"
-            one "$arm" write 1 "$SMOKE_N" "$SMOKE_OPS" "$POOL" "$t" "$R/$arm.jsonl" --effort "$SMOKE_EFFORT" || fail "smoke $arm"
-            [ "$(wc -l < "$R/$arm.jsonl")" = 1 ] || fail "smoke $arm: no result row"
-            ! grep -q '"violations_deleted_returned":[1-9]' "$R/$arm.jsonl" || fail "smoke $arm: a deleted row came back"
+            one "$arm" write 1 "$SMOKE_N" "$SMOKE_OPS" "$POOL" "$t" "$R/$arm.jsonl" --effort "$SMOKE_EFFORT" || { bad+=("$arm"); continue; }
+            [ "$(wc -l < "$R/$arm.jsonl")" = 1 ] || { bad+=("$arm"); continue; }
+            ! grep -q '"violations_deleted_returned":[1-9]' "$R/$arm.jsonl" || { echo "smoke $arm: a deleted row came back" | tee -a "$R/console.txt"; bad+=("$arm"); continue; }
             printf '%s' "${LINE[$arm]}" > "$R/$arm.pass"
         done
+        [ "${#bad[@]}" = 0 ] || fail "failed the check: ${bad[*]}"
         [ "${#missing[@]}" = 0 ] || refuse "not built, so not checked: ${missing[*]} (run OUT=build)" ;;
     summary | summary-seed2)
         seed2=""; [ "$OUT" = summary ] || seed2="-seed2"

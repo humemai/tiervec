@@ -4,7 +4,7 @@
 //! slots below the count of its view, so it never looks at a slot that is being written. A replace or a delete does not touch the slot of
 //! the old copy except for one number, its `retired` mark: the version at which it went, 0 while it lives. A search as of version `at`
 //! looks at a slot unless its mark is not 0 and at most `at`. Everything is safe Rust but the reads of a
-//! published slot where it lies, of its vector (`Chunk::in_place`) and of its codes (`Chunk::codes_in_place`): the numbers are atomics,
+//! published slot where it lies, of its vector (`Chunk::in_place`), of its codes (`Chunk::codes_in_place`), and of its record (`Chunk::record`): the numbers are atomics,
 //! written with `Relaxed` before the publish (the swap of the view is the release) and the marks with `Release`, which a search reads with
 //! `Acquire`.
 //!
@@ -693,25 +693,33 @@ impl TailRef {
         // a row whose upper end is below k lower ends is not among the k best; every other one is scored in fp32
         let least = floor.least().unwrap_or(f32::NEG_INFINITY);
         kept.retain(|&(upper, ..)| upper >= least);
-        let first = (2 * floor.cap).min(kept.len());
-        if self.one.is_some() && first < kept.len() {
-            kept.select_nth_unstable_by(first, |a, b| b.0.total_cmp(&a.0));
-            let mut exact = TopK::new(floor.cap);
-            let mut buf = Vec::new();
-            for &(_, slot, id) in &kept[..first] {
-                let (c, start) = locate(slot, self.max);
-                let row = self.chunks[c].row(slot - start, scan.dim, &mut buf);
-                exact.offer(scan.exact(query, row), id, slot);
-            }
-            let kth = exact.least().unwrap_or(f32::NEG_INFINITY);
-            kept.retain(|&(upper, ..)| upper >= kth);
-        }
         let mut top = TopK::new(floor.cap);
         let mut bufs: [Vec<f32>; 4] = Default::default();
         let at = |slot: usize| {
             let (c, start) = locate(slot, self.max);
             (&self.chunks[c], slot - start)
         };
+        // with records the intervals are wide and statistical: first the rows of the best upper ends, which stay in `top` whatever their
+        // intervals said, then of the other rows those that can still beat the k-th of them
+        let first = (2 * floor.cap).min(kept.len());
+        if self.one.is_some() && first < kept.len() {
+            kept.select_nth_unstable_by(first, |a, b| b.0.total_cmp(&a.0));
+            for group in kept[..first].chunks(4) {
+                if poll.poll_before(scan.context, group.len()) {
+                    return Vec::new();
+                }
+                for &(_, slot, id) in group {
+                    let (chunk, off) = at(slot);
+                    let row = chunk.row(off, scan.dim, &mut bufs[0]);
+                    top.offer(scan.exact(query, row), id, slot);
+                }
+            }
+            let kth = top.least().unwrap_or(f32::NEG_INFINITY);
+            let mut rest = kept.split_off(first);
+            rest.retain(|&(upper, ..)| upper >= kth);
+            rest.sort_unstable_by_key(|c| c.1); // slot order: the order of the rows in memory
+            kept = rest;
+        }
         for group in kept.chunks(4) {
             if poll.poll_before(scan.context, group.len()) {
                 return Vec::new();
@@ -1012,7 +1020,7 @@ impl Scan<'_> {
                     -distance
                 };
                 // and the rounding of the fp32 sums, as `keep` allows for it
-                let half = RECORD_BOUND * error + 16.0 * f32::EPSILON * score.abs();
+                let half = RECORD_BOUND * error + 16.0 * f32::EPSILON * score.abs().max(1.0);
                 let (mut low, mut high) = (score - half, score + half);
                 if !(low.is_finite() && high.is_finite()) {
                     (low, high) = (f32::NEG_INFINITY, f32::INFINITY);

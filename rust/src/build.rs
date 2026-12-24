@@ -1869,7 +1869,9 @@ impl GraphBuilder {
                 let from_c = self.node_probe(c);
                 let limit = work.cd[i];
                 self.dists_while(&from_c, &work.sel[first..m], |d| {
-                    ok = (if d >= 0.0 { d * self.alpha } else { d }) > limit;
+                    // written as `<=` and negated, so that a NaN keeps the candidate, as before
+                    let occluded = (if d >= 0.0 { d * self.alpha } else { d }) <= limit;
+                    ok = !occluded;
                     ok
                 });
                 if ok {

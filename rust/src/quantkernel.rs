@@ -156,7 +156,9 @@ pub(crate) fn dot_i8x4_forms() -> Vec<(&'static str, DotI8x4)> {
                 "avx512vnni" => x86::dot_i8_4_vnni512,
                 #[cfg(target_arch = "aarch64")]
                 "neon-dotprod" => arm::dot_i8_4_dotprod,
-                _ => portable::dot_i8_4,
+                "portable" => portable::dot_i8_4,
+                // a new one-row form needs its four-row form here
+                other => unreachable!("no four-row form of {other}"),
             };
             (name, f)
         })

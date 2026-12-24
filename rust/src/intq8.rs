@@ -48,6 +48,7 @@ impl IntQuery {
         if form == 0 {
             return None;
         }
+        assert!(forms::available(usize::from(form)), "no form {form}");
         let mut out = IntQuery::rounded(q)?;
         out.form = form;
         // only the split forms read it: the others pay for nothing that the library does not do
@@ -114,7 +115,7 @@ impl IntQuery {
 impl IntQuery {
     fn candidate<const M: usize>(&self, rows: [&[i8]; M]) -> [i64; M] {
         let (q, s) = (&self.values, &self.split);
-        // SAFETY: `set_form` takes only a form that this CPU runs, and `dot` and `dot4` cut every row to the length of the query
+        // SAFETY: `in_form` takes only a form that this CPU runs, and `dot` and `dot4` cut every row to the length of the query
         unsafe {
             match self.form {
                 2 => forms::x86::vnni(q, rows),
@@ -337,7 +338,32 @@ mod tests {
             let q: Vec<f32> = (0..dim)
                 .map(|i| ((i * 37 % 101) as f32 - 50.0) / 977.0)
                 .collect();
-            // the extremes first: the most that a lane takes
+            // every value of one size fills each lane to the bound that `limit` leaves
+            let flat: Vec<f32> = (0..dim)
+                .map(|i| if i % 3 == 0 { -1.0 } else { 1.0 })
+                .collect();
+            for form in (1..FORMS.len()).filter(|&f| available(f)) {
+                let iq = IntQuery::in_form(&flat, form as u8).expect("a finite query");
+                let row: Vec<i8> = flat
+                    .iter()
+                    .map(|&x| if x < 0.0 { -128 } else { 127 })
+                    .collect();
+                let want = portable_dot(&iq.values, &row) as f32 * iq.unit;
+                assert_eq!(
+                    iq.dot(&row).to_bits(),
+                    want.to_bits(),
+                    "{} dim {dim}",
+                    FORMS[form]
+                );
+                let four = iq.dot4([&row; 4].map(Vec::as_slice));
+                assert_eq!(
+                    four.map(f32::to_bits),
+                    [want.to_bits(); 4],
+                    "{} dim {dim}",
+                    FORMS[form]
+                );
+            }
+            // the extremes first
             let rows: [Vec<i8>; 4] = [
                 vec![-128; dim],
                 q.iter()

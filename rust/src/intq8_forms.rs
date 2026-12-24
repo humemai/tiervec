@@ -54,7 +54,7 @@ pub fn available(form: usize) -> bool {
     #[cfg(target_arch = "x86_64")]
     {
         match form {
-            // `avx2` falls back to the portable dot, as the library does
+            // `avx2` is the library's own dispatch: without AVX2 it runs the portable dot (on aarch64 NEON)
             0 | 1 => true,
             2 | 5 => {
                 std::arch::is_x86_feature_detected!("avx2")

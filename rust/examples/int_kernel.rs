@@ -204,6 +204,11 @@ fn walk() {
     let (base, dim) = read_rows(&arg("--pool", ""), n);
     let (queries, qdim) = read_rows(&arg("--queries", ""), 500);
     assert_eq!(dim, qdim);
+    // the 2,000 rows of the tail are scanned on codes, and so with the integer dots, only from 2^20 values on
+    assert!(
+        n > 5_000 && 2_000 * dim >= 1 << 20,
+        "--rows above 5000 and at least 525 dimensions"
+    );
     let dir = arg("--dir", "");
     assert!(
         !dir.is_empty() && !std::path::Path::new(&dir).exists(),
@@ -252,6 +257,7 @@ fn walk() {
         t.segments_measured(),
         t.pending_tail()
     );
+    assert_eq!(t.pending_tail(), 2_000);
     let lengths: Vec<f32> = base
         .chunks_exact(dim)
         .map(|r| r.iter().map(|x| x * x).sum::<f32>().sqrt())

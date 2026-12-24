@@ -165,6 +165,65 @@ impl OneBit {
         std::array::from_fn(|i| self.finish(q, rec[i], sums[i].0, sums[i].1))
     }
 
+    /// `estimate4` of records that are not in `rows`
+    #[inline(always)]
+    pub(crate) fn estimate4_of(&self, q: &RabitqQuery, rec: [&[u8]; 4]) -> [(f32, f32); 4] {
+        let cb = self.rq.code_bytes();
+        let sums = self.sums(rec.map(|r| &r[..cb]), &q.q);
+        std::array::from_fn(|i| self.finish(q, rec[i], sums[i].0, sums[i].1))
+    }
+
+    #[inline(always)]
+    pub(crate) fn estimate_of(&self, q: &RabitqQuery, rec: &[u8]) -> (f32, f32) {
+        let [(ipu, sumu)] = self.sums([&rec[..self.rq.code_bytes()]], &q.q);
+        self.finish(q, rec, ipu, sumu)
+    }
+
+    /// `estimate4_of` of records that hold the popcount of their code behind the factors
+    #[inline(always)]
+    pub(crate) fn estimate4_pop(&self, q: &RabitqQuery, rec: [&[u8]; 4]) -> [(f32, f32); 4] {
+        let cb = self.rq.code_bytes();
+        let codes = rec.map(|r| &r[..cb]);
+        #[cfg(target_arch = "x86_64")]
+        if self.wide {
+            assert!(codes.iter().all(|c| c.len() == cb) && q.q.len() == 4 * cb && cb % 8 == 0);
+            // SAFETY: as in `sums`
+            let sums = unsafe { sums_avx2::<4, false>(codes, &q.q) };
+            return std::array::from_fn(|i| {
+                let ones =
+                    u32::from_le_bytes(rec[i][cb + 12..cb + 16].try_into().expect("4 bytes"));
+                self.finish(q, rec[i], sums[i].0, ones)
+            });
+        }
+        self.estimate4_of(q, rec)
+    }
+
+    /// the estimate from a fast-scan sum and the three factors
+    #[inline(always)]
+    pub(crate) fn finish_of(
+        &self,
+        q: &RabitqQuery,
+        factors: &[u8],
+        ipu: u32,
+        sumu: u32,
+    ) -> (f32, f32) {
+        let f = factors.as_chunks::<4>().0;
+        let (add, scale, err) = (
+            f32::from_le_bytes(f[0]),
+            f32::from_le_bytes(f[1]),
+            f32::from_le_bytes(f[2]),
+        );
+        let ip = scale * (q.delta * ipu as f32 + q.vl * sumu as f32 - q.half_sumq);
+        match self.rq.metric {
+            Metric::L2 => (add + q.qq - 2.0 * ip, 2.0 * err * q.qnorm),
+            Metric::Cosine => (
+                1.0 - (q.cq + (q.t * f64::from(add)) as f32 + ip),
+                err * q.qnorm,
+            ),
+            Metric::Dot => (-(q.cq + (q.t * f64::from(add)) as f32 + ip), err * q.qnorm),
+        }
+    }
+
     /// `(sum of popcount(code & plane k) << k, popcount(code))` of each code
     #[inline(always)]
     fn sums<const N: usize>(&self, codes: [&[u8]; N], planes: &[u8]) -> [(u32, u32); N] {
@@ -173,7 +232,7 @@ impl OneBit {
             let cb = self.rq.code_bytes();
             assert!(codes.iter().all(|c| c.len() == cb) && planes.len() == 4 * cb);
             // SAFETY: `wide` says an AVX form of `forms`, which is handed out on a CPU with AVX2 only, and the lengths are checked
-            return unsafe { sums_avx2(codes, planes) };
+            return unsafe { sums_avx2::<N, true>(codes, planes) };
         }
         codes.map(|c| {
             (
@@ -213,7 +272,10 @@ impl Rabitq {
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,popcnt")]
 #[allow(unused_unsafe)]
-unsafe fn sums_avx2<const N: usize>(codes: [&[u8]; N], planes: &[u8]) -> [(u32, u32); N] {
+unsafe fn sums_avx2<const N: usize, const ONES: bool>(
+    codes: [&[u8]; N],
+    planes: &[u8],
+) -> [(u32, u32); N] {
     use std::arch::x86_64::*;
     let n = codes[0].len();
     let mut out = [(0u32, 0u32); N];
@@ -243,7 +305,9 @@ unsafe fn sums_avx2<const N: usize>(codes: [&[u8]; N], planes: &[u8]) -> [(u32, 
                     w = _mm256_add_epi8(_mm256_add_epi8(w, w), count(_mm256_and_si256(c, p[k])));
                 }
                 dot[i] = _mm256_add_epi64(dot[i], _mm256_sad_epu8(w, zero));
-                ones[i] = _mm256_add_epi64(ones[i], _mm256_sad_epu8(count(c), zero));
+                if ONES {
+                    ones[i] = _mm256_add_epi64(ones[i], _mm256_sad_epu8(count(c), zero));
+                }
             }
             at += 32;
         }

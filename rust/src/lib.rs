@@ -63,6 +63,7 @@ mod index;
 mod intq8;
 mod ivf;
 mod kernel;
+mod layout;
 mod lock;
 mod manifest;
 mod mapped;

@@ -630,6 +630,8 @@ impl Segment {
             .zip(sq8.as_ref().filter(|_| params.sq8_only))
             .and_then(|(plan, q)| OneBit::make(q, dim, metric, plan, &|| false));
         Ok(Segment {
+            layout: Default::default(),
+            layout_spec: String::new(),
             info,
             kernel: Kernel::of(order),
             ids,

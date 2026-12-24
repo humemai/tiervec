@@ -577,8 +577,10 @@ pub(crate) fn unpack(bits: usize, code: &[u8], padded: usize) -> Vec<u8> {
 /// What one query needs once: the rotated query quantized to 4 bits (planes, for 1-bit codes) or 8 bits, and the terms of the estimator.
 pub struct RabitqQuery {
     bits: usize,
+    /// prototype: 16 sums a nibble of the query, for the fast scan
+    pub(crate) fs: std::cell::OnceCell<Vec<u8>>,
     /// 1-bit codes: 4 planes of `padded / 8` bytes; else the 8-bit query of `padded` bytes
-    q: Vec<u8>,
+    pub(crate) q: Vec<u8>,
     delta: f32,
     vl: f32,
     /// `(2^B - 1) / 2 * sum(q')`
@@ -644,6 +646,7 @@ impl RabitqQuery {
             quantized
         };
         RabitqQuery {
+            fs: std::cell::OnceCell::new(),
             bits: rq.bits,
             q,
             delta,

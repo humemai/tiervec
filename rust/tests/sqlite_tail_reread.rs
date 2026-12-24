@@ -513,6 +513,71 @@ fn a_publish_that_finds_other_bytes_makes_the_search_read_them() {
     ix.agree(&c, "published");
 }
 
+/// A tail is above `tail_limit` while its seal builds: the handle keeps it up to twice that, and no further.
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_tail_above_its_limit_is_still_kept() {
+    for own in [false, true] {
+        let c = Connection::open_in_memory().unwrap();
+        // the limit of these tests is 4000 rows
+        let ix = loaded(&c, own, 6000);
+        ix.search(&c, 1);
+        ix.put(&c, 9000, 100_001);
+        assert_eq!(ix.reads(&c), 1, "own {own}: above the limit");
+        ix.agree(&c, "above the limit");
+        ix.fill(&c, 6200..8300);
+        ix.search(&c, 1);
+        ix.put(&c, 9001, 100_002);
+        assert!(ix.reads(&c) > 8000, "own {own}: above twice the limit");
+        ix.agree(&c, "above twice the limit");
+    }
+}
+
+/// The marks that a search applied leave its bits again when a rollback takes them back.
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_rolled_back_mark_leaves_the_hidden_rows() {
+    let c = Connection::open_in_memory().unwrap();
+    let ix = loaded(&c, false, 50);
+    ix.delete(&c, 7);
+    assert!(!ix.finds(&c, 7, 7));
+    c.execute_batch("BEGIN").unwrap();
+    ix.delete(&c, 8);
+    ix.delete(&c, 3);
+    assert!(!ix.finds(&c, 8, 8));
+    c.execute_batch("ROLLBACK").unwrap();
+    assert!(ix.finds(&c, 8, 8));
+    assert!(ix.finds(&c, 3, 3));
+    ix.agree(&c, "rolled back");
+    // another mark in the place of the ones that went
+    ix.delete(&c, 150);
+    assert!(!ix.finds(&c, 150, 150));
+    assert!(ix.finds(&c, 8, 8));
+    ix.agree(&c, "marked after the rollback");
+}
+
+/// Updated, inserted, and deleted rows in the order that the listing of the tail merges them: ids below and above the watermark.
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn mixed_writes_around_the_watermark_stay_exact() {
+    let c = Connection::open_in_memory().unwrap();
+    let ix = loaded(&c, false, 100);
+    ix.search(&c, 1);
+    for i in 0..60u64 {
+        let seed = 200_000 + i;
+        match i % 4 {
+            0 => ix.put(&c, 1000 + i as i64, seed),
+            1 => ix.put(&c, (i * 7 % 200) as i64, seed),
+            2 => ix.put(&c, 200 + (i * 3 % 100) as i64, seed),
+            _ => {
+                let id = (i * 7 % 200) as i64 - 14;
+                c.execute("DELETE FROM h WHERE id = ?1", [id]).unwrap();
+            }
+        }
+        ix.agree(&c, "mixed writes");
+    }
+}
+
 /// Rows without a vector do not count towards the limit of what a handle keeps.
 #[test]
 #[cfg_attr(miri, ignore = "builds graphs")]

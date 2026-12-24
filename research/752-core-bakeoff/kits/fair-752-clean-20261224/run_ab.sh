@@ -140,14 +140,16 @@ data_checked() { [ "$(cat "$HERE/results/data/OK" 2> /dev/null)" = "$(data_line)
 # the exact answers and the aging pools: one folder for each form of the driver's own sources. A commit that moves the pins and leaves these alone reuses them.
 TRUTHS="$WORK/truth-$(cat "$TREE/KEY" 2> /dev/null || echo unbuilt)"
 # A truth file's name carries its rows and query ranges: one made with other ranges is not found (the driver would refuse it as the run's own failure)
-MAIN_AT="r$NEW_START-q$SCORED_FIRST+$SCORED-e$EFFORT_FIRST+$EFFORT"
-TRUTH_DEV="$TRUTHS/truth-dev-$TUNE_N-${TUNE_OPS:-default}-s$TUNE_SEED-q$DEV_SCORED_FIRST+$SCORED-e$DEV_EFFORT_FIRST+$EFFORT.bin"
+files_key() { echo "$*" | sha256sum | cut -c1-8; }
+FROM="f$(files_key "$POOL_SOURCE" "$QUERIES_SOURCE")"
+MAIN_AT="$FROM-r$NEW_START-q$SCORED_FIRST+$SCORED-e$EFFORT_FIRST+$EFFORT"
+TRUTH_DEV="$TRUTHS/truth-dev-$TUNE_N-${TUNE_OPS:-default}-s$TUNE_SEED-f$(files_key "$POOL_DEV" "$QUERIES_SOURCE")-q$DEV_SCORED_FIRST+$SCORED-e$DEV_EFFORT_FIRST+$EFFORT.bin"
 size_vars() { # size : N, WRITE_OPS, AGING_OPS, SETTLE, TRUTH, AGING_POOL, TRUTH_AGING of it
     [[ " $SIZES " == *" $1 "* ]] || refuse "no size $1 in config.env" 2
     local v
     v="N_$1"; N="${!v}"; v="WRITE_OPS_$1"; WRITE_OPS="${!v}"; v="AGING_OPS_$1"; AGING_OPS="${!v}"; v="SETTLE_$1"; SETTLE="${!v}"
     TRUTH="$TRUTHS/truth-write-$N-${WRITE_OPS:-default}-s$SEED-$MAIN_AT.bin"
-    AGING_POOL="$TRUTHS/aging-pool-$N-$AGING_OPS-s$SEED-r$NEW_START.bin"
+    AGING_POOL="$TRUTHS/aging-pool-$N-$AGING_OPS-s$SEED-$FROM-r$NEW_START.bin"
     TRUTH_AGING="$TRUTHS/truth-aging-$N-$AGING_OPS-s$SEED-w$SETTLE-$MAIN_AT.bin"
 }
 sizes() { # size : what a main run's line records of it
@@ -204,7 +206,7 @@ timed() { # line name params threads seed mix n ops pool queries truth : a count
     rm -f "${R:?}/RAN"
     [ ! -f "$R/env.txt" ] || cat "$R/env.txt" >> "$R/attempts.log"
     { date -Is; hostname; echo "label $OUT driver $DRIVER_SHA adapters $ADAPTERS_SHA quota ${HUMEM_HOST_CPU:-none} cpus $allowed"; echo "line $line"
-      echo "resources: cpu ${HUMEM_HOST_CPU:-none}, expect_cpu ${HUMEM_HOST_EXPECT_CPU:-none}, core type $CORE, cpu.max $(cat "$cg/cpu.max" 2> /dev/null || echo unknown), memory.max $(cat "$cg/memory.max" 2> /dev/null || echo unknown), memory_gb ${HUMEM_HOST_MEMORY_GB:-none}, expect_gb ${HUMEM_HOST_EXPECT_GB:-none}, threads $3, WORK $WORK on device $(stat -c %d "$WORK")"
+      echo "counted: expect_cpu ${HUMEM_HOST_EXPECT_CPU:-none}"; echo "resources: cpu ${HUMEM_HOST_CPU:-none}, core type $CORE, cpu.max $(cat "$cg/cpu.max" 2> /dev/null || echo unknown), memory.max $(cat "$cg/memory.max" 2> /dev/null || echo unknown), memory_gb ${HUMEM_HOST_MEMORY_GB:-none}, expect_gb ${HUMEM_HOST_EXPECT_GB:-none}, threads $3, WORK $WORK on device $(stat -c %d "$WORK")"
       echo "KIT overrides: $(env | grep '^KIT_' | sort | tr '\n' ' ')"; cat /proc/loadavg
       grep -E 'MemTotal|MemAvailable' /proc/meminfo; sha256sum "$D" "$(so_of "$s")"; in_work "$(so_of "$s")" | xargs -r sha256sum; } > "$R/env.txt"
     echo "$line" > "$R/LINE"; echo "$HOST_LABEL" > "$R/HOST"; : > "$R/result.jsonl"
@@ -323,6 +325,7 @@ case "$OUT" in
         [ -x "$D" ] && [ -s "$HERE/results/build/cpu.txt" ] || refuse "run OUT=build first"
         claim "$CLAIM_CPU" p "$MEM_rehearsal" "$EXPECT_rehearsal"
         # a copy of the kit with a work folder and results of its own; the builds are the kit's, read only, through links. No main run reads any of it
+        exec 8> "$WORK/rehearsal.lock"; flock -n 8 || refuse "another rehearsal is going"
         d="$WORK/rehearsal"; rm -rf "${d:?}"; mkdir -p "$d/kit/results/build" "$d/work"
         cp README.txt config.env run_ab.sh data.py order.py pick.py pins.sh summary.py "$d/kit/"
         cp "$HERE/results/build/cpu.txt" "$d/kit/results/build/"
@@ -347,10 +350,20 @@ case "$OUT" in
         read -r -a timed_ones <<< "$REHEARSAL_RUNS"
         [[ " $REHEARSAL_RUNS " != *-1m-write-* ]] || labels+=(truth-1m)
         labels+=("${timed_ones[@]}" summary)
+        step() { # label
+            local began=$SECONDS
+            "${under[@]}" "OUT=$1" bash "$d/kit/run_ab.sh" < /dev/null >> "$R/console.txt" 2>&1 || { local st=$?; tail -n 15 "$R/console.txt"; fail "rehearsal: $1 (its files: $d/kit/results/$1)" "$st"; }
+            echo "rehearsal: $1 passed in $((SECONDS - began)) s" | tee -a "$R/console.txt"
+        }
         for x in "${labels[@]}"; do
-            began=$SECONDS
-            "${under[@]}" "OUT=$x" bash "$d/kit/run_ab.sh" >> "$R/console.txt" 2>&1 || { tail -n 15 "$R/console.txt"; fail "rehearsal: $x (its files: $d/kit/results/$x)"; }
-            echo "rehearsal: $x passed in $((SECONDS - began)) s" | tee -a "$R/console.txt"
+            if [ "$x" = pick ]; then # a RaBitQ row that outgrew its reserve runs again with a larger one before the pick, as in the real chain
+                while IFS=$'\t' read -r name lib params; do
+                    [ "$lib" = rabitq ] || continue
+                    p="$(uv run --no-project python -I -B "$HERE/pick.py" room "$d/kit/results/$name-write" "$params")" || fail "rehearsal: cannot read $name-write"
+                    [ -z "$p" ] || step "$name-room-write"
+                done < "$d/kit/settings.tsv"
+            fi
+            step "$x"
         done
         cp "$d/kit/results/summary/table.md" "$R/table.md"
         rm -rf "${d:?}/work/run" "${d:?}/work/tmp" "${d:?}"/work/truth-* ;;

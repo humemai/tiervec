@@ -6,6 +6,7 @@ the lowest and highest. The repeat rule (README.txt) is printed per name under e
 """
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -312,7 +313,8 @@ PICK_RULE = (
     "Pick rule, the same for every library: among the settings that meet every limit, the lowest geometric mean of back-to-back search p50 and CPU per "
     "1,000 operations (the lowest CPU alone gave FAISS a weak graph that needed three times the search time at 1,000,000 rows). A pick with a build "
     "effort below 200 also enters round 1 of the 1m write test at 200, and the same rule chooses between the two for the rest of 1m. tiervec enters with up to "
-    "five versions, at most two of one design, chosen on development rows from the settings step, the version tests' aging runs, and a 1,000,000-row write test: the lead (`tiervec`) and the others."
+    f"{os.environ.get('TIERVEC_ENTER', '5')} versions, at most two of one design, chosen on development rows from the settings step, the version tests' aging runs, and a 1,000,000-row write test: the lead "
+    "(`tiervec`) and the others. A version of another design than `segments` enters only when it also beats the best `segments` version in at least one main measure by more than the noise margin."
 )
 DROP_RULE = (
     "Drop rule: X is dropped when another candidate that meets all limits is, in the write test and in the aging test of the same size, no worse than X "

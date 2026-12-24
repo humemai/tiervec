@@ -35,7 +35,7 @@ For 100 million vectors, 2-bit codes come first and a graph on disk ([#405](http
 
 Fourteen libraries were screened once, and the screening was [not a ranking](VECTOR-LIBRARIES.md#why-these-six). On 2026-12-24 the comparison started again from the beginning, with the practice step. Its rules are in the kit `fair-752-clean-20261224`, which comes into the repository with the results pull request.
 
-The order:
+The order, after the practice step (below):
 
 1. **100,000 and 1,000,000 vectors** of 768 dimensions, at the same time where the machines have room, each with a write test (constant adds, updates, and deletes) and an aging test (rows replaced oldest first while the topics drift).
 2. **10,000,000 vectors,** the write test only, with the lead version of tiervec (below) and at most three other libraries. This leaves two or three candidates.
@@ -52,7 +52,7 @@ The rules of the comparison:
 - **Repeats:** 3 runs, and 5 when they differ by more than 5%. The median counts. No run is replaced because of its numbers.
 - **Dropping:** clear losers are dropped by a rule written before the runs.
 
-Differences that remain: tiervec was developed against tests like these and had more versions to choose from, it keeps its newest rows as float32, and RaBitQ-Library makes its caller keep the full vectors.
+Differences that remain: tiervec was developed against tests like these and had more versions to choose from, its versions with segments keep the newest rows as float32, and RaBitQ-Library makes its caller keep the full vectors.
 
 **Older figures (note of 2026-12-24).** The speed and CPU tables of the earlier runs are superseded, and so are some of their recall and memory figures: DiskANN3 was compiled without AVX2, and there were [other mistakes](https://github.com/humemai/tiervec/issues/752#issuecomment-8035822722) in the adapters and the test program. The old results stay as a record.
 

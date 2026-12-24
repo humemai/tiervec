@@ -38,6 +38,11 @@ def cost(rounds, lanes, names):
     return 10000 * itself + sum(v * v for v in pairs.values()) + 10 * sum((v - mean) ** 2 for v in beside.values())
 
 
+# hours of one run, from the paced stream (write about 470 s at 100k and 4,700 s at 1m, aging 2,700 s and 27,000 s) plus the build, the checkpoints, and the
+# maintenance owed at the end (the driver waits at most 0.5 h for it)
+EST_HOURS = {"100k-write": 0.25, "100k-aging": 1.0, "1m-write": 1.8, "1m-aging": 8.5}
+
+
 def main():
     args, opts = sys.argv[1:], {}
     while args and args[0].startswith("--"):
@@ -63,7 +68,7 @@ def main():
         else:
             r[i], r[j] = r[j], r[i]
     pairs, beside, _ = meetings(rounds, lanes, everyone)
-    print(f"{test} on {core} cores, {lanes} lanes, in this order:")
+    print(f"{test} on {core} cores, {lanes} lanes, in this order (est_hours {EST_HOURS.get(test, 'unknown')} a run):")
     number = 0
     for r, round_ in enumerate(rounds, 1):
         print(f" round {r} (all of it before the next round):")

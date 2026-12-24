@@ -1,13 +1,13 @@
-"""The files of the main runs: uv run --no-project python -I data.py --pool P --queries Q --start S --rows R --used a:b,c:d --out-pool F --out-queries G
+"""Checks the rows and queries of the main runs, which the driver reads in place (--first-row and its query ranges); nothing is copied.
 
-The pool: R rows of the source pool from row S on. The queries: the same 5,000 queries in another order: the --scored ones in the first places
-(the driver scores from place 0), the --effort ones in the last places (they choose the effort). Both are checked against --used-queries.
-Rows and queries are checked against those, by place and by content, and no file takes its name until every check has passed.
+    uv run --no-project python -I data.py --pool P --queries Q --start S --rows R --used a:b,c:d --scored a:b --effort a:b --used-queries a:b,c:d
+
+The pool rows S to S+R-1 are checked against the used rows, by place and by content; the scored and the effort queries against each other and
+against the used queries, by place and by content.
 """
 
 import argparse
 import hashlib
-import os
 import struct
 import sys
 from pathlib import Path
@@ -41,13 +41,6 @@ def digest(b):
     return hashlib.blake2b(b, digest_size=16).digest()
 
 
-def write(path, n, d, chunks):
-    with open(f"{path}.tmp", "wb") as f:
-        f.write(struct.pack("<II", n, d))
-        for b in chunks:
-            f.write(b)
-
-
 def sha256(path):
     with open(path, "rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
@@ -55,9 +48,9 @@ def sha256(path):
 
 def main():
     ap = argparse.ArgumentParser()
-    for name in ("pool", "queries", "out-pool", "out-queries", "used", "scored", "effort", "used-queries"):
+    for name in ("pool", "queries", "used", "scored", "effort", "used-queries"):
         ap.add_argument(f"--{name}", required=True)
-    for name in ("start", "rows", "scored-count"):
+    for name in ("start", "rows"):
         ap.add_argument(f"--{name}", type=int, required=True)
     a = ap.parse_args()
     total, d = header(a.pool)
@@ -75,15 +68,7 @@ def main():
     seen = set()
     for first, last in used:
         seen.update(digest(r) for r in rows(a.pool, first, max(0, min(last, total) - first), d))
-    copies = 0
-
-    def new_rows():
-        nonlocal copies
-        for r in rows(a.pool, a.start, a.rows, d):
-            copies += digest(r) in seen
-            yield r
-
-    write(a.out_pool, a.rows, d, new_rows())
+    copies = sum(digest(r) in seen for r in rows(a.pool, a.start, a.rows, d))
     print(f"rows: {copies} of {a.rows} new rows are byte for byte equal to a used row (duplicates in the source)")
     if copies > a.rows // 1000:
         sys.exit("more than 0.1 percent of the new rows are copies of used rows: take another start")
@@ -91,8 +76,8 @@ def main():
     old = list(rows(a.queries, 0, nq, d))
     scored, effort = places(a.scored), places(a.effort)
     mine = scored + effort
-    if len(scored) < a.scored_count or len(effort) != 1000 or len(set(mine)) != len(mine) or max(mine) >= nq:
-        sys.exit(f"queries: {len(scored)} scored (at least {a.scored_count}) and {len(effort)} effort queries (1,000), no query twice, all below {nq}")
+    if not scored or not effort or len(set(mine)) != len(mine) or max(mine) >= nq:
+        sys.exit(f"queries: {len(scored)} scored and {len(effort)} effort queries, no query twice, all below {nq}")
     contents = {digest(old[i]) for i in mine}
     for part in a.used_queries.split(","):
         taken = places(part)
@@ -101,16 +86,8 @@ def main():
         print(f"queries: scored or effort queries of this kit among the used {part}: {by_place} by place, {by_content} byte for byte")
         if by_place or by_content:
             sys.exit("a scored or effort query is used elsewhere")
-    others = [i for i in range(nq) if i not in set(mine)]
-    order = [*scored, *others, *effort]
-    if sorted(order) != list(range(nq)):
-        sys.exit("the new order is not a permutation of the queries")
-    write(a.out_queries, nq, d, (old[i] for i in order))
-    for path, n in ((a.out_pool, a.rows), (a.out_queries, nq)):
-        os.replace(f"{path}.tmp", path)
-        if header(path) != (n, d):
-            sys.exit(f"{path}: wrong header")
-        print(f"sha256 {sha256(path)}  {path} ({n} rows of {d})")
+    print(f"queries: {len(scored)} scored from {scored[0]}, {len(effort)} for the effort from {effort[0]}")
+    print(f"pool {a.pool}: {total} rows of {d}; queries sha256 {sha256(a.queries)}")
 
 
 main()

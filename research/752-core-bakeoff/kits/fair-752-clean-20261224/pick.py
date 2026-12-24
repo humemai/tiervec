@@ -8,7 +8,7 @@ The rule: among the settings that meet every limit, the lowest geometric mean of
 the one listed first. (The rule of the first round took the lowest CPU alone. It gave FAISS a weak graph that needed three times the search time at
 1,000,000 rows.) A library none of whose settings meets every limit still enters: among its runs that got to the end without a deleted row or a
 failed maintenance, those whose lowest recall is within 0.005 of the highest, by the same geometric mean; without such a run, its first setting.
-A picked setting whose build effort is below 200 is also written as `<library>b200`, the same setting at 200: it runs round 1 of the 1m write test,
+A picked setting whose build effort is below 200 is also written as `<library>b200`, the same setting at 200 (Qdrant without ef_construct: indexing_effort high): it runs round 1 of the 1m write test,
 and `between` chooses one of the two for the rest of 1m by the same rule.
 """
 
@@ -68,11 +68,15 @@ def read(folder):
     return json.loads(lines[-1]) if lines and (folder / "RAN").read_text().strip() == "result" else None
 
 
-def at_200(params):
-    """The same params with every build effort below 200 raised to 200, or None when there is none."""
+def at_200(library, params):
+    """The same params with every build effort below 200 raised to 200, or None when there is none. Qdrant's default build stands for 100: without an
+    ef_construct and below indexing_effort high, its 200 form is indexing_effort high."""
     p = json.loads(params)
     low = [k for k in BUILD_EFFORTS if k in p and p[k] < MIN_EFFORT]
-    return json.dumps({**p, **dict.fromkeys(low, MIN_EFFORT)}, separators=(",", ":")) if low else None
+    up = dict.fromkeys(low, MIN_EFFORT)
+    if library == "qdrant" and "ef_construct" not in p and p.get("indexing_effort") not in ("high", "xhigh"):
+        up = {"indexing_effort": "high"}
+    return json.dumps({**p, **up}, separators=(",", ":")) if up else None
 
 
 def main(argv):
@@ -86,7 +90,7 @@ def main(argv):
             name, why = pick([(n, read(results / f"{n}-write")) for n in mine])
             print(f"{library}: {name} ({why})")
             out.append(f"{library}\t{library}\t{mine[name]}\n")
-            if higher := at_200(mine[name]):
+            if higher := at_200(library, mine[name]):
                 print(f"{library}: its build effort is below {MIN_EFFORT}, {library}b200 enters round 1 of the 1m write test")
                 out.append(f"{library}b200\t{library}\t{higher}\n")
         Path(argv[3]).write_text("".join(out))

@@ -1,6 +1,6 @@
-# name<TAB>library<TAB>params, any number for a library, no two with the same params. FAISS and DiskANN3: the first round's six. The six of qdrant, rabitq,
-# and vsag come from the adapters' repairs (the first round's have no effect or are void) and are filled in before the first run. A line of library
-# tiervec (name tiervec-...) is run with the commit of the first line of versions.tsv. After a change: write SHA256SUMS again.
+# name<TAB>library<TAB>params, any number for a library, no two with the same params. The library is the second column. Six each: FAISS and DiskANN3 (the first
+# round's), Qdrant, vsag, and rabitq (from the repairs of their adapters). Two 1-bit forms each for FAISS, Qdrant, and vsag, settings of the same library (the
+# pick chooses among all of them). A line of library tiervec is run with the commit of the first line of versions.tsv. After a change: write SHA256SUMS again.
 faiss-s1	faiss	{"index":"hnswsq","M":16,"rerank_k":0,"ef_construction":40}
 faiss-s2	faiss	{"index":"hnswsq","M":16,"rerank_k":0,"ef_construction":100}
 faiss-s3	faiss	{"index":"hnswsq","M":16,"rerank_k":0,"ef_construction":200}
@@ -13,3 +13,27 @@ diskann3-s3	diskann3	{"repr":"scalar","bits":8,"rerank":"none","R":28,"max_degre
 diskann3-s4	diskann3	{"repr":"scalar","bits":8,"rerank":"none","R":28,"max_degree":32,"L_build":100,"alpha":1.2,"scalar_std":1.5}
 diskann3-s5	diskann3	{"repr":"scalar","bits":8,"rerank":"none","R":28,"max_degree":32,"L_build":100,"alpha":1.2,"scalar_std":3.0}
 diskann3-s6	diskann3	{"repr":"scalar","bits":8,"rerank":"none","R":28,"max_degree":32,"L_build":100,"alpha":1.4,"scalar_std":2.0}
+qdrant-s1	qdrant	{"m":16,"quantization":"tq8","rescore":false}
+qdrant-s2	qdrant	{"m":16,"quantization":"tq8","rescore":false,"indexing_effort":"high"}
+qdrant-s3	qdrant	{"m":16,"quantization":"tq8","rescore":false,"indexing_effort":"xhigh"}
+qdrant-s4	qdrant	{"m":16,"quantization":"tq8","rescore":false,"indexing_algorithm":"hnsw","ef_construct":100}
+qdrant-s5	qdrant	{"m":16,"quantization":"tq8","rescore":false,"indexing_algorithm":"hnsw","ef_construct":200}
+qdrant-s6	qdrant	{"m":16,"quantization":"tq8","rescore":false,"indexing_algorithm":"hnsw","ef_construct":400}
+vsag-s1	vsag	{"base":"sq8","rerank":"none","max_degree":32,"ef_construction":200,"remove_batch":16}
+vsag-s2	vsag	{"base":"sq8","rerank":"none","max_degree":32,"ef_construction":100,"remove_batch":16}
+vsag-s3	vsag	{"base":"sq8","rerank":"none","max_degree":32,"ef_construction":400,"remove_batch":16}
+vsag-s4	vsag	{"base":"sq8","rerank":"none","max_degree":32,"ef_construction":200,"remove_batch":1}
+vsag-s5	vsag	{"base":"sq8","rerank":"none","max_degree":32,"ef_construction":200,"remove_batch":64}
+vsag-s6	vsag	{"base":"sq8_uniform","rerank":"none","max_degree":32,"ef_construction":200,"remove_batch":16}
+rabitq-s1	rabitq	{"nbits":8,"M":16,"ef_construction":200,"num_clusters":16,"rebuild_dead_frac":0.1}
+rabitq-s2	rabitq	{"nbits":8,"M":16,"ef_construction":100,"num_clusters":16,"rebuild_dead_frac":0.1}
+rabitq-s3	rabitq	{"nbits":8,"M":16,"ef_construction":200,"num_clusters":16,"rebuild_dead_frac":0.2}
+rabitq-s4	rabitq	{"nbits":8,"M":16,"ef_construction":100,"num_clusters":16,"rebuild_dead_frac":0.2}
+rabitq-s5	rabitq	{"nbits":8,"M":16,"ef_construction":200,"num_clusters":256,"rebuild_dead_frac":0.2}
+rabitq-s6	rabitq	{"nbits":8,"M":16,"ef_construction":100,"num_clusters":256,"rebuild_dead_frac":0.2}
+faiss-1bit-s3	faiss	{"index":"hnswrabitq","nb_bits":8,"M":16,"rerank_k":0,"ef_construction":200}
+faiss-1bit-s4	faiss	{"index":"hnswrabitq","nb_bits":8,"M":32,"rerank_k":0,"ef_construction":200,"keep_max_size_level0":true}
+vsag-1bit-s2	vsag	{"base":"rabitq8","rerank":"none","max_degree":32,"ef_construction":200}
+vsag-1bit-s3	vsag	{"base":"rabitq8","rerank":"none","max_degree":32,"ef_construction":400}
+qdrant-1bit-s1	qdrant	{"m":16,"quantization":"tq1tq8","oversampling":"beam"}
+qdrant-1bit-s2	qdrant	{"m":16,"quantization":"tq1tq8","oversampling":"beam","indexing_effort":"high"}

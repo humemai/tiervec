@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# bash pins.sh <commit>: sets DRIVER_SHA and ADAPTERS_SHA of config.env to one merged commit and writes SHA256SUMS. Before the first run only.
+# It refuses while settings.tsv (6 settings of each library at least) or versions.tsv (1 to 6 versions) is incomplete, or the commit lacks what the kit needs.
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"; cd "$HERE"
+refuse() { echo "pins: $1" >&2; exit 2; }
+sha="${1:-}"
+[[ "$sha" =~ ^[0-9a-f]{40}$ ]] || refuse "usage: bash pins.sh <commit of 40 hex digits>"
+! compgen -G "results/*/RAN" > /dev/null || refuse "runs exist here: the pins do not move"
+for f in src/truth.rs adapters/check-cpu.sh; do
+    git cat-file -e "$sha:research/752-core-bakeoff/$f" 2> /dev/null || refuse "$sha is not in this clone, or has no research/752-core-bakeoff/$f"
+done
+uv run --no-project python -I -B pick.py check settings.tsv || refuse "settings.tsv is refused"
+for l in faiss qdrant diskann3 vsag rabitq; do
+    n="$(awk -F'\t' -v l="$l" '$1 !~ /^#/ && $2 == l' settings.tsv | wc -l)"
+    [ "$n" -ge "${KIT_PINS_MIN_SETTINGS:-6}" ] || refuse "settings.tsv has $n settings of $l, ${KIT_PINS_MIN_SETTINGS:-6} are needed"
+done
+versions=0
+while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in '' | '#'*) continue ;; esac
+    IFS=$'\t' read -r name commit params _ <<< "$line"
+    [[ "$name" =~ ^[a-z0-9]+$ && "$commit" =~ ^[0-9a-f]{40}$ && "$params" == \{*\} ]] || refuse "versions.tsv: incomplete line: $line"
+    git cat-file -e "$commit:rust" 2> /dev/null || refuse "versions.tsv: $name: commit $commit is not in this clone"
+    versions=$((versions + 1))
+done < versions.tsv
+[ "$versions" -ge 1 ] && [ "$versions" -le 6 ] || refuse "versions.tsv: 1 to 6 versions, found $versions"
+sed -i "s/^DRIVER_SHA=.*/DRIVER_SHA=$sha/; s/^ADAPTERS_SHA=.*/ADAPTERS_SHA=$sha/" config.env
+sha256sum README.txt config.env run_ab.sh data.py order.py pick.py pins.sh settings.tsv summary.py > SHA256SUMS
+echo "pins: DRIVER_SHA and ADAPTERS_SHA are $sha; SHA256SUMS written. Commit config.env and SHA256SUMS."

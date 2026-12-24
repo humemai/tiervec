@@ -23,8 +23,22 @@ def idle(q):
     return lambda r: median(c[f"idle_{q}_us"] for c in r["checkpoints"]) / 1000
 
 
-def peak(key):
-    return lambda r: max(r["mem"][p][key] for p in ("peak_load", "peak_stream")) / 1024
+def kept(r):
+    """Bytes of vectors that a borrowing library does not keep itself: the application has to hold them in memory and on disk. Shown, not in a rule."""
+    return r["vectors_caller_must_keep_bytes_end"]
+
+
+def library_peak(key):
+    """MiB of the library's own peak, without what the driver held before the adapter opened: the largest of the load, the save and effort sweep, and the stream."""
+    return lambda r: max(r["mem"][f"library_peak_{p}"][key] for p in ("load", "save_and_tune", "stream")) / 1024
+
+
+own_memory = library_peak("anon_kib")
+
+
+def calls(key, how=sum):
+    """A count of the calls of the stream, over the four classes."""
+    return lambda r: how(r[c][key] for c in ("search", "add", "update", "delete") if key in r[c])
 
 
 def control(key):
@@ -90,11 +104,18 @@ ROWS = [
     ("slowest operation (ms), median and worst", slowest, 1, "worst"),
     (*LOAD_S, 1, "rule"),
     (*CPU, 3, "rule"),
-    ("peak own memory (MiB)", peak("anon_kib"), 0, "rule"),
-    ("peak file memory (MiB)", peak("file_kib"), 0, ""),
+    ("peak own memory (MiB)", own_memory, 0, "rule"),
+    ("its own file pages at the peak (MiB)", library_peak("file_kib"), 0, ""),
+    ("own memory at the end after malloc_trim (MiB)", lambda r: r["mem"]["library_end_anon_trimmed_kib"] / 1024, 0, ""),
+    ("vectors the caller must keep, beside memory and disk (MiB)", lambda r: kept(r) / 2**20, 0, ""),
     (*DISK, 1, ""),
+    ("maintenance still owed at the end (s)", lambda r: r["maintain"]["drain"]["wall_s"], 1, ""),
+    ("its CPU (s)", lambda r: r["maintain"]["drain"]["cpu_s"], 1, ""),
+    ("full cleanups", lambda r: r["maintain"]["full_cleanups"], 0, ""),
     (*NOT_FOUND, 0, ""),
     (*ASKED, 0, ""),
+    ("rows not found when asked again later", lambda r: r["late_probe_not_found"], 0, ""),
+    ("of rows asked again", lambda r: r["late_probe_checked"], 0, ""),
 ]
 AGING_ROWS = [
     ("aged minus fresh recall@10", control("aged_minus_fresh"), 4, "recall"),
@@ -105,6 +126,11 @@ AGING_ROWS = [
 PACED_ROWS = [
     ("search p50 in the paced stream (ms)", paced("search", "p50"), 3, ""),
     ("search p99 in the paced stream (ms)", paced("search", "p99"), 3, ""),
+    ("calls over 2 ms", calls("calls_over_2ms"), 0, ""),
+    ("of them with a major page fault", calls("over_2ms_with_major_fault"), 0, ""),
+    ("of them after more than 1 ms waiting for a CPU", calls("over_2ms_with_runq_wait_over_1ms"), 0, ""),
+    ("major page faults in calls", calls("call_major_faults"), 0, ""),
+    ("longest wait for a CPU in a call (ms)", lambda r: calls("call_runq_wait_max_us", max)(r) / 1000, 3, ""),
 ]
 
 
@@ -168,6 +194,11 @@ def read(kit, names):
             cell["failed"].append(f"{d.name}: {state}")
             continue
         r = json.loads((d / "result.jsonl").read_text())
+        if r.get("result_version") != 2:
+            notes.append(f"{d.name}: a result of another driver version, left out")
+            continue
+        if not r["maintain"]["drain"]["complete"]:
+            notes.append(f"{d.name} on {host}: maintenance was still owed when the driver stopped waiting: its CPU figure is too low")
         if stopped_early(r):
             cell["stopped"] += 1
             notes.append(f"{d.name} on {host}: stopped early at {r['ops_done']} of {r['ops']} operations")
@@ -248,7 +279,8 @@ PICK_RULE = (
 DROP_RULE = (
     "Drop rule: X is dropped when another candidate that meets all limits is, in the write test and in the aging test of the same size, no worse than X "
     "in every main measure and at least 1.3 times better in at least two. Main measures: lowest recall (no worse: within 0.005; not one of the two), "
-    "back-to-back search p50, add p50, update p50, CPU per 1,000 operations, peak own memory, disk, build time. No worse allows 10% when one of the two "
+    "back-to-back search p50, add p50, update p50, CPU per 1,000 operations, peak own memory, disk, build time. CPU is the library's, with the maintenance owed "
+    "at the end; own memory is its largest anonymous peak without the driver's share. No worse allows 10% when one of the two "
     "has one run, 5% on medians later; times under 0.1 ms are equal when they differ by less than 0.02 ms. A limit failed in the only run is repeated "
     "once; two failures drop. After round 3, when more than three candidates other than tiervec are left, they are ranked by the geometric mean of "
     "back-to-back search p50, CPU, and peak own memory, and the first three stay. An index that cannot be saved has no disk figure: not a reason to drop."
@@ -259,7 +291,7 @@ MAIN = [
     ("add p50", paced("add", "p50"), True),
     ("update p50", paced("update", "p50"), True),
     ("CPU", CPU[1], False),
-    ("own memory", peak("anon_kib"), False),
+    ("own memory", own_memory, False),
     ("disk", DISK[1], False),
     ("build time", LOAD_S[1], False),
 ]

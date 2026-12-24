@@ -1,7 +1,7 @@
 """The pick rule of humemai/tiervec#752, the same for every library, and the check of settings.tsv.
 
     uv run --no-project python -I pick.py check settings.tsv
-    uv run --no-project python -I pick.py settings <settings with the tiervec versions> <results> <picked.tsv> <tiervec-aging.tsv> <tiervec-1m.tsv> <versions.tsv> <how many versions enter>
+    uv run --no-project python -I pick.py settings <settings with the tiervec versions> <results> <picked.tsv> <tiervec-aging.tsv> <tiervec-1m.tsv> <versions.tsv> <how many versions enter> [<repeats.tsv>]
     uv run --no-project python -I pick.py between <picked.tsv> <results> <chosen.tsv>
     uv run --no-project python -I pick.py room <result folder> <params>
 
@@ -9,6 +9,11 @@ The rule: among the settings that meet every limit, the lowest geometric mean of
 the one listed first. (The rule of the first round took the lowest CPU alone. It gave FAISS a weak graph that needed three times the search time at
 1,000,000 rows.) A library none of whose settings meets every limit still enters: among its runs that got to the end without a deleted row or a
 failed maintenance, those whose lowest recall is within 0.005 of the highest, by the same geometric mean; without such a run, its first setting.
+A setting may have more than one settings run: <setting>-write (the library's usual core type) and repeats <setting>-write-<p|e>-r<2..5>
+(repeats.tsv: setting, core type, folder). A pick compares the runs of one core type only, the usual one, and takes for each setting the median of
+its valid runs (those that got to the end without a deleted row or a failed maintenance): median back-to-back search p50 and median CPU. A setting
+meets every limit when more than half of its runs do, one that did not get to the end counted as not. The two best settings of each library are
+printed for each core type that has runs, with a note when they differ between the two; the other core type never changes the pick.
 A picked setting whose build effort is below 200 is also written as `<library>b200`, the same setting at 200 (Qdrant without ef_construct: indexing_effort high): it runs round 1 of the 1m write test,
 and `between` chooses one of the two for the rest of 1m by the same rule.
 RaBitQ: a row whose settings run reports capacity_doublings above 0 (its adapter's reserve was outgrown, and the graph copied under the lock) is never
@@ -17,7 +22,7 @@ stands in its place.
 tiervec's candidates are the versions of versions.tsv (columns 4 and 5 of a line of <settings>: version and commit; column 4 of versions.tsv: its
 design). Up to <how many> of them enter the main rounds, the same at 100k and at 1m, chosen on development rows from the settings step, the version
 tests' aging runs (tiervec-aging.tsv), and the 1,000,000-row write test (tiervec-1m.tsv). A version qualifies when its settings run meets every limit,
-it is in the aging runs not more than 0.005 lower in recall and not more than 10% slower in back-to-back search than `base`, and at 1m its lowest
+it is in the aging runs not more than 0.005 lower in recall and not more than 10% slower in in-stream search p50 than `base`, and at 1m its lowest
 recall is at least 0.95 and no update is slower than 1 s. A version of another design than `segments` must also beat the best `segments` version in at
 least one main measure of the drop rule, by more than its noise margin (10% for one run at 100k, 5% for the medians at 1m; recall: 0.005). Qualified
 versions are ordered by the pick rule over both sizes (the geometric mean of the 100k and the 1m figure of it). The lead, named `tiervec`, is the
@@ -91,7 +96,7 @@ def version_table(path, versions, figures):
 
 
 def rank_versions(runs, aging, large):
-    """runs: (version, settings result or None) in the order of versions.tsv. aging: lowest recall, back-to-back p50 ms. large (1,000,000 rows): lowest
+    """runs: (version, settings result or None) in the order of versions.tsv. aging: lowest recall, in-stream search p50 ms. large (1,000,000 rows): lowest
     recall, back-to-back p50 ms, CPU s per 1,000 operations, slowest update ms, peak memory MiB. Returns [(version, qualifies, what failed)], best first."""
     out = []
     for place, (v, r) in enumerate(runs):
@@ -198,6 +203,54 @@ def without_doublings(runs):
     return kept
 
 
+def merged(runs):
+    """The runs of one setting on one core type as one: the median of every figure the rules read, over the runs that got to the end (and, for those,
+    over the runs whose cleanup finished, when there is one). Meets every limit: more than half of all its runs do."""
+    ended = [r for r in runs if r and clean(r)]
+    if len(runs) == 1 or not ended:
+        return (ended or runs or [None])[0]
+    used = [r for r in ended if not unfinished(r)] or ended
+
+    def mid(get):
+        values = [x for x in map(get, used) if x is not None]
+        return median(values) if values else None
+
+    out = json.loads(json.dumps(used[0]))
+    out["meets_limits"] = 2 * sum(bool(r["meets_limits"]) for r in ended) > len(runs)
+    out["cpu_s_per_1000_ops"] = mid(lambda r: r["cpu_s_per_1000_ops"])
+    idle = mid(lambda r: median(c["idle_p50_us"] for c in r["checkpoints"]))
+    for i, c in enumerate(out["checkpoints"]):
+        c["idle_p50_us"] = idle
+        c["recall"] = mid(lambda r: r["checkpoints"][i]["recall"])
+    for kind in ("add", "update"):
+        if out[kind]["n"]:
+            out[kind]["sched_p50_us"] = mid(lambda r: r[kind]["sched_p50_us"])
+    for phase in ("load", "save_and_tune", "stream"):
+        out["mem"][f"library_peak_{phase}"]["anon_kib"] = mid(lambda r: r["mem"][f"library_peak_{phase}"]["anon_kib"])
+    out["size_end"] = mid(lambda r: r["size_end"])
+    out["load_s"] = mid(lambda r: r["load_s"])
+    return out
+
+
+def best_two(by_name):
+    """The two best settings of a library on one core type, by the pick rule's order: those that meet every limit first, finished cleanup first, cost."""
+    ended = [(n, r) for n, r in by_name if r and clean(r)]
+    order = sorted(ended, key=lambda x: (not x[1]["meets_limits"], unfinished(x[1]), cost(x[1])))
+    return order[:2]
+
+
+def core_table(library, names, found, usual):
+    """Prints the best two of a library on each core type. found: (setting, core) -> its runs."""
+    said = {}
+    for core in sorted({c for n, c in found if n in names}, key=lambda c: c != usual):
+        two = best_two([(n, merged(found[n, core])) for n in names if (n, core) in found])
+        said[core] = [n for n, _ in two]
+        word = {"p": "performance", "e": "efficiency"}[core] + " cores" + (" (the pick's)" if core == usual else "")
+        print(f"{library}: best on {word}: " + ", ".join(f"{n} {cost(r):.3f}{'' if r['meets_limits'] else ' (not every limit)'} (runs {len(found[n, core])})" for n, r in two))
+    if len(said) == 2 and len(set(map(tuple, said.values()))) == 2:
+        print(f"{library}: THE ORDER DIFFERS between the core types")
+
+
 def pick(runs):
     """runs: (name, result or None) in the order of the file. Returns (name, why)."""
     ended = [(n, r) for n, r in runs if r and clean(r)]
@@ -251,11 +304,25 @@ def main(argv):
                 print(f"{name}: its build effort is below {MIN_EFFORT}, {name}b200 enters round 1 of the 1m write test")
                 out.append(f"{name}b200\t{library}\t{higher}{tail}\n")
 
+        repeats = [x.split("\t") for x in Path(argv[8]).read_text().splitlines() if x] if len(argv) > 8 else []
         for library in dict.fromkeys(lib for _, lib, _, _ in rows):
             mine = {n: (p, v) for n, lib, p, v in rows if lib == library}
-            runs = [(n, read(results / f"{n}-write")) for n in mine]
+            found, usual = {}, None
+            for n in mine:
+                first = read(results / f"{n}-write")
+                said = (results / f"{n}-write" / "LINE").read_text().split()
+                usual = said[said.index("core") + 1] if "core" in said else "p"
+                found[n, usual] = [first]
+            for n, core, folder in repeats:
+                if n in mine:
+                    found.setdefault((n, core), []).append(read(results / folder))
+            core_table(library, list(mine), found, usual)
+            runs = [(n, merged(found[n, usual])) for n in mine]
             if library == "rabitq":
-                runs = without_doublings(runs)
+                # a doubling in any run of a row on the pick's core type rules the row out
+                worst = [(n, max((r for r in found[n, usual] if r), key=doublings, default=None)) for n in mine]
+                kept = {n for n, _ in without_doublings(worst)}
+                runs = [(n, r) for n, r in runs if n in kept]
             if library != "tiervec":
                 name, why = pick(runs)
                 print(f"{library}: {name} ({why})")

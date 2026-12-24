@@ -24,6 +24,25 @@ def idle(q):
     return lambda r: median(c[f"idle_{q}_us"] for c in r["checkpoints"]) / 1000
 
 
+def in_stream(r):
+    """The aging test's search time: search p50 from the schedule inside the paced stream, the median of the last six tenths of the operations."""
+    return median(t["sched_p50_us"] for t in r["search_by_tenth"][4:]) / 1000
+
+
+def still_worse(r):
+    """The safety rule of the 1m aging test: ((tenth 5, tenth 10) search p50 ms, (checkpoints 4 to 6, 8 to 10) mean recall, (tenth 5, tenth 10) own
+    memory MiB, what is still worse), or None for a run that did not get to the end."""
+    tenths = [c for c in r["checkpoints"] if c.get("label") == "tenth"]
+    if stopped_early(r) or len(tenths) != 10:
+        return None
+    search = tuple(r["search_by_tenth"][i]["sched_p50_us"] / 1000 for i in (4, 9))
+    recall = tuple(mean(c["recall"] for c in part) for part in (tenths[3:6], tenths[7:10]))
+    base = r["mem"]["driver_before_open"]["rss_anon_kib"]
+    memory = tuple((tenths[i]["mem"]["rss_anon_kib"] - base) / 1024 for i in (4, 9))
+    worse = [("search", search[1] > search[0] * WORSE_SEARCH), ("recall", recall[1] < recall[0] - TIE - 1e-9), ("memory", memory[1] > memory[0] * WORSE_MEMORY)]
+    return search, recall, memory, [name for name, is_worse in worse if is_worse]
+
+
 def kept(r):
     """Bytes of vectors that a borrowing library does not keep itself: the application has to hold them in memory and on disk. Shown, not in a rule."""
     return r["vectors_caller_must_keep_bytes_end"]
@@ -88,6 +107,7 @@ AFTER_BURST = ("recall@10 after the burst", lambda r: (r.get("aging") or {}).get
 SPREAD = 0.05
 SMALL_MS, SMALL_DIFF_MS = 0.1, 0.01
 TIE = 0.005
+WORSE_SEARCH, WORSE_MEMORY = 1.10, 1.10  # the safety rule: the end against the middle
 BETTER = 1.3
 NO_WORSE_ONE_RUN, NO_WORSE_MEDIANS = 1.10, 1.05
 EQUAL_MS, EQUAL_DIFF_MS = 0.1, 0.02
@@ -131,6 +151,17 @@ AGING_ROWS = [
     ("search time, aged against fresh (%)", slower_than_fresh, 1, ""),
     (*AFTER_BURST, 4, "recall"),
 ]
+STREAM_ROW = ("search p50 in the stream, median of tenths 5 to 10 (ms)", in_stream, 3, "ms")
+
+
+def rows_for(test):
+    """The rows of a table. In the aging tests the search time of the rules and of the repeat rule is the one inside the stream; the back-to-back one is
+    still shown."""
+    if test == "write":
+        return ROWS
+    at = next(i for i, row in enumerate(ROWS) if "back to back" in row[0])
+    rows = [(*row[:3], "") if "back to back" in row[0] else row for row in ROWS]
+    return [*rows[:at], STREAM_ROW, *rows[at:], *AGING_ROWS]
 # shown apart: the searches inside the paced stream. They never ask for more runs.
 PACED_ROWS = [
     ("search p50 in the paced stream (ms)", paced("search", "p50"), 3, ""),
@@ -182,17 +213,20 @@ def neighbourhood(cells, names):
 
 
 def read(kit, names):
-    """(size, test, host, core) -> name -> the runs of it. names: (name, size) -> the line a run of it records."""
+    """(size, test, host, core) -> name -> the runs of it. names: (name, size) -> the line a run of it records; size "1mlong" for the long aging run."""
     groups, notes = {}, []
     for d in sorted((kit / "results").glob("*-r[1-5]")) + sorted((kit / "peers").glob("*/*-r[1-5]")):
         parts = d.name.rsplit("-", 4)
-        if len(parts) != 5 or (parts[0], parts[1]) not in names or parts[2] not in ("write", "aging"):
+        if len(parts) != 5 or parts[2] not in ("write", "aging", "aginglong"):
             continue
         name, size, test, core, _ = parts
+        key = (name, f"{size}long" if test == "aginglong" else size)
+        if key not in names:
+            continue
         if not (d / "RAN").exists():
             notes.append(f"{d.name}: not counted (still running, or stopped from outside): run it again")
             continue
-        if (d / "LINE").read_text().strip() != names[name, size]:
+        if (d / "LINE").read_text().strip() != names[key]:
             notes.append(f"{d.name}: made with other pins or another setting, left out")
             continue
         host = (d / "HOST").read_text().strip()
@@ -203,6 +237,7 @@ def read(kit, names):
             cell["failed"].append(f"{d.name}: {state}")
             continue
         r = json.loads((d / "result.jsonl").read_text())
+        r["label"] = d.name
         if r.get("result_version") != 2:
             notes.append(f"{d.name}: a result of another driver version, left out")
             continue
@@ -281,7 +316,31 @@ def by_checkpoint(cells, names):
     print()
 
 
-def repeats(cells, names):
+def aging_end(cells, names, size, test, core):
+    """The safety rule, run by run, and at 1m who needs the long run."""
+    shown = [n for n in names if n in cells and cells[n]["runs"]]
+    if not shown:
+        return
+    print("The end of each run against its middle (the safety rule; tenth 5 to tenth 10, and checkpoints 4 to 6 against 8 to 10):\n")
+    print("| run | search p50 in the stream (ms) | mean recall@10 | own memory (MiB) | still worse |\n|---|---|---|---|---|")
+    need = []
+    for n in shown:
+        said = [(r["label"], still_worse(r)) for r in cells[n]["runs"]]
+        for label, x in said:
+            if x is None:
+                print(f"| {label} | did not get to the end | | | |")
+                continue
+            search, recall, memory, what = x
+            print(f"| {label} | {search[0]:.3f} to {search[1]:.3f} | {recall[0]:.4f} to {recall[1]:.4f} | {memory[0]:.0f} to {memory[1]:.0f} | {', '.join(what) or 'no'} |")
+        if sum(bool(x and x[3]) for _, x in said[:3]) >= 2:
+            need.append(n)
+    print()
+    if size == "1m" and test == "aging":
+        labels = ", ".join(f"{n} (`{n}-1m-aginglong-{core}-r1`)" for n in need)
+        print(f"**Needs the long run:** {labels}.\n" if need else "No name needs the long run by the runs so far.\n")
+
+
+def repeats(cells, names, rows):
     print("Repeat rule:\n")
     for n in names:
         cell = cells.get(n, {"runs": [], "stopped": 0, "failed": []})
@@ -291,7 +350,7 @@ def repeats(cells, names):
             continue
         three = cell["runs"][:3]
         why = []
-        for title, get, _, kind in ROWS:
+        for title, get, _, kind in rows:
             if kind not in ("ms", "rule"):
                 continue
             v = [x for r in three if (x := get(r)) is not None]
@@ -319,19 +378,25 @@ PICK_RULE = (
 DROP_RULE = (
     "Drop rule: X is dropped when another candidate that meets all limits is, in the write test and in the aging test of the same size, no worse than X "
     "in every main measure and at least 1.3 times better in at least two. Main measures: lowest recall (no worse: within 0.005; not one of the two), "
-    "back-to-back search p50, add p50, update p50, CPU per 1,000 operations, peak own memory, disk, build time. CPU is the library's, with the maintenance owed "
+    "search p50 (write test: the back-to-back searches at the checkpoints; aging test: inside the paced stream, the median of the last six tenths), add p50, update p50, CPU per 1,000 operations, peak own memory, disk, build time. CPU is the library's, with the maintenance owed "
     "at the end; own memory is its largest anonymous peak without the driver's share. No worse allows 10% when one of the two "
     "has one run, 5% on medians later; times under 0.1 ms are equal when they differ by less than 0.02 ms. A limit failed in the only run is repeated "
     "once; two failures drop. After round 3, when more than three candidates other than tiervec are left, they are ranked by the geometric mean of "
-    "back-to-back search p50, CPU, and peak own memory, and the first three stay. An index that cannot be saved has no disk figure: not a reason to drop. A run whose cleanup was not finished when the driver "
+    "search p50, CPU, and peak own memory, and the first three stay. An index that cannot be saved has no disk figure: not a reason to drop. A run whose cleanup was not finished when the driver "
     "stopped waiting has a CPU figure that is a lower bound: its candidate drops nobody, its CPU counts as the highest in the ranking, and the pick takes "
     "its setting only when none finished. The rule and the ranking are applied twice, without and with the vectors that a library makes its caller keep "
     "(added to its own memory and disk): a candidate is dropped only when both views drop it. Only the lead decides tiervec against the libraries: the "
     "other versions (tiervec-<version>) drop nobody and do not count toward the three places; each is dropped by the same rule."
 )
-# main measures where less is better: title, figure of a run, is a time in ms
+SAFETY_RULE = (
+    "Safety rule of the 1m aging test (4,050,000 operations): a candidate of which at least two of the first three runs are still getting worse at the "
+    "end also runs the long stream of 8,100,000 operations, once. Still worse: search p50 in the stream in tenth 10 more than 10% above tenth 5, or the "
+    "mean recall of checkpoints 8 to 10 (of the ten at each tenth) more than 0.005 below that of 4 to 6, or own memory at tenth 10 more than 10% above "
+    "tenth 5. The long run is shown in its own table and is in no other rule."
+)
+# main measures where less is better: title, figure of a run (the search time depends on the test), is a time in ms
 MAIN = [
-    ("back-to-back search p50", idle("p50"), True),
+    ("search p50", None, True),
     ("add p50", paced("add", "p50"), True),
     ("update p50", paced("update", "p50"), True),
     ("CPU", CPU[1], False),
@@ -339,10 +404,10 @@ MAIN = [
     ("disk", DISK[1], False),
     ("build time", LOAD_S[1], False),
 ]
-RANKED = ("back-to-back search p50", "CPU", "own memory")
+RANKED = ("search p50", "CPU", "own memory")
 
 
-def figures(cell):
+def figures(cell, test):
     """The medians of one name in one table, and what it failed."""
     runs = cell["runs"]
     failures = len(cell["failed"]) + cell["stopped"] + sum(not met_limits(r) for r in runs)
@@ -352,6 +417,7 @@ def figures(cell):
     if runs:
         out["recall"] = median(min(recalls(r)) for r in runs)
         for title, get, _ in MAIN:
+            get = get or (idle("p50") if test == "write" else in_stream)
             v = [x for r in runs if (x := get(r)) is not None]
             out[title] = median(v) if v else None
         held = median(kept(r) for r in runs)  # the second view: the vectors that the caller must keep, in its memory and on its disk
@@ -406,8 +472,8 @@ def drop(size, groups, candidates, versions):
 def drop_in_view(size, groups, candidates, versions, with_kept):
     tables = {}
     for (s, test, host, core), cells in groups.items():
-        if s == size:
-            tables.setdefault(test, []).append({n: figures(c) for n, c in cells.items() if n in candidates})
+        if s == size and test in ("write", "aging"):
+            tables.setdefault(test, []).append({n: figures(c, test) for n, c in cells.items() if n in candidates})
     said, left = {}, []
     for x in candidates:
         mine = [t[x] for ts in tables.values() for t in ts if x in t]
@@ -475,12 +541,12 @@ def better_than_lead(groups, size, names):
         if not extra(n) or n.endswith("b200"):
             continue
         pairs = []
-        for (s, *_), cells in groups.items():
-            if s == size and n in cells and "tiervec" in cells and cells[n]["runs"] and cells["tiervec"]["runs"]:
-                pairs.append((figures(cells[n]), figures(cells["tiervec"])))
+        for (s, test, *_), cells in groups.items():
+            if s == size and test in ("write", "aging") and n in cells and "tiervec" in cells and cells[n]["runs"] and cells["tiervec"]["runs"]:
+                pairs.append((figures(cells[n], test), figures(cells["tiervec"], test)))
 
         def score(f):
-            return (f["back-to-back search p50"] * f["CPU"]) ** 0.5
+            return (f["search p50"] * f["CPU"]) ** 0.5
 
         if pairs and all(a["meets"] for a, _ in pairs) and prod(score(a) / score(b) for a, b in pairs) < 1:
             out.append(n)
@@ -488,7 +554,7 @@ def better_than_lead(groups, size, names):
 
 
 def rules(groups, names, chosen, versions):
-    print(f"## Rules\n\n{PICK_RULE}\n\n{DROP_RULE}\n")
+    print(f"## Rules\n\n{PICK_RULE}\n\n{DROP_RULE}\n\n{SAFETY_RULE}\n")
     for size in dict.fromkeys(s for _, s in names):
         here = [n for n, s in names if s == size]
         pairs = [n[:-4] for n in here if n.endswith("b200")]
@@ -513,9 +579,10 @@ def rules(groups, names, chosen, versions):
 
 def main():
     kit = Path(sys.argv[1])
-    names = {(n, size): line for n, size, line in (x.split("\t") for x in Path(sys.argv[2]).read_text().splitlines())}
+    lines = {(n, size): line for n, size, line in (x.split("\t") for x in Path(sys.argv[2]).read_text().splitlines())}
+    names = {k: v for k, v in lines.items() if not k[1].endswith("long")}
     every = list(dict.fromkeys(n for n, _ in names))
-    groups, notes = read(kit, names)
+    groups, notes = read(kit, lines)
     chosen = dict(x.split("\t") for x in Path(sys.argv[5]).read_text().splitlines())  # the choices of pick-1m made with the present pins
     # tiervec: a line that records a driver and no adapters commit
     versions = {n for (n, _), line in names.items() if " adapters " not in line}
@@ -528,12 +595,14 @@ def main():
 
     for (size, test, host, core), cells in sorted(groups.items(), key=order):
         print(f"## {size}, {test} stream, {host}, {cores[core]}\n")
-        table(cells, every, ROWS + (AGING_ROWS if test == "aging" else []))
-        if test == "aging":
+        table(cells, every, rows_for(test))
+        if test != "write":
             by_checkpoint(cells, every)
+            aging_end(cells, every, size, test, core)
         print("Searches inside the paced stream, apart:\n")
         table(cells, every, PACED_ROWS, counts_too=False)
-        repeats(cells, asked(names, chosen, size))
+        if test != "aginglong":  # one run each
+            repeats(cells, asked(names, chosen, size), rows_for(test))
         neighbourhood(cells, every)
     rules(groups, names, chosen, versions)
     overridden = sorted(d.parent.name for d in [*(kit / "results").glob("*-r[1-5]/env.txt"), *(kit / "peers").glob("*/*-r[1-5]/env.txt")] if re.search(r"^KIT overrides: \S", d.read_text(), re.M))

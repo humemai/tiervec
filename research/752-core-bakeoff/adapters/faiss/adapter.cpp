@@ -25,6 +25,7 @@
 // with few rows needs a large efSearch.
 // Training. IVF centroids, PQ codebooks and SQ8 ranges are trained inside bk_build on `train_n` rows (default 64 * nlist, spread over the
 // build rows), so `add_before_build` is false. Cosine: the adapter normalizes and uses L2 on unit vectors (distance / 2 = 1 - cosine).
+// HNSW kinds take "keep_max_size_level0":true (off by default, as in FAISS).
 // Threads: bk_build and the graph rebuild in bk_maintain use `threads` OpenMP threads; every other call uses one (OMP_NUM_THREADS of the process is not read).
 // No "search_beside_write": the FAISS wiki ("Threads and asynchronous calls") says "Faiss CPU indices are thread-safe for concurrent searches,
 // and other operations that do not change the index. A multithreaded use of functions that change the index needs to implement mutual
@@ -73,8 +74,10 @@
 #include <faiss/IndexScalarQuantizer.h>
 #include <faiss/impl/IDSelector.h>
 #include <faiss/index_io.h>
+#include <faiss/utils/utils.h>
 
 #include "../../include/bakeoff.h"
+#include "../common/cpu.h"
 #include "../common/tags.h"
 
 #ifndef FAISS_TAG
@@ -97,6 +100,7 @@ struct Params {
   std::string kind_name = "ivfflat";
   size_t nlist = 0;           // 0: nearest power of two of 4 * sqrt(n) at build
   size_t train_n = 0;         // 0: 64 * nlist (HNSW SQ: 100000)
+  bool keep_max_size_level0 = false;  // HNSW kinds: FAISS fills the pruned links of level 0 (IndexHNSW.h, off by default)
   bool quantizer_hnsw = false;  // coarse quantizer: flat (exact) or an HNSW graph (for nlist >= 16384)
   size_t pq_m = 0;            // 0: d/4 for 4-bit, d/8 for 8-bit (largest divisor of d not above that)
   size_t pq_nbits = 0;        // 0: 4 for ivfpqfs, 8 for ivfpq
@@ -182,7 +186,10 @@ struct Json {
       const char* vs = p;
       if (!skip_value()) return false;
       std::string raw(vs, p);
-      if (key == "index" || key == "quantizer") {
+      if (key == "keep_max_size_level0") {
+        if (raw != "true" && raw != "false") { *why = key + " must be true or false"; return false; }
+        out->keep_max_size_level0 = raw == "true";
+      } else if (key == "index" || key == "quantizer") {
         if (raw.size() < 2 || raw.front() != '"') { *why = key + " must be a string"; return false; }
         std::string v = raw.substr(1, raw.size() - 2);
         if (key == "quantizer") {
@@ -420,6 +427,7 @@ void make_index(bk_index* h, size_t n) {
     if (p.kind == Kind::IVFFlat || p.kind == Kind::IVFPQ || p.kind == Kind::IVFRaBitQ) ivf->set_direct_map_type(faiss::DirectMap::Hashtable);
   } else {
     h->hnsw->hnsw.efConstruction = (int)p.ef_construction;
+    h->hnsw->keep_max_size_level0 = p.keep_max_size_level0;
     h->hnsw->use_visited_hashset = true;  // a single add would otherwise clear a ntotal-byte visited table
     h->index.reset(h->hnsw);
   }
@@ -489,8 +497,16 @@ extern "C" {
 
 uint32_t bk_abi_version(void) { return BK_ABI_VERSION; }
 
+// FAISS says which SIMD level it was compiled with ("OPTIMIZE AVX2 " or "OPTIMIZE AVX512 ")
+static std::string library_simd() {
+  const std::string o = faiss::get_compile_options();
+  if (o.find("AVX512") != std::string::npos) return "[\"avx2\",\"avx512\"]";
+  return o.find("AVX2") != std::string::npos ? "[\"avx2\"]" : "[]";
+}
+
 const char* bk_capabilities(void) {
   static const std::string caps = std::string("{") +
+      BK_CPU_FEATURES_JSON ",\"library_simd\":" + library_simd() + ","
       "\"name\":\"faiss\",\"version\":\"" FAISS_TAG "\",\"commit\":\"" FAISS_COMMIT "\",\"license\":\"MIT\",\"language\":\"c++\","
       "\"metrics\":[\"l2\",\"cosine\"],"
       "\"code_widths\":[32,8,4,1],"
@@ -538,8 +554,10 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors)
   }
   set_omp((int)h->threads);
   make_index(h, n);
-  // the rows as stored (unit length for cosine), in chunks to bound the copy
-  const size_t chunk = 100000;
+  // the rows as stored (unit length for cosine), in chunks to bound the copy: this copy counts in FAISS's peak memory and is ours, not FAISS's.
+  // FAISS adds a batch above 100 rows in parallel.
+  // Without cosine nothing is copied and the block stays as it was.
+  const size_t chunk = h->cosine ? 10000 : 100000;
   std::vector<float> buf;
   auto rows = [&](size_t lo, size_t cnt) -> const float* {
     if (!h->cosine) return vectors + lo * d;
@@ -550,7 +568,24 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors)
   // training sample: evenly spread rows
   size_t train_n = h->prm.train_n ? h->prm.train_n : (is_hnsw(h) ? 100000 : 64 * h->nlist_used);
   train_n = std::min<size_t>(train_n, n);
-  if (!h->index->is_trained) {
+  auto train_row = [&](size_t i) { return (size_t)((double)i * (double)n / (double)train_n); };
+  // a tiny sample is padded to 256 rows by repeating rows, on both paths below
+  const bool minmax = h->prm.kind == Kind::HNSWSQ;
+  if (!h->index->is_trained && minmax) {
+    // SQ8 keeps only the range of each dimension (RS_minmax), so the same rows are read one at a time and train() is given two rows, their
+    // minimum and maximum: no copy of the whole sample
+    std::vector<float> one(d), lo(d), hi(d);
+    const size_t pad = std::max<size_t>(train_n, std::max<size_t>(h->nlist_used, 256));
+    for (size_t i = 0; i < pad; ++i) {
+      prepare(h, vectors + (i < train_n ? train_row(i) : i % n) * d, one.data());
+      for (uint32_t c = 0; c < d; ++c) {
+        lo[c] = i ? std::min(lo[c], one[c]) : one[c];
+        hi[c] = i ? std::max(hi[c], one[c]) : one[c];
+      }
+    }
+    lo.insert(lo.end(), hi.begin(), hi.end());
+    h->index->train(2, lo.data());
+  } else if (!h->index->is_trained) {
     // k-means and PQ need at least as many points as centroids (256 for 8-bit PQ): a tiny build repeats its rows to reach that
     size_t pad_n = std::max<size_t>(train_n, std::max<size_t>(h->nlist_used, 256));
     std::vector<float> sample(pad_n * d);
@@ -852,6 +887,7 @@ int bk_maintain(bk_index* h, uint64_t budget_us, uint32_t* did_work) {
       h->rb_index.reset(n);
     }
     h->rb_index->hnsw.efConstruction = (int)h->prm.ef_construction;
+    h->rb_index->keep_max_size_level0 = h->prm.keep_max_size_level0;
     h->rb_index->use_visited_hashset = true;
     h->rb_next = 0;
     const size_t room = std::max<size_t>(total + total / 8, h->prm.capacity);  // so that recording rows does not move the arrays under the lock
@@ -1014,7 +1050,7 @@ int bk_load(const char* path, uint32_t dim, int metric, const char* params_json,
     if (!h->ivf && !h->hnsw) return fail(nullptr, BK_E_IO, "unknown index type in the file");
     // the params must name the same kind as the file
     if ((h->hnsw != nullptr) != is_hnsw(h.get())) return fail(nullptr, BK_E_ARG, "params.index does not match the saved index");
-    if (h->hnsw) { h->hnsw->use_visited_hashset = true; h->hnsw->hnsw.efConstruction = (int)h->prm.ef_construction; }
+    if (h->hnsw) { h->hnsw->use_visited_hashset = true; h->hnsw->hnsw.efConstruction = (int)h->prm.ef_construction; h->hnsw->keep_max_size_level0 = h->prm.keep_max_size_level0; }
     h->live.reserve(nlive + nlive / 8);
     std::vector<std::pair<uint64_t, uint32_t>> rows;
     std::vector<float> stored;

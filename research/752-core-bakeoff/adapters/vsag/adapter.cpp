@@ -47,7 +47,13 @@
 
 #include <vsag/vsag.h>
 
+#include "simd/simd_status.h"  // private headers of the pinned source: which kernels the dispatch takes
+namespace vsag {
+SimdStatus setup_simd();
+}
+
 #include "../../include/bakeoff.h"
+#include "../common/cpu.h"
 #include "../common/tags.h"
 
 #ifndef VSAG_TAG
@@ -368,8 +374,16 @@ extern "C" {
 
 uint32_t bk_abi_version(void) { return BK_ABI_VERSION; }
 
+static std::string library_simd() {
+  const vsag::SimdStatus s = vsag::setup_simd();
+  std::string out;
+  if (s.dist_support_avx2 && s.runtime_has_avx2) out += "\"avx2\"";
+  if (s.dist_support_avx512f && s.runtime_has_avx512f) out += out.empty() ? "\"avx512\"" : ",\"avx512\"";
+  return "[" + out + "]";
+}
+
 const char* bk_capabilities(void) {
-  return "{\"name\":\"vsag\",\"version\":\"" VSAG_TAG "\",\"commit\":\"" VSAG_COMMIT "\",\"license\":\"Apache-2.0\",\"language\":\"c++\","
+  static const std::string caps = std::string("{" BK_CPU_FEATURES_JSON ",\"library_simd\":") + library_simd() + ",\"name\":\"vsag\",\"version\":\"" VSAG_TAG "\",\"commit\":\"" VSAG_COMMIT "\",\"license\":\"Apache-2.0\",\"language\":\"c++\","
          "\"metrics\":[\"l2\",\"cosine\"],\"code_widths\":[4,8,16,32],\"code_note\":\"HGraph; scalar codes trained per dimension\","
          "\"rerank\":\"a float16 (or float32) copy in ram, or none: by params\",\"vectors\":\"ram\",\"borrows_vectors\":false,"
          "\"native_update\":false,\"native_delete\":true,"
@@ -379,6 +393,7 @@ const char* bk_capabilities(void) {
          "\"search_beside_write\":true,"
          "\"filters\":true,\"add_before_build\":false,\"maintain\":false,\"maintain_concurrent\":false,\"persist\":true,"
          "\"effort_name\":\"ef_search\",\"effort_grid\":[10,20,30,40,60,80,100,120,160,200,240,320,400,480,640,800,1000],\"effort_auto\":false,\"abi\":1}";
+  return caps.c_str();
 }
 
 int bk_open(uint32_t dim, int metric, const char* params_json, uint32_t threads, bk_index** out) {

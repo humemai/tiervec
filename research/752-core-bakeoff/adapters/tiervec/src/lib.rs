@@ -14,6 +14,8 @@
 //! in place.
 #![allow(non_camel_case_types, clippy::missing_safety_doc)]
 
+#[path = "../../rust-shim/cpu.rs"]
+mod cpu;
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -286,6 +288,8 @@ pub extern "C" fn bk_capabilities() -> *const c_char {
     static CAPS: std::sync::OnceLock<CString> = std::sync::OnceLock::new();
     CAPS.get_or_init(|| {
         let v = serde_json::json!({
+            "cpu_features": cpu::cpu_features(),
+            "library_simd": [tiervec::rabitq_kernel_name()],
             "name": "tiervec", "version": env!("CARGO_PKG_VERSION"), "commit": COMMIT, "license": "Apache-2.0", "language": "rust",
             "metrics": ["l2", "cosine"], "code_widths": [32, 8, 4, 2, 1],
             "code_note": "default: float32 graph, no codes; params graph.sq8=true (8 bit), graph.codes=rabitq1|rabitq2|rabitq4, graph.fp16=true (fp16 vectors), graph.sq8Only=true, mappedDir=<dir> (vectors on disk, mapped)",

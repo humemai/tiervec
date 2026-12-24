@@ -60,7 +60,7 @@ Row `o` with level `L` is inserted into a graph that holds rows `0 .. o - 1`. A 
 
 ## The flat form
 
-With `flat` set every row has level 0 (the hash of [Level of a row](#level-of-a-row) is not used). Before the repair of [End of the build](#end-of-the-build), the live row with the smallest squared L2 distance to the mean of the live rows (the first such row on a tie) becomes the entry point. The mean is summed in `double` and rounded to `float`; a row is taken in the form the builder holds (the fp32 rows, else the decoded codes plus the mean that they were coded about, else the widened fp16 rows).
+With `flat` set every row has level 0 (the hash of [Level of a row](#level-of-a-row) is not used). Before the repair of [End of the build](#end-of-the-build), the live row with the smallest squared L2 distance to the mean of the live rows (the first such row on a tie) becomes the entry point. The mean is summed in `double` and rounded to `float`; a row is taken in the form the builder holds (under `Sq8Sym` the decoded codes plus the mean that they were coded about, also when fp32 rows are held; else the fp32 rows if held; else the widened fp16 rows for `Fp16` and the decoded codes plus the mean for the rest).
 
 ## The outside slot
 

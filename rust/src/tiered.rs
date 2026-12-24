@@ -653,14 +653,15 @@ impl TieredIndex {
                 }
             }
         }
-        if let Some(p) = parts
-            .iter()
-            .find(|p| p.segment.info().flat != cfg.graph.flat)
+        // a mixed directory opens (a release without the flat form seals layered segments beside flat ones), and merges build the configured form
+        if !parts.is_empty()
+            && parts
+                .iter()
+                .all(|p| p.segment.info().flat != cfg.graph.flat)
         {
             return Err(Error::Mismatch(format!(
-                "a segment was made with graph.flat {}, and this configuration has {}; open the index with the form that it was made with",
-                p.segment.info().flat,
-                cfg.graph.flat
+                "the segments were made with graph.flat {}, and this configuration has {}; open the index with the form that it was made with",
+                !cfg.graph.flat, cfg.graph.flat
             )));
         }
         let standard = crate::config::GraphParams::defaults();

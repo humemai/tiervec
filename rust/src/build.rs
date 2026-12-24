@@ -11,6 +11,7 @@ use crate::config::{BuildPrecision, GraphParams};
 use crate::error::Error;
 use crate::graph::Heap;
 use crate::kernel::Kernel;
+use crate::links::{Links, Node};
 use crate::mapped::{HalfWords, Vectors};
 use crate::quantkernel::QuantKernel;
 use crate::rows::{CHUNK_ROWS, Rows};
@@ -19,7 +20,7 @@ use crate::sq8mean::{MeanSum, mean_of, quantize_about};
 use crate::writer::StoredVectors;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Mutex, MutexGuard, PoisonError, RwLockReadGuard, RwLockWriteGuard};
 
 #[cfg(test)]
 #[path = "sq8mean_tests.rs"]
@@ -381,9 +382,8 @@ pub(crate) struct GraphBuilder {
     packed: bool,
     /// the sum of the codes of every row, only for `Sq8Sym`
     qsum: Vec<i32>,
-    /// per row, per layer, the neighbors in the order in which they were chosen. One lock per row (Java: a striped monitor of the owning node,
-    /// taken by one writer at a time and never nested); a reader copies a list under the read lock, so it always sees a whole list
-    links: Vec<RwLock<Vec<Vec<u32>>>>,
+    /// per row, per layer, the neighbors in the order in which they were chosen
+    links: Links,
     /// how many layer 0 lists hold a row
     indeg: Vec<AtomicI32>,
     /// the outside slot (`GraphIndex.Chunk.outside`): per row, the target of the outside entry of its layer 0 list, or `NO_ROW`; empty when
@@ -580,7 +580,7 @@ impl GraphBuilder {
             half: Rows::new(dim),
             packed: false,
             qsum: Vec::new(),
-            links: Vec::new(),
+            links: Links::new(2 * m + usize::from(p.outside_draws > 0) + 1),
             indeg: Vec::new(),
             outside: Vec::new(),
             outside_seq: AtomicU64::new(0),
@@ -688,6 +688,7 @@ impl GraphBuilder {
                 None => {}
             }
         }
+        b.links.reserve(n);
         for r in 0..n {
             b.ids.push(seg.ids[r]);
             let v = if rows || (b.packed && seg.sq8.is_none()) {
@@ -725,13 +726,13 @@ impl GraphBuilder {
             }
             let level = seg.level[r] as usize;
             let bad = || Error::corrupt("UP_IDX", format!("row {r} has no valid upper layers"));
-            let mut layers: Vec<Vec<u32>> = Vec::with_capacity(level + 1);
-            layers.push(
-                seg.edges0
-                    .get(seg.off0[r] as usize..seg.off0[r + 1] as usize)
-                    .ok_or_else(|| Error::corrupt("L0_OFF", format!("row {r} has no valid span")))?
-                    .to_vec(),
-            );
+            let zero = seg
+                .edges0
+                .get(seg.off0[r] as usize..seg.off0[r + 1] as usize)
+                .ok_or_else(|| Error::corrupt("L0_OFF", format!("row {r} has no valid span")))?;
+            b.links.push(level);
+            let mut node = b.links.write(r as u32);
+            b.links.set(r as u32, &mut node, 0, zero);
             if level >= 1 {
                 // the reader checks each value of `up_idx` alone, so the span of this row is checked here
                 let at = usize::try_from(seg.up_idx[r]).map_err(|_| bad())?;
@@ -740,10 +741,11 @@ impl GraphBuilder {
                         (Some(&a), Some(&b)) if a <= b => (a as usize, b as usize),
                         _ => return Err(bad()),
                     };
-                    layers.push(seg.up_edges.get(from..to).ok_or_else(bad)?.to_vec());
+                    let list = seg.up_edges.get(from..to).ok_or_else(bad)?;
+                    b.links.set(r as u32, &mut node, l, list);
                 }
             }
-            b.links.push(RwLock::new(layers));
+            drop(node);
             b.indeg.push(AtomicI32::new(0));
             if p.outside_draws > 0 {
                 b.outside.push(AtomicU32::new(NO_ROW));
@@ -757,7 +759,7 @@ impl GraphBuilder {
         b.fill_shift();
         *b.started.get_mut() = n;
         for r in 0..n {
-            for &v in &b.links[r].get_mut().unwrap_or_else(PoisonError::into_inner)[0] {
+            for v in b.links.zero(r as u32, &b.links.read(r as u32)) {
                 *b.indeg[v as usize].get_mut() += 1;
             }
         }
@@ -1141,16 +1143,12 @@ impl GraphBuilder {
         }
     }
 
-    fn read(&self, row: u32) -> RwLockReadGuard<'_, Vec<Vec<u32>>> {
-        self.links[row as usize]
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
+    fn read(&self, row: u32) -> RwLockReadGuard<'_, Node> {
+        self.links.read(row)
     }
 
-    fn write(&self, row: u32) -> RwLockWriteGuard<'_, Vec<Vec<u32>>> {
-        self.links[row as usize]
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
+    fn write(&self, row: u32) -> RwLockWriteGuard<'_, Node> {
+        self.links.write(row)
     }
 
     fn entry(&self) -> MutexGuard<'_, Option<(u32, usize)>> {
@@ -1163,15 +1161,15 @@ impl GraphBuilder {
 
     /// a copy of one list (empty above the layers of the row)
     fn list(&self, row: u32, layer: usize) -> Vec<u32> {
-        self.read(row).get(layer).cloned().unwrap_or_default()
+        let mut out = Vec::new();
+        self.list_into(row, layer, &mut out);
+        out
     }
 
     /// the list of a row copied into `out`, under the read lock of the row
     fn list_into(&self, row: u32, layer: usize, out: &mut Vec<u32>) {
         out.clear();
-        if let Some(l) = self.read(row).get(layer) {
-            out.extend_from_slice(l);
-        }
+        self.links.extend(row, &self.read(row), layer, out);
     }
 
     /// the layer of the next row: a hash of the seed and the number of the row, then the usual exponential draw
@@ -1246,7 +1244,7 @@ impl GraphBuilder {
     fn register_row(&mut self) -> (u32, usize) {
         let o = self.ids.len() as u32 - 1;
         let level = self.level_for();
-        self.links.push(RwLock::new(vec![Vec::new(); level + 1]));
+        self.links.push(level);
         self.indeg.push(AtomicI32::new(0));
         if self.p.outside_draws > 0 {
             self.outside.push(AtomicU32::new(NO_ROW));
@@ -1271,6 +1269,7 @@ impl GraphBuilder {
         pace: &mut Pace,
         tick: &(dyn Fn(&Pace, usize) -> Result<(), Error> + Sync),
     ) -> Result<(), Error> {
+        self.links.reserve(n);
         let mut todo: Vec<(u32, usize)> = Vec::with_capacity(n);
         for i in 0..n {
             let (_, v) = row(i);
@@ -1368,6 +1367,7 @@ impl GraphBuilder {
             self.qdelta.reserve_exact(n);
             self.qnorm.reserve_exact(n);
         }
+        self.links.reserve(n);
         let mut todo: Vec<(u32, usize)> = Vec::with_capacity(n);
         for (i, &id) in ids.iter().enumerate() {
             let (o, level) = self.prepare_row_meta(id, i);
@@ -1415,6 +1415,7 @@ impl GraphBuilder {
         self.qdelta = delta;
         self.qnorm = norm;
         self.ids.reserve_exact(n);
+        self.links.reserve(n);
         let mut todo: Vec<(u32, usize)> = Vec::with_capacity(n);
         for &id in ids {
             self.ids.push(id);
@@ -1472,6 +1473,7 @@ impl GraphBuilder {
             self.qnorm.extend_from_slice(&norm);
         }
         self.ids.reserve_exact(n);
+        self.links.reserve(n);
         let mut todo: Vec<(u32, usize)> = Vec::with_capacity(n);
         for &id in ids {
             self.ids.push(id);
@@ -1722,7 +1724,7 @@ impl GraphBuilder {
                     list.push(y);
                     self.outside[o as usize].store(y, Ordering::Relaxed);
                 }
-                self.set_list(&mut own, l, list);
+                self.set_list(o, &mut own, l, &list);
             }
         }
         self.live[o as usize].store(true, Ordering::Release);
@@ -1744,22 +1746,21 @@ impl GraphBuilder {
         }
     }
 
-    /// replaces a list, which the caller holds the lock of; layer 0 keeps the in-degree counts (`GraphIndex.setList`)
-    fn set_list(&self, lists: &mut [Vec<u32>], layer: usize, new: Vec<u32>) {
+    /// replaces a list of row `x`, which the caller holds the lock of; layer 0 keeps the in-degree counts (`GraphIndex.setList`)
+    fn set_list(&self, x: u32, node: &mut Node, layer: usize, new: &[u32]) {
         if layer == 0 {
-            let old = std::mem::take(&mut lists[0]);
-            for &v in &old {
-                if !contains(&new, v) {
+            for v in self.links.zero(x, node) {
+                if !contains(new, v) {
                     self.indeg[v as usize].fetch_sub(1, Ordering::Relaxed);
                 }
             }
-            for &v in &new {
-                if !contains(&old, v) {
+            for &v in new {
+                if !self.links.zero(x, node).any(|old| old == v) {
                     self.indeg[v as usize].fetch_add(1, Ordering::Relaxed);
                 }
             }
         }
-        lists[layer] = new;
+        self.links.set(x, node, layer, new);
     }
 
     fn greedy(
@@ -1987,11 +1988,13 @@ impl GraphBuilder {
         let max_deg = if layer == 0 { self.max_deg0 } else { self.m };
         // the lock of `x` is held from the read of its list to the write of the new one, and no other row's lock is taken meanwhile (Java: the
         // stripe monitor of `x`, never nested)
-        let mut lists = self.write(x);
-        if layer >= lists.len() {
+        let mut node = self.write(x);
+        if layer >= node.layers() {
             return;
         }
-        let cur_all = lists[layer].clone();
+        // room for the new row, so that the append below does not move the list
+        let mut cur_all = Vec::with_capacity(max_deg + 2);
+        self.links.extend(x, &node, layer, &mut cur_all);
         if contains(&cur_all, o) {
             return;
         }
@@ -2009,7 +2012,7 @@ impl GraphBuilder {
         if cur.len() < max_deg {
             let mut nu = cur_all;
             nu.push(o);
-            self.set_list(&mut lists, layer, nu);
+            self.set_list(x, &mut node, layer, &nu);
             return;
         }
         work.cn.clear();
@@ -2049,7 +2052,7 @@ impl GraphBuilder {
                 nu.push(out);
             }
         }
-        self.set_list(&mut lists, layer, nu);
+        self.set_list(x, &mut node, layer, &nu);
     }
 
     /// the target of the outside entry of a row, or `NO_ROW`; the caller holds the lock of the row, or no insert is running
@@ -2114,8 +2117,8 @@ impl GraphBuilder {
 
     /// makes `o` reachable through the layer 0 list of `x`: replaces an entry whose target has other in-edges, else exceeds the cap by one
     fn force_into(&self, x: u32, o: u32) {
-        let mut lists = self.write(x);
-        let cur = lists[0].clone();
+        let mut node = self.write(x);
+        let cur: Vec<u32> = self.links.zero(x, &node).collect();
         if contains(&cur, o) {
             return;
         }
@@ -2141,7 +2144,7 @@ impl GraphBuilder {
                 }
             }
         };
-        self.set_list(&mut lists, 0, nu);
+        self.set_list(x, &mut node, 0, &nu);
     }
 
     /// `GraphIndex.repairOrphans`: a row that no layer 0 list leads to, from the entry point, is linked from the nearest rows that are reached
@@ -2211,7 +2214,7 @@ impl GraphBuilder {
             if self.dead[o] {
                 continue;
             }
-            let layers = self.read(o as u32).len();
+            let layers = self.read(o as u32).layers();
             for layer in 0..layers {
                 self.repair_node(&mut work, o as u32, layer);
             }
@@ -2224,7 +2227,7 @@ impl GraphBuilder {
             // the live row of the highest layer, the first of them
             let mut best: Option<(u32, usize)> = None;
             for o in 0..hi {
-                let lv = self.read(o as u32).len() - 1;
+                let lv = self.read(o as u32).layers() - 1;
                 if !self.dead[o] && best.is_none_or(|(_, bl)| lv > bl) {
                     best = Some((o as u32, lv));
                 }
@@ -2263,13 +2266,13 @@ impl GraphBuilder {
         if slot && !keep && !regular.iter().any(|&v| self.dead[v as usize]) {
             // only the outside entry is deleted: the rest of the list stays as it is
             let y = self.pick_outside(x, &regular);
-            let mut lists = self.write(x);
+            let mut node = self.write(x);
             self.outside[x as usize].store(y, Ordering::Relaxed);
             let mut nu = regular;
             if y != NO_ROW {
                 nu.push(y);
             }
-            self.set_list(&mut lists, layer, nu);
+            self.set_list(x, &mut node, layer, &nu);
             return;
         }
         work.new_generation();
@@ -2314,7 +2317,7 @@ impl GraphBuilder {
             let m = self.select(work, n, max_deg, true);
             work.sel[..m].to_vec()
         };
-        let mut lists = self.write(x);
+        let mut node = self.write(x);
         if slot {
             let y = if keep {
                 out
@@ -2326,7 +2329,7 @@ impl GraphBuilder {
                 new.push(y);
             }
         }
-        self.set_list(&mut lists, layer, new);
+        self.set_list(x, &mut node, layer, &new);
     }
 
     /// `GraphIndex.seal`: the arrays of a segment
@@ -2349,15 +2352,8 @@ impl GraphBuilder {
         }
         let mut level = vec![0u8; n];
         let mut off0 = vec![0u32; n + 1];
-        // counted first: an array that doubles as it fills leaves its smaller copies behind in the allocator
-        let links0 = self
-            .links
-            .iter_mut()
-            .zip(&map)
-            .filter(|(_, r)| **r != u32::MAX)
-            .map(|(l, _)| l.get_mut().unwrap_or_else(PoisonError::into_inner)[0].len())
-            .sum();
-        let mut edges0: Vec<u32> = Vec::with_capacity(links0);
+        // the layer 0 lists become `edges0` where they are (issue #773)
+        let edges0 = self.links.take_zero(&map, &mut off0);
         let mut up_idx = vec![-1i32; n];
         let mut up_off: Vec<u32> = Vec::new();
         let mut up_edges: Vec<u32> = Vec::new();
@@ -2367,22 +2363,12 @@ impl GraphBuilder {
                 continue;
             }
             let r = r as usize;
-            let lists = self.links[o]
-                .get_mut()
-                .unwrap_or_else(PoisonError::into_inner);
-            let lv = lists.len() - 1;
-            level[r] = lv as u8;
-            off0[r] = edges0.len() as u32;
-            edges0.extend(
-                lists[0]
-                    .iter()
-                    .filter(|&&v| map[v as usize] != u32::MAX)
-                    .map(|&v| map[v as usize]),
-            );
-            if lv >= 1 {
+            let upper = self.links.upper(o);
+            level[r] = upper.len() as u8;
+            if !upper.is_empty() {
                 up_idx[r] = up_off.len() as i32;
                 up_off.push(up_edges.len() as u32);
-                for list in &lists[1..=lv] {
+                for list in upper {
                     up_edges.extend(
                         list.iter()
                             .filter(|&&v| map[v as usize] != u32::MAX)
@@ -2392,7 +2378,7 @@ impl GraphBuilder {
                 }
             }
         }
-        off0[n] = edges0.len() as u32;
+        self.links = Links::new(0);
         let entry = *self.entry();
         let (entry_row, max_level) = match entry {
             Some((e, _)) if map[e as usize] != u32::MAX => (
@@ -2737,6 +2723,74 @@ mod tests {
         3166369046318565926,
         10117485215852267778,
     ];
+
+    /// The links of a merge by insertion (a copy of a segment's graph, a fifth of its rows deleted, new rows added), with the fp32 rows and
+    /// packed, with and without the outside slot. The hashes were printed by the code of `main` at 5c532e78, so a change in one is a change of
+    /// the links that a merge writes.
+    #[test]
+    fn a_merge_by_insertion_writes_the_links_of_before() {
+        let mut got = Vec::new();
+        for (packed, outside_draws) in [(false, 0), (false, 3), (true, 0), (true, 3)] {
+            let mut p = GraphParams::defaults();
+            p.m = 4; // short lists, so that they fill and are pruned
+            p.sq8 = true;
+            p.outside_draws = outside_draws;
+            if packed {
+                p.sq8_only = true;
+                p.build_precision = Some(BuildPrecision::Sq8Sym);
+            }
+            let (metric, kernel) = (Metric::Cosine, Kernel::of(SumOrder::Lanes8));
+            let new = || {
+                if packed {
+                    GraphBuilder::new_packed(DIM, metric, kernel, &p)
+                } else {
+                    GraphBuilder::new(DIM, metric, kernel, &p)
+                }
+            };
+            let mut first = new().unwrap();
+            for i in 0..600 {
+                first.add(i, &vec_of(i as u64)).unwrap();
+            }
+            let seg =
+                segment_of(first.finish(), DIM, metric, p, &[0; 600], SumOrder::Lanes8).unwrap();
+            let mut b = if packed {
+                GraphBuilder::from_segment_packed(DIM, metric, kernel, &p, &seg)
+            } else {
+                GraphBuilder::from_segment(DIM, metric, kernel, &p, &seg)
+            }
+            .unwrap();
+            let mut hidden = vec![0u64; 10];
+            for o in (0..600usize).step_by(5) {
+                hidden[o >> 6] |= 1 << (o & 63);
+            }
+            b.delete_rows(&hidden);
+            for i in 600..800 {
+                b.add(i, &vec_of(i as u64)).unwrap();
+            }
+            got.push(links_hash(&b.finish()));
+        }
+        assert_eq!(got, MERGED_HASHES, "the links of a merge changed");
+    }
+
+    const MERGED_HASHES: [u64; 4] = [
+        9763574210327351155,
+        6052096482771186086,
+        13317563222765412902,
+        1147059283849110,
+    ];
+
+    /// `graph_hash` with the arrays of the upper layers that it leaves out
+    fn links_hash(b: &Built) -> u64 {
+        let mut h = graph_hash(b);
+        let mut eat = |x: u64| {
+            h ^= x;
+            h = h.wrapping_mul(0x0000_0100_0000_01B3);
+        };
+        b.level.iter().for_each(|&x| eat(u64::from(x)));
+        b.up_idx.iter().for_each(|&x| eat(x as u64));
+        b.up_off.iter().for_each(|&x| eat(u64::from(x)));
+        h
+    }
 
     /// every precision builds a graph that reaches every row, keeps the stored vectors and codes of the default build, and picks neighbours
     /// that mostly are the ones of the fp32 build (unit vectors of a few hundred rows: the lists agree to a large share)

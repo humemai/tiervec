@@ -7,13 +7,14 @@
 //! not committed. The segment bytes are those of `docs/SEGMENT-FORMAT.md`, the same image that `Segment::write` writes as a file, so the
 //! core (the graph build, the search, the merge of the hit lists) is the one that every other host uses.
 //!
-//! Per index `<name>`, six tables (the design of #499):
+//! Per index `<name>`, eight tables (the design of #499):
 //!
 //! | table | holds |
 //! |---|---|
 //! | `<name>_tv_manifest` | one row: the fingerprint of the definition, `version` (changes at each publish), `next_seg`, a random `instance` (a plan of an index that was dropped and made again is refused), a random `stamp` that every publish of a seal or a merge replaces (see "What a search keeps"), and in host-column mode the host table and column and the `watermark` |
 //! | `<name>_tv_seg` | one row per immutable segment: its id, a random `uid` (an id repeats after a rollback, a `uid` does not), and its row count |
 //! | `<name>_tv_img` | the image of each segment, in parts: `(seg, part, bytes)`, `part` counting from 0. The image is the concatenation of the parts in order, each at most `PART_BYTES` and at most half of the connection's `SQLITE_LIMIT_LENGTH` (1 GB by default), so any image size fits on a stock SQLite. A segment and its parts are written and deleted in one transaction |
+//! | `<name>_tv_chunk`, `<name>_tv_ref` | the SQ8 codes of the segments, outside their images: `(id, part, uid, bytes)` holds a chunk of codes of up to 16,384 rows once, and `(seg, k, chunk)` says that chunk number `k` of segment `seg` is that one. A merge that keeps a graph names the chunks that did not change and writes the others. A chunk goes when no ref row names it (section 7 of `docs/SQLITE-ADAPTER-DESIGN.md`) |
 //! | `<name>_tv_del` | `(seg, id, ver)`: a copy of `id` in segment `seg` that a later delete or update hides (`seg = 0`: in every segment, host-column mode; `seg = -1`: a host row whose vector read as NULL when the mark was written, a hint: a masked read is NULL too, so a search confirms the marked rows against the column before it leaves them out) |
 //! | `<name>_tv_vec` | own-vector mode only: `(id, v, seg, ver)`: the live vector of each id, `ver` random at each write (a counter would repeat after a rollback), `seg` 0 while it is in the tail (searched exactly), else the segment that holds it. Indexed on `(seg, id, ver)` |
 //! | `<name>_tv_log` | the change log: `(seq, id, token)`, one entry for each change of a row, `token` random, so that a `seq` that a rollback gives out again is told apart (see "What a search keeps") |
@@ -68,7 +69,7 @@
 //! | call | columns that must be readable |
 //! |---|---|
 //! | `open` (and so every search-only connection) | `<name>_tv_manifest.instance`, checked; and the manifest columns `fingerprint`, `dim`, `metric`, `host_table`, `host_col`, `host_id` |
-//! | `search` | `<name>_tv_seg` (`id`, `uid`), `<name>_tv_img` (`seg`, `part`, `bytes`), `<name>_tv_del` (`seg`, `id`), the tail: `<name>_tv_vec` (`id`, `v`, `seg`) or, over a host column, the manifest `watermark` and the host table's id and vector columns; a connection that may not read `<name>_tv_log` keeps nothing and reads the whole tail at every search |
+//! | `search` | `<name>_tv_seg` (`id`, `uid`), `<name>_tv_img` (`seg`, `part`, `bytes`), `<name>_tv_ref`, `<name>_tv_chunk`, `<name>_tv_del` (`seg`, `id`), the tail: `<name>_tv_vec` (`id`, `v`, `seg`) or, over a host column, the manifest `watermark` and the host table's id and vector columns; a connection that may not read `<name>_tv_log` keeps nothing and reads the whole tail at every search |
 //! | a host `INSERT` or `UPDATE` (index over a host column) | the host vector column: the triggers `<name>_tv_nul` and `<name>_tv_upd` test it for NULL to keep the `seg = -1` hint, so a writing connection that denies its read fails the write |
 //! | `settle`, and the publish of a seal | what says which entries of the change log are needed: `<name>_tv_log` (`seq`, `id`) and `<name>_tv_vec` (`id`, `seg`) or, over a host column, `<name>_tv_del` (`seg`, `id`) and the key column of the host table (checked: the call is refused) |
 //! | the publish of a seal over a host column | also the host vector column and the key column (checked: the call is refused; a vector that really is NULL is not a hidden column) |
@@ -202,12 +203,14 @@ use crate::graph::{Hidden, Hit, Scratch, SearchParams};
 use crate::index::{Source, cancelled, merge, search_sources};
 use crate::kernel::{Kernel, SumOrder};
 use crate::quantkernel::QuantKernel;
+use crate::rows::{ChunkTag, Rows};
 use crate::segment::{Metric, Segment, f32_to_f16};
 use crate::source::VectorSource;
 use crate::sq8mean::{MeanSum, quantize_about};
 use crate::tail::{Scan, TailRef, TailWriter};
 use crate::tiered::merge::{Reuse, Shape, largest_of, pick, same_graph};
 use crate::view::{normalize, stored_form};
+use crate::writer::code_bytes;
 
 /// The time of the parts of a search, for the test of tiervec#735 (feature `search-profile`; no host enables it). Each search adds its parts
 /// to a record; `report` prints, for the searches at or below the median and for the slowest 1%, the mean of each part.
@@ -437,8 +440,25 @@ struct Staged {
     seg: i64,
     parts: i64,
     bytes: i64,
+    /// the chunks of codes that its ref rows name, and their bytes
+    chunks: i64,
+    codes: i64,
     /// keeps the image from the cleanup of another staging of this handle, for as long as the plan lives
     _live: Arc<LiveStage>,
+}
+
+impl Staged {
+    fn new(seg: i64, parts: i64, bytes: i64, segment: &Segment, live: Arc<LiveStage>) -> Staged {
+        let codes = segment.sq8.as_ref().map(|q| &q.codes);
+        Staged {
+            seg,
+            parts,
+            bytes,
+            chunks: codes.map_or(0, |c| c.chunks().len() as i64),
+            codes: codes.map_or(0, |c| c.chunks().map(|c| c.len() as i64).sum()),
+            _live: live,
+        }
+    }
 }
 
 /// The ids whose images a plan of this handle is staging or holds staged. A host may run the seal on one thread and the merge on another, and
@@ -1111,6 +1131,8 @@ pub struct SqliteIndex {
     t_del: String,
     t_vec: String,
     t_log: String,
+    t_ref: String,
+    t_chunk: String,
     dim: usize,
     metric: Metric,
     cfg: Config,
@@ -1232,10 +1254,12 @@ fn table_names_one(name: &str) -> Result<String> {
 
 /// the tables of an index, qualified with `main` (the host's tables are `main` tables, and a TEMP table of the same name must neither be
 /// dropped by a create nor answer a read); a trigger body takes the names unqualified (`local`), which SQLite resolves in the trigger's schema
-fn table_names(name: &str) -> Result<[String; 6]> {
+fn table_names(name: &str) -> Result<[String; 8]> {
     table_names_one(name)?;
-    Ok(["manifest", "seg", "img", "del", "vec", "log"]
-        .map(|t| format!("\"main\".\"{name}_tv_{t}\"")))
+    Ok([
+        "manifest", "seg", "img", "del", "vec", "log", "ref", "chunk",
+    ]
+    .map(|t| format!("\"main\".\"{name}_tv_{t}\"")))
 }
 
 /// The `CREATE TRIGGER` text of one trigger of an index over a host column, as SQLite stores it in `sqlite_master.sql` (no schema in front
@@ -1244,7 +1268,7 @@ fn table_names(name: &str) -> Result<[String; 6]> {
 fn trigger_sql(name: &str, suffix: &str, table: &str, column: &str, key: &str) -> Result<String> {
     let [quoted_table, quoted_column, quoted_key] = [table, column, key].map(table_names_one);
     let (quoted_table, quoted_column, quoted_key) = (quoted_table?, quoted_column?, quoted_key?);
-    let [t_manifest, _, _, t_del, _, t_log] = table_names(name)?;
+    let [t_manifest, _, _, t_del, _, t_log, ..] = table_names(name)?;
     let (m_local, d_local, l_local) = (local(&t_manifest), local(&t_del), local(&t_log));
     let unnote = |id: &str| format!("DELETE FROM {d_local} WHERE seg = -1 AND id = {id};");
     let note = |id: &str| {
@@ -1354,7 +1378,16 @@ impl SqliteIndex {
         cfg: Config,
         host: Option<Host>,
     ) -> Result<SqliteIndex> {
-        let [t_manifest, t_seg, t_img, t_del, t_vec, t_log] = table_names(name)?;
+        let [
+            t_manifest,
+            t_seg,
+            t_img,
+            t_del,
+            t_vec,
+            t_log,
+            t_ref,
+            t_chunk,
+        ] = table_names(name)?;
         let order = SumOrder::jvm_default();
         Ok(SqliteIndex {
             t_manifest,
@@ -1363,6 +1396,8 @@ impl SqliteIndex {
             t_del,
             t_vec,
             t_log,
+            t_ref,
+            t_chunk,
             dim,
             metric,
             cfg,
@@ -1716,17 +1751,21 @@ impl SqliteIndex {
         FlatIndex::new(dim, metric)?;
         let mut ix = SqliteIndex::handle(name, dim, metric, cfg, None)?;
         let vec_seg_index = format!("\"main\".\"{name}_tv_vec_seg\"");
+        let ref_index = format!("\"main\".\"{name}_tv_ref_chunk\"");
         ix.instance = atomically(conn, || {
             conn.execute_batch(&format!(
                 "CREATE TABLE {m} (k INTEGER PRIMARY KEY CHECK (k = 1), fingerprint TEXT NOT NULL, dim INTEGER NOT NULL, metric INTEGER NOT NULL,
                     version INTEGER NOT NULL, next_seg INTEGER NOT NULL, host_table TEXT, host_col TEXT, host_id TEXT, watermark INTEGER NOT NULL,
-                    instance INTEGER NOT NULL, host_prec TEXT, stamp INTEGER NOT NULL);
+                    instance INTEGER NOT NULL, host_prec TEXT, stamp INTEGER NOT NULL, next_chunk INTEGER NOT NULL);
                  CREATE TABLE {s} (id INTEGER PRIMARY KEY, uid INTEGER NOT NULL, n INTEGER NOT NULL);
                  CREATE TABLE {i} (seg INTEGER NOT NULL, part INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (seg, part));
                  CREATE TABLE {d} (seg INTEGER NOT NULL, id INTEGER NOT NULL, ver INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (seg, id)) WITHOUT ROWID;
                  CREATE TABLE {v} (id INTEGER PRIMARY KEY, v BLOB NOT NULL, seg INTEGER NOT NULL, ver INTEGER NOT NULL);
                  CREATE INDEX {vi} ON {vl} (seg, id, ver);
-                 CREATE TABLE {l} (seq INTEGER PRIMARY KEY, id INTEGER NOT NULL, token INTEGER NOT NULL);",
+                 CREATE TABLE {l} (seq INTEGER PRIMARY KEY, id INTEGER NOT NULL, token INTEGER NOT NULL);
+                 CREATE TABLE {r} (seg INTEGER NOT NULL, k INTEGER NOT NULL, chunk INTEGER NOT NULL, PRIMARY KEY (seg, k)) WITHOUT ROWID;
+                 CREATE INDEX {ri} ON {rl} (chunk);
+                 CREATE TABLE {c} (id INTEGER NOT NULL, part INTEGER NOT NULL, uid INTEGER NOT NULL, bytes BLOB NOT NULL, UNIQUE (id, part));",
                 m = ix.t_manifest,
                 s = ix.t_seg,
                 i = ix.t_img,
@@ -1735,10 +1774,14 @@ impl SqliteIndex {
                 vl = local(&ix.t_vec),
                 vi = vec_seg_index,
                 l = ix.t_log,
+                r = ix.t_ref,
+                rl = local(&ix.t_ref),
+                ri = ref_index,
+                c = ix.t_chunk,
             ))?;
             conn.execute(
                 &format!(
-                    "INSERT INTO {} VALUES (1, ?1, ?2, ?3, 0, 1, NULL, NULL, NULL, 0, random(), NULL, random())",
+                    "INSERT INTO {} VALUES (1, ?1, ?2, ?3, 0, 1, NULL, NULL, NULL, 0, random(), NULL, random(), 1)",
                     ix.t_manifest
                 ),
                 params![fingerprint.text, dim as i64, metric_code(metric)],
@@ -2013,6 +2056,13 @@ impl SqliteIndex {
         if !columns.is_empty() && !logged {
             return Err(Error::Mismatch(format!(
                 "the index `{name}` was made by an older layout of the tables, without the change log `{name}_tv_log`: make the database again, or drop the index with SqliteIndex::drop_index and create it again. Over a host column first drop its triggers `{name}_tv_ins`, `{name}_tv_upd`, `{name}_tv_del`, and `{name}_tv_nul` by hand: drop_index drops only the triggers that this build makes. An index over its own vectors keeps them in `{name}_tv_vec` (id, v): export them first, drop_index deletes that table"
+            ))
+            .into());
+        }
+        // a database made before the chunk tables: its images hold the codes, and it has no `next_chunk`. Nothing is migrated
+        if !columns.is_empty() && !columns.contains("next_chunk") {
+            return Err(Error::Mismatch(format!(
+                "the index `{name}` was made by an older layout of the tables, without the chunk tables `{name}_tv_ref` and `{name}_tv_chunk`: drop it with SqliteIndex::drop_index and create it again. An index over its own vectors keeps them in `{name}_tv_vec` (id, v): export them first, drop_index deletes that table"
             ))
             .into());
         }
@@ -2304,9 +2354,7 @@ impl SqliteIndex {
             .collect::<std::result::Result<_, _>>()?;
         let mut out = Vec::new();
         for id in ids {
-            let image = self.read_image(conn, id)?;
-            let seg =
-                Segment::from_hosted_image(image, std::path::Path::new("<segment>"), self.order)?;
+            let seg = reading(conn, || self.load_segment(conn, id))?;
             out.push((seg.info().n, seg.info().measured_effort));
         }
         Ok(out)
@@ -3393,7 +3441,129 @@ impl SqliteIndex {
             .map(|_| ())
     }
 
-    /// The parts of `write_image`, made from the segment one at a time (no image of the whole is held), each at most `cap` bytes (and at most half of the connection's value limit); returns their number.
+    /// The staged bytes since the last checkpoint of the staging, `n` more: a PASSIVE one every `STAGE_CHECKPOINT_BYTES`, so that the WAL
+    /// does not grow to the size of what is staged and a commit of the host never has to flush all of it (issue #745)
+    fn staged_bytes(&self, conn: &Connection, since: &mut usize, n: usize) -> Result<()> {
+        *since += n;
+        if *since >= STAGE_CHECKPOINT_BYTES.load(Ordering::Relaxed) {
+            self.checkpoint_wal(conn)?;
+            *since = 0;
+        }
+        Ok(())
+    }
+
+    /// Names the chunks of codes of segment `seg` in `<name>_tv_ref`, and writes those that the database does not hold.
+    ///
+    /// A chunk row is never changed, and every commit leaves each chunk row named by a ref row, or free to be deleted. So a chunk
+    /// that the database has (`ChunkTag`, and all its bytes) is named in the one statement that checks that it is there, and a new chunk
+    /// gets its ref row in the transaction that makes its first part.
+    fn write_chunks(
+        &self,
+        conn: &Connection,
+        seg: i64,
+        codes: &Rows<i8>,
+        mut staging: Option<&mut usize>,
+        _step: &str,
+    ) -> Result<()> {
+        let limit = conn.limit(Limit::SQLITE_LIMIT_LENGTH)?.max(2) as usize;
+        let cap = STAGE_BYTES.min(limit / 2);
+        let staged = staging.is_some();
+        // one write of the staging, paced and in a transaction of its own; inside a publish it is part of the publish
+        let one = |write: &mut dyn FnMut() -> Result<usize>| -> Result<usize> {
+            if staged {
+                let stop = || self.stopped("stage");
+                self.paced(&stop, write)
+            } else {
+                write()
+            }
+        };
+        let dropped = || -> SqliteError {
+            Error::Argument(
+                "this handle belongs to an index that was dropped and made again: open the index again".into(),
+            )
+            .into()
+        };
+        let (r, c, m) = (&self.t_ref, &self.t_chunk, &self.t_manifest);
+        let mut name_kept = conn.prepare_cached(&format!(
+            "INSERT INTO {r} (seg, k, chunk) SELECT ?1, ?2, ?3 WHERE (SELECT total(length(bytes)) FROM {c} WHERE id = ?3 AND uid = ?4) = ?5 AND (SELECT instance FROM {m} WHERE k = 1) = ?6"
+        ))?;
+        let mut name_new = conn.prepare_cached(&format!(
+            "INSERT INTO {r} (seg, k, chunk) VALUES (?1, ?2, ?3)"
+        ))?;
+        let mut first = conn.prepare_cached(&format!(
+            "INSERT INTO {c} (id, part, uid, bytes) VALUES (?1, 0, ?2, ?3)"
+        ))?;
+        // a further part only while the ref row of the chunk is there: a cleanup of another handle may have taken both
+        let mut further = conn.prepare_cached(&format!(
+            "INSERT INTO {c} (id, part, uid, bytes) SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM {r} WHERE seg = ?5 AND k = ?6 AND chunk = ?1) AND (SELECT instance FROM {m} WHERE k = 1) = ?7"
+        ))?;
+        for (k, chunk) in codes.chunks().enumerate() {
+            let bytes = code_bytes(chunk);
+            let k_sql = k as i64;
+            if let Some(tag) = codes.chunk_tag(k)
+                && one(&mut || {
+                    Ok(name_kept.execute(params![
+                        seg,
+                        k_sql,
+                        tag.id,
+                        tag.uid,
+                        bytes.len() as i64,
+                        self.instance
+                    ])?)
+                })? == 1
+            {
+                kill_point!("{_step}.chunk_kept.{k}");
+                continue;
+            }
+            let (head, rest) = bytes.split_at(bytes.len().min(cap));
+            let mut tag = None;
+            one(&mut || {
+                atomically(conn, || {
+                    let (id, uid): (i64, i64) = conn
+                        .query_row(
+                            &format!(
+                                "UPDATE {m} SET next_chunk = next_chunk + 1 WHERE k = 1 AND instance = ?1 RETURNING next_chunk - 1, random()"
+                            ),
+                            [self.instance],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )
+                        .optional()?
+                        .ok_or_else(dropped)?;
+                    first.execute(params![id, uid, head])?;
+                    name_new.execute(params![seg, k_sql, id])?;
+                    tag = Some(ChunkTag { id, uid });
+                    Ok(1)
+                })
+            })?;
+            let tag = tag.expect("set by the transaction that succeeded");
+            kill_point!("{_step}.chunk_first.{k}");
+            if let Some(since) = staging.as_deref_mut() {
+                self.staged_bytes(conn, since, head.len())?;
+            }
+            for (p, part) in rest.chunks(cap).enumerate() {
+                one(&mut || {
+                    Ok(further.execute(params![
+                        tag.id,
+                        p as i64 + 1,
+                        tag.uid,
+                        part,
+                        seg,
+                        k_sql,
+                        self.instance
+                    ])?)
+                })?;
+                if let Some(since) = staging.as_deref_mut() {
+                    self.staged_bytes(conn, since, part.len())?;
+                }
+            }
+            // only now: a tag stands for a whole chunk
+            codes.set_chunk_tag(k, tag);
+            kill_point!("{_step}.chunk.{k}");
+        }
+        Ok(())
+    }
+
+    /// The chunks of codes (`write_chunks`) and the parts of `write_image`, made from the segment one at a time (no image of the whole is held), each at most `cap` bytes (and at most half of the connection's value limit); returns the number of parts and their bytes.
     /// `staging` is `Some` for a staged image (written only while the manifest still has this handle's instance), holding the staged bytes
     /// since the last checkpoint of the staging (see `STAGE_CHECKPOINT_BYTES`). `step` names the kill points of the tests.
     fn write_parts(
@@ -3404,9 +3574,12 @@ impl SqliteIndex {
         cap: usize,
         mut staging: Option<&mut usize>,
         _step: &str,
-    ) -> Result<i64> {
+    ) -> Result<(i64, i64)> {
         let limit = conn.limit(Limit::SQLITE_LIMIT_LENGTH)?.max(2) as usize;
         let part = cap.min(limit / 2);
+        if let Some(q) = &segment.sq8 {
+            self.write_chunks(conn, seg, &q.codes, staging.as_deref_mut(), _step)?;
+        }
         // a staged part is written only while the manifest still has this handle's instance: an index dropped and made again under the
         // same name must not get the bytes of an old plan
         let mut st = conn.prepare_cached(&if staging.is_some() {
@@ -3422,6 +3595,7 @@ impl SqliteIndex {
             )
         })?;
         let mut parts = 0;
+        let mut total = 0;
         let mut put = |bytes: &[u8]| -> Result<()> {
             let k = parts;
             if staging.is_some() {
@@ -3440,20 +3614,15 @@ impl SqliteIndex {
             }
             kill_point!("{_step}.image_part.{k}");
             parts += 1;
-            // the staged parts stay in the WAL until a checkpoint: a PASSIVE one every `STAGE_CHECKPOINT_BYTES`, so that the WAL does not
-            // grow to the size of the image and a commit of the host never has to flush all of it (issue #745)
-            if let Some(since_checkpoint) = staging.as_deref_mut() {
-                *since_checkpoint += bytes.len();
-                if *since_checkpoint >= STAGE_CHECKPOINT_BYTES.load(Ordering::Relaxed) {
-                    self.checkpoint_wal(conn)?;
-                    *since_checkpoint = 0;
-                }
+            total += bytes.len() as i64;
+            if let Some(since) = staging.as_deref_mut() {
+                self.staged_bytes(conn, since, bytes.len())?;
             }
             Ok(())
         };
         // the bytes come in chunks of any length; a part is filled from them and written when it is full
         let mut buf = Vec::with_capacity(part.min(segment.info().file_length as usize));
-        segment.emit_image(|mut chunk| {
+        segment.emit_image_chunked(|mut chunk| {
             while !chunk.is_empty() {
                 let (now, rest) = chunk.split_at(chunk.len().min(part - buf.len()));
                 buf.extend_from_slice(now);
@@ -3468,7 +3637,7 @@ impl SqliteIndex {
         if !buf.is_empty() {
             put(&buf)?;
         }
-        Ok(parts)
+        Ok((parts, total))
     }
 
     /// the version of the manifest moves by one (the part of the bump that a publish of a staged image does; the ids were taken at the staging)
@@ -3494,7 +3663,21 @@ impl SqliteIndex {
             [staged.seg],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        Ok(parts > 0 && parts == staged.parts && bytes == staged.bytes)
+        // the ref rows of the staged segment keep their chunks, so all chunks being named and whole is all chunks being there
+        let (chunks, codes): (i64, i64) = conn.query_row(
+            &format!(
+                "SELECT count(DISTINCT r.k), coalesce(sum(length(c.bytes)), 0) FROM {r} AS r JOIN {c} AS c ON c.id = r.chunk WHERE r.seg = ?1",
+                r = self.t_ref,
+                c = self.t_chunk
+            ),
+            [staged.seg],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(parts > 0
+            && parts == staged.parts
+            && bytes == staged.bytes
+            && chunks == staged.chunks
+            && codes == staged.codes)
     }
 
     /// Takes `n` segment ids in a write transaction of its own and returns the first. Nothing a search reads changes (no `version`, no
@@ -3540,6 +3723,9 @@ impl SqliteIndex {
     /// images of `merged`, the inputs that a publish has just taken out, whoever holds their ids. A staging of another handle that is still
     /// in progress under an older id loses its rows and its publish is refused (`staged_intact`), so the caller plans again. Four parts a
     /// statement, each a transaction of its own; `Stopped` when `stop` says so before one. They are paced (`paced`).
+    ///
+    /// The ref rows of those segments go by the same rule, and after them every chunk row that no ref row names: whoever wrote it, nothing
+    /// can name it again without the statement that checks that it is still whole (`write_chunks`).
     fn delete_unnamed_images(
         &self,
         conn: &Connection,
@@ -3549,18 +3735,41 @@ impl SqliteIndex {
         stop: &dyn Fn() -> bool,
     ) -> Result<()> {
         let list = |ids: &[i64]| ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
-        let sql = format!(
-            "DELETE FROM {i} WHERE rowid IN (SELECT rowid FROM {i} WHERE seg NOT IN (SELECT id FROM {s}) AND (seg IN ({merged}) OR (seg NOT IN ({live}) AND seg < ?1)) LIMIT 4) AND (SELECT instance FROM {m} WHERE k = 1) = ?2",
+        let dead = format!(
+            "seg NOT IN (SELECT id FROM {s}) AND (seg IN ({merged}) OR (seg NOT IN ({live}) AND seg < ?1))",
             merged = list(merged),
             live = list(live),
-            i = self.t_img,
             s = self.t_seg,
-            m = self.t_manifest
         );
+        let ours = format!(
+            "(SELECT instance FROM {} WHERE k = 1) = ?2",
+            self.t_manifest
+        );
+        let images = format!(
+            "DELETE FROM {i} WHERE rowid IN (SELECT rowid FROM {i} WHERE {dead} LIMIT 4) AND {ours}",
+            i = self.t_img
+        );
+        let refs = format!(
+            "DELETE FROM {r} WHERE (seg, k) IN (SELECT seg, k FROM {r} WHERE {dead} LIMIT 256) AND {ours}",
+            r = self.t_ref
+        );
+        let chunks = format!(
+            "DELETE FROM {c} WHERE rowid IN (SELECT c.rowid FROM {c} AS c WHERE NOT EXISTS (SELECT 1 FROM {r} AS r WHERE r.chunk = c.id) LIMIT 4) AND {ours}",
+            c = self.t_chunk,
+            r = self.t_ref
+        );
+        // one paced write of the first of the three that has something left, so that a cleanup with nothing to do is one step
+        let sqls = [images, refs, chunks];
         loop {
             let n = self.paced(stop, || {
                 let start = Instant::now();
-                let n = conn.execute(&sql, params![below, self.instance])?;
+                let mut n = 0;
+                for sql in &sqls {
+                    n = conn.execute(sql, params![below, self.instance])?;
+                    if n > 0 {
+                        break;
+                    }
+                }
                 self.cleanup_longest_ns
                     .fetch_max(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
                 Ok(n)
@@ -3594,15 +3803,10 @@ impl SqliteIndex {
         let guard = NoAutoCheckpoint::new(conn)?;
         let (seg, live) = self.begin_stage(conn, 1)?;
         kill_point!("stage.reserved");
-        let parts =
+        let (parts, bytes) =
             self.write_parts(conn, seg, &plan.segment, STAGE_BYTES, Some(&mut 0), "stage")?;
         kill_point!("stage.done");
-        plan.staged = Some(Staged {
-            seg,
-            parts,
-            bytes: plan.segment.info().file_length as i64,
-            _live: live,
-        });
+        plan.staged = Some(Staged::new(seg, parts, bytes, &plan.segment, live));
         drop(guard);
         // the image is staged: a stop from here on leaves the checkpoint out and nothing else
         if !self.stopped("checkpoint") {
@@ -3633,7 +3837,7 @@ impl SqliteIndex {
         let mut since_checkpoint = 0;
         for (k, out) in plan.outputs.iter().enumerate() {
             let seg = first + k as i64;
-            let parts = self.write_parts(
+            let (parts, bytes) = self.write_parts(
                 conn,
                 seg,
                 &out.segment,
@@ -3641,12 +3845,13 @@ impl SqliteIndex {
                 Some(&mut since_checkpoint),
                 "stage",
             )?;
-            staged.push(Staged {
+            staged.push(Staged::new(
                 seg,
                 parts,
-                bytes: out.segment.info().file_length as i64,
-                _live: Arc::clone(&live),
-            });
+                bytes,
+                &out.segment,
+                Arc::clone(&live),
+            ));
         }
         for (out, st) in plan.outputs.iter_mut().zip(staged) {
             out.staged = Some(st);
@@ -3659,13 +3864,54 @@ impl SqliteIndex {
         Ok(true)
     }
 
-    /// The segment that the image of segment `id` makes, checked against the mode of the index.
-    fn parse_image(&self, id: i64, image: Vec<u8>) -> Result<Arc<Segment>> {
-        let s = Arc::new(Segment::from_hosted_image(
+    /// The segment `id` as its image and its chunks of codes make it.
+    fn load_segment(&self, conn: &Connection, id: i64) -> Result<Segment> {
+        let image = self.read_image(conn, id)?;
+        let chunks = self.read_chunks(conn, id)?;
+        Ok(Segment::from_hosted_image(
             image,
             std::path::Path::new(&format!("<segment {id} of the database>")),
             self.order,
-        )?);
+            chunks,
+        )?)
+    }
+
+    /// The chunks of codes of segment `seg`, in their order, each with the tag under which a later publish can name it again.
+    fn read_chunks(&self, conn: &Connection, seg: i64) -> Result<Vec<(Vec<u8>, ChunkTag)>> {
+        // the size of each chunk first (read from the value headers), so that each is allocated once
+        let sizes: Vec<(i64, i64, i64)> = conn
+            .prepare_cached(&format!(
+                "SELECT r.chunk, c.uid, sum(length(c.bytes)) FROM {r} AS r JOIN {c} AS c ON c.id = r.chunk WHERE r.seg = ?1 GROUP BY r.k ORDER BY r.k",
+                r = self.t_ref,
+                c = self.t_chunk
+            ))?
+            .query_map([seg], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<std::result::Result<_, _>>()?;
+        let mut st = conn.prepare_cached(&format!(
+            "SELECT bytes FROM {} WHERE id = ?1 ORDER BY part",
+            self.t_chunk
+        ))?;
+        let mut out = Vec::with_capacity(sizes.len());
+        for (id, uid, len) in sizes {
+            let mut bytes = Vec::with_capacity(len.max(0) as usize);
+            let mut rows = st.query([id])?;
+            while let Some(r) = rows.next()? {
+                bytes.extend_from_slice(r.get_ref(0)?.as_blob().map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        0,
+                        rusqlite::types::Type::Null,
+                        Box::new(e),
+                    )
+                })?);
+            }
+            out.push((bytes, ChunkTag { id, uid }));
+        }
+        Ok(out)
+    }
+
+    /// The segment `id` of a search or a merge, checked against the mode of the index.
+    fn parse_image(&self, conn: &Connection, id: i64) -> Result<Arc<Segment>> {
+        let s = Arc::new(self.load_segment(conn, id)?);
         if s.info().external != self.external() || s.info().sq8_only != self.cfg.graph.sq8_only {
             return Err(Error::corrupt(
                 "VEC",
@@ -3842,8 +4088,7 @@ impl SqliteIndex {
                         Some(s) => s,
                         None => {
                             self.image_reads.fetch_add(1, Ordering::Relaxed);
-                            let image = self.read_image(conn, id)?;
-                            self.parse_image(id, image)?
+                            self.parse_image(conn, id)?
                         }
                     };
                     cache.insert(id, (uid, Arc::clone(&s)));

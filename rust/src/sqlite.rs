@@ -408,6 +408,9 @@ const STAGE_BYTES: usize = 1 << 20;
 const MIN_PAUSE: Duration = Duration::from_millis(1);
 const MAX_PAUSE: Duration = Duration::from_millis(100);
 
+/// the paced transactions of a handle in the order they ran, for the tests: the thread, the start, and the time the pace counts it as held
+type PaceLog = Arc<Mutex<Vec<(std::thread::ThreadId, Instant, Duration)>>>;
+
 /// the bytes of a staged image after which the staging checkpoints the WAL (`PASSIVE`, on the staging's own connection): the WAL then
 /// never holds much more than this of the image, and the checkpoint that a commit of the host runs later has little to flush (issue #745).
 /// 32 MiB is about the size where one checkpoint is a fraction of a second on a laptop SSD and the number of checkpoints of a 1 GB image is
@@ -1141,14 +1144,15 @@ pub struct SqliteIndex {
     live_stages: LiveStages,
     /// held while a staging takes its ids and enters them in `live_stages`, so that a later staging, whose ids are higher, sees them there
     stage_order: Mutex<()>,
-    /// held by one paced write transaction of the maintenance through its pause, its look at the stop flag, and the transaction itself,
-    /// so that the transactions of this handle go one at a time with a free gap before each (see `paced`). Lock order: `write_turn`,
-    /// then `stage_order`, then `live_stages`; never take it while holding one of those. `last_write` is taken alone, for a moment.
-    /// Only the maintenance takes it: a search and a write of the host never wait for it.
+    /// held by one paced write transaction of the maintenance through its look at the stop flag and the transaction itself, not through
+    /// its pause, so that the transactions of this handle go one at a time (see `paced`). Lock order: `write_turn`, then `stage_order`,
+    /// then `live_stages`; never take it while holding one of those. `not_before` is taken last or alone, for a moment. Only the
+    /// maintenance takes it: a search and a write of the host never wait for it.
     write_turn: Mutex<()>,
-    /// how long the last write transaction of the maintenance held the lock (with the wait for it, so at most too long), and when it
-    /// ended
-    last_write: Mutex<Option<(Duration, Instant)>>,
+    /// when the next paced write transaction may start. It only moves later (`note_write`); a publish moves it without a turn
+    not_before: Mutex<Option<Instant>>,
+    /// see `record_pace`
+    pace_log: OnceLock<PaceLog>,
     /// segments that the last publishes handed over (see `Handed`)
     handed: Mutex<Handed>,
     /// how many segment images this handle has read from the database (a test of the handover reads it)
@@ -1378,7 +1382,8 @@ impl SqliteIndex {
             live_stages: LiveStages::default(),
             stage_order: Mutex::new(()),
             write_turn: Mutex::new(()),
-            last_write: Mutex::new(None),
+            not_before: Mutex::new(None),
+            pace_log: OnceLock::new(),
             handed: Mutex::new(Handed::default()),
             image_reads: AtomicU64::new(0),
             cleanup_longest_ns: AtomicU64::new(0),
@@ -1397,9 +1402,8 @@ impl SqliteIndex {
     }
 
     /// `hook` is called with the name of the phase at each check of the stop flag, on the thread that checks: a test stops a call at a
-    /// phase from it, and a measurement finds the longest time between two checks. It is also called with `write` and `written`
-    /// around each paced write transaction: those two are not checks of the stop flag, and a measurement of the checks leaves them out.
-    /// They come with the handle's turn to write held, so the hook must not run maintenance on this handle from them. It is set once.
+    /// phase from it, and a measurement finds the longest time between two checks. The checks of `stage` and `cleanup` come with the
+    /// handle's turn to write held, so the hook must not run maintenance on this handle from them. It is set once.
     #[doc(hidden)]
     pub fn on_maintenance_check(
         &self,
@@ -1408,49 +1412,71 @@ impl SqliteIndex {
         let _ = self.check_hook.set(Box::new(hook));
     }
 
+    /// records the paced write transactions of this handle from now on (the tests of the pace read it). It is set once.
+    #[doc(hidden)]
+    pub fn record_pace(&self) -> PaceLog {
+        Arc::clone(self.pace_log.get_or_init(PaceLog::default))
+    }
+
     /// One write transaction of a staging or a cleanup (the parts of a staged image, the ids it takes, the deletes of old images). A
     /// waiting writer of SQLite does not queue: it polls, so transactions with no pause between them can keep it out for as long as
     /// the whole step runs. Before this one the lock has been free for about as long as the last one of this handle held it, at least
     /// `MIN_PAUSE` and at most `MAX_PAUSE`, so that a poll finds it free about every second time, whatever the writer's busy handler
-    /// is; the time spent on other work in between counts as free. `write_turn` is held all through, so that two maintenance threads
-    /// of the handle do not fill each other's gaps; no transaction or statement is open during the pause. `stopped` is asked before the
-    /// pause and after it (the stop flag itself before a pause). Another handle, in this process or another, has its own pace.
+    /// is; the time spent on other work in between counts as free. `write_turn` is held for the transaction, so that two maintenance
+    /// threads of the handle do not fill each other's gaps, and not for the pause: the threads that wait sleep to the same time and then
+    /// have the same chance at the turn, and one that finds the time moved sleeps again. No mutex, transaction, or statement is held in
+    /// a pause. The stop flag is looked at before a pause, and `stopped` is asked once, in the turn, before the transaction. Another
+    /// handle, in this process or another, has its own pace.
     fn paced<T>(
         &self,
         stopped: &dyn Fn() -> bool,
         transaction: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
-        let _turn = self.write_turn.lock().unwrap_or_else(|p| p.into_inner());
-        loop {
-            let last = *self.last_write.lock().unwrap_or_else(|p| p.into_inner());
-            let left = last.map_or(Duration::ZERO, |(held, ended)| {
-                held.clamp(MIN_PAUSE, MAX_PAUSE)
-                    .saturating_sub(ended.elapsed())
-            });
-            if left.is_zero() {
-                break;
+        let pause = || {
+            let next = *self.not_before.lock().unwrap_or_else(|p| p.into_inner());
+            next.map_or(Duration::ZERO, |t| {
+                t.saturating_duration_since(Instant::now())
+            })
+        };
+        let _turn = loop {
+            let left = pause();
+            if !left.is_zero() {
+                // the flag alone before a pause: `stopped` is asked once for a transaction
+                if self.stopping.load(Ordering::Relaxed) {
+                    return Err(SqliteError::Stopped);
+                }
+                std::thread::sleep(left);
+                continue;
             }
-            // the flag alone before a pause: `stopped` is asked once for a transaction, after it
-            if self.stopping.load(Ordering::Relaxed) {
-                return Err(SqliteError::Stopped);
+            let turn = self.write_turn.lock().unwrap_or_else(|p| p.into_inner());
+            // another thread may have written while this one waited for the turn
+            if pause().is_zero() {
+                break turn;
             }
-            std::thread::sleep(left);
-        }
+        };
         if stopped() {
             return Err(SqliteError::Stopped);
         }
-        // the two calls of the hook are for the tests
-        let _ = self.stopped("write");
         let start = Instant::now();
         let out = transaction();
         let held = start.elapsed();
-        let _ = self.stopped("written");
         self.note_write(held);
+        if let Some(log) = self.pace_log.get() {
+            log.lock().unwrap_or_else(|p| p.into_inner()).push((
+                std::thread::current().id(),
+                start,
+                held,
+            ));
+        }
         out
     }
 
+    /// a write transaction of the maintenance has just ended after `held` (with the wait for the lock, so at most too long): the next
+    /// paced one waits as long, between `MIN_PAUSE` and `MAX_PAUSE`, or longer if an earlier transaction is owed more
     fn note_write(&self, held: Duration) {
-        *self.last_write.lock().unwrap_or_else(|p| p.into_inner()) = Some((held, Instant::now()));
+        let next = Instant::now() + held.clamp(MIN_PAUSE, MAX_PAUSE);
+        let mut not_before = self.not_before.lock().unwrap_or_else(|p| p.into_inner());
+        *not_before = (*not_before).max(Some(next));
     }
 
     /// Runs a publish, which does not pause, and notes its time when it owns its transaction, so that the next paced transaction (the

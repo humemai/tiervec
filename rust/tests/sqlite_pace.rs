@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 use rusqlite::limits::Limit;
@@ -106,68 +107,46 @@ fn slow(c: &Connection) {
     }
 }
 
-/// (whether a paced transaction starts, when), as the check hook hears them
-type Events = Arc<Mutex<Vec<(bool, Instant)>>>;
+/// the paced transactions of a handle: the thread, the start, and the time the pace counts it as held
+type Log = Arc<Mutex<Vec<(ThreadId, Instant, Duration)>>>;
 
-fn record(ix: &SqliteIndex) -> Events {
-    let events: Events = Arc::default();
-    let seen = Arc::clone(&events);
-    ix.on_maintenance_check(move |phase| {
-        if phase == "write" || phase == "written" {
-            seen.lock()
-                .unwrap()
-                .push((phase == "write", Instant::now()));
-        }
-    });
-    events
-}
-
-/// takes the events and checks them: one transaction at a time, and before each a gap of at least the time the one before it held the
-/// lock, between 1 ms and 100 ms
-fn check(events: &Events, step: &str) {
-    let events = std::mem::take(&mut *events.lock().unwrap());
-    let holds: Vec<(Instant, Instant)> = events
-        .chunks(2)
-        .map(|pair| {
-            assert!(pair[0].0 && !pair[1].0, "{step}: two transactions at once");
-            (pair[0].1, pair[1].1)
-        })
-        .collect();
+/// takes the log and checks it: one transaction at a time, and before each a gap of at least the time the one before it held the lock,
+/// between 1 ms and 100 ms. The times are the pace's own, so a busy machine only makes a gap longer. Returns the threads in order.
+fn check(log: &Log, step: &str) -> Vec<ThreadId> {
+    let holds = std::mem::take(&mut *log.lock().unwrap());
     assert!(holds.len() > 10, "{step}: {} transactions", holds.len());
     for two in holds.windows(2) {
-        let held = two[0].1 - two[0].0;
-        let free = two[1].0 - two[0].1;
-        // some milliseconds less: the hook's times are just outside the ones that the pause is made from, and a busy machine can stop
-        // the thread in between
-        let least = held
-            .min(Duration::from_millis(100))
-            .saturating_sub(Duration::from_millis(3));
+        let ((_, start, held), (_, next, _)) = (two[0], two[1]);
+        let least = held.clamp(Duration::from_millis(1), Duration::from_millis(100));
+        let free = next.saturating_duration_since(start + held);
         assert!(free >= least, "{step}: held {held:?}, then free {free:?}");
     }
+    holds.iter().map(|h| h.0).collect()
 }
 
 /// Every transaction of a step is followed by a pause of at least the time that it held the lock.
 #[test]
 fn the_lock_stays_free_between_two_transactions_for_as_long_as_it_was_held() {
     let (d, mut plan) = db("gaps");
-    let events = record(&d.ix);
+    let log = d.ix.record_pace();
     assert!(d.ix.stage_merge(&d.c, &mut plan).unwrap());
-    check(&events, "staging");
+    check(&log, "staging");
     assert!(d.ix.publish_merge(&d.c, &plan).unwrap());
-    check(&events, "cleanup");
+    check(&log, "cleanup");
 }
 
-/// A seal staging on one thread and the cleanup of a merge on another take turns: the gaps of one are not filled by the other.
+/// A seal staging on one thread and the cleanup of a merge on another: the gaps of one are not filled by the other, and neither keeps
+/// the other out until it is done.
 #[test]
 fn two_maintenance_threads_of_a_handle_leave_the_gaps_too() {
     let (d, mut merge) = db("two");
-    insert(&d.c, 4500..6000);
+    insert(&d.c, 4500..9000);
     let mut seal = d.ix.prepare_seal(&d.c).unwrap().unwrap();
     assert!(d.ix.stage_merge(&d.c, &mut merge).unwrap());
     let other = connect(&d.path);
     other.set_limit(Limit::SQLITE_LIMIT_LENGTH, 8192).unwrap();
     slow(&other);
-    let events = record(&d.ix);
+    let log = d.ix.record_pace();
     let both = std::sync::Barrier::new(2);
     let (ix, both, seal) = (&d.ix, &both, &mut seal);
     std::thread::scope(|s| {
@@ -178,7 +157,14 @@ fn two_maintenance_threads_of_a_handle_leave_the_gaps_too() {
         both.wait();
         assert!(ix.publish_merge(&d.c, &merge).unwrap());
     });
-    check(&events, "a seal staging beside a merge cleanup");
+    let threads = check(&log, "a seal staging beside a merge cleanup");
+    // how often the turn went from one thread to the other: with one thread kept out it would be once or twice
+    let changes = threads.windows(2).filter(|t| t[0] != t[1]).count();
+    assert!(
+        changes >= 5,
+        "{changes} changes in {} transactions",
+        threads.len()
+    );
 }
 
 /// the pauses of SQLite's own busy handler (`sqlite3_busy_timeout`), in ms: it is rebuilt here so that its polls can be counted

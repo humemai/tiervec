@@ -1,0 +1,97 @@
+"""The tables of one result folder of stall_run_ab.sh:  uv run --no-project python -I summarize_stall.py DIR
+
+Fails when the folder has no stream line, or no lock line of a host write."""
+
+import json
+import pathlib
+import sys
+
+d = pathlib.Path(sys.argv[1])
+lines = [json.loads(x) for x in (d / "writes.jsonl").read_text().splitlines()]
+
+
+def of(t):
+    return [x for x in lines if x["t"] == t]
+
+
+def table(head, rows):
+    print("| " + " | ".join(head) + " |")
+    print("|" + "---|" * len(head))
+    for r in rows:
+        print("| " + " | ".join(str(c) for c in r) + " |")
+    print()
+
+
+streams, locks = of("stream"), of("lock")
+if len(streams) != 1 or not any(x["kind"] == "host write" for x in locks):
+    sys.exit("no stream line or no lock of a host write")
+s = streams[0]
+large = of("large_merge")
+waits = of("slow_wait")
+waited = [x for x in waits if x["wait_ms"] > 50]
+
+print(
+    f"{s['n']:,} rows, {s['ops']:,} operations at {s['rate']:.0f} per second. "
+    f"{s['seals']} seals, {s['merges']} merges ({len(large)} replaced the largest segment), {s['errors']} errors, "
+    f"recall@10 at the end {s['recall_end']:.3f}.\n"
+)
+w, c = s["lock_wait"], s["write_call"]
+print(
+    f"Host writes: wait for the lock p99 {w['p99_ms']:.1f} ms, max {w['max_ms']:.0f} ms; call p99 {c['p99_ms']:.1f} ms, "
+    f"max {c['max_ms']:.0f} ms. Waits over 50 ms: {len(waited)}; over 1 s: {sum(x['wait_ms'] > 1000 for x in waited)}.\n"
+)
+
+print("## The write lock by kind of transaction (ms)\n")
+table(
+    ["kind", "count", "p50", "p99", "max", "total", "sync max", "write max", "read max", "MB written", "MB read"],
+    [
+        [
+            x["kind"],
+            x["count"],
+            f"{x['p50_ms']:.1f}",
+            f"{x['p99_ms']:.1f}",
+            f"{x['max_ms']:.0f}",
+            f"{x['total_ms']:.0f}",
+            f"{x['sync_max_ms']:.0f}",
+            f"{x['write_max_ms']:.0f}",
+            f"{x['read_max_ms']:.0f}",
+            x["write_mb"],
+            x["read_mb"],
+        ]
+        for x in locks
+    ],
+)
+
+print("## Merges that replaced the largest segment\n")
+table(["start s", "seconds", "rows"], [[f"{x['at_s']:.0f}", f"{x['seconds']:.0f}", x["rows"]] for x in large])
+
+
+def holders(x):
+    return "; ".join(f"{k['kind']}: {k['holds']} for {k['ms']:.0f} ms (sync {k['sync_ms']:.0f})" for k in x["by_kind"])
+
+
+def longest(x):
+    h = x["longest"]
+    return "none" if h is None else f"{h['kind']} {h['ms']:.0f} ms (sync {h['sync_ms']:.0f}, write {h['write_ms']:.0f})"
+
+
+print("## The 40 longest host waits over 50 ms\n")
+table(
+    ["at s", "wait ms", "holds", "held ms", "longest free gap ms", "longest hold", "by kind"],
+    [
+        [
+            f"{x['at_s']:.0f}",
+            f"{x['wait_ms']:.0f}",
+            x["holds"],
+            f"{x['held_ms']:.0f}",
+            f"{x['longest_free_gap_ms']:.1f}",
+            longest(x),
+            holders(x),
+        ]
+        for x in sorted(waited, key=lambda x: -x["wait_ms"])[:40]
+    ],
+)
+
+print("## Host calls over 50 ms that did not wait that long for the lock\n")
+own = [x for x in waits if x["wait_ms"] <= 50]
+print(f"{len(own)}, the longest {max((x['call_ms'] for x in own), default=0):.0f} ms.")

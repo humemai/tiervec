@@ -33,3 +33,7 @@ The arms are not equal in every way. `dkm` reads exact vectors from `base` for i
 cargo build --release --locked
 bash kit/make_kit.sh <pushed commit> <new folder> <kit name>   # then OUT=build, smoke, 100k, 1m, summary
 ```
+
+## Who holds the write lock while a host write waits
+
+`writes` also records every hold of the write lock with the file reads, writes, and syncs that its thread made in it, every maintenance transaction over 20 ms, and for every host write that waited over 50 ms who held the lock meanwhile. `kit/make_stall_kit.sh` writes a kit for one run of it at 1,000,000 rows with `tv-segments-recheck`, and `kit/summarize_stall.py` prints its tables.

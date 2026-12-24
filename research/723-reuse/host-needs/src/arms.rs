@@ -22,6 +22,8 @@ pub const EFFORTS: [usize; 28] = [
 pub enum Kind {
     Dkm,
     TvSegments,
+    /// the segments with the exact recheck from the host table
+    TvRecheck,
     TvOne,
     Vec1,
 }
@@ -30,28 +32,32 @@ impl Kind {
         match s {
             "dkm" => Kind::Dkm,
             "tv-segments" => Kind::TvSegments,
+            "tv-segments-recheck" => Kind::TvRecheck,
             "tv-onegraph-t5000" => Kind::TvOne,
             "vec1" => Kind::Vec1,
-            _ => crate::die("--arm is dkm, tv-segments, tv-onegraph-t5000, or vec1"),
+            _ => crate::die(
+                "--arm is dkm, tv-segments, tv-segments-recheck, tv-onegraph-t5000, or vec1",
+            ),
         }
     }
     pub fn name(&self) -> &'static str {
         match self {
             Kind::Dkm => "dkm",
             Kind::TvSegments => "tv-segments",
+            Kind::TvRecheck => "tv-segments-recheck",
             Kind::TvOne => "tv-onegraph-t5000",
             Kind::Vec1 => "vec1",
         }
     }
     pub fn is_tv(&self) -> bool {
-        matches!(self, Kind::TvSegments | Kind::TvOne)
+        matches!(self, Kind::TvSegments | Kind::TvRecheck | Kind::TvOne)
     }
 }
 
 pub fn tv_config(k: Kind) -> Config {
     let mut c = Config::defaults();
     c.graph.sq8 = true;
-    c.graph.sq8_only = true;
+    c.graph.sq8_only = k != Kind::TvRecheck;
     c.graph.sq8_centered = Some(true);
     c.merge_mode = MergeMode::Insert;
     c.build_threads = BUILD_THREADS;

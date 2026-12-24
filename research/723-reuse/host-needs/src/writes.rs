@@ -3,15 +3,15 @@
 //! write lock, by kind.
 use crate::arms::{self, Engine};
 use crate::states::{State, copy_state, recall};
-use crate::{Args, Res, line, lock};
+use crate::{Args, Res, line, line_quiet, lock};
 use bakeoff_stream::data::{Bin, NCK, Op, Workload, exact, read_queries};
 use bakeoff_stream::pace::Pacer;
 use diskann3_memory_proto::Apply;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tiervec::SqliteIndex;
 
@@ -22,6 +22,17 @@ struct Counts {
     settles: AtomicU64,
     refused: AtomicU64,
     errors: AtomicU64,
+    /// (start, end) in the clock of the lock records, and the rows, of each merge that replaced the largest segment
+    large: Mutex<Vec<(u64, u64, i64)>>,
+}
+
+/// (id, rows) of the largest segment
+fn largest(c: &rusqlite::Connection) -> Res<(i64, i64)> {
+    Ok(c.query_row(
+        "SELECT id, n FROM ix_tv_seg ORDER BY n DESC LIMIT 1",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?)
 }
 
 // the steps of ../diskann3-memory/src/tv.rs
@@ -44,9 +55,11 @@ fn seal_step(ix: &SqliteIndex, c: &rusqlite::Connection, tail_limit: usize, n: &
 }
 fn merge_step(ix: &SqliteIndex, c: &rusqlite::Connection, n: &Counts) -> Res<()> {
     for _ in 0..=ix.segment_count(c)? {
+        let start_us = lock::now_us();
         let Some(mut plan) = ix.prepare_merge(c, false)? else {
             break;
         };
+        let was = largest(c)?.0;
         ix.stage_merge(c, &mut plan)?;
         let done = ix.publish_merge(c, &plan)?;
         ix.checkpoint_wal(c)?;
@@ -55,8 +68,63 @@ fn merge_step(ix: &SqliteIndex, c: &rusqlite::Connection, n: &Counts) -> Res<()>
             break;
         }
         n.merges.fetch_add(1, Relaxed);
+        let (id, rows) = largest(c)?;
+        if id != was {
+            n.large
+                .lock()
+                .unwrap()
+                .push((start_us, lock::now_us(), rows));
+        }
     }
     Ok(())
+}
+
+/// a host write that waits or runs longer than this is explained
+const SLOW_US: u64 = 50_000;
+
+fn ms(us: u64) -> f64 {
+    us as f64 / 1e3
+}
+
+fn record(t: &str, h: &lock::Held) -> Value {
+    json!({"t": t, "kind": h.kind, "at_s": h.start_us as f64 / 1e6, "ms": ms(h.us), "read_ms": ms(h.io.read_us),
+        "write_ms": ms(h.io.write_us), "sync_ms": ms(h.io.sync_us), "syncs": h.io.syncs,
+        "read_mb": h.io.read_bytes as f64 / 1e6, "write_mb": h.io.write_bytes as f64 / 1e6})
+}
+
+/// Who held the write lock while a host write waited for it, from `start_us` for `waited` microseconds: the holds by kind, the longest
+/// one, the time that nobody held it (the waiter polls every 250 us), and the longest such gap. A checkpoint does not hold the write lock
+/// and is listed apart.
+fn slow_wait(held: &[lock::Held], op: usize, start_us: u64, waited: u64, call: u64) -> Value {
+    let end = start_us + waited;
+    let over = |h: &&lock::Held| !h.host && h.start_us < end && h.start_us + h.us > start_us;
+    let mut holds: Vec<&lock::Held> = held.iter().filter(over).filter(|h| !h.checkpoint).collect();
+    holds.sort_by_key(|h| h.start_us);
+    let (mut covered, mut gap, mut reached) = (0, 0, start_us);
+    let mut by: BTreeMap<&str, (u64, u64, u64)> = BTreeMap::new();
+    for h in &holds {
+        let (a, b) = (h.start_us.max(start_us), (h.start_us + h.us).min(end));
+        gap = gap.max(a.saturating_sub(reached));
+        reached = reached.max(b);
+        covered += b - a;
+        let e = by.entry(&h.kind).or_default();
+        *e = (e.0 + 1, e.1 + (b - a), e.2 + h.io.sync_us);
+    }
+    gap = gap.max(end.saturating_sub(reached));
+    let by: Vec<Value> = by
+        .iter()
+        .map(|(k, v)| json!({"kind": k, "holds": v.0, "ms": ms(v.1), "sync_ms": ms(v.2)}))
+        .collect();
+    let longest = holds.iter().max_by_key(|h| h.us).map(|h| record("hold", h));
+    let checkpoints: Vec<Value> = held
+        .iter()
+        .filter(over)
+        .filter(|h| h.checkpoint && h.us > 20_000)
+        .map(|h| record("checkpoint", h))
+        .collect();
+    json!({"t": "slow_wait", "op": op, "at_s": start_us as f64 / 1e6, "wait_ms": ms(waited), "call_ms": ms(call),
+        "holds": holds.len(), "held_ms": ms(covered), "free_ms": ms(waited.saturating_sub(covered)), "longest_free_gap_ms": ms(gap),
+        "by_kind": by, "longest": longest, "checkpoints": checkpoints})
 }
 
 pub fn summary(mut v: Vec<u64>) -> Value {
@@ -120,6 +188,8 @@ pub fn writes_cmd(a: &Args) -> Res<()> {
     let mut w = Workload::new(1, s.n, 5000, "write");
     let mut waits = Vec::new();
     let (mut write_call, mut write_due, mut search_call) = (Vec::new(), Vec::new(), Vec::new());
+    // (op, start in the clock of the lock records, wait for the lock, the whole call), of the host writes that waited or took over 50 ms
+    let mut slow: Vec<(usize, u64, u64, u64)> = Vec::new();
     let mut host_errors = 0u64;
     lock::record(true);
     let mut p = Pacer::start(rate);
@@ -136,9 +206,12 @@ pub fn writes_cmd(a: &Args) -> Res<()> {
             Op::Update(id, pi) => (arms::sql_update(s.kind), id, Some(bin.bytes(pi))),
             Op::Delete(id) => (arms::sql_delete(s.kind), id, None),
         };
+        let start_us = lock::now_us();
+        let mut waited = 0;
         let r = (|| -> Res<()> {
             c.execute_batch("BEGIN IMMEDIATE")?;
-            waits.push(t.elapsed().as_micros() as u64);
+            waited = t.elapsed().as_micros() as u64;
+            waits.push(waited);
             arms::write(&c, sql, id, v.as_deref())?;
             c.execute_batch("COMMIT")?;
             Ok(())
@@ -150,7 +223,11 @@ pub fn writes_cmd(a: &Args) -> Res<()> {
                 c.execute_batch("ROLLBACK")?;
             }
         }
-        write_call.push(t.elapsed().as_micros() as u64);
+        let call = t.elapsed().as_micros() as u64;
+        if waited > SLOW_US || call > SLOW_US {
+            slow.push((i, start_us, waited, call));
+        }
+        write_call.push(call);
         write_due.push(p.latency_us(t.elapsed().as_micros() as u64));
     }
     let seconds = p.elapsed().as_secs_f64();
@@ -171,19 +248,50 @@ pub fn writes_cmd(a: &Args) -> Res<()> {
         .collect::<Res<_>>()?;
     drop(e);
 
-    let mut kinds: BTreeMap<String, Vec<u64>> = BTreeMap::new();
-    for (k, us) in lock::take() {
-        kinds.entry(k).or_default().push(us);
+    let held = lock::take();
+    let mut kinds: BTreeMap<&str, Vec<&lock::Held>> = BTreeMap::new();
+    for h in &held {
+        kinds.entry(&h.kind).or_default().push(h);
     }
     let out = a.req("out");
     for (kind, v) in kinds {
-        let mut m = summary(v);
+        let mut m = summary(v.iter().map(|h| h.us).collect());
         let o = m.as_object_mut().ok_or("summary")?;
+        let ms =
+            |f: &dyn Fn(&lock::Held) -> u64| v.iter().map(|h| f(h)).max().unwrap_or(0) as f64 / 1e3;
+        o.insert("read_max_ms".into(), ms(&|h| h.io.read_us).into());
+        o.insert("write_max_ms".into(), ms(&|h| h.io.write_us).into());
+        o.insert("sync_max_ms".into(), ms(&|h| h.io.sync_us).into());
+        o.insert(
+            "sync_total_ms".into(),
+            (v.iter().map(|h| h.io.sync_us).sum::<u64>() as f64 / 1e3).into(),
+        );
+        o.insert(
+            "read_mb".into(),
+            (v.iter().map(|h| h.io.read_bytes).sum::<u64>() / 1_000_000).into(),
+        );
+        o.insert(
+            "write_mb".into(),
+            (v.iter().map(|h| h.io.write_bytes).sum::<u64>() / 1_000_000).into(),
+        );
         o.insert("t".into(), "lock".into());
         o.insert("arm".into(), s.kind.name().into());
         o.insert("n".into(), s.n.into());
         o.insert("kind".into(), kind.into());
         line(&out, m)?;
+    }
+    // every maintenance transaction over 20 ms
+    for h in held.iter().filter(|h| !h.host && h.us > 20_000) {
+        line_quiet(&out, record("txn", h))?;
+    }
+    for &(start_us, end_us, rows) in n.large.lock().unwrap().iter() {
+        line(
+            &out,
+            json!({"t": "large_merge", "at_s": start_us as f64 / 1e6, "seconds": (end_us - start_us) as f64 / 1e6, "rows": rows}),
+        )?;
+    }
+    for &(op, start_us, waited, call) in &slow {
+        line_quiet(&out, slow_wait(&held, op, start_us, waited, call))?;
     }
     line(
         &out,

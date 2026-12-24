@@ -35,9 +35,14 @@ pub fn die(m: &str) -> ! {
 
 /// Appends one JSON line to `--out`, and prints it.
 pub fn line(out: &str, v: serde_json::Value) -> Res<()> {
+    println!("{v}");
+    line_quiet(out, v)
+}
+
+/// Appends one JSON line to `--out`.
+pub fn line_quiet(out: &str, v: serde_json::Value) -> Res<()> {
     use std::io::Write;
     let s = v.to_string();
-    println!("{s}");
     std::fs::OpenOptions::new()
         .create(true)
         .append(true)

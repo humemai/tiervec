@@ -32,7 +32,7 @@
 //!
 //! # What a search keeps
 //!
-//! A handle keeps what the last search read: the tail rows, at most `tail_limit` of them, and the rows of each segment that a mark hides, with
+//! A handle keeps what the last search read: the tail rows, at most twice `tail_limit` of them, and the rows of each segment that a mark hides, with
 //! the tag of the snapshot they were read in (the manifest's `instance` and `stamp` and the schema cookie). A search reads the tag first, in its own
 //! snapshot, and takes what was kept only when the tag is equal. The `stamp` is replaced by a random number in the transaction of every change that a
 //! search could see: a write to the host table (the triggers), `add` and `delete`, a seal and a merge. A rollback, also to a savepoint, takes the new stamp
@@ -110,12 +110,13 @@
 //! before, until the row changes or goes.
 //!
 //! The marks with `seg > 0` change only in a publish, a merge or a settle, and each of them writes a new random token (the row `seg = -2` of
-//! `<name>_tv_del`, in `ver`; a rollback takes it back with the marks). The handle keeps the hidden rows of the marks with `seg > 0`, keyed by
-//! the `instance`, the token and the `(id, uid)` of the segments (the last also catches a publish of a release that knows no token), and a
-//! search that has to read its snapshot again reads the marks with `seg = 0` once and applies them to a copy of the kept bits. An index over its
-//! own vectors writes its marks at every `add` and `delete`, so it reads them as before. The two do not stop each other: a seal publishes while a
-//! merge builds (`publish_merge` carries over what the seal hid), so a host runs the seal on one connection and thread and the merge on another,
-//! each publish a short write; [`SqliteIndex::maintain`] does both on the calling thread, one after the other.
+//! `<name>_tv_del`, in `ver`; a rollback takes it back with the marks). The handle keeps the hidden rows of the marks with `seg > 0`, keyed by the
+//! `instance`, the token and the `(id, uid)` of the segments (the last also catches a publish of a release that knows no token), and a search that
+//! has to read its snapshot again reads the marks with `seg = 0` once and looks up in the segments only those that the last search had not (when one
+//! of them is gone, after a rollback, it starts again from the kept bits). An index over its own vectors writes its marks at every `add` and
+//! `delete`, so it reads them as before. The two do not stop each other: a seal publishes while a merge builds (`publish_merge` carries over what the
+//! seal hid), so a host runs the seal on one connection and thread and the merge on another, each publish a short write; [`SqliteIndex::maintain`]
+//! does both on the calling thread, one after the other.
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -853,14 +854,14 @@ struct KeptTail {
 /// a search that holds an older snapshot goes on reading the old one.
 struct TailRows {
     writer: TailWriter,
-    /// every id of the tail with the token that its row had when it was read; `None`: no token, so the next search reads it again. An id
-    /// whose vector reads as NULL has an entry here and no row in `writer`
-    tokens: HashMap<i64, Option<i64>>,
+    /// every id of the tail with the token that its row had when it was read, in id order; `None`: no token, so the next search reads it
+    /// again. An id whose vector reads as NULL has an entry here and no row in `writer`
+    tokens: Listed,
     /// the version of the list: the snapshot taken after a change sees the rows as of it
     ver: u64,
 }
 
-/// the tail ids of a snapshot, each with its token
+/// the tail ids of a snapshot, each with its token, in id order
 type Listed = Vec<(i64, Option<i64>)>;
 
 /// the vectors that a search read for the ids of the tail that changed: where the stored vector of each id starts in the array of floats,
@@ -875,9 +876,24 @@ impl TailRows {
         (self.writer.live() > 0).then(|| (self.writer.snapshot(), self.ver))
     }
 
-    /// whether the kept row of `id` is the one that has this token
-    fn same(&self, id: i64, token: Option<i64>) -> bool {
-        token.is_some() && self.tokens.get(&id) == Some(&token)
+    /// The ids of `listed` whose kept row does not have their token, and the kept ids that `listed` no longer names. Both lists are in id
+    /// order, so one pass over the two finds them.
+    fn differ(&self, listed: &Listed) -> (Vec<i64>, Vec<i64>) {
+        let (mut new, mut gone) = (Vec::new(), Vec::new());
+        let mut at = 0;
+        for &(id, token) in listed {
+            while at < self.tokens.len() && self.tokens[at].0 < id {
+                gone.push(self.tokens[at].0);
+                at += 1;
+            }
+            let kept = self.tokens.get(at).filter(|k| k.0 == id);
+            if token.is_none() || kept.is_none_or(|k| k.1 != token) {
+                new.push(id);
+            }
+            at += usize::from(kept.is_some());
+        }
+        gone.extend(self.tokens[at..].iter().map(|k| k.0));
+        (new, gone)
     }
 
     /// Makes the list the one of `listed`: the ids that are gone are taken out, and each id with another token takes what `fetched` read of
@@ -890,23 +906,15 @@ impl TailRows {
         arena: &[f32],
         dim: usize,
     ) -> bool {
-        if listed
-            .iter()
-            .any(|&(id, token)| !self.same(id, token) && !fetched.contains_key(&id))
-        {
+        let (new, gone) = self.differ(listed);
+        if new.iter().any(|id| !fetched.contains_key(id)) {
             return false;
         }
         self.ver += 1;
-        let tokens: HashMap<i64, Option<i64>> = listed.iter().copied().collect();
-        for id in self.tokens.keys() {
-            if !tokens.contains_key(id) {
-                self.writer.remove(*id, self.ver);
-            }
+        for id in gone {
+            self.writer.remove(id, self.ver);
         }
-        for &(id, token) in listed {
-            if self.same(id, token) {
-                continue;
-            }
+        for id in new {
             match fetched[&id] {
                 Some(at) => {
                     let row = &arena[at..at + dim];
@@ -919,7 +927,7 @@ impl TailRows {
                 }
             }
         }
-        self.tokens = tokens;
+        self.tokens.clone_from(listed);
         // the retired slots are bounded: beyond a quarter of the live rows the list is made again from those
         let live = self.writer.live();
         if self.writer.slots() - live > (live / 4).max(64) {
@@ -964,8 +972,10 @@ pub struct SqliteIndex {
     /// how many vectors of tail rows the searches of this handle have read from the database (for the tests)
     tail_vectors_read: AtomicU64,
     /// host-column mode: the hidden rows of each segment that the marks with `seg > 0` give, with the key they were read under (see
-    /// `MarksKey`); a search that has to read the snapshot again reads only the marks with `seg = 0` and applies them to a copy
+    /// `MarksKey`); what the marks with `seg = 0` add to them is in `kept_changed`
     kept_marks: Mutex<Option<(MarksKey, Arc<MarkBits>)>>,
+    /// see `KeptChanged`
+    kept_changed: Mutex<Option<KeptChanged>>,
     /// how many rows of `<name>_tv_del` the snapshot reads of this handle read (for the tests)
     marks_read: AtomicU64,
     /// the ids of the staged images that plans of this handle hold (see `LiveStages`)
@@ -983,6 +993,21 @@ pub struct SqliteIndex {
 /// the hidden rows of each segment (by segment id) that the marks with `seg > 0` give, as bit sets
 type MarkBits = HashMap<i64, Vec<u64>>;
 
+/// The hidden rows with the marks `seg = 0` applied, as the last search left them, so that the next one looks up in the segments only the
+/// ids that were marked since. A mark can also go (a rollback): the bits are then made again from those of `key`.
+struct KeptChanged {
+    key: MarksKey,
+    /// the ids of the marks that are in `bits`, in id order
+    ids: Vec<i64>,
+    bits: MarkBits,
+}
+
+/// whether every id of `old` is in `new`, both in id order
+fn all_in(old: &[i64], new: &[i64]) -> bool {
+    let mut new = new.iter();
+    old.iter().all(|o| new.any(|n| n == o))
+}
+
 /// What names the marks with `seg > 0` of a snapshot (host-column mode, where only a publish writes them): the `instance`, the random
 /// token that every publish, every merge and every [`SqliteIndex::settle`] replaces (the row `seg = MARKS_TOKEN` of `<name>_tv_del`), and the
 /// `(id, uid)` of every segment, which also moves when a publish of an older release (that knows no token) changes them. A rollback takes
@@ -993,6 +1018,9 @@ struct MarksKey {
     token: Option<i64>,
     segments: Vec<(i64, i64)>,
 }
+
+/// how many times `tail_limit` rows a handle keeps of the tail (see `SqliteIndex::kept_rows`)
+const KEPT_TAILS: usize = 2;
 
 /// the `seg` of the row of `<name>_tv_del` that holds the token of the marks in its `ver` (no segment has a negative id; `-1` is the hint
 /// of a vector that read as NULL). A release that does not know the row never reads it: its queries name `seg = 0`, `seg = -1` or a segment
@@ -1200,6 +1228,7 @@ impl SqliteIndex {
             kept_tail: Mutex::new(None),
             tail_vectors_read: AtomicU64::new(0),
             kept_marks: Mutex::new(None),
+            kept_changed: Mutex::new(None),
             marks_read: AtomicU64::new(0),
             live_stages: LiveStages::default(),
             stage_order: Mutex::new(()),
@@ -3285,7 +3314,8 @@ impl SqliteIndex {
 
     /// The hidden rows of every segment, as `hidden_bits` gives them, for a search of a stamped index over a host column. The marks with
     /// `seg > 0` change only in a publish, so their bits are kept in the handle under `marks_key` and read again only when the key is
-    /// another one; the marks with `seg = 0` (what changed since the last seal) are read once, and applied to a copy of the kept bits.
+    /// another one; the marks with `seg = 0` (what changed since the last seal) are read every time, and those that are new since the
+    /// last search are applied to the bits that it left (see `KeptChanged`).
     fn hidden_all(&self, conn: &Connection, segments: &Loaded) -> Result<Vec<(Vec<u64>, usize)>> {
         let Some(key) = self.marks_key(conn)? else {
             return segments
@@ -3320,30 +3350,52 @@ impl SqliteIndex {
                 }
                 let bits = Arc::new(bits);
                 *self.kept_marks.lock().unwrap_or_else(|p| p.into_inner()) =
-                    Some((key, Arc::clone(&bits)));
+                    Some((key.clone(), Arc::clone(&bits)));
                 bits
             }
         };
-        let changed: Vec<i64> = {
+        let mut changed: Vec<i64> = {
             let mut st = conn.prepare(&format!("SELECT id FROM {} WHERE seg = 0", self.t_del))?;
             st.query_map([], |r| r.get(0))?
                 .collect::<std::result::Result<_, _>>()?
         };
+        // the order of the key, which the query gives; a plan of SQLite that gives another one is sorted
+        if !changed.is_sorted() {
+            changed.sort_unstable();
+        }
         self.marks_read
             .fetch_add(changed.len() as u64, Ordering::Relaxed);
-        Ok(segments
-            .iter()
-            .map(|(id, segment)| {
-                let mut bits = base[id].clone();
-                for &c in &changed {
-                    if let Some(row) = segment.row_of(c) {
-                        bits[row >> 6] |= 1 << (row & 63);
-                    }
+        // taken out and put back, so that no search waits for the work of another: one that finds nothing kept starts from `base`
+        let slot = || self.kept_changed.lock().unwrap_or_else(|p| p.into_inner());
+        let taken = slot().take();
+        let mut kept = taken
+            .filter(|k| k.key == key && all_in(&k.ids, &changed))
+            .unwrap_or_else(|| KeptChanged {
+                key,
+                ids: Vec::new(),
+                bits: (*base).clone(),
+            });
+        let mut applied = kept.ids.iter().peekable();
+        for &c in &changed {
+            if applied.next_if_eq(&&c).is_some() {
+                continue;
+            }
+            for (id, segment) in segments {
+                if let Some(row) = segment.row_of(c) {
+                    kept.bits.get_mut(id).unwrap()[row >> 6] |= 1 << (row & 63);
                 }
+            }
+        }
+        kept.ids = changed;
+        let hidden = (segments.iter())
+            .map(|(id, _)| {
+                let bits = kept.bits[id].clone();
                 let count = bits.iter().map(|w| w.count_ones() as usize).sum();
                 (bits, count)
             })
-            .collect())
+            .collect();
+        *slot() = Some(kept);
+        Ok(hidden)
     }
 
     /// The top `k` of the segments and the tail, best first. The tail is scanned exactly, so a row is found at once, in the transaction that
@@ -3491,7 +3543,12 @@ impl SqliteIndex {
                 .collect::<std::result::Result<Listed, _>>()
         });
         match listed {
-            Ok(listed) => Ok(Some(listed)),
+            Ok(mut listed) => {
+                if !listed.is_sorted_by_key(|l| l.0) {
+                    listed.sort_unstable_by_key(|l| l.0);
+                }
+                Ok(Some(listed))
+            }
             Err(rusqlite::Error::SqliteFailure(e, _))
                 if e.code == rusqlite::ErrorCode::AuthorizationForStatementDenied =>
             {
@@ -3513,9 +3570,9 @@ impl SqliteIndex {
         let mut st = conn.prepare(&format!("SELECT {id}, {v} {from}"))?;
         let mut it = st.query([])?;
         let mut writer = TailWriter::new(self.dim, self.metric, Quant::None, self.kernel);
-        let listed: HashMap<i64, Option<i64>> =
-            listed.map_or_else(HashMap::new, |l| l.iter().copied().collect());
-        let mut tokens = HashMap::with_capacity(listed.len());
+        let listed: &[(i64, Option<i64>)] = listed.map_or(&[], |l| l);
+        // an id that the scan leaves out has no vector: it keeps its token, and is not read again until that changes
+        let mut tokens = listed.to_vec();
         let mut v = vec![0.0f32; self.dim];
         while let Some(r) = it.next()? {
             if scratch.poll_before(params.context, 1) {
@@ -3526,13 +3583,12 @@ impl SqliteIndex {
             vector_into(blob, self.host_precision(), &mut v)?;
             normalize(&self.kernel, self.metric, &mut v);
             writer.put(id, &v, 1);
-            tokens.insert(id, listed.get(&id).copied().flatten());
+            if listed.binary_search_by_key(&id, |l| l.0).is_err() {
+                tokens.push((id, None));
+            }
             self.tail_vectors_read.fetch_add(1, Ordering::Relaxed);
         }
-        // an id that the scan left out has no vector: it keeps its token, and is not read again until that changes
-        for (id, token) in listed {
-            tokens.entry(id).or_insert(token);
-        }
+        tokens.sort_unstable_by_key(|t| t.0);
         Ok(TailRows {
             writer,
             tokens,
@@ -3542,7 +3598,7 @@ impl SqliteIndex {
 
     /// What a search scans of the tail of the connection's snapshot. With a `tag`, the handle keeps the rows and reads the vectors of those
     /// whose token is new (issue #825); the lock of what is kept is never held across a read of the database, and a list of more than
-    /// `tail_limit` rows is not kept.
+    /// `tail_limit` rows times [`KEPT_TAILS`] is not kept.
     fn tail_view(
         &self,
         conn: &Connection,
@@ -3577,18 +3633,12 @@ impl SqliteIndex {
             return Ok(self.read_whole_tail(conn, params, scratch, None)?.view());
         };
         // the limit is on the rows with a vector: `listed` also names those without one, which cost an id and a token each
-        let limit = self.cfg.tail_limit as usize;
+        let limit = self.kept_rows();
         let need: Option<Vec<i64>> = lock()
             .as_mut()
             .filter(here)
             .and_then(|k| k.rows.as_ref())
-            .map(|rows| {
-                listed
-                    .iter()
-                    .filter(|&&(id, token)| !rows.same(id, token))
-                    .map(|&(id, _)| id)
-                    .collect()
-            });
+            .map(|rows| rows.differ(&listed).0);
         // point reads for a few rows; one scan when most of the list has to be read anyway
         if let Some(need) = need.filter(|n| n.len() * 2 <= listed.len()) {
             let (fetched, arena) = self.read_tail_rows(conn, params, scratch, &need)?;
@@ -3606,7 +3656,7 @@ impl SqliteIndex {
         let rows = self.read_whole_tail(conn, params, scratch, Some(&listed))?;
         let view = rows.view();
         // a row with no token (written while the triggers were gone) is not in the next listing, which would take it out of a kept list
-        let keep = rows.writer.live() <= limit && rows.tokens.values().all(Option::is_some);
+        let keep = rows.writer.live() <= limit && rows.tokens.iter().all(|t| t.1.is_some());
         *lock() = keep.then_some(KeptTail {
             instance: tag.instance,
             schema: tag.schema,
@@ -3679,9 +3729,16 @@ impl SqliteIndex {
         )?)
     }
 
+    /// The most tail rows that a handle keeps between searches. A seal starts when the tail holds `tail_limit` rows and the writes go on
+    /// while it builds, so the tail is above `tail_limit` during every seal: with `tail_limit` as the bound, each search in that time
+    /// read the whole tail from the database.
+    fn kept_rows(&self) -> usize {
+        (self.cfg.tail_limit as usize).saturating_mul(KEPT_TAILS)
+    }
+
     /// What a search reads of the connection's snapshot: the one that the last search of this handle read when the tag says that nothing it
-    /// read has changed since, else read again (and kept, unless the tail holds more than `tail_limit` rows, so that what the handle keeps
-    /// is at most that many vectors). A tag is read in the snapshot that the rest is read in, so a search sees its own transaction's
+    /// read has changed since, else read again (and kept, unless the tail holds more than [`SqliteIndex::kept_rows`] rows, so that what the
+    /// handle keeps is at most that many vectors). A tag is read in the snapshot that the rest is read in, so a search sees its own transaction's
     /// changes, nothing of a rollback, the commits of other connections and processes, and an older snapshot's own state: a snapshot
     /// with another tag than the kept one reads again and replaces it. Only a search that wants the tail (`Freshness::Fresh`) keeps or uses one.
     fn snapshot(
@@ -3707,7 +3764,7 @@ impl SqliteIndex {
         }
         self.snapshot_reads.fetch_add(1, Ordering::Relaxed);
         let snap = Arc::new(self.read_snapshot(conn, params, scratch, Some(tag))?);
-        if snap.tail_rows <= self.cfg.tail_limit as usize {
+        if snap.tail_rows <= self.kept_rows() {
             *self.kept.lock().unwrap_or_else(|p| p.into_inner()) = Some((tag, Arc::clone(&snap)));
         }
         Ok(snap)

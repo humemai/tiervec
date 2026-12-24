@@ -435,9 +435,9 @@ fn a_reopened_database_answers_as_before() {
 
 #[test]
 #[cfg_attr(miri, ignore = "builds graphs")]
-fn a_tail_over_the_limit_is_not_kept() {
+fn a_tail_over_twice_the_limit_is_not_kept() {
     let c = Connection::open_in_memory().unwrap();
-    let cfg = config(10);
+    let cfg = config(9);
     let ix = loaded(&c, &cfg);
     let q = vector(5);
     for _ in 0..3 {
@@ -446,7 +446,7 @@ fn a_tail_over_the_limit_is_not_kept() {
     assert_eq!(
         ix.snapshot_reads(),
         3,
-        "20 tail rows over a limit of 10: read at every search"
+        "20 tail rows over twice a limit of 9: read at every search"
     );
     agree(&ix, &c, "ix", &cfg, "a large tail");
     while ix.seal(&c).unwrap() {}

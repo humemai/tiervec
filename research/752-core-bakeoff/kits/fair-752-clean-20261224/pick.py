@@ -3,6 +3,7 @@
     uv run --no-project python -I pick.py check settings.tsv
     uv run --no-project python -I pick.py settings <settings with the tiervec versions> <results> <picked.tsv> <tiervec-aging.tsv> <tiervec-1m.tsv>
     uv run --no-project python -I pick.py between <picked.tsv> <results> <chosen.tsv>
+    uv run --no-project python -I pick.py room <result folder> <params>
 
 The rule: among the settings that meet every limit, the lowest geometric mean of back-to-back search p50 and CPU per 1,000 operations; of equals,
 the one listed first. (The rule of the first round took the lowest CPU alone. It gave FAISS a weak graph that needed three times the search time at
@@ -10,6 +11,9 @@ the one listed first. (The rule of the first round took the lowest CPU alone. It
 failed maintenance, those whose lowest recall is within 0.005 of the highest, by the same geometric mean; without such a run, its first setting.
 A picked setting whose build effort is below 200 is also written as `<library>b200`, the same setting at 200 (Qdrant without ef_construct: indexing_effort high): it runs round 1 of the 1m write test,
 and `between` chooses one of the two for the rest of 1m by the same rule.
+RaBitQ: a row whose settings run reports capacity_doublings above 0 (its adapter's reserve was outgrown, and the graph copied under the lock) is never
+taken. It runs again as <row>-room with a larger reserve_factor (`room` prints those params, or nothing when the run had none), and that row
+stands in its place.
 tiervec's candidates are the versions of versions.tsv (columns 4 and 5 of a line: version and commit). The best THREE enter the main rounds, the
 same three at 100k and at 1m, chosen on development rows from the settings step, the version tests' aging runs (tiervec-aging.tsv), and the
 1,000,000-row write test (tiervec-1m.tsv). One of them is the lead, named `tiervec`; the other two are named tiervec-<version>. A version qualifies
@@ -104,6 +108,32 @@ def three(ranked):
     return [lead, *[v for v, _, _ in ranked if v != lead]][:VERSIONS_ENTERED]
 
 
+def doublings(r):
+    """The most capacity_doublings that the adapter reported at any point of a run (RaBitQ; 0 for an adapter that has no such count)."""
+    stats = [r.get("adapter_stats_load"), r.get("adapter_stats_end"), *(c.get("adapter_stats") for c in r["checkpoints"])]
+    return max((s.get("capacity_doublings", 0) for s in stats if s), default=0)
+
+
+def room_params(params):
+    p = json.loads(params)
+    return json.dumps({**p, "reserve_factor": 1.75 if p.get("rebuild_dead_frac", 0.1) <= 0.1 else 2}, separators=(",", ":"))
+
+
+def without_doublings(runs):
+    """RaBitQ's runs without the rows that doubled; each of those needs its -room row in the list."""
+    names, kept = {n for n, _ in runs}, []
+    for n, r in runs:
+        d = doublings(r) if r else 0
+        print(f"rabitq: {n}: capacity_doublings {d if r else 'unknown (no result)'}" + (": not taken" if d else ""))
+        if not d:
+            kept.append((n, r))
+        elif not n.endswith("-room") and f"{n}-room" not in names:
+            sys.exit(f"pick: {n} doubled its capacity: run OUT={n}-room-write first")
+    if not kept:
+        sys.exit("pick: every RaBitQ row doubled its capacity: none can be taken")
+    return kept
+
+
 def pick(runs):
     """runs: (name, result or None) in the order of the file. Returns (name, why)."""
     ended = [(n, r) for n, r in runs if r and clean(r)]
@@ -143,6 +173,10 @@ def main(argv):
     what = argv[0]
     if what == "check":
         settings(argv[1])
+    elif what == "room":
+        r = read(Path(argv[1]))
+        if r and doublings(r):
+            print(room_params(argv[2]))
     elif what == "settings":
         rows, results, out = settings(argv[1]), Path(argv[2]), []
 
@@ -156,6 +190,8 @@ def main(argv):
         for library in dict.fromkeys(lib for _, lib, _, _ in rows):
             mine = {n: (p, v) for n, lib, p, v in rows if lib == library}
             runs = [(n, read(results / f"{n}-write")) for n in mine]
+            if library == "rabitq":
+                runs = without_doublings(runs)
             if library != "tiervec":
                 name, why = pick(runs)
                 print(f"{library}: {name} ({why})")

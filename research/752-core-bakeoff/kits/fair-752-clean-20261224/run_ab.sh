@@ -222,6 +222,15 @@ aging_pool() { # source n ops seed settle out extra...
     local src="$1" n="$2" ops="$3" seed="$4" settle="$5" o="$6"; shift 6
     "$D" aging-pool --pool "$src" --out "$o.tmp" --n "$n" --ops "$ops" --seed "$seed" --settle-ops "$settle" "$@" >> "$R/console.txt" 2>&1 && mv "$o.tmp" "$o"
 }
+# a RaBitQ row whose settings run outgrew its reserve runs again as <row>-room with a larger one, which stands in its place in the pick (pick.py)
+room_rows() {
+    local s p
+    for s in "${!SETTING[@]}"; do
+        [ "${SETLIB[$s]}" = rabitq ] && [[ "$s" != *-room ]] && [ -f "$HERE/results/$s-write/RAN" ] && [ "$(cat "$HERE/results/$s-write/LINE")" = "$(setting_line "$s")" ] || continue
+        p="$(uv run --no-project python -I -B "$HERE/pick.py" room "$HERE/results/$s-write" "${SETTING[$s]}")" || refuse "$s-write: cannot read its result"
+        [ -z "$p" ] || { SETTING[$s-room]="$p"; SETLIB[$s-room]=rabitq; }
+    done
+}
 check_settings() { uv run --no-project python -I -B "$HERE/pick.py" check settings.tsv >> "$R/console.txt" 2>&1 || { tail -n 3 "$R/console.txt"; refuse "settings.tsv is refused" 2; }; }
 main_runs() { compgen -G "$HERE/results/*-r[1-5]/RAN" > /dev/null; }
 
@@ -387,6 +396,7 @@ case "$OUT" in
         [ -n "$took" ] && [ "$took" -le "$NEW_ROWS" ] || { rm -f "${TRUTH:?}"; fail "the write stream takes ${took:-?} rows, NEW_ROWS is $NEW_ROWS"; } ;;
     *-write)
         s="${OUT%-write}"
+        [[ "$s" != *-room ]] || room_rows
         [ -n "${SETTING[$s]:-}" ] || refuse "no setting $s in settings.tsv" 2
         l="${SETLIB[$s]}"; [ "$l" != tiervec ] || l="${SETVERSION[$s]}" # a tiervec candidate runs as its version
         check_settings
@@ -401,6 +411,7 @@ case "$OUT" in
         ! { main_runs && picked_is_current; } || refuse "main runs exist: the picked settings do not move"
         check_settings
         for l in $LIBRARIES tiervec; do has_setting "$l" || refuse "settings.tsv has no setting of $l" 2; done
+        room_rows
         declare -A ran_on=()
         for s in "${!SETTING[@]}"; do # the runs of one library are compared with each other: one core type
             t="$(grep -o 'core type [pe]' "$HERE/results/$s-write/env.txt" 2> /dev/null | tail -n 1 | cut -d' ' -f3 || true)"
@@ -411,7 +422,7 @@ case "$OUT" in
             d="$HERE/results/$s-write"
             [ -f "$d/RAN" ] && [ "$(cat "$d/LINE")" = "$(setting_line "$s")" ] || refuse "$s-write has no run with the present pins"
         done
-        { cat settings.tsv; for v in "${VERSIONS[@]}"; do printf 'tiervec-%s\ttiervec\t%s\t%s\t%s\n' "$v" "${PARAMS[$v]}" "$v" "${COMMIT[$v]}"; done; } > "$R/settings-all.tsv"
+        { cat settings.tsv; echo; for s in "${!SETTING[@]}"; do [[ "$s" != *-room ]] || printf '%s\trabitq\t%s\n' "$s" "${SETTING[$s]}"; done; for v in "${VERSIONS[@]}"; do printf 'tiervec-%s\ttiervec\t%s\t%s\t%s\n' "$v" "${PARAMS[$v]}" "$v" "${COMMIT[$v]}"; done; } > "$R/settings-all.tsv"
         for v in "${VERSIONS[@]}"; do printf '%s\t%s\t%s\n' "$v" "${COMMIT[$v]}" "${PARAMS[$v]}"; done > "$R/CANDIDATES"
         for t in tiervec-aging.tsv tiervec-1m.tsv; do
             grep -q '^[^#]' "$t" 2> /dev/null || refuse "$t has no figures: the version tests come first" 2

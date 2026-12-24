@@ -119,6 +119,7 @@ ROWS = [
     ("maintenance still owed at the end (s)", lambda r: r["maintain"]["drain"]["wall_s"], 1, ""),
     ("its CPU (s)", lambda r: r["maintain"]["drain"]["cpu_s"], 1, ""),
     ("full cleanups", lambda r: r["maintain"]["full_cleanups"], 0, ""),
+    ("capacity doublings (RaBitQ: its reserve outgrown)", lambda r: doublings(r), 0, ""),
     (*NOT_FOUND, 0, ""),
     (*ASKED, 0, ""),
     ("rows not found when asked again later", lambda r: r["late_probe_not_found"], 0, ""),
@@ -206,12 +207,20 @@ def read(kit, names):
             continue
         if not r["maintain"]["drain"]["complete"]:
             notes.append(f"{d.name} on {host}: cleanup not finished: maintenance was still owed when the driver stopped waiting, so its CPU figure is a lower bound")
+        if doublings(r):
+            notes.append(f"**WARNING** {d.name} on {host}: capacity_doublings {doublings(r)}: the reserve was outgrown and the graph copied under the lock, a cost of our adapter's choice, not of the library")
         if stopped_early(r):
             cell["stopped"] += 1
             notes.append(f"{d.name} on {host}: stopped early at {r['ops_done']} of {r['ops']} operations")
         else:
             cell["runs"].append(r)
     return groups, notes
+
+
+def doublings(r):
+    """The most capacity_doublings that the adapter reported at any point of a run, or None for an adapter that has no such count."""
+    stats = [r.get("adapter_stats_load"), r.get("adapter_stats_end"), *(c.get("adapter_stats") for c in r["checkpoints"])]
+    return max((s["capacity_doublings"] for s in stats if s and "capacity_doublings" in s), default=None)
 
 
 def table(cells, names, rows, counts_too=True):

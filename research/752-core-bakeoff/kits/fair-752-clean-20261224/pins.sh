@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # bash pins.sh <commit>: sets DRIVER_SHA and ADAPTERS_SHA of config.env to one merged commit and writes SHA256SUMS. Before the first run only.
-# It refuses while settings.tsv (6 settings of each library at least) or versions.tsv (1 to 6 versions) is incomplete, or the commit lacks what the kit needs.
+# It refuses while settings.tsv (6 settings of each library at least) or versions.tsv (1 to 8 versions) is incomplete, or the commit lacks what the kit needs.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; cd "$HERE"
 refuse() { echo "pins: $1" >&2; exit 2; }

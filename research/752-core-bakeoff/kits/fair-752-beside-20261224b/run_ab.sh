@@ -69,12 +69,14 @@ if [ "$OUT" = build ]; then
     SRC="$WORK/tiervec"
     [ -d "$SRC/.git" ] || git clone -q "$REPO" "$SRC"
     git -C "$SRC" fetch -q origin && git -C "$SRC" checkout -q --detach "$DRIVER_SHA" || fail "checkout of $DRIVER_SHA"
+    # include/ is not compared: DRIVER_SHA adds comments and an optional capability to bakeoff.h, no declaration (BK_ABI_VERSION is checked at load)
     # the copied adapters must be what DRIVER_SHA has, and the stream the same; faiss and rabitq changed (parallel searches) and are built here
     A=research/752-core-bakeoff/adapters
     git -C "$SRC" diff --quiet "$TIERVEC_SHA" "$DRIVER_SHA" -- "$A" research/stream-common ":(exclude)$A/faiss" ":(exclude)$A/rabitq" ||
         fail "a copied adapter or the stream code differs between the two commits"
     (cd "$SRC/research/752-core-bakeoff" && CARGO_TARGET_DIR="$WORK/target" cargo build --release --locked -j 4) > "$R/build.log" 2>&1 || { tail -n 30 "$R/build.log"; fail build; }
     # FAISS itself is read from the final's work folder; RaBitQ-Library is built in a tree, so its source is copied first
+    rm -rf "$WORK/third/rabitq"  # a copy of an earlier try has read-only files under .git
     mkdir -p "$WORK/third/rabitq/src" && cp -a "$FINAL_WORK/third/rabitq/src/." "$WORK/third/rabitq/src/" || fail "copy of the RaBitQ source"
     { make -B -C "$SRC/$A/faiss" FAISS_ROOT="$FINAL_WORK/third/faiss" && JOBS=4 make -B -C "$SRC/$A/rabitq" RABITQ_ROOT="$WORK/third/rabitq"; } >> "$R/build.log" 2>&1 || { tail -n 30 "$R/build.log"; fail "build of faiss or rabitq"; }
     copy() { cp "$1" "$BIN/$2.new" && [ "$(sha256sum < "$1")" = "$(sha256sum < "$BIN/$2.new")" ] && mv "$BIN/$2.new" "$BIN/$2" || fail "copy of $1"; }
@@ -83,7 +85,7 @@ if [ "$OUT" = build ]; then
     copy "$B/adapters/vsag/build/libbk_vsag.so" libbk_vsag.so
     for a in faiss rabitq; do
         copy "$SRC/$A/$a/build/libbk_$a.so" "libbk_$a.so"
-        params='{}'; [ "$a" != faiss ] || params='{"index":"hnswsq","rerank_k":2000}'
+        params="$(awk -F'\t' -v s="$a" '$1==s{print $3}' picked.tsv)"  # the setting that is measured
         mkdir -p "$WORK/tmp/conformance-$a"
         "$BIN/bakeoff" conformance --adapter "$BIN/libbk_$a.so" --work "$WORK/tmp/conformance-$a" --params "$params" > "$R/conformance-$a.txt" 2>&1 || fail "conformance $a"
     done

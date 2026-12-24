@@ -72,7 +72,8 @@ def measures(r, o, h):
         "of which anonymous": (r["rss_anon_end_kib"] / 1024, 0),
         "CPU s per 1,000 operations": (r["cpu_s_per_1000_ops"], 2),
         "kB written per changed row": (r["bytes_written_per_changed_row"] / 1000, 1),
-        "open s": (o["open_ms"] / 1000, 2),
+        "open s, as the run left it": (o["open_ms"] / 1000, 2),
+        "rows replayed at that open": (o.get("replayed_rows"), 0),
         "disk in total MB": (db + side, 0),
         "host rows read per search for the recheck": (bg["rows_per_search"], 1),
         "deleted rows returned": (r["violations_deleted_returned"], 0),
@@ -116,6 +117,10 @@ for d in map(pathlib.Path, args):
     m = measures(r, o, h)
     after = json.loads((d / "retrain.json").read_text()) if (d / "retrain.json").exists() else {}
     m.update({name: (after.get(key), dec) for name, key, dec in AFTER})
+    c = d / "open-clean.json"
+    clean = json.loads(c.read_text().splitlines()[0]) if c.exists() and c.read_text().strip() else {}
+    m["open s, after a clean close"] = (clean["open_ms"] / 1000 if clean else None, 2)
+    m["rows replayed after a clean close"] = (clean.get("replayed_rows"), 0)
     runs.setdefault((r["n"], r["ops"]), {}).setdefault(r["kind"], []).append(m)
     if (d / "disk.json").exists():
         disks.setdefault((r["n"], r["ops"], r["kind"]), []).append(json.loads((d / "disk.json").read_text())["disk"])
@@ -131,6 +136,7 @@ for d in map(pathlib.Path, args):
             "new rows found": r["probe_checked"] > 0 and r["probe_not_found"] == 0,
             "rows scored": len(r["checkpoints"]) == 10 and all(c["recall"] > 0 for c in r["checkpoints"]),
             "no maintenance error": r["bg"]["errors"] == 0,
+            "a clean close saves": r["kind"] != "dkm" or clean.get("replayed_rows") == 0,
             "a seal and a merge": not r["kind"].startswith("tv-") or (r["bg"]["seals"] > 0 and r["bg"]["merges"] > 0),
         }
         problems += [f"{r['kind']}: failed: {k}" for k, v in checks.items() if not v]
@@ -158,6 +164,11 @@ if any(a in VEC1 for arms in runs.values() for a in arms):
         "\nThe vec1 columns keep the vectors once, in vec1's own table (no base table). They are what the other engines are set "
         "against: read them beside either group, with the stored form in mind. A vec1 query uses one thread."
     )
+print(
+    "\nOpen s, as the run left it: the dkm runs end without the save that a close makes, so this open replays their unsaved changes, "
+    "as after a crash (the runs of the layer before had no save at close). tiervec and vec1 closed normally before their open. "
+    "After a clean close: dkm only."
+)
 for p in stopped + incomplete + problems:
     print(p)
 if smoke_ops is not None:

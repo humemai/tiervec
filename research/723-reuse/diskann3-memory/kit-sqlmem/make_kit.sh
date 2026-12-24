@@ -84,8 +84,13 @@ $NAME: the arm dkm of the kit sqlmem-723-20261224v again, with the improved Disk
 Commit $SHA. Kit v is at 17c3fba6b7ee928747060493e31e106cd7a66697.
 
 The same harness, stream, seed, rate, recall target, limits, SQLite settings, 4 cores and two disks as kit v (its README). For the arm
-dkm the program differs from kit v's only in the layer: src/lib.rs, src/graph.rs, src/snapshot.rs. Elsewhere it has new subcommands
-(filtered search) and changes to the vec1 arm and to the summary, which a run of dkm does not execute.
+dkm the program differs from kit v's in the layer (src/lib.rs, src/graph.rs, src/snapshot.rs) and in the lines of src/arms.rs that
+read its new setting DKM_SAVE_ON_CLOSE and write its new counters full_scans and reloads. Its other changes are subcommands (filtered
+search, replaycheck) and the vec1 arm, which a run of dkm does not execute.
+
+Open times: the layer now saves at a clean close. The stream of a run ends with that save off (DKM_SAVE_ON_CLOSE=0), and the first
+open (open.json) replays the unsaved changes, as after a crash: that is what kit v's runs measured. Then one open with the save on,
+and one more open after that clean close (open-clean.json). The table has both.
 
 Labels: build; smoke; truth-1m; 1m-dkm-r1-bulk; 1m-dkm-r2-bulk; 1m-dkm-r3-home; summary. Work folders: sqlmem-723w-work on each disk.
 Data copies and truth files of kit v are linked, not written again, after their checksums match (the pool against the first rows of the

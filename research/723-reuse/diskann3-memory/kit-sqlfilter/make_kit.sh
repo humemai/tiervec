@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Writes a kit folder for one pushed commit:  bash make_kit.sh <commit, 40 hex> <output dir> [kit name]
 set -euo pipefail
-SHA="${1:?commit}"; DEST="${2:?output dir}"; NAME="${3:-sqlfilter-723-20261224}"
+SHA="${1:?commit}"; DEST="${2:?output dir}"; NAME="${3:-sqlfilter-723-20261224b}"
 K="$(cd "$(dirname "$0")" && pwd)"
 [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "give the full commit" >&2; exit 2; }
 [ ! -e "$DEST" ] || { echo "$DEST exists: a change is a new kit" >&2; exit 2; }
@@ -11,7 +11,7 @@ cat > "$DEST/config.env" <<EOT
 # Pins of the kit $NAME (humemai/tiervec#723). In SHA256SUMS: a change is a new kit.
 KIT_SHA=$SHA
 REPO="\${KIT_REPO:-https://github.com/humemai/tiervec.git}"
-WORK="\${KIT_WORK:-/bulk/tk/sqlfilter-723-work}"
+WORK="\${KIT_WORK:-/home/tk/sqlfilter-723b-work}"
 POOL="\${KIT_POOL:-/bulk/tk/mmdb-data/vectors/wiki-cohere-768/wikipedia_base_prefix1M.bin}"
 QUERIES="\${KIT_QUERIES:-/bulk/tk/mmdb-data/vectors/wiki-cohere-768/wikipedia_query.bin}"
 N=1000000
@@ -24,7 +24,8 @@ Commit $SHA.
 
 Engines: exact (no index: SQL compares the rows that the condition selects with vec1_cos_distance, what HumemDB does up to 100,000
 selected rows), tiervec (SqliteIndex over items.v, SearchParams::filter with allowed_count), dkm (DiskANN3 with a change log in
-SQLite, Index::search_filtered over base(id, v); its row set is sorted, inside the timed set), vec1-flat and vec1-ivf (the settings of
+SQLite, Index::search_filtered over base(id, v); its row set is sorted, inside the timed set; it compares exactly, without the graph,
+when the set is at most 2,000 rows or 2% of the rows, so its 1 percent cases at this size do not walk the graph), vec1-flat and vec1-ivf (the settings of
 kit sqlmem-723-20261224v). vec1 answers in two ways: with its own metadata-column filter, and by returning all rows in order and keeping
 the first that pass (what HumemDB does above 100,000 selected rows); IVF ranks 200 of them again by their exact vectors.
 

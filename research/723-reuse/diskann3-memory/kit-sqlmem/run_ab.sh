@@ -12,7 +12,7 @@
 #                          it leaves, and for vec1-ivf a retrain; with a quota of 4 cores (timed). arm dkm tv-seg-rc vec1-ivf vec1-flat,
 #                          i 1 2 3, disk bulk home. The databases of the run are removed when its figures are taken.
 #   summary                one table of every run of this kit
-# Results: results/$OUT/{result.jsonl, open.json, retrain.json (vec1-ivf), disk.json, host.json, console.txt, env.txt}. host.json: what else
+# Results: results/$OUT/{result.jsonl, open.json, open-clean.json (dkm), retrain.json (vec1-ivf), disk.json, host.json, console.txt, env.txt}. host.json: what else
 # used the host during a timed run (the run of the other lane included).
 # Exit: 0 ran (the table says whether the limits are met), 2 usage or SHA256SUMS, 3 the program failed, 4 precondition, 5 cpus.
 set -euo pipefail
@@ -105,9 +105,17 @@ run() { # n ops truth arm outdir; the database stays in $w until the open time i
     local db="$w/$kind-write-$1-r1.db"
     # the settings of dkm come from the environment: the defaults of the program, but for these
     local with=(env -u DKM_RERANK -u DKM_SIGMAS DKM_APPLY=background DKM_THREADS="$BUILD_THREADS")
-    "${with[@]}" "$BIN" stream --metric "$METRIC" --arm "$kind" --n "$1" --ops "$2" --mix write --rate 200 --target "$TARGET" --pool "$DATA_POOL" \
+    # dkm saves at a clean close. Its stream ends without that save, so that the first open replays the unsaved changes, as after a
+    # crash (the open that the older runs measured); then one open that saves at its close, and one open after that clean close
+    local save=1
+    [ "$kind" = dkm ] && save=0
+    "${with[@]}" DKM_SAVE_ON_CLOSE="$save" "$BIN" stream --metric "$METRIC" --arm "$kind" --n "$1" --ops "$2" --mix write --rate 200 --target "$TARGET" --pool "$DATA_POOL" \
         --queries "$DATA_QUERIES" --truth "$3" --work "$w" --out "$5/result.jsonl" >> "$R/console.txt" 2>&1 &&
-        "${with[@]}" "$BIN" opentime --arm "$kind" --metric "$METRIC" --db "$db" 2>> "$R/console.txt" >> "$5/open.json" &&
+        "${with[@]}" DKM_SAVE_ON_CLOSE="$save" "$BIN" opentime --arm "$kind" --metric "$METRIC" --db "$db" 2>> "$R/console.txt" >> "$5/open.json" &&
+        if [ "$kind" = dkm ]; then
+            "${with[@]}" DKM_SAVE_ON_CLOSE=1 "$BIN" opentime --arm "$kind" --metric "$METRIC" --db "$db" >> "$R/console.txt" 2>&1 &&
+                "${with[@]}" DKM_SAVE_ON_CLOSE=1 "$BIN" opentime --arm "$kind" --metric "$METRIC" --db "$db" 2>> "$R/console.txt" >> "$5/open-clean.json"
+        fi &&
         if [ "$kind" = vec1-ivf ]; then
             "$BIN" vec1retrain --metric "$METRIC" --db "$db" --queries "$DATA_QUERIES" --truth "$3" --result "$5/result.jsonl" \
                 2>> "$R/console.txt" > "$5/retrain.json"
@@ -146,7 +154,7 @@ case "$OUT" in
         gen "$SMOKE_N" "$SMOKE_OPS" "$w/truth.bin" || fail "smoke truth"
         dirs=()
         for a in "${ARMS[@]}"; do
-            d="$R/$a"; mkdir -p "$d"; : > "$d/result.jsonl"; : > "$d/open.json"; disk_json "$d"
+            d="$R/$a"; mkdir -p "$d"; : > "$d/result.jsonl"; : > "$d/open.json"; rm -f "$d/open-clean.json"; disk_json "$d"
             run "$SMOKE_N" "$SMOKE_OPS" "$w/truth.bin" "$a" "$d" || fail "smoke $a"
             dirs+=("$d")
         done
@@ -174,7 +182,7 @@ case "$OUT" in
         [ "$allowed" = "${HUMEM_HOST_CPUS:-}" ] || fail "cpus $allowed, given ${HUMEM_HOST_CPUS:-none}" 5
         export DK_CACHE_MIB; DK_CACHE_MIB="$(field 1m 4)"
         # the run folder of this label, and nothing else, is removed: before the run, and when its figures are taken
-        w="$WORK/run/$OUT"; rm -rf "$w"; mkdir -p "$w"; : > "$R/result.jsonl"; : > "$R/open.json"; disk_json "$R"
+        w="$WORK/run/$OUT"; rm -rf "$w"; mkdir -p "$w"; : > "$R/result.jsonl"; : > "$R/open.json"; rm -f "$R/open-clean.json"; disk_json "$R"
         before="$(snap)"
         run "$(field 1m 2)" "$(field 1m 3)" "$t" "$arm" "$R" || { rm -rf "$w"; fail "$OUT"; }
         host_json "$before" "$(snap)" > "$R/host.json"

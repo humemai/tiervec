@@ -1361,9 +1361,7 @@ impl TieredIndex {
         let mut granted = None;
         let fits = || {
             let held = Self::held_by(&w) + self.maint.merge_reserved.load(Ordering::Acquire);
-            Self::budgeted(&pinned)
-                || self.memory_room() == u64::MAX
-                || held + asked.0 + grow <= self.memory_budget()
+            self.memory_room() == u64::MAX || held + asked.0 + grow <= self.memory_budget()
         };
         if grow > 0 && fits() {
             match self.permit(BuildKind::Seal, (asked.0 + grow, asked.1), "a seal", rows) {

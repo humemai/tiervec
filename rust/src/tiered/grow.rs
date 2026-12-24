@@ -34,7 +34,10 @@ impl TieredIndex {
         self.grow_base(w, cfg, how, rows).map_or(0, |i| {
             // the slots, the arrays, and at most every chunk of the codes and of the 1-bit records, which an id that comes back writes in
             let dim = self.dim as u64;
-            let per = 4 * (1 + 2 * u64::from(cfg.graph.m)) + 56 + dim + crate::rabitq::records::record_bytes(self.dim) as u64;
+            let per = 4 * (1 + 2 * u64::from(cfg.graph.m))
+                + 56
+                + dim
+                + crate::rabitq::records::record_bytes(self.dim) as u64;
             (w.segs[i].rows() + rows) as u64 * per
         })
     }
@@ -56,7 +59,11 @@ impl TieredIndex {
                 return Ok(false);
             };
             // the settings of the tier, not of this seal: the records of the base are carried whatever the size of the tail
-            (Arc::clone(&w.segs[i]), w.segs[i].hidden_bits(), w.cfg.one_bit_walk)
+            (
+                Arc::clone(&w.segs[i]),
+                w.segs[i].hidden_bits(),
+                w.cfg.one_bit_walk,
+            )
         };
         base.segment.verify_vectors()?;
         let vectors: Vec<_> = rows.iter().map(|r| (r.0, r.1, r.2.vector())).collect();

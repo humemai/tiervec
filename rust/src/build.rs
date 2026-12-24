@@ -708,7 +708,10 @@ impl GraphBuilder {
             // the loader checks each offset alone, so the span of this row is checked here
             let span = seg.grown.is_none().then(|| (seg.off0[r], seg.off0[r + 1]));
             if span.is_some_and(|(a, b)| a > b || b as usize > seg.edges0.len()) {
-                return Err(Error::corrupt("L0_OFF", format!("row {r} has no valid span")));
+                return Err(Error::corrupt(
+                    "L0_OFF",
+                    format!("row {r} has no valid span"),
+                ));
             }
             layers.push(seg.links0(r).to_vec());
             if level >= 1 {

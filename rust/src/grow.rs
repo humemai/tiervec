@@ -36,7 +36,17 @@ pub(crate) fn takes(seg: &Segment) -> bool {
 /// the rows of a segment as construction reads them, decoded once per step
 struct Decoded(HashMap<u32, Arc<[f32]>>);
 
+/// the most rows that the cache of a growth holds; a growth that filled it would else hold much of the graph as fp32
+const DECODED_ROWS: usize = 8192;
+
 impl Decoded {
+    /// between two rows of a growth
+    fn trim(&mut self) {
+        if self.0.len() > DECODED_ROWS {
+            self.0.clear();
+        }
+    }
+
     fn get(&mut self, seg: &Segment, row: u32) -> Arc<[f32]> {
         Arc::clone(
             self.0
@@ -168,6 +178,27 @@ impl Segment {
         }
         let at = b as usize + l - 1;
         &self.up_edges[self.up_off[at] as usize..self.up_off[at + 1] as usize]
+    }
+
+    /// the loader checks each offset alone; a growth reads and rewrites the spans, so they are checked before it
+    fn check_upper(&self) -> Result<(), Error> {
+        if self.up_off.windows(2).any(|w| w[0] > w[1])
+            || self
+                .up_off
+                .last()
+                .is_some_and(|&e| e as usize > self.up_edges.len())
+        {
+            return Err(Error::corrupt("UP_OFF", "offsets out of order".to_string()));
+        }
+        for (r, (&b, &level)) in self.up_idx.iter().zip(&self.level).enumerate() {
+            if level > 0 && (b < 0 || b as usize + usize::from(level) >= self.up_off.len()) {
+                return Err(Error::corrupt(
+                    "UP_IDX",
+                    format!("row {r} has no valid upper layers"),
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn set_upper(&mut self, r: u32, l: usize, list: &[u32]) {
@@ -386,6 +417,7 @@ impl Segment {
             ));
         };
         let (n, m, ef) = (self.info.n, self.info.m as usize, ef.max(1));
+        self.check_upper()?;
         let is_dead = |r: usize| dead.get(r >> 6).is_some_and(|w| w >> (r & 63) & 1 != 0);
         // where each new row goes
         let mut at = Vec::with_capacity(added.len());
@@ -393,10 +425,9 @@ impl Segment {
         let mut end = n;
         let mut seen = std::collections::HashSet::with_capacity(added.len());
         for &(id, _, v) in added {
-            if v.len() != self.info.dim || !v.iter().all(|x| x.is_finite()) {
-                return Err(Error::Argument(format!(
-                    "row {id}: not a finite vector of this dimension"
-                )));
+            // any value is taken, as a build takes it: a seal that fails on one row would leave the frozen tail for good
+            if v.len() != self.info.dim {
+                return Err(Error::Argument(format!("row {id}: wrong dimension")));
             }
             let held = self.row_of(id);
             if !seen.insert(id) || held.is_some_and(|r| !is_dead(r)) {
@@ -527,6 +558,7 @@ impl Segment {
             if i > 0 && i % 32 == 0 {
                 tick(i as u64)?;
             }
+            cache.trim();
             let lv = usize::from(out.level[row as usize]);
             let top = out.info.max_level;
             // the upper layers: down to the layer of the row, then a beam on each of its layers

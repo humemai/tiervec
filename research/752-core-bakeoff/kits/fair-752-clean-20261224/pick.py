@@ -240,15 +240,23 @@ def best_two(by_name):
 
 
 def core_table(library, names, found, usual):
-    """Prints the best two of a library on each core type. found: (setting, core) -> its runs."""
-    said = {}
-    for core in sorted({c for n, c in found if n in names}, key=lambda c: c != usual):
+    """Prints the best two of a library on each core type, and says when their order differs over the settings that have runs on both.
+    found: (setting, core) -> its runs."""
+    cores = sorted({c for n, c in found if n in names}, key=lambda c: c != usual)
+    for core in cores:
         two = best_two([(n, merged(found[n, core])) for n in names if (n, core) in found])
-        said[core] = [n for n, _ in two]
         word = {"p": "performance", "e": "efficiency"}[core] + " cores" + (" (the pick's)" if core == usual else "")
-        print(f"{library}: best on {word}: " + ", ".join(f"{n} {cost(r):.3f}{'' if r['meets_limits'] else ' (not every limit)'} (runs {len(found[n, core])})" for n, r in two))
-    if len(said) == 2 and len(set(map(tuple, said.values()))) == 2:
-        print(f"{library}: THE ORDER DIFFERS between the core types")
+        said = []
+        for n, r in two:
+            doubled = any(r2 and doublings(r2) for r2 in found[n, core])
+            marks = ("" if r["meets_limits"] else " (not every limit)") + (" (capacity doubled: not taken)" if doubled else "")
+            said.append(f"{n} {cost(r):.3f}{marks} (runs {len(found[n, core])})")
+        print(f"{library}: best on {word}: " + ", ".join(said))
+    common = [n for n in names if all((n, c) in found for c in cores)]
+    if len(cores) == 2 and len(common) >= 2:
+        first, second = ([n for n, _ in best_two([(n, merged(found[n, c])) for n in common])] for c in cores)
+        if first != second:
+            print(f"{library}: THE ORDER DIFFERS between the core types, over the {len(common)} settings run on both: {first} and {second}")
 
 
 def pick(runs):

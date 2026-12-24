@@ -243,11 +243,15 @@ aging_pool() { # source n ops seed settle out extra...
 }
 # a RaBitQ row whose settings run outgrew its reserve runs again as <row>-room with a larger one, which stands in its place in the pick (pick.py)
 room_rows() {
-    local s p
+    local s p d c
     for s in "${!SETTING[@]}"; do
-        [ "${SETLIB[$s]}" = rabitq ] && [[ "$s" != *-room ]] && [ -f "$HERE/results/$s-write/RAN" ] && [ "$(cat "$HERE/results/$s-write/LINE")" = "$(setting_line "$s")" ] || continue
-        p="$(uv run --no-project python -I -B "$HERE/pick.py" room "$HERE/results/$s-write" "${SETTING[$s]}")" || refuse "$s-write: cannot read its result"
-        [ -z "$p" ] || { SETTING[$s-room]="$p"; SETLIB[$s-room]=rabitq; }
+        [ "${SETLIB[$s]}" = rabitq ] && [[ "$s" != *-room ]] || continue
+        c="$(core_of rabitq)" # run 1 and every repeat on the usual core type: the runs a pick reads
+        for d in "$HERE/results/$s-write" "$HERE/results/$s-write-$c-r"[2-5]; do
+            [ -f "$d/RAN" ] && [ "$(cat "$d/LINE")" = "$(setting_line "$s" "$c")" ] || continue
+            p="$(uv run --no-project python -I -B "$HERE/pick.py" room "$d" "${SETTING[$s]}")" || refuse "${d##*/}: cannot read its result"
+            [ -z "$p" ] || { SETTING[$s-room]="$p"; SETLIB[$s-room]=rabitq; break; }
+        done
     done
 }
 type_word() { if [ "$1" = p ]; then echo performance; else echo efficiency; fi; }
@@ -363,7 +367,8 @@ case "$KIND_OF_OUT" in
         labels=(data truth-dev)
         while IFS=$'\t' read -r name _; do case "$name" in '' | '#'*) ;; *) labels+=("$name-write") ;; esac; done < "$d/kit/settings.tsv"
         for v in "${two[@]}"; do labels+=("tiervec-$v-write"); done
-        labels+=("$(awk -F'\t' '!/^#/ && NF {print $1; exit}' "$d/kit/settings.tsv")-write-e-r2") # one repeat, which the pick reads
+        s1="$(awk -F'\t' '!/^#/ && NF {print $1; exit}' "$d/kit/settings.tsv")"
+        labels+=("$s1-write-e-r2" "$s1-write-p-r2") # repeats on both core types: one of them is a second run of the pick's median
         labels+=(pick smoke order truth-100k truth-aging-100k truth-aging-1m)
         read -r -a timed_ones <<< "$REHEARSAL_RUNS"
         [[ " $REHEARSAL_RUNS " != *-1m-write-* ]] || labels+=(truth-1m)

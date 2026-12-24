@@ -233,6 +233,9 @@ def read(kit, names):
         cell = groups.setdefault((size, test, host, core), {}).setdefault(name, {"runs": [], "stopped": 0, "failed": [], "env": {}})
         state = (d / "RAN").read_text().strip()
         cell["env"][d.name] = run_env((d / "env.txt").read_text())
+        first_three = cell.setdefault("first", {})  # label -> result of rounds 1 to 3, None for one without a result
+        if d.name.endswith(("-r1", "-r2", "-r3")):
+            first_three[d.name] = None
         if state != "result":
             cell["failed"].append(f"{d.name}: {state}")
             continue
@@ -245,6 +248,8 @@ def read(kit, names):
             notes.append(f"{d.name} on {host}: cleanup not finished: maintenance was still owed when the driver stopped waiting, so its CPU figure is a lower bound")
         if doublings(r):
             notes.append(f"**WARNING** {d.name} on {host}: capacity_doublings {doublings(r)}: the reserve was outgrown and the graph copied under the lock, a cost of our adapter's choice, not of the library")
+        if d.name in first_three:
+            first_three[d.name] = r
         if stopped_early(r):
             cell["stopped"] += 1
             notes.append(f"{d.name} on {host}: stopped early at {r['ops_done']} of {r['ops']} operations")
@@ -318,21 +323,22 @@ def by_checkpoint(cells, names):
 
 def aging_end(cells, names, size, test, core):
     """The safety rule, run by run, and at 1m who needs the long run."""
-    shown = [n for n in names if n in cells and cells[n]["runs"]]
+    shown = [n for n in names if n in cells and (cells[n]["runs"] or cells[n].get("first"))]
     if not shown:
         return
     print("The end of each run against its middle (the safety rule; tenth 5 to tenth 10, and checkpoints 4 to 6 against 8 to 10):\n")
     print("| run | search p50 in the stream (ms) | mean recall@10 | own memory (MiB) | still worse |\n|---|---|---|---|---|")
     need = []
     for n in shown:
-        said = [(r["label"], still_worse(r)) for r in cells[n]["runs"]]
+        every = {**{r["label"]: r for r in cells[n]["runs"]}, **cells[n].get("first", {})}
+        said = [(label, still_worse(r) if r else None) for label, r in sorted(every.items())]
         for label, x in said:
             if x is None:
                 print(f"| {label} | did not get to the end | | | |")
                 continue
             search, recall, memory, what = x
             print(f"| {label} | {search[0]:.3f} to {search[1]:.3f} | {recall[0]:.4f} to {recall[1]:.4f} | {memory[0]:.0f} to {memory[1]:.0f} | {', '.join(what) or 'no'} |")
-        if sum(bool(x and x[3]) for _, x in said[:3]) >= 2:
+        if sum(bool(x and x[3]) for label, x in said if label.endswith(("-r1", "-r2", "-r3"))) >= 2:
             need.append(n)
     print()
     if size == "1m" and test == "aging":
@@ -415,6 +421,7 @@ def figures(cell, test):
     out = {"runs": len(runs), "total": total, "failures": failures, "meets": bool(runs) and not failures}
     out["unfinished"] = any(unfinished(r) for r in runs)
     if runs:
+        out["back-to-back"] = median(map(idle("p50"), runs))  # the pick rule's search time, in both tests
         out["recall"] = median(min(recalls(r)) for r in runs)
         for title, get, _ in MAIN:
             get = get or (idle("p50") if test == "write" else in_stream)
@@ -546,7 +553,7 @@ def better_than_lead(groups, size, names):
                 pairs.append((figures(cells[n], test), figures(cells["tiervec"], test)))
 
         def score(f):
-            return (f["search p50"] * f["CPU"]) ** 0.5
+            return (f["back-to-back"] * f["CPU"]) ** 0.5
 
         if pairs and all(a["meets"] for a, _ in pairs) and prod(score(a) / score(b) for a, b in pairs) < 1:
             out.append(n)

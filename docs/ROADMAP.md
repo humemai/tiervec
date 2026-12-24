@@ -44,7 +44,8 @@ The rules of the comparison:
 
 - **Candidates:** eight. They are the best three versions of tiervec, FAISS, DiskANN3, VSAG, Qdrant's index, and RaBitQ-Library. One tiervec version is named the lead before the main runs, and only the lead decides tiervec against the libraries. The other two are shown in full.
 - **Practice:** tiervec's versions and every library's settings are chosen on practice rows and queries that the comparison does not use. One exception: a library whose picked build effort is below 200 also runs at 200 in the first write round at 1,000,000 vectors, and the better of the two goes on.
-- **Codes:** 8 bits for all, without a recheck against more exact vectors. A first look on 1-bit codes is used where a library has one: it is built into tiervec and RaBitQ-Library, FAISS, VSAG, and Qdrant have it among their settings, and DiskANN3 has no such first look.
+- **Codes:** 8 bits for all, without a recheck against more exact vectors. A first look on 1-bit codes is allowed where a library has one: tiervec and RaBitQ-Library always use it, FAISS, VSAG, and Qdrant have it among their settings, and DiskANN3 has no such first look.
+- **Same for all:** the data, the stream, the limits, and the rule for the search effort ([#752](https://github.com/humemai/tiervec/issues/752)).
 - **Equal resources:** each run gets 2 cores of one type, 2 threads, and the same memory limit. Many runs share a machine, with changing neighbours. A table never mixes machines, sizes, or core types.
 - **Repeats:** 3 runs, and 5 when they differ by more than 5%. The median counts. No run is replaced because of its numbers.
 - **Dropping:** clear losers are dropped by a rule written before the runs.

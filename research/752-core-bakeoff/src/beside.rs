@@ -39,7 +39,8 @@ use std::time::{Duration, Instant};
 /// rabitqlib: RaBitQ-Library says "Concurrent searches are safe; the graph search only reads the index" (src/index/hnsw_index.cpp,
 /// `HnswIndex::search`), and the adapter's `bk_search` holds its lock shared and keeps everything else in locals. FAISS is not listed:
 /// its wiki allows concurrent searches, but the adapter prepares every query in one buffer of the handle (`h->scratch` in `search_rows`,
-/// before the lock).
+/// before the lock). bakeoff.h does not promise two searches to an adapter that makes no claim, and RaBitQ's adapter keeps one error
+/// text per handle: after two searches that fail at once it may be garbled. Such a run has failed either way.
 const PARALLEL_SEARCHES: [&str; 1] = ["rabitqlib"];
 
 /// What a search holds: the reader's side of the lock, or all of it when the adapter may not take two searches at once.
@@ -90,8 +91,14 @@ impl Gate {
     /// An untimed search from the writing thread. Under the lock it takes the writer's side (the adapter may not take two searches at
     /// once), and what a measured search waits for it is taken out of its latency.
     pub fn probe<T>(&self, f: impl FnOnce() -> T) -> T {
+        let asked = Instant::now();
         let _g = self.write();
-        let t = Instant::now();
+        // searches that share the lock are kept out from the moment the probe asks for it, while the ones inside finish
+        let t = if self.exclusive {
+            Instant::now()
+        } else {
+            asked
+        };
         let r = f();
         if self.gated {
             // recorded before the lock is given up, so a search that waited for it sees it
@@ -161,6 +168,9 @@ struct Ctx<'a> {
     pool: &'a Pool,
     qs: &'a [Vec<f32>],
     effort: f64,
+    /// the highest effort of the grid: where a row that a probe missed is looked for again
+    top: f64,
+    searchers: usize,
     max_lag_s: f64,
     stop: AtomicBool,
     /// the first operation that passed the lag limit (0: none), and the live rows after the writes that were applied
@@ -238,6 +248,12 @@ fn search_phase(c: &Ctx, queries: &[(usize, usize)], rate: f64) -> Res<Ran> {
         if c.stop.load(SeqCst) {
             break;
         }
+        // several searchers move their schedules by every probe of the phase, so that they stay due at the same moments; one searcher
+        // moves by what it waited (below)
+        if c.searchers > 1 {
+            let all = c.gate.probed(begun, Instant::now());
+            pace.untimed(all.saturating_sub(pace.shift()));
+        }
         pace.wait_for(j + 1);
         let t = Instant::now();
         let guard = c.gate.search();
@@ -256,7 +272,9 @@ fn search_phase(c: &Ctx, queries: &[(usize, usize)], rate: f64) -> Res<Ran> {
         } else {
             Duration::ZERO
         };
-        pace.untimed(probe);
+        if c.searchers == 1 {
+            pace.untimed(probe);
+        }
         let probe = probe.as_micros() as u64;
         let wait = ((locked - t).as_micros() as u64).saturating_sub(probe);
         let (us, sch) = (us.saturating_sub(probe), sch.saturating_sub(probe));
@@ -363,7 +381,6 @@ fn write_phase(
     let mut ran = Ran::default();
     let begun = Instant::now();
     let caps = c.idx.caps();
-    let top = caps.effort_grid.last().copied().unwrap_or(c.effort);
     let mut pace = Pacer::start(rate);
     for (j, &(i, op)) in writes.iter().enumerate() {
         if c.stop.load(SeqCst) {
@@ -436,7 +453,7 @@ fn write_phase(
             };
             if !found(c.effort)? {
                 probes.not_found += 1;
-                if found(top)? {
+                if found(c.top)? {
                     probes.found_at_top += 1;
                 }
             }
@@ -627,6 +644,8 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
         pool: &pool,
         qs: &qs,
         effort,
+        top: grid.last().copied().unwrap_or(effort),
+        searchers: search_threads,
         max_lag_s,
         stop: AtomicBool::new(false),
         aborted_at: AtomicU64::new(0),
@@ -824,6 +843,7 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
         let wait_s = |l: &Lat| l.wait.iter().sum::<u64>() as f64 / 1e6;
         let search_lock = match (ctx.gate.gated, ctx.gate.exclusive) {
             (false, _) => "none",
+            (true, _) if search_threads == 1 => "one searcher: never beside a write",
             (true, false) => "shared: searches run beside each other, never beside a write",
             (true, true) => "exclusive: one call at a time",
         };

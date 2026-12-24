@@ -2,22 +2,27 @@
 //! seeded stream (200 operations per second, latency from the scheduled start), score ten checkpoints against the exact answers, and write
 //! one JSON line in the shape of the #723 result line, with the memory split and the adapter's own stats added.
 use crate::Args;
+use crate::callstats::{self, Calls};
 use crate::ffi::{Adapter, Index};
-use crate::memstat::{self, DiskIo, Sampler};
+use crate::maint::Maint;
+use crate::memstat::{self, DiskIo, Now, Sampler, ThreadClock};
+use crate::truth::{self, Ranges};
 use bakeoff_stream::Res;
-use bakeoff_stream::aging::{Aging, AgingSpec, SCORED, read_truth_aging, slope};
-use bakeoff_stream::data::{Bin, K, NCK, Op, Workload, check_ops, exact, read_queries, read_truth};
+use bakeoff_stream::aging::{Aging, AgingSpec, slope};
+use bakeoff_stream::data::{Bin, K, Op, Workload, exact, read_queries};
 use bakeoff_stream::pace::Pacer;
 use bakeoff_stream::proc::{cpu_s, status};
-use bakeoff_stream::score::{Lat, choose_effort, meets_limits, pct, recall};
+use bakeoff_stream::score::{
+    Lat, NEAR_BEST, RECALL_LIMIT, choose_effort, meets_limits, pct, recall,
+};
 use memmap2::Mmap;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 pub const PIN: &str = env!("CARGO_PKG_VERSION");
@@ -27,7 +32,10 @@ pub const PIN: &str = env!("CARGO_PKG_VERSION");
 pub struct Pool {
     pub map: Mmap,
     pub d: usize,
+    /// rows from `base` on
     pub rows: usize,
+    /// the row of the file that `row(0)` is (`--first-row`)
+    base: usize,
 }
 impl Pool {
     pub fn open(p: &str) -> Res<Pool> {
@@ -42,11 +50,43 @@ impl Pool {
             return Err(format!("{p}: implausible dimension {d}").into());
         }
         let rows = (map.len() - 8) / (d * 4);
-        Ok(Pool { map, d, rows })
+        Ok(Pool {
+            map,
+            d,
+            rows,
+            base: 0,
+        })
+    }
+    /// The file from row `first` on.
+    pub fn open_from(p: &str, first: usize) -> Res<Pool> {
+        let mut pool = Pool::open(p)?;
+        if first > pool.rows {
+            return Err(format!(
+                "--first-row {first}: the pool file holds {} rows",
+                pool.rows
+            )
+            .into());
+        }
+        pool.base = first;
+        pool.rows -= first;
+        Ok(pool)
+    }
+    /// Reads rows `0..n` into the page cache and maps them, so that they are resident before the adapter opens and its own file pages can be
+    /// told from the pool's. False when the kernel cannot.
+    pub fn populate(&self, n: usize) -> bool {
+        let len = 8 + (self.base + n.min(self.rows)) * self.d * 4;
+        let from = if self.base == 0 {
+            0
+        } else {
+            8 + self.base * self.d * 4
+        };
+        self.map
+            .advise_range(memmap2::Advice::PopulateRead, from, len - from)
+            .is_ok()
     }
     pub fn row(&self, i: usize) -> &[f32] {
         assert!(i < self.rows, "pool row {i} of {}", self.rows);
-        let off = 8 + i * self.d * 4;
+        let off = 8 + (self.base + i) * self.d * 4;
         let b = &self.map[off..off + self.d * 4];
         assert_eq!(b.as_ptr() as usize % 4, 0);
         // SAFETY: in bounds, 4-byte aligned (page base + 8 + multiple of 4), f32 has no invalid bit patterns
@@ -54,7 +94,7 @@ impl Pool {
     }
     pub fn rows_from(&self, i: usize, n: usize) -> &[f32] {
         assert!(i + n <= self.rows);
-        let off = 8 + i * self.d * 4;
+        let off = 8 + (self.base + i) * self.d * 4;
         let b = &self.map[off..off + n * self.d * 4];
         // SAFETY: as in `row`
         unsafe { std::slice::from_raw_parts(b.as_ptr() as *const f32, n * self.d) }
@@ -139,6 +179,34 @@ impl Drop for MaintThread {
     fn drop(&mut self) {
         self.shut();
     }
+}
+
+/// Queries whose search time a checkpoint reports; all scored queries are searched once for recall.
+const LATENCY_QUERIES: usize = 100;
+
+/// A checkpoint's recall over all scored queries, and the search times of the first `LATENCY_QUERIES` of them (the second and third of
+/// three passes).
+pub(crate) fn score(
+    idx: &Index,
+    qs: &[Vec<f32>],
+    truth: &[Vec<u32>],
+    effort: f64,
+) -> Res<(f64, Vec<u64>)> {
+    let m = qs.len().min(LATENCY_QUERIES);
+    let (first, lat) = recall_on(idx, &qs[..m], &truth[..m], effort, 3)?;
+    let r = if m == qs.len() {
+        first
+    } else {
+        recall_on(idx, qs, truth, effort, 1)?.0
+    };
+    Ok((r, lat))
+}
+
+/// A vector of `n` entries that is resident before it is used, so that filling it does not count as memory of the adapter.
+fn resident<T: Clone>(n: usize, any: T) -> Vec<T> {
+    let mut v = vec![any; n];
+    v.clear();
+    v
 }
 
 /// The stream of the run: one of the frozen mixes, or the aging workload (`--mix aging`).
@@ -265,8 +333,56 @@ fn at_grid_top(effort: f64, grid: &[f64]) -> bool {
     grid.last().is_some_and(|top| effort >= *top)
 }
 
-/// The search effort: the least of the adapter's grid whose recall@10 on the tuning queries reaches `target`, or `fixed`. Returns the
-/// effort, whether the target is met, and the sweep for the result line.
+/// The bisection between two grid values stops when they are this close, as a share of the upper one (or 1 apart).
+pub const EFFORT_STEP: f64 = 0.02;
+
+/// The search effort, one rule for every adapter. The grid is tried in ascending order up to the first value whose recall@10 on the tuning
+/// queries reaches `target`; when none does, the least recall that `choose_effort` accepts takes the target's place. Then the integers between
+/// that value and the grid value before it are bisected, down to a step of `EFFORT_STEP`, and the least effort that was tried and reaches it
+/// is taken. `measure(effort, bisecting)` returns the recall. Returns the effort, its recall, and whether the target is met.
+pub(crate) fn search_effort(
+    grid: &[f64],
+    target: f64,
+    mut measure: impl FnMut(f64, bool) -> Res<f64>,
+) -> Res<(f64, f64, bool)> {
+    let mut recalls = Vec::new();
+    for &e in grid {
+        let r = measure(e, false)?;
+        recalls.push((e, r));
+        if r >= target {
+            break; // grid values are ascending
+        }
+    }
+    let (at, met) = choose_effort(&recalls, target).ok_or("empty effort grid")?;
+    let best = recalls.iter().map(|x| x.1).fold(f64::MIN, f64::max);
+    let need = if met {
+        target
+    } else if best >= RECALL_LIMIT {
+        (best - NEAR_BEST).max(RECALL_LIMIT) - 1e-9
+    } else {
+        best - NEAR_BEST - 1e-9
+    };
+    let i = recalls.iter().position(|x| x.0 == at).unwrap_or(0);
+    let (mut hi, mut hi_recall) = recalls[i];
+    if i > 0 {
+        let mut lo = recalls[i - 1].0;
+        if lo.fract() == 0.0 && hi.fract() == 0.0 {
+            while hi - lo > (hi * EFFORT_STEP).floor().max(1.0) {
+                let mid = ((lo + hi) / 2.0).floor();
+                let r = measure(mid, true)?;
+                if r >= need {
+                    (hi, hi_recall) = (mid, r);
+                } else {
+                    lo = mid;
+                }
+            }
+        }
+    }
+    Ok((hi, hi_recall, met))
+}
+
+/// `search_effort` on the index, or `fixed`. Returns the effort, whether the target is met, and the sweep for the result line (in the order
+/// tried).
 pub(crate) fn tune_effort(
     idx: &Index,
     tune: &[Vec<f32>],
@@ -276,21 +392,23 @@ pub(crate) fn tune_effort(
     grid: &[f64],
 ) -> Res<(f64, bool, Vec<Value>)> {
     let mut sweep = Vec::new();
-    let mut recalls = Vec::new();
-    for &e in grid {
+    let mut measure = |e: f64, bisect: bool| -> Res<f64> {
         let (r, mut lat) = recall_on(idx, tune, tune_truth, e, 2)?;
-        sweep.push(json!({"setting": e, "tune_recall": r, "p50_us": pct(&mut lat, 0.5), "p99_us": pct(&mut lat, 0.99)}));
-        recalls.push((e, r));
-        if fixed_effort.is_none() && r >= target {
-            break; // grid values are ascending: the first that reaches the target is the least
-        }
-    }
+        sweep.push(json!({"setting": e, "tune_recall": r, "p50_us": pct(&mut lat, 0.5), "p99_us": pct(&mut lat, 0.99), "bisect": bisect}));
+        Ok(r)
+    };
     let (effort, target_met) = match fixed_effort {
         Some(e) => {
+            for &g in grid {
+                measure(g, false)?;
+            }
             let (r, _) = recall_on(idx, tune, tune_truth, e, 1)?;
             (e, r >= target)
         }
-        None => choose_effort(&recalls, target).ok_or("empty effort grid")?,
+        None => {
+            let (e, _, met) = search_effort(grid, target, measure)?;
+            (e, met)
+        }
     };
     Ok((effort, target_met, sweep))
 }
@@ -298,18 +416,22 @@ pub(crate) fn tune_effort(
 pub fn run_cmd(a: &Args) -> Res<()> {
     let adapter = Adapter::load(&a.req("adapter"))?;
     let caps = &adapter.caps;
-    let (n, ops): (usize, usize) = (a.num("n", None), a.num("ops", None));
-    let (seed, rep): (u64, usize) = (a.num("seed", Some(1)), a.num("rep", Some(1)));
+    let mix = a.req("mix");
+    let stream = truth::Stream::from_args(a, &mix)?;
+    let (n, ops, seed) = (stream.n, stream.ops, stream.seed);
+    let rep: usize = a.num("rep", Some(1));
     // the effort is chosen at a small margin above the limit of 0.95 that is judged: the choice is made once, after the load, on other queries
     // than the scored ones, and the data changes afterwards. Without it a library sits on the limit and passes or fails by chance.
     let target: f64 = a.num("target", Some(0.97));
-    let mix = a.req("mix");
     let aging = mix == "aging";
     // the stream of #723 runs at 200 operations per second, the aging stream at 300 (see README)
     let rate: f64 = a.num("rate", Some(if aging { 300.0 } else { 200.0 }));
     let max_lag_s: f64 = a.num("max-lag-s", Some(30.0));
     let threads: u32 = a.num("threads", Some(3));
-    let tune_n: usize = a.num("tune-queries", Some(1000));
+    let ranges = Ranges::from_args(a)?;
+    // a row is probed again this many writes after its write (0: not)
+    let late_after: u64 = a.num("late-probe-writes", Some(5000));
+    let max_drain = Duration::from_secs_f64(a.num("max-drain-s", Some(1800.0)));
     let (metric, metric_name) = metric_code(&a.get("metric").unwrap_or_else(|| "cos".into()))?;
     if !caps.metrics.iter().any(|m| m == metric_name) {
         return Err(format!(
@@ -350,60 +472,42 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         memstat::pin_cpus(c)?;
     }
 
-    let pool = Pool::open(&a.req("pool"))?;
-    let bin = Bin::open(&a.req("pool"))?;
+    let shape = stream.shape();
+    let truth_path = a.req("truth");
+    let head = truth::header(
+        &stream,
+        &shape,
+        &ranges,
+        &a.req("pool"),
+        &a.req("queries"),
+        metric_name,
+    )?;
+    let truth = truth::read(&truth_path, &head)?;
+    let pool = Pool::open_from(&a.req("pool"), ranges.first_row)?;
+    let bin = Bin::open_from(&a.req("pool"), ranges.first_row)?;
     let dim = pool.d;
-    if !aging && n + ops > pool.rows && n + (ops as f64 * 0.72) as usize > pool.rows {
-        return Err(format!("the pool file holds {} rows: {n} to load and up to {ops} fresh vectors to write do not fit", pool.rows).into());
-    }
-    check_ops(ops)?;
-    let nsc = if aging { SCORED } else { NCK }; // queries scored at each checkpoint
-    let qs = read_queries(&a.req("queries"), 5000)?;
-    if qs.first().is_none_or(|q| q.len() != dim) {
-        return Err(format!("the query file has another dimension than the pool ({dim})").into());
-    }
-    if tune_n == 0 || qs.len() < nsc + tune_n {
-        return Err(format!(
-            "--tune-queries {tune_n}: the {} queries must hold the {nsc} scored ones and, after them, at least one tuning query",
-            qs.len()
-        )
-        .into());
-    }
-    // the checkpoints after the load: (operation, label). The frozen mixes score at each tenth; the aging stream also right after its burst
-    // and a while later (the length of that wait is in the header of its truth file).
-    let (truth, mut w, ck_ops): (_, Stream, Vec<(usize, &str)>) = if aging {
-        let (settle_ops, truth) = read_truth_aging(&a.req("truth"), n, ops)?;
-        let spec = AgingSpec {
-            n,
-            ops,
-            settle_ops,
-            seed,
-        };
-        let layout = Aging::layout(spec);
-        if pool.rows != layout.total() {
-            return Err(format!("the pool file holds {} rows, the aging stream of n={n} ops={ops} needs the {} of `bakeoff aging-pool`", pool.rows, layout.total()).into());
+    // `--populate 0` leaves the rows to be read when the stream first needs them (for the test of that read; the memory figures then hold
+    // the pool's pages)
+    let pool_populated = a.num("populate", Some(1u8)) != 0 && pool.populate(shape.rows);
+    let (qs, mut w, ck_ops): (_, Stream, Vec<(usize, &str)>) = {
+        let qs = read_queries(&a.req("queries"), 5000)?;
+        match stream.aging() {
+            Some(spec) => (
+                qs,
+                Stream::Age(Box::new(Aging::new(spec, Aging::layout(spec).ordered))),
+                spec.checkpoints(),
+            ),
+            None => {
+                let step = (ops / 10).max(1);
+                (
+                    qs,
+                    Stream::Std(Workload::new(seed, n, 5000, &mix)),
+                    (1..=10).map(|c| (c * step, "tenth")).collect(),
+                )
+            }
         }
-        (
-            truth,
-            Stream::Age(Box::new(Aging::new(spec, layout.ordered))),
-            spec.checkpoints(),
-        )
-    } else {
-        let step = (ops / 10).max(1);
-        (
-            read_truth(&a.req("truth"))?,
-            Stream::Std(Workload::new(seed, n, 5000, &mix)),
-            (1..=10).map(|c| (c * step, "tenth")).collect(),
-        )
     };
-    if truth.len() != 1 + ck_ops.len() {
-        return Err(format!(
-            "the truth file has {} checkpoints, {} expected",
-            truth.len(),
-            1 + ck_ops.len()
-        )
-        .into());
-    }
+    let (scored, tune) = ranges.queries(&qs);
     let init = w.initial();
     if !init
         .iter()
@@ -414,13 +518,30 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     }
     let ids0: Vec<u64> = init.iter().map(|(id, _)| *id as u64).collect();
 
-    // the tuning queries: the last ones of the query file, separate from the scored ones (0..NCK) at every checkpoint; the effort is
-    // chosen on them, the same way for every adapter, and they are never scored
-    let tune: Vec<Vec<f32>> = qs[qs.len() - tune_n..].to_vec();
+    // the tuning queries are separate from the scored ones; the effort is chosen on them, the same way for every adapter, and they are
+    // never scored
     let tune_truth = exact(&bin, &tune, w.map(), metric == 0);
 
     let work = Path::new(&a.req("work")).to_path_buf();
     fs::create_dir_all(&work)?;
+    // the latency record is made resident now, so that the driver's memory does not grow by it during the stream
+    let mut cls: [Lat; 4] = Default::default(); // search, add, update, delete
+    for (l, m) in cls
+        .iter_mut()
+        .zip([shape.searches, shape.adds, shape.updates, shape.deletes])
+    {
+        l.us = resident(m, 1);
+        l.sch = resident(m, 1);
+        l.at = resident(m, 1);
+        l.wait = resident(m, 1);
+    }
+    let mut calls: [Calls; 4] = [shape.searches, shape.adds, shape.updates, shape.deletes]
+        .map(|m| Calls::with_room(resident(m, 1)));
+    let pool_resident = |pool: &Pool| {
+        let (s, e) = pool.span();
+        memstat::mapping_rss_kib(s, e)
+    };
+    let pool_resident_before = pool_resident(&pool);
     let sampler = Sampler::start();
     memstat::reset_hwm();
     let base = memstat::now();
@@ -475,7 +596,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let (effort, target_met, sweep) =
         tune_effort(&idx, &tune, &tune_truth, fixed_effort, target, &grid)?;
     // the first checkpoint, scored (not used for the choice)
-    let (r0, mut lat0) = recall_on(&idx, &qs[..nsc], &truth[0], effort, 3)?;
+    let (r0, mut lat0) = score(&idx, &scored, &truth[0], effort)?;
     let mut ckpt0 = json!({"ckpt": 0, "op": 0, "live": w.len(), "recall": r0, "idle_p50_us": pct(&mut lat0, 0.5), "idle_p99_us": pct(&mut lat0, 0.99)});
     if aging {
         let m = memstat::now();
@@ -494,40 +615,20 @@ pub fn run_cmd(a: &Args) -> Res<()> {
 
     // ---- the stream
     let io3 = DiskIo::read();
-    let stop = Arc::new(AtomicBool::new(false));
-    let maint_calls = Arc::new(AtomicU64::new(0));
-    let maint_busy_us = Arc::new(AtomicU64::new(0));
-    let maint_err = Arc::new(std::sync::Mutex::new(None::<String>));
-    let inline_maint = caps.maintain && !caps.maintain_concurrent;
-    let maint_thread = (caps.maintain && caps.maintain_concurrent).then(|| {
-        let (idx, stop2, calls, busy, err) = (
-            idx.clone(),
-            stop.clone(),
-            maint_calls.clone(),
-            maint_busy_us.clone(),
-            maint_err.clone(),
-        );
-        MaintThread::start(stop.clone(), move || {
-            while !stop2.load(Relaxed) {
-                let t = Instant::now();
-                match idx.maintain(20_000) {
-                    Ok(true) => {
-                        calls.fetch_add(1, Relaxed);
-                        busy.fetch_add(t.elapsed().as_micros() as u64, Relaxed);
-                    }
-                    Ok(false) => std::thread::sleep(Duration::from_millis(1)),
-                    Err(e) => {
-                        *err.lock().unwrap() = Some(e.to_string());
-                        return;
-                    }
-                }
-            }
-        })
-    });
-
-    let mut cls: [Lat; 4] = Default::default(); // search, add, update, delete
     let (mut viol, mut notfound, mut notfound_at_top_found, mut checked, mut written) =
         (0u64, 0u64, 0u64, 0u64, 0usize);
+    // the second probe of a probed row, `late_after` writes later: (the write count it is due at, id, pool row)
+    let mut late = VecDeque::<(u64, u32, usize)>::new();
+    let (mut writes, mut late_checked, mut late_notfound, mut late_at_top, mut late_gone) =
+        (0u64, 0u64, 0u64, 0u64, 0u64);
+    let top = grid.last().copied().unwrap_or(effort);
+    let mut maint = Maint::start(idx.clone());
+    let driver_clock = ThreadClock::of_this_thread();
+    // CPU of the driver's own work in the untimed blocks, taken out of the stream's CPU
+    let (mut untimed_cpu, mut blocks_by_thread) = (0f64, 0u64);
+    // the driver's own reads and notes around each call: CPU of the calling thread, taken out too
+    let (mut read_cpu, caller) = (0f64, callstats::Thread::this());
+    let mut own = Vec::<f32>::with_capacity(dim);
     let mut ck: Vec<Value> = vec![ckpt0];
     let (mut next_ck, mut dels, mut burst_us, mut burst_s) =
         (0usize, 0usize, Vec::<u64>::new(), 0f64);
@@ -561,23 +662,41 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         } else {
             pace.wait_for(i - skipped);
         }
+        // the vector the call is given is read before the timer starts: a page of the pool file that is not in memory is the driver's wait,
+        // not the library's
+        let r0 = driver_clock.s();
+        let (class, source) = match op {
+            Op::Search(qi) => (0, Some(qs[qi].as_slice())),
+            Op::Add(_, pi) => (1, Some(pool.row(pi))),
+            Op::Update(_, pi) => (2, Some(pool.row(pi))),
+            Op::Delete(_) => (3, None),
+        };
+        let (read_from, m0) = (Instant::now(), caller.mark());
+        // a query is in the driver's memory, so it is always copied
+        let keeps = caps.borrows_vectors && class != 0;
+        let v: &[f32] = source.map_or(&[], |s| callstats::ready(s, keeps, &mut own));
+        let m1 = caller.mark();
+        if source.is_some() {
+            calls[class].read(read_from, m0, m1);
+        }
+        read_cpu += driver_clock.s() - r0;
         let t = Instant::now();
         let (c, probe): (usize, Option<(u32, usize)>) = match op {
-            Op::Search(qi) => {
-                let (ids, _) = idx.search(&qs[qi], K, effort)?;
+            Op::Search(_) => {
+                let (ids, _) = idx.search(v, K, effort)?;
                 viol += violations(&ids, w.map());
                 (0, None)
             }
             Op::Add(id, pi) => {
-                idx.add(id as u64, pool.row(pi))?;
+                idx.add(id as u64, v)?;
                 (1, Some((id, pi)))
             }
             Op::Update(id, pi) => {
                 if caps.native_update {
-                    idx.update(id as u64, pool.row(pi))?;
+                    idx.update(id as u64, v)?;
                 } else {
                     idx.remove(id as u64)?;
-                    idx.add(id as u64, pool.row(pi))?;
+                    idx.add(id as u64, v)?;
                 }
                 (2, Some((id, pi)))
             }
@@ -587,14 +706,19 @@ pub fn run_cmd(a: &Args) -> Res<()> {
                 (3, None)
             }
         };
-        if inline_maint && c != 0 {
-            let t = Instant::now();
-            while idx.maintain(20_000)? {
-                maint_calls.fetch_add(1, Relaxed);
-            }
-            maint_busy_us.fetch_add(t.elapsed().as_micros() as u64, Relaxed);
+        if c != 0 && !maint.inline_after_write() {
+            return Err(
+                format!("bk_maintain failed: {}", maint.error().unwrap_or_default()).into(),
+            );
         }
         let us = t.elapsed().as_micros() as u64;
+        let sch = pace.latency_us(us);
+        let r1 = driver_clock.s();
+        let m2 = caller.mark();
+        if !in_burst {
+            calls[c].call(us, m1, m2);
+        }
+        read_cpu += driver_clock.s() - r1;
         if in_burst {
             // not in the latency record, so not in the slowest-operation limit: reported by itself
             burst_us.push(us);
@@ -606,7 +730,6 @@ pub fn run_cmd(a: &Args) -> Res<()> {
                 pace.untimed(took);
             }
         } else {
-            let sch = pace.latency_us(us);
             cls[c].push(us, sch, i, 0, 0);
             done = i;
             if rate > 0.0 && sch as f64 > max_lag_s * 1e6 {
@@ -617,63 +740,95 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         if c == 1 || c == 2 {
             written += 1;
         }
+        if c != 0 {
+            writes += 1;
+        }
         let u0 = Instant::now();
-        if let Some((id, pi)) = probe.filter(|_| i % 20 == 0) {
-            // untimed: a row must be found right after its write (the vector queried is its own)
-            checked += 1;
-            if !idx
-                .search(pool.row(pi), K, effort)?
-                .0
-                .contains(&(id as u64))
-            {
-                notfound += 1;
-                // a lost row, or a row that the graph cannot reach at this effort? Search once more at the highest effort of the grid (untimed).
-                let top = grid.last().copied().unwrap_or(effort);
-                if idx.search(pool.row(pi), K, top)?.0.contains(&(id as u64)) {
-                    notfound_at_top_found += 1;
-                }
-            }
-        }
-        if i % 500 == 0 {
-            rss_max = rss_max.max(status("VmRSS:"));
-        }
-        if let Some((c, label)) = ck_ops
+        let probe = probe.filter(|_| i % 20 == 0);
+        let late_due = late.front().is_some_and(|x| x.0 <= writes);
+        let checkpoint = ck_ops
             .get(next_ck)
             .filter(|c| c.0 == i)
-            .map(|c| (next_ck + 1, c.1))
-        {
-            next_ck = c;
-            let (r, mut lat) = recall_on(&idx, &qs[..nsc], &truth[c], effort, 3)?;
-            let m = memstat::now();
-            let mut entry = json!({
-                "ckpt": c, "op": i, "live": w.len(), "written_over_n": written as f64 / n as f64, "recall": r,
-                "idle_p50_us": pct(&mut lat, 0.5), "idle_p99_us": pct(&mut lat, 0.99),
-                "mem": {"rss_anon_kib": m.anon_kib, "rss_file_kib": m.file_kib},
-                "adapter_stats": as_json(&idx.stats()?),
-            });
-            if aging {
-                entry["label"] = json!(label);
-                entry["renewals"] = json!(dels as f64 / n as f64);
+            .map(|c| (next_ck + 1, c.1));
+        if probe.is_some() || late_due || checkpoint.is_some() || i % 500 == 0 {
+            // no maintenance call starts while a checkpoint is scored: the time it takes is not part of the stream
+            maint.hold(checkpoint.is_some());
+            let quiet = maint.quiet();
+            let c0 = if quiet { cpu_s() } else { driver_clock.s() };
+            // untimed: a row must be found right after its write, and again later (the vector queried is its own)
+            let found = |id: u32, pi: usize| -> Res<(bool, bool)> {
+                let has = |e: f64| -> Res<bool> {
+                    Ok(idx.search(pool.row(pi), K, e)?.0.contains(&(id as u64)))
+                };
+                // a lost row, or one that the graph cannot reach at this effort? Search once more at the highest effort of the grid.
+                Ok(if has(effort)? {
+                    (true, false)
+                } else {
+                    (false, has(top)?)
+                })
+            };
+            if let Some((id, pi)) = probe {
+                checked += 1;
+                let (ok, at_top) = found(id, pi)?;
+                notfound += !ok as u64;
+                notfound_at_top_found += at_top as u64;
+                if late_after > 0 {
+                    late.push_back((writes + late_after, id, pi));
+                }
             }
-            ck.push(entry);
-            rss_max = rss_max.max(status("VmRSS:"));
+            while late.front().is_some_and(|x| x.0 <= writes) {
+                let (_, id, pi) = late.pop_front().expect("a front");
+                if w.map().get(&id) != Some(&pi) {
+                    late_gone += 1; // deleted or updated since
+                    continue;
+                }
+                late_checked += 1;
+                let (ok, at_top) = found(id, pi)?;
+                late_notfound += !ok as u64;
+                late_at_top += at_top as u64;
+            }
+            if i % 500 == 0 {
+                rss_max = rss_max.max(status("VmRSS:"));
+            }
+            if let Some((c, label)) = checkpoint {
+                next_ck = c;
+                let (r, mut lat) = score(&idx, &scored, &truth[c], effort)?;
+                let m = memstat::now();
+                let mut entry = json!({
+                    "ckpt": c, "op": i, "live": w.len(), "written_over_n": written as f64 / n as f64, "recall": r,
+                    "idle_p50_us": pct(&mut lat, 0.5), "idle_p99_us": pct(&mut lat, 0.99),
+                    "mem": {"rss_anon_kib": m.anon_kib, "rss_file_kib": m.file_kib},
+                    "adapter_stats": as_json(&idx.stats()?),
+                });
+                if aging {
+                    entry["label"] = json!(label);
+                    entry["renewals"] = json!(dels as f64 / n as f64);
+                }
+                ck.push(entry);
+                rss_max = rss_max.max(status("VmRSS:"));
+            }
+            if quiet {
+                untimed_cpu += cpu_s() - c0;
+            } else {
+                untimed_cpu += driver_clock.s() - c0;
+                blocks_by_thread += 1;
+            }
+            maint.hold(false);
         }
         pace.untimed(u0.elapsed());
     }
     let stream_s = pace.elapsed().as_secs_f64();
-    let cpu_per_1k = (cpu_s() - cpu0) / done.max(1) as f64 * 1000.0;
-    if let Some(m) = maint_thread {
-        m.stop_and_join();
-    }
+    let stream_cpu = cpu_s() - cpu0;
+    // the work that the adapter still owes counts too
+    let drain = maint.drain(max_drain);
+    let per_1k = |s: f64| s / done.max(1) as f64 * 1000.0;
+    let cpu_per_1k = per_1k((stream_cpu - untimed_cpu - read_cpu).max(0.0) + drain.cpu_s);
     let io_stream = io_since(io3);
-    let maint_failed = maint_err.lock().unwrap().clone();
+    let maint_failed = maint.error();
     let (r_anon, r_file, r_total) = sampler.peak(2);
     let (t_anon, t_file, t_total) = sampler.peak(1);
     let end = memstat::now();
-    let pool_rss = {
-        let (s, e) = pool.span();
-        memstat::mapping_rss_kib(s, e)
-    };
+    let pool_rss = pool_resident(&pool);
     let stats_end = as_json(&idx.stats()?);
     let mut size_end = 0u64;
     let mut full_end = Value::Null;
@@ -705,6 +860,11 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         as_json(&up.json()),
         as_json(&de.json()),
     );
+    let mut classes = [sj, aj, uj, dj];
+    for (class, c) in classes.iter_mut().zip(calls.iter_mut()) {
+        c.add_to(class);
+    }
+    let [sj, aj, uj, dj] = classes;
     let (p99, slowest) = (
         sj["sched_p99_us"].as_u64().unwrap_or(0),
         [&sj, &aj, &uj, &dj]
@@ -714,26 +874,63 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             .unwrap_or(0),
     );
     let verdict = maint_failed.is_none() && meets_limits(recall_min, p99, slowest, aborted > 0);
+    // what the process holds above what the driver held before the adapter was opened (the pool rows were resident by then)
+    let library = |(anon, file, total): (u64, u64, u64)| {
+        let Now {
+            anon_kib: a,
+            file_kib: f,
+            total_kib: t,
+        } = base;
+        json!({"anon_kib": anon.saturating_sub(a), "file_kib": file.saturating_sub(f), "total_kib": total.saturating_sub(t)})
+    };
+    // vectors that a borrowing adapter does not keep itself: the application has to keep them in memory and on disk
+    let kept = |rows: usize| {
+        if caps.borrows_vectors {
+            rows as u64 * dim as u64 * 4
+        } else {
+            0
+        }
+    };
+    let full = |k: &str| -> Value {
+        match (stats_end[k].as_u64(), stats_load[k].as_u64()) {
+            (Some(e), l) => json!(e.saturating_sub(l.unwrap_or(0))),
+            _ => Value::Null,
+        }
+    };
+    let tune_recall = sweep
+        .iter()
+        .rev()
+        .find(|s| s["setting"].as_f64() == Some(effort))
+        .map_or(Value::Null, |s| s["tune_recall"].clone());
     let mut line = json!({
         "arm": label, "kind": "core", "adapter": caps.raw, "vectors_borrowed": caps.borrows_vectors, "params": pj, "metric": metric_name,
-        "aborted_at_op": aborted, "ops_done": done, "cpu_s_per_1000_ops": cpu_per_1k,
+        "aborted_at_op": aborted, "ops_done": done, "cpu_s_per_1000_ops": cpu_per_1k, "cpu_s_per_1000_ops_with_untimed_without_drain": per_1k(stream_cpu),
+        "cpu": {"stream_s": stream_cpu, "untimed_s": untimed_cpu, "driver_reads_s": read_cpu, "drain_s": drain.cpu_s, "untimed_blocks_measured_on_the_driver_thread_only": blocks_by_thread,
+            "note": "cpu_s_per_1000_ops = (stream_s - untimed_s - driver_reads_s + drain_s) / ops_done * 1000; a block beside maintenance counts the driver thread only, so search worker threads of an adapter stay in"},
+        "result_version": truth::VERSION, "truth": head,
         "mix": mix, "rate": rate, "n": n, "ops": ops, "seed": seed, "rep": rep, "threads": threads,
         "setting": effort, "effort_rule": if fixed_effort.is_some() { "fixed" } else { "least effort with tune recall@10 >= target, else within 0.002 of the best, at least 0.95 when the best is" },
-        "target_met": target_met, "target": target, "tune_queries": tune_n,
-        "effort_grid": grid, "effort_at_grid_top": at_grid_top(effort, &grid),
+        "target_met": target_met, "target": target, "tune_queries": ranges.tune,
+        "effort_grid": grid, "effort_at_grid_top": at_grid_top(effort, &grid), "effort_tune_recall": tune_recall, "effort_bisect_step": EFFORT_STEP,
         "load_s": load_s, "size_after_load": size_after_load, "size_end": size_end, "live_end": w.len(),
         "size_after_load_full_vector_bytes": full_after_load, "size_end_full_vector_bytes": full_end,
-        "stream_s": stream_s, "achieved_ops_s": (done - skipped) as f64 / (stream_s - pace.shift().as_secs_f64()).max(1e-9),
+        "stream_s": stream_s, "stream_timed_s": stream_s - pace.shift().as_secs_f64(), "achieved_ops_s": (done - skipped) as f64 / (stream_s - pace.shift().as_secs_f64()).max(1e-9),
         "violations_deleted_returned": viol, "probe_checked": checked, "probe_not_found": notfound, "probe_not_found_but_found_at_top_effort": notfound_at_top_found,
+        "late_probe_after_writes": late_after, "late_probe_checked": late_checked, "late_probe_not_found": late_notfound,
+        "late_probe_not_found_but_found_at_top_effort": late_at_top, "late_probe_row_gone": late_gone, "late_probe_never_due": late.len(),
+        "vectors_caller_must_keep_bytes_after_load": kept(n), "vectors_caller_must_keep_bytes_end": kept(w.len()),
         "vmhwm_load_kib": hwm_load, "vmhwm_end_kib": status("VmHWM:"), "rss_max_stream_kib": rss_max,
         "rss_anon_end_kib": end.anon_kib, "rss_file_end_kib": end.file_kib,
         "mem": {
-            "driver_before_open": {"rss_anon_kib": base.anon_kib, "rss_file_kib": base.file_kib},
+            "driver_before_open": {"rss_anon_kib": base.anon_kib, "rss_file_kib": base.file_kib, "rss_kib": base.total_kib},
+            "library_peak_load": library((b_anon, b_file, b_total)), "library_peak_save_and_tune": library((t_anon, t_file, t_total)),
+            "library_peak_stream": library((r_anon, r_file, r_total)),
+            "pool_populated": pool_populated, "pool_resident_kib_before_open": pool_resident_before,
             "pool_mapping_rss_kib": pool_rss, "pool_file_bytes": pool.map.len(),
             "peak_load": {"anon_kib": b_anon, "file_kib": b_file, "total_kib": b_total},
             "peak_save_and_tune": {"anon_kib": t_anon, "file_kib": t_file, "total_kib": t_total},
             "peak_stream": {"anon_kib": r_anon, "file_kib": r_file, "total_kib": r_total},
-            "note": "nothing is subtracted; driver_before_open is the driver's own share (queries, truth, stream state) before the adapter exists; the pool mapping is shared with the adapter"
+            "note": "peak_* and rss_* subtract nothing; library_peak_* are the peaks less driver_before_open (the driver's queries, truth, stream state, and the pool rows, made resident first): anonymous memory and file pages of the adapter's own, total the largest sum at one time"
         },
         "loadavg_start": load1.trim(), "loadavg_end": load2.trim(), "cpus_allowed": cpus_allowed, "cpus_requested": cpus_req,
         "disk_io": {
@@ -742,7 +939,10 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             "note": "bytes of /proc/self/io of the whole process; the driver writes no file inside a window, and what its removal of a saved index cancels is in driver_removing_saved_indexes only",
         },
         "sweep": sweep, "checkpoints": ck, "adapter_stats_load": stats_load, "adapter_stats_end": stats_end,
-        "maintain": {"mode": if caps.maintain_concurrent {"thread"} else if caps.maintain {"inline"} else {"none"}, "calls_with_work": maint_calls.load(Relaxed), "busy_ms": maint_busy_us.load(Relaxed) / 1000, "error": maint_failed},
+        "maintain": {"mode": if caps.maintain_concurrent {"thread"} else if caps.maintain {"inline"} else {"none"}, "calls_with_work": maint.calls(), "busy_ms": maint.busy_ms(), "cpu_s": maint.cpu_s(), "longest_call_ms": maint.longest_call_ms(),
+            "drain": {"wall_s": drain.wall_s, "cpu_s": drain.cpu_s, "calls_with_work": drain.calls_with_work, "complete": drain.complete},
+            "full_cleanups": full("full_cleanups"), "full_cleanup_ms": full("full_cleanup_ms"), "full_cleanup_cpu_ms": full("full_cleanup_cpu_ms"),
+            "error": maint_failed},
         "search_by_tenth": by_tenth, "search": sj, "add": aj, "update": uj, "delete": dj,
         "recall_min": recall_min, "meets_limits": verdict,
         "pin": PIN,
@@ -807,7 +1007,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             (dim as u32, metric, threads),
             &pool,
             w.map(),
-            (&qs[..nsc], truth.last().unwrap(), effort),
+            (&scored, truth.last().ok_or("no checkpoint")?, effort),
             &idx,
         )?;
         line["aging"]["fresh_recall"] = ctl["fresh_recall"].clone();
@@ -833,4 +1033,42 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         return Err(format!("bk_maintain failed during the stream: {e}").into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GRID: [f64; 6] = [10.0, 20.0, 40.0, 80.0, 160.0, 320.0];
+
+    /// The effort found, and the values tried, for a recall that is a step at `at`.
+    fn step(at: f64, low: f64, high: f64, target: f64) -> (f64, f64, bool, Vec<f64>) {
+        let mut tried = Vec::new();
+        let (e, r, met) = search_effort(&GRID, target, |e, _| {
+            tried.push(e);
+            Ok(if e >= at { high } else { low })
+        })
+        .unwrap();
+        (e, r, met, tried)
+    }
+
+    #[test]
+    fn effort_is_bisected_between_the_grid_values_down_to_two_percent() {
+        for at in [41.0, 57.0, 137.0, 159.0, 201.0, 320.0] {
+            let (e, r, met, tried) = step(at, 0.9, 0.98, 0.97);
+            assert!(met && r == 0.98, "{at}");
+            assert!(e >= at && e <= at + (e * EFFORT_STEP).max(1.0), "{at}: {e}");
+            assert!(tried.len() <= 6 + 7, "{at}: {tried:?}");
+        }
+        // the first grid value already reaches the target: nothing to bisect
+        assert_eq!(step(5.0, 0.9, 0.98, 0.97).3, vec![10.0]);
+    }
+
+    #[test]
+    fn effort_without_the_target_is_the_least_near_the_best() {
+        // no value reaches 0.97: the least effort within 0.002 of the best, again between the grid values
+        let (e, r, met, _) = step(100.0, 0.90, 0.96, 0.97);
+        assert!(!met && r == 0.96);
+        assert!((100.0..=102.0).contains(&e), "{e}");
+    }
 }

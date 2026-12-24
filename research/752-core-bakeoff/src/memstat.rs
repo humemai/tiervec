@@ -28,6 +28,40 @@ pub fn now() -> Now {
     }
 }
 
+/// The CPU clock of one thread, readable from any thread.
+#[derive(Clone, Copy)]
+pub struct ThreadClock(i32);
+#[repr(C)]
+struct Ts {
+    s: i64,
+    n: i64,
+}
+unsafe extern "C" {
+    fn clock_gettime(c: i32, t: *mut Ts) -> i32;
+    fn pthread_self() -> usize;
+    fn pthread_getcpuclockid(thread: usize, clock: *mut i32) -> i32;
+}
+/// CLOCK_THREAD_CPUTIME_ID
+const THIS_THREAD: i32 = 3;
+impl ThreadClock {
+    /// The clock of the calling thread; it may be read while that thread lives.
+    pub fn of_this_thread() -> ThreadClock {
+        let mut c = THIS_THREAD;
+        // SAFETY: the calling thread, and room for one clock id
+        if unsafe { pthread_getcpuclockid(pthread_self(), &mut c) } != 0 {
+            c = THIS_THREAD;
+        }
+        ThreadClock(c)
+    }
+    /// CPU seconds of the thread so far.
+    pub fn s(&self) -> f64 {
+        let mut t = Ts { s: 0, n: 0 };
+        // SAFETY: t is a valid timespec
+        unsafe { clock_gettime(self.0, &mut t) };
+        t.s as f64 + t.n as f64 * 1e-9
+    }
+}
+
 /// Resident kB of the mappings that lie inside `[start, end)` (the pool file), from /proc/self/smaps.
 pub fn mapping_rss_kib(start: usize, end: usize) -> u64 {
     let s = fs::read_to_string("/proc/self/smaps").unwrap_or_default();

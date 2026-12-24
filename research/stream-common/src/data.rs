@@ -10,6 +10,8 @@ use std::os::unix::fs::FileExt;
 pub struct Bin {
     f: File,
     pub d: usize,
+    /// the row that `row(0)` reads (`open_from`)
+    base: usize,
 }
 impl Bin {
     pub fn open(p: &str) -> Res<Bin> {
@@ -20,12 +22,18 @@ impl Bin {
         if d == 0 || d > 65_536 {
             return Err(format!("{p}: implausible dimension {d} in the header").into());
         }
-        Ok(Bin { f, d })
+        Ok(Bin { f, d, base: 0 })
+    }
+    /// The file from row `first` on: `row(i)` reads row `first + i`, so that a run can use rows that no other run has seen.
+    pub fn open_from(p: &str, first: usize) -> Res<Bin> {
+        let mut b = Bin::open(p)?;
+        b.base = first;
+        Ok(b)
     }
     pub fn bytes(&self, i: usize) -> Vec<u8> {
         let mut b = vec![0u8; self.d * 4];
         self.f
-            .read_exact_at(&mut b, 8 + (i * self.d * 4) as u64)
+            .read_exact_at(&mut b, 8 + ((self.base + i) * self.d * 4) as u64)
             .expect("read row");
         b
     }

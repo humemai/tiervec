@@ -193,6 +193,58 @@ jobs:
         working-directory: rust
         run: cargo test --release --locked --lib lock
 
+  # The SQLite adapter (#499) on the systems that the job "test" does not cover: a host ships it there. The tests of the adapter only, because
+  # the other tests of the crate do not depend on the feature. "musl" is a static Linux build. It also compiles the adapter with the oldest
+  # rusqlite that rust/Cargo.toml allows.
+  sqlite:
+    name: SQLite adapter (${{ matrix.system }})
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: macOS
+            os: macos-latest
+            target: aarch64-apple-darwin
+          - system: Windows
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - system: musl
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: rust
+    env:
+      CARGO_BUILD_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          rustup toolchain install
+          rustup target add "$CARGO_BUILD_TARGET"
+          cargo --version
+      - name: C compiler for musl
+        if: matrix.system == 'musl'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Tests of the adapter
+        run: |
+          set -euo pipefail
+          tests=()
+          for file in tests/sqlite*.rs; do tests+=(--test "$(basename "$file" .rs)"); done
+          cargo test --release --locked -p tiervec --features sqlite-bundled,kill-points "${tests[@]}"
+      - name: The oldest rusqlite
+        if: matrix.system == 'musl'
+        run: |
+          cargo update -p rusqlite --precise 0.43.0
+          cargo check -p tiervec --all-targets --features sqlite-bundled,kill-points
+
   # Issue #426. loom and shuttle replace the primitives of rust/src/sync.rs (RUSTFLAGS selects them), so each has its own target directory and
   # its own build of the crate. Both stay far under the 10 minutes of a pull-request check: the build is most of the time.
   schedules:

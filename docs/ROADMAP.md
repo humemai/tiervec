@@ -4,7 +4,7 @@ The order of work follows the bar of the next release. Each item is a GitHub iss
 
 ## The core bake-off at 1M
 
-Decided 2026-12-21, in the milestone `Core bake-off at 1M` ([#752](https://github.com/humemai/tiervec/issues/752)). Before anything below, the bake-off compares the best existing vector index libraries and their code widths on one harness at 100,000 and 1,000,000 vectors and reads their implementations. Then tiervec continues on one engine: its own graph, or DiskANN3 ([the rule](#how-the-engine-is-picked)). The pick comes after a run at 10,000,000 vectors and a comparison inside SQLite ([the order](#how-the-libraries-are-tested)). The candidates, the harness, the limits, and the order are on the issue. #723 (DiskANN3 on SQLite at 100,000 vectors, and the survey in [REUSE-SURVEY-2026-12-18.md](REUSE-SURVEY-2026-12-18.md)) is reused, not repeated.
+Decided 2026-12-21, in the milestone `Core bake-off at 1M` ([#752](https://github.com/humemai/tiervec/issues/752)). Before anything below, the bake-off compares the best existing vector index libraries and their code widths on one harness at 100,000 and 1,000,000 vectors and reads their implementations. Then the work continues on one engine: tiervec's own graph, or one of the other libraries ([the rule](#how-the-engine-is-picked)). The pick comes after a run at 10,000,000 vectors and a comparison inside SQLite ([the order](#how-the-libraries-are-tested)). The candidates, the harness, the limits, and the order are on the issue. #723 (DiskANN3 on SQLite at 100,000 vectors, and the survey in [REUSE-SURVEY-2026-12-18.md](REUSE-SURVEY-2026-12-18.md)) is reused, not repeated.
 
 Until the bake-off picks the core, these wait: the 0.2.0 release, the ArcadeDB adapter and other adapters, the 10M and 100M gates, and the paper. The first timed runs started on 2026-12-22; the [first results](https://github.com/humemai/tiervec/issues/752#issuecomment-7957650185) are on the issue (their speed and CPU figures, and some recall and memory figures, are [superseded](#how-the-libraries-are-tested)). There is no date: the order is kept, however long it takes. The milestone `Ready for HumemDB` continues. In the 1M update test of [#723](https://github.com/humemai/tiervec/issues/723), tiervec [met every limit](https://github.com/humemai/tiervec/issues/723#issuecomment-7947304770) in all four runs on 2026-12-22 (one run each). The bake-off decides whether tiervec keeps its own core, and after that the winner goes into HumemDB.
 
@@ -36,7 +36,7 @@ Fourteen libraries were screened once, and the screening was [not a ranking](VEC
 The order:
 
 1. **100,000 and 1,000,000 vectors** of 768 dimensions, at the same time on two machines, each with a write test (constant adds, updates, and deletes) and an aging test (rows replaced oldest first while the topics drift).
-2. **10,000,000 vectors,** the write test only, with the best tiervec version and at most three other libraries. This leaves two or three candidates.
+2. **10,000,000 vectors,** the write test only, with the lead version of tiervec (below) and at most three other libraries. This leaves two or three candidates.
 3. **Inside SQLite** ([#723](https://github.com/humemai/tiervec/issues/723)), only those candidates are compared again.
 4. **The engine is picked** ([the rule](#how-the-engine-is-picked)).
 

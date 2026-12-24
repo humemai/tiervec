@@ -1,7 +1,7 @@
 // vsag (HGraph) behind the C interface of bakeoff.h (humemai/tiervec#752). C++ adapter over vsag's C++ API at the release in PIN (Apache-2.0); the source is
 // fetched by fetch.sh and built by build-deps.sh, never copied here. The C API of vsag is not used: at this release it has no remove.
 //
-// params: {"base":"sq8"|"sq4"|"sq8_uniform"|"sq4_uniform"|"fp16"|"fp32", "rerank":"fp16"|"fp32"|"none", "max_degree":32, "ef_construction":200, "remove_batch":1, "graph_type":"nsw"|"odescent"}.
+// params: {"base":"sq8"|"sq4"|"sq8_uniform"|"sq4_uniform"|"fp16"|"fp32"|"rabitq8", "rerank":"fp16"|"fp32"|"none", "max_degree":32, "ef_construction":200, "remove_batch":1, "graph_type":"nsw"|"odescent"}.
 //   base       the codes the graph walk reads (sq8 and sq4 are trained per dimension, once, in bk_build)
 //   rerank     the exact copy that the final candidates are scored with again ("use_reorder"); "none": the codes are all that is stored
 //   max_degree out-degree of the base layer (the layers above get max_degree / 2), the same meaning as R of DiskANN3 and 2*M of hnswlib and FAISS
@@ -20,6 +20,10 @@
 // N-th delete removes the N marked rows with one FORCE_REMOVE call, so one shrink; that call is N times the work under the exclusive lock.
 // vsag adds a marked label again as a second row under the same label, and FORCE_REMOVE of that label would then take the new row. So an id that is
 // added while its old row waits gets a fresh internal label (from 2^62 up; ids must be below 2^62 when N > 1) that searches translate back.
+// base "rabitq8" (vsag's split RaBitQ codes in its "fused" datacell: a 1-bit filter code and 7 more bits, 800 bytes a row at 768 dimensions before
+// the graph) is the exception: vsag's other split layout cannot add to a built index without the full vectors, and the fused one has no force
+// remove. So every delete only marks, whatever remove_batch says, the marked rows stay in memory until a rebuild (there is none), a re-added id
+// takes a new label, and bk_save writes the marks to marks.txt, which bk_load applies again.
 // vsag does not save its marks, so bk_save first removes the pending rows (a save changes the graph) and writes the fresh labels to labels.txt.
 // Updates: no call here; the driver removes and adds (vsag's UpdateVector rewrites the vector without this repair, so it is not used).
 // Threads: searches run beside adds and removes ("search_beside_write"). The library says so itself: HGraph declares SUPPORT_SEARCH_CONCURRENT,
@@ -200,9 +204,10 @@ bool parse_params(const char* json, Params* prm) {
     bad = true;
   };
   if (num(kv, "remove_batch", 1, 100000, &v, &bad)) prm->remove_batch = (size_t)v;
-  pick("base", &prm->base, {"sq8", "sq4", "sq8_uniform", "sq4_uniform", "fp16", "fp32"});
+  pick("base", &prm->base, {"sq8", "sq4", "sq8_uniform", "sq4_uniform", "fp16", "fp32", "rabitq8"});
   pick("rerank", &prm->rerank, {"fp16", "fp32", "none"});
   pick("graph_type", &prm->graph_type, {"nsw", "odescent"});
+  if (prm->base == "rabitq8" && prm->rerank != "none") bad = true;  // its rerank reads its own 8-bit code: rerank must be "none"
   return !bad && prm->max_degree <= prm->ef_construction;
 }
 
@@ -222,12 +227,14 @@ struct bk_index {
   std::unordered_map<int64_t, int64_t> label_by_id, id_by_label;  // live rows whose label is not their id
   int64_t next_label = kFreshLabel;
 
+  bool marks_only() const { return prm.base == "rabitq8"; }  // no force remove: see the top
+
   int64_t label_of(uint64_t id) const {
     auto it = label_by_id.find((int64_t)id);
     return it == label_by_id.end() ? (int64_t)id : it->second;
   }
   // 2^62 and up are the fresh labels, once there can be any
-  uint64_t id_limit() const { return prm.remove_batch > 1 || used_fresh || !label_by_id.empty() ? (uint64_t)kFreshLabel : 1ULL << 63; }
+  uint64_t id_limit() const { return marks_only() || prm.remove_batch > 1 || used_fresh || !label_by_id.empty() ? (uint64_t)kFreshLabel : 1ULL << 63; }
   bk_common::Tags tags;                               // for the filtered search
   std::unordered_map<uint32_t, uint64_t> tag_rows;    // live rows of each tag
   void retag(uint64_t id, uint32_t tag) {
@@ -266,10 +273,16 @@ bool has_length(const float* v, uint32_t dim) {
 
 std::string create_json(const bk_index* h) {
   const Params& p = h->prm;
+  // rabitq8: vsag's split RaBitQ codes, 1 bit that the walk filters by and 7 more bits that the reorder reads ("x+y split", docs rabitq_split.md)
+  const std::string codes = p.base == "rabitq8"
+      ? "\"base_quantization_type\":\"rabitq\",\"precise_quantization_type\":\"rabitq\",\"rabitq_bits_per_dim_base\":1,"
+        "\"rabitq_bits_per_dim_precise\":7,\"rabitq_bits_per_dim_query\":32,\"use_reorder\":true"
+      : "\"base_quantization_type\":\"" + p.base + "\"";
   std::string s = std::string("{\"dtype\":\"float32\",\"metric_type\":\"") + "l2" + "\",\"dim\":" + std::to_string(h->dim) +
-                  ",\"index_param\":{\"base_quantization_type\":\"" + p.base + "\",\"max_degree\":" + std::to_string(p.max_degree) +
+                  ",\"index_param\":{" + codes + ",\"max_degree\":" + std::to_string(p.max_degree) +
                   ",\"ef_construction\":" + std::to_string(p.ef_construction) + ",\"build_thread_count\":" + std::to_string(h->threads) +
-                  ",\"use_reverse_edges\":true,\"support_force_remove\":true";
+                  "";
+  s += p.base == "rabitq8" ? ",\"rabitq_fused_datacell\":true" : ",\"use_reverse_edges\":true,\"support_force_remove\":true";
   if (p.graph_type != "nsw") s += ",\"graph_type\":\"" + p.graph_type + "\"";
   if (p.rerank != "none") s += ",\"use_reorder\":true,\"precise_quantization_type\":\"" + p.rerank + "\"";
   return s + "}}";
@@ -428,6 +441,21 @@ int make(uint32_t dim, int metric, const char* params, uint32_t threads, bk_inde
       h->id_by_label[label] = id;
       h->next_label = std::max(h->next_label, label + 1);
     }
+    if (h->marks_only()) {
+      std::ifstream marks(std::string(load_path) + "/marks.txt");
+      size_t count = 0;
+      if (!(marks >> count)) return fail(nullptr, BK_E_IO, "marks.txt is missing or short");
+      for (size_t i = 0; i < count; ++i) {
+        int64_t label = 0;
+        if (!(marks >> label)) return fail(nullptr, BK_E_IO, "marks.txt is missing or short");
+        h->pending.push_back(label);
+        h->pending_set.insert(label);
+      }
+      if (count) {
+        auto removed = h->index->Remove(h->pending, vsag::RemoveMode::MARK_REMOVE);
+        if (!removed.has_value() || removed.value() != count) return fail(nullptr, BK_E_IO, "cannot apply the saved marks");
+      }
+    }
   } else if (std::string why; !new_index(h.get(), &why)) {
     return fail(nullptr, BK_E_ARG, why);
   }
@@ -549,7 +577,7 @@ int bk_remove(bk_index* h, uint64_t id) {
   if (id >= h->id_limit()) return fail(h, BK_E_ARG, "id too large (below 2^63; below 2^62 with remove_batch > 1)");
   const int64_t label = h->label_of(id);
   if (!h->built || !h->index->CheckIdExist(label)) return fail(h, BK_E_NOT_FOUND, "id is not live");
-  const bool batched = h->prm.remove_batch > 1;
+  const bool batched = h->marks_only() || h->prm.remove_batch > 1;
   auto r = h->index->Remove(label, batched ? vsag::RemoveMode::MARK_REMOVE : vsag::RemoveMode::FORCE_REMOVE);
   if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag remove: " + r.error().message);
   if (r.value() != 1) return fail(h, BK_E_INTERNAL, "vsag removed " + std::to_string(r.value()) + " rows");
@@ -566,7 +594,7 @@ int bk_remove(bk_index* h, uint64_t id) {
   }
   h->pending.push_back(label);
   h->pending_set.insert(label);
-  return h->pending.size() >= h->prm.remove_batch ? flush_removes(h) : BK_OK;
+  return !h->marks_only() && h->pending.size() >= h->prm.remove_batch ? flush_removes(h) : BK_OK;
   GUARD_END(h)
 }
 
@@ -585,7 +613,9 @@ static int search_rows(bk_index* h, const float* query, uint32_t k, double effor
   auto q = vsag::Dataset::Make();
   std::vector<float> normalized;
   q->NumElements(1)->Dim(h->dim)->Float32Vectors(unit(h, query, 1, normalized))->Owner(false);
-  const std::string how = "{\"hgraph\":{\"ef_search\":" + std::to_string(ef) + (tag ? ",\"skip_ratio\":0}}" : "}}");
+  // rabitq_one_bit_search: the documented path of split codes, where the 1-bit lower bound decides which rows get the 8-bit distance
+  const std::string how = "{\"hgraph\":{\"ef_search\":" + std::to_string(ef) + (h->prm.base == "rabitq8" ? ",\"rabitq_one_bit_search\":true" : "") +
+                          (tag ? ",\"skip_ratio\":0}}" : "}}");
   auto search = [&]() {
     if (!tag) return h->index->KnnSearch(q, k, how);
     const float ratio = (float)h->tag_rows[*tag] / (float)std::max<int64_t>(1, h->index->GetNumElements());
@@ -651,7 +681,7 @@ int bk_maintain(bk_index* h, uint64_t, uint32_t* did_work) {
 int bk_stats(bk_index* h, char* buf, size_t cap, size_t* needed) {
   if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
   GUARD_BEGIN
-  const int bits = h->prm.base.rfind("sq8", 0) == 0 ? 8 : h->prm.base.rfind("sq4", 0) == 0 ? 4 : h->prm.base == "fp16" ? 16 : 32;
+  const int bits = h->prm.base.rfind("sq8", 0) == 0 || h->prm.base == "rabitq8" ? 8 : h->prm.base.rfind("sq4", 0) == 0 ? 4 : h->prm.base == "fp16" ? 16 : 32;
   // the full-precision rows that bk_save writes: the exact copy (params rerank), and the walked rows themselves with base fp16 or fp32
   const uint64_t width = (h->prm.rerank == "fp32" ? 4 : h->prm.rerank == "fp16" ? 2 : 0) + (h->prm.base == "fp32" ? 4 : h->prm.base == "fp16" ? 2 : 0);
   const uint64_t full = (h->built ? (uint64_t)h->index->GetNumElements() : 0) * h->dim * width;
@@ -676,7 +706,9 @@ int bk_save(bk_index* h, const char* path) {
   if (access(path, F_OK) == 0) return fail(h, BK_E_IO, "path exists already");
   if (!h->built) return fail(h, BK_E_STATE, "nothing to save before bk_build");
   try {
-    if (int rc = flush_removes(h); rc != BK_OK) return rc;  // vsag does not save its marks: the rows would come back
+    if (!h->marks_only()) {
+      if (int rc = flush_removes(h); rc != BK_OK) return rc;  // vsag does not save its marks: the rows would come back
+    }
     if (mkdir(path, 0777) != 0) return fail(h, BK_E_IO, "cannot create the directory");
     std::ofstream out(std::string(path) + "/index.vsag", std::ios::binary);
     auto r = h->index->Serialize(out);
@@ -693,6 +725,13 @@ int bk_save(bk_index* h, const char* path) {
       for (const auto& [id, label] : h->label_by_id) labels << id << " " << label << "\n";
       labels.close();
       if (!labels) return fail(h, BK_E_IO, "cannot write the labels");
+    }
+    if (h->marks_only()) {
+      std::ofstream marks(std::string(path) + "/marks.txt");
+      marks << h->pending.size() << "\n";
+      for (const int64_t label : h->pending) marks << label << "\n";
+      marks.close();
+      if (!marks) return fail(h, BK_E_IO, "cannot write the marks");
     }
     if (!out || !meta) return fail(h, BK_E_IO, "cannot write the index");
     return BK_OK;

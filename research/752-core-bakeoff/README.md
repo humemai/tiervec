@@ -471,6 +471,7 @@ The code kinds rank poorly on the tiny vectors of the conformance test (2,000 ro
 | RaBitQ 1 bit FastScan, rescored | `{"index":"ivfrabitqfs","rerank_k":400}` | 1 bit per component and a few factors, plus the float32 copy |
 | float32 graph | `{"index":"hnswflat","M":32,"ef_construction":200}` | HNSW, rebuilt at 10 percent dead rows |
 | 8-bit graph | `{"index":"hnswsq","rerank_k":0}` | HNSW on 8-bit codes, no float32 copy |
+| RaBitQ graph, 1 bit then 8 | `{"index":"hnswrabitq","nb_bits":8,"rerank_k":0}` | `IndexHNSWRaBitQ`: the 8-bit distance is computed only where the 1-bit bound cannot rule a row out. L2 (unit rows under cosine), 788 bytes a row at 768 dimensions before the graph. Deletes and rebuild as in the 8-bit graph. FAISS builds the graph on 1-bit distances; at 32 dimensions some rows were not reachable with M 16 (3 conformance tests) |
 
 The number of lists is chosen from the number of rows (the power of two nearest to 4 times its square root), 4,096 at 1,000,000 rows. RaBitQ uses the query bits that FAISS sets by default (4 for `ivfrabitq`, 8 for `ivfrabitqfs`) unless `rabitq_qb` is given.
 
@@ -559,7 +560,7 @@ Not fitting: no update call; no incremental or budgeted cleanup; the vectors are
 | Part | Choice |
 | --- | --- |
 | Index | `hgraph`, graph type `nsw` (default; `graph_type` `odescent` selectable), `alpha` default, allocation blocks of 2 MiB, built as below, `max_degree` 32 (the out-degree of the base layer; the layers above get half), `ef_construction` 200 |
-| Codes (`base`) | `sq8` (default) or `sq4`, trained per dimension on the rows of the build |
+| Codes (`base`) | `sq8` (default) or `sq4`, trained per dimension on the rows of the build. `rabitq8` (with `rerank` `none`): 1 RaBitQ bit that the walk filters by and 7 more that the reorder reads, about 800 bytes a row at 768 dimensions before the graph; vsag's fused layout has no force remove and no reverse edges, so deletes only mark and the space is not reclaimed |
 | Exact copy (`rerank`) | `fp16` (default), `fp32`, or `none`. With a copy the graph is built on it, without one on the codes |
 | Delete | `FORCE_REMOVE` with `support_force_remove` and `use_reverse_edges`: the neighbours are pruned again, the last row moves into the hole, and the storage shrinks. One id per call by default; `remove_batch` N groups them (below) |
 | Update | none in the adapter (the driver removes and adds); vsag's `UpdateVector` does not do the delete repair |

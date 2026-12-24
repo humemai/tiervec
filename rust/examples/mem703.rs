@@ -22,8 +22,13 @@ mod run {
     struct Counting;
 
     fn bump(d: i64) {
-        let v = LIVE.fetch_add(d, Ordering::Relaxed) + d;
-        PEAK_LIVE.fetch_max(v, Ordering::Relaxed);
+        LIVE.fetch_add(d, Ordering::Relaxed);
+        PEAK_LIVE.fetch_max(live(), Ordering::Relaxed);
+    }
+
+    /// the bytes of the allocator and of the tails' mapped arrays
+    fn live() -> i64 {
+        LIVE.load(Ordering::Relaxed) + tiervec::tail_mapped_bytes() as i64
     }
 
     // SAFETY: every call goes to the system allocator; the counters are atomics.
@@ -86,6 +91,7 @@ mod run {
             std::thread::spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
                     PEAK_ANON.fetch_max(anon_kb(), Ordering::Relaxed);
+                    PEAK_LIVE.fetch_max(live(), Ordering::Relaxed);
                     std::thread::sleep(Duration::from_millis(20));
                 }
             })
@@ -137,13 +143,13 @@ mod run {
             added_anon as f64 / 1024.0,
             anon as f64 / 1024.0,
             mib(PEAK_LIVE.load(Ordering::Relaxed)),
-            mib(LIVE.load(Ordering::Relaxed)),
+            mib(live()),
             mi.fordblks as f64 / 1048576.0,
             mi.hblkhd as f64 / 1048576.0,
         );
         // the peaks of the merge are counted from its start, after the line of the build has its own
         if merge {
-            let (anon0, live0) = (anon_kb(), LIVE.load(Ordering::Relaxed));
+            let (anon0, live0) = (anon_kb(), live());
             PEAK_ANON.store(anon0, Ordering::Relaxed);
             PEAK_LIVE.store(live0, Ordering::Relaxed);
             let m0 = Instant::now();
@@ -159,7 +165,7 @@ mod run {
                 anon_kb() as f64 / 1024.0,
                 mib(live0),
                 mib(PEAK_LIVE.load(Ordering::Relaxed)),
-                mib(LIVE.load(Ordering::Relaxed)),
+                mib(live()),
             );
         }
         stop.store(true, Ordering::Relaxed);

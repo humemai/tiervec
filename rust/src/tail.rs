@@ -144,7 +144,7 @@ enum Words<T: Zero> {
     Heap(Vec<T>),
     #[cfg(not(any(loom, shuttle, miri)))]
     Mapped {
-        map: memmap2::MmapMut,
+        map: memmap2::MmapRaw,
         len: usize,
     },
 }
@@ -159,7 +159,11 @@ impl<T: Zero> Words<T> {
                 && let Ok(map) = memmap2::MmapMut::map_anon(bytes)
             {
                 MAPPED.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
-                return Words::Mapped { map, len };
+                // `MmapRaw` gives the pointer without a reference to the bytes, which the atomics are written through
+                return Words::Mapped {
+                    map: map.into(),
+                    len,
+                };
             }
         }
         Words::Heap((0..len).map(|_| T::zero()).collect())
@@ -186,7 +190,7 @@ impl<T: Zero> std::ops::Deref for Words<T> {
             // writes are those of the atomics
             #[cfg(not(any(loom, shuttle, miri)))]
             Words::Mapped { map, len } => unsafe {
-                std::slice::from_raw_parts(map.as_ptr().cast::<T>(), *len)
+                std::slice::from_raw_parts(map.as_mut_ptr().cast_const().cast::<T>(), *len)
             },
         }
     }

@@ -23,7 +23,8 @@ static PEAK: AtomicUsize = AtomicUsize::new(0);
 struct Counting;
 
 fn grow(by: usize) {
-    let now = NOW.fetch_add(by, Ordering::Relaxed) + by;
+    // the large arrays of a tail are mapped memory, which does not pass through the allocator
+    let now = NOW.fetch_add(by, Ordering::Relaxed) + by + tiervec::tail_mapped_bytes();
     PEAK.fetch_max(now, Ordering::Relaxed);
 }
 
@@ -68,7 +69,7 @@ fn vector(i: u64) -> Vec<u8> {
 
 /// runs `step` and returns the most bytes that the program held above what it held at the start
 fn peak_over<T>(step: impl FnOnce() -> T) -> (usize, T) {
-    let start = NOW.load(Ordering::Relaxed);
+    let start = NOW.load(Ordering::Relaxed) + tiervec::tail_mapped_bytes();
     PEAK.store(start, Ordering::Relaxed);
     let out = step();
     (PEAK.load(Ordering::Relaxed).saturating_sub(start), out)

@@ -32,7 +32,9 @@ impl TieredIndex {
     /// the bytes that a growth copies beside what a build of its rows takes: the link slots, the arrays of one value a row and the marks
     pub(super) fn grow_extra(&self, w: &Writer, cfg: &Config, how: Layout, rows: usize) -> u64 {
         self.grow_base(w, cfg, how, rows).map_or(0, |i| {
-            let per = 4 * (1 + 2 * u64::from(cfg.graph.m)) + 56;
+            // the slots, the arrays, and at most every chunk of the codes and of the 1-bit records, which an id that comes back writes in
+            let dim = self.dim as u64;
+            let per = 4 * (1 + 2 * u64::from(cfg.graph.m)) + 56 + dim + crate::rabitq::records::record_bytes(self.dim) as u64;
             (w.segs[i].rows() + rows) as u64 * per
         })
     }
@@ -47,13 +49,14 @@ impl TieredIndex {
         if rows.is_empty() {
             return Ok(false);
         }
-        let (base, hidden) = {
+        let (base, hidden, records) = {
             let w = lock(&self.write);
             self.check_open()?;
             let Some(i) = self.grow_base(&w, cfg, how, rows.len()) else {
                 return Ok(false);
             };
-            (Arc::clone(&w.segs[i]), w.segs[i].hidden_bits())
+            // the settings of the tier, not of this seal: the records of the base are carried whatever the size of the tail
+            (Arc::clone(&w.segs[i]), w.segs[i].hidden_bits(), w.cfg.one_bit_walk)
         };
         base.segment.verify_vectors()?;
         let vectors: Vec<_> = rows.iter().map(|r| (r.0, r.1, r.2.vector())).collect();
@@ -69,7 +72,7 @@ impl TieredIndex {
         })?;
         // the records of the base, with those of the rows that were written
         let held = base.segment.one_bit.load().as_ref().clone();
-        if cfg.one_bit_walk
+        if records
             && let Some(records) = held
             && let Some(q) = &segment.sq8
         {
@@ -82,7 +85,7 @@ impl TieredIndex {
         grown_effort(
             &mut segment,
             base.segment.info(),
-            added.len(),
+            (taken.len(), added.len()),
             cfg.build_threads as usize,
             &closed,
         )?;

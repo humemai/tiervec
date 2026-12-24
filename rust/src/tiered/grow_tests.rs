@@ -230,3 +230,37 @@ fn growth_is_deterministic_and_saves_as_a_normal_segment() {
     s.t.close();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// the 1-bit records of the large graph are carried by a seal of few rows, not dropped and made again
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_growth_carries_the_one_bit_records() {
+    let dim = 512;
+    let row = |id: i64| -> Vec<f32> {
+        let mut x = (id as u64 + 3).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        (0..dim)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 40) as f32 / (1u64 << 24) as f32 - 0.5
+            })
+            .collect()
+    };
+    let t = TieredIndex::create_with(dim, Metric::Cosine, config(), SumOrder::Scalar).unwrap();
+    for id in 0..2500 {
+        t.add(id, &row(id)).unwrap();
+    }
+    assert!(t.seal_now().unwrap());
+    let records = |t: &TieredIndex| lock(&t.write).segs[0].segment.one_bit_bytes();
+    let before = records(&t);
+    assert!(before > 0);
+    for id in 2500..2600 {
+        t.add(id, &row(id)).unwrap();
+    }
+    t.delete(5).unwrap();
+    t.add(5, &row(9000)).unwrap();
+    assert!(t.seal_now().unwrap());
+    assert!(records(&t) > before);
+    assert_eq!(lock(&t.write).segs[0].rows(), 2600);
+}

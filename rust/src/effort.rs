@@ -87,14 +87,14 @@ impl Carried {
 pub(crate) fn grown_effort(
     seg: &mut Segment,
     base: &SegmentInfo,
-    added: usize,
+    (removed, added): (usize, usize),
     threads: usize,
     stop: Stop<'_>,
 ) -> Result<(), Error> {
     if seg.info.n < MEASURE_MIN_ROWS {
         return Ok(());
     }
-    let carried = Carried::over(base, 0, added);
+    let carried = Carried::over(base, removed, added);
     if carried.holds(seg.info.n) {
         carried.put(seg);
         return Ok(());

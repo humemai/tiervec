@@ -705,6 +705,11 @@ impl GraphBuilder {
             let level = seg.level[r] as usize;
             let bad = || Error::corrupt("UP_IDX", format!("row {r} has no valid upper layers"));
             let mut layers: Vec<Vec<u32>> = Vec::with_capacity(level + 1);
+            // the loader checks each offset alone, so the span of this row is checked here
+            let span = seg.grown.is_none().then(|| (seg.off0[r], seg.off0[r + 1]));
+            if span.is_some_and(|(a, b)| a > b || b as usize > seg.edges0.len()) {
+                return Err(Error::corrupt("L0_OFF", format!("row {r} has no valid span")));
+            }
             layers.push(seg.links0(r).to_vec());
             if level >= 1 {
                 // the reader checks each value of `up_idx` alone, so the span of this row is checked here

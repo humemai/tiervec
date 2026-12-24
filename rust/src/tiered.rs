@@ -1351,11 +1351,36 @@ impl TieredIndex {
         // permit covered.
         let how = self.layout_of(&w);
         let mut pinned = self.pinned(&w.cfg, how);
-        let mut asked = self.check_budget(&w, rows, &pinned, how, "a seal", Build::Seal)?;
-        if !beside {
-            asked.0 += self.grow_extra(&w, &pinned, how, rows); // a seal beside a merge grows nothing
+        let asked = self.check_budget(&w, rows, &pinned, how, "a seal", Build::Seal)?;
+        // a growth copies arrays of the large graph, and asks for that room too. A seal beside a merge grows nothing
+        let grow = if beside {
+            0
+        } else {
+            self.grow_extra(&w, &pinned, how, rows)
+        };
+        let mut granted = None;
+        let fits = || {
+            let held = Self::held_by(&w) + self.maint.merge_reserved.load(Ordering::Acquire);
+            Self::budgeted(&pinned)
+                || self.memory_room() == u64::MAX
+                || held + asked.0 + grow <= self.memory_budget()
+        };
+        if grow > 0 && fits() {
+            match self.permit(BuildKind::Seal, (asked.0 + grow, asked.1), "a seal", rows) {
+                Err(Error::BuildRefused { .. }) => {}
+                permit => granted = Some(permit?),
+            }
         }
-        let (permit, records) = self.permit(BuildKind::Seal, asked, "a seal", rows)?;
+        let (permit, records) = match granted {
+            Some(granted) => granted,
+            None => {
+                if grow > 0 {
+                    // no room to grow: this seal builds a segment of its own, which the next merge folds in
+                    pinned.merge_mode = crate::config::MergeMode::Rebuild;
+                }
+                self.permit(BuildKind::Seal, asked, "a seal", rows)?
+            }
+        };
         pinned.one_bit_walk = records > 0; // carried through the build
         if w.frozen.is_none() {
             let fresh = TailWriter::configured(

@@ -79,6 +79,8 @@ A library with no eligible setting still enters the final. Of its runs that were
 
 **When no effort reaches the target of 0.97,** the run takes the least effort whose recall is within 0.002 of the best of its grid, and never one below the limit of 0.95 when the best is above it. I changed this after a check at 20,000 vectors and before any run of the tuning. The codes of some libraries cannot reach 0.97 without a recheck, and the first form of the rule, the effort with the best recall, made them pay for it: vsag got an effort of 2,000 for a recall of 0.9595, where 240 gives 0.9576.
 
+**tiervec is tuned a second time** (`fair-752-tune-100k-20261224c`), with the same six settings, data, and rule, because its code changed after the first tuning began: adds cost fewer instructions, and it holds less memory. The final runs the newer code, so its pick must come from runs of that code. The first six runs are reported too. The driver, its stream and scorer, and the adapters of the other libraries are the same files at both commits; `pick` checks that.
+
 **Final** (`fair-752-1m-20261224`): the picked settings at 1,000,000 vectors and 600,000 operations, seed 1, three rounds. The kit refuses another order:
 
 | Round | Order |

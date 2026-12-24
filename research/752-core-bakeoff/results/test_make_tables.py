@@ -139,6 +139,21 @@ def test_a_library_whose_runs_all_failed_enters_with_its_first_setting():
     assert setting == "a" and why.startswith("NONE ELIGIBLE")
 
 
+def test_the_runs_of_one_library_can_come_from_another_kit():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        (tmp / "settings.tsv").write_text("a-s1\ta\t{}\na-s2\ta\t{1}\nb-s1\tb\t{}\nb-s2\tb\t{1}\n")
+        for kit, cheap in (("one", "s1"), ("two", "s2")):
+            for s in ("a-s1", "a-s2", "b-s1", "b-s2"):
+                run = tmp / kit / f"{s}-write"
+                run.mkdir(parents=True)
+                (run / "RAN").write_text("result")
+                (run / "result.jsonl").write_text(json.dumps(result(1 if s.endswith(cheap) else 2, 1)) + "\n")
+        args = ["--settings", str(tmp / "settings.tsv"), "--results", str(tmp / "one"), "--out", str(tmp / "out.tsv")]
+        assert pick.main([*args, "--results-of", f"b={tmp / 'two'}"]) == 0
+        assert (tmp / "out.tsv").read_text() == "a\ta\t{}\nb\tb\t{1}\n"
+
+
 def test_links_of_diskann3_are_its_hard_limit():
     assert m.links("diskann3", {"R": 32}) == "32 + slack"
     assert m.links("diskann3", {"R": 32, "max_degree": 40}) == "40"
@@ -147,9 +162,13 @@ def test_links_of_diskann3_are_its_hard_limit():
 
 def test_the_two_kits_share_the_script_and_the_settings():
     kits = Path(__file__).resolve().parents[1] / "kits"
-    tune, final = kits / "fair-752-tune-100k-20261224b", kits / "fair-752-1m-20261224"
+    first, tune, final = (kits / f"fair-752-{x}" for x in ("tune-100k-20261224b", "tune-100k-20261224c", "1m-20261224"))
     for name in ("run_ab.sh", "settings.tsv"):
         assert (tune / name).read_bytes() == (final / name).read_bytes(), name
+    assert (first / "settings.tsv").read_bytes() == (final / "settings.tsv").read_bytes()
+    # five libraries keep their runs of the first kit: it must run a setting as the final does
+    parts = [(k / "run_ab.sh").read_text().split("\none() {")[1].split("\n# the final's order")[0] for k in (first, final)]
+    assert parts[0] == parts[1] and "\ntimed() {" in parts[0]
     rows = [line.split("\t") for line in (tune / "settings.tsv").read_text().splitlines()]
     assert len({r[0] for r in rows}) == 36
     for library in ("tiervec", "faiss", "qdrant", "diskann3", "vsag", "rabitq"):

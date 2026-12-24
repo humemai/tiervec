@@ -181,6 +181,7 @@ fn run() {
         let mut params = t.default_params(10).compact_ef(ef);
         params = params.one_bit_descent(std::env::args().any(|a| a == "--upper1bit"));
         params = params.early_marks(std::env::args().any(|a| a == "--marks"));
+        params = params.expand(arg("--wide", "2").parse().unwrap());
         params = params.integer_tail(!std::env::args().any(|a| a == "--tail-float"));
         // `--scan`: no walk, an exact scan on the codes; what the codes alone can reach
         if std::env::args().any(|a| a == "--scan") {
@@ -249,8 +250,13 @@ fn ab() {
     let mut s = Scratch::new();
     println!("ef\ta_mean_us\tb_mean_us\tb_over_a");
     for ef in arg("--efs", "192").split(',') {
+        // `--a-wide N` and `--b wideN`: the rows a step of each side
         let a = t.default_params(10).compact_ef(ef.parse().unwrap());
+        let a = a.expand(arg("--a-wide", "2").parse().unwrap());
         let b = match arg("--b", "marks").as_str() {
+            "wide2" => a.expand(2),
+            "wide3" => a.expand(3),
+            "wide4" => a.expand(4),
             "upper1bit" => a.one_bit_descent(true),
             "marks" => a.early_marks(true),
             "tailfloat" => a.integer_tail(false),

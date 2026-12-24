@@ -101,6 +101,8 @@ pub struct SearchParams<'a> {
     pub(crate) one_bit_descent: bool,
     /// the walk asks for the visited marks of a neighbor list before it reads them (`early_marks`)
     pub(crate) early_marks: bool,
+    /// rows that a step of the walk on 1-bit records expands (`expand`)
+    pub(crate) expand: u8,
     /// a scan of the tail's codes takes their dots in integers (`integer_tail`)
     pub(crate) integer_tail: bool,
     pub(crate) scan_below: f64,
@@ -123,6 +125,7 @@ impl<'a> SearchParams<'a> {
             small_beam: true,
             one_bit_descent: false,
             early_marks: false,
+            expand: EXPAND,
             integer_tail: true,
             scan_below: DEFAULT_BELOW,
             walk_first: true,
@@ -185,6 +188,15 @@ impl<'a> SearchParams<'a> {
     #[doc(hidden)]
     pub fn early_marks(mut self, on: bool) -> Self {
         self.early_marks = on;
+        self
+    }
+
+    /// Research arm: the walk on 1-bit records expands the `rows` nearest candidates in one step (2 by default, at most 8), so that the
+    /// records of their neighbors are asked for together and their loads overlap. A step has then not seen what the one before it of a
+    /// walk of one row would have found, so it computes a few more distances, and its hits can differ. 1 is the walk of one row a step.
+    #[doc(hidden)]
+    pub fn expand(mut self, rows: usize) -> Self {
+        self.expand = rows.clamp(1, MAX_EXPAND) as u8;
         self
     }
 
@@ -257,6 +269,10 @@ impl<'a> SearchParams<'a> {
         Ok(())
     }
 }
+
+/// the rows that a step of the walk on 1-bit records expands (`SearchParams::expand`)
+const EXPAND: u8 = 2;
+const MAX_EXPAND: usize = 8;
 
 /// A binary min-heap on a float key with a row as payload. For a max-heap the key is negated. The order of equal keys is that of Java.
 #[derive(Default)]
@@ -351,6 +367,8 @@ pub struct Scratch {
     prefetch: Option<bool>,
     /// `SearchParams::early_marks` of the search in progress
     early_marks: bool,
+    /// `SearchParams::expand` of the search in progress; 0: the default
+    expand: u8,
     /// the unvisited neighbors of the candidate that the walk looks at, and their distances (issue #722: scored four at a time, then accepted in
     /// list order)
     pick: Vec<u32>,
@@ -771,10 +789,9 @@ impl Search<'_> {
         }
     }
 
-    /// Takes the unvisited rows of `list` into `pick`, in list order: asks the context before each, and marks each as seen. True when the
+    /// Appends the unvisited rows of `list` to `pick`, in list order: asks the context before each, and marks each as seen. True when the
     /// context said stop (the rows before that one are in `pick`, and the walk scores them as it did one by one).
     fn gather(&self, s: &mut Scratch, list: &[u32], pick: &mut Vec<u32>) -> bool {
-        pick.clear();
         if s.early_marks {
             for &x in list {
                 prefetch::range(&s.stamp, x as usize, 1);
@@ -832,6 +849,7 @@ impl Search<'_> {
             let (from, to) = (self.seg.off0[c] as usize, self.seg.off0[c + 1] as usize);
             let list = self.seg.edges0.get(from..to).unwrap_or_default();
             let (mut pick, mut dist) = (std::mem::take(&mut s.pick), std::mem::take(&mut s.dist));
+            pick.clear();
             let stopped = self.gather(s, list, &mut pick);
             visited += pick.len();
             self.score_rows(&s.query, &pick, &mut dist);
@@ -906,6 +924,7 @@ impl Search<'_> {
             let (from, to) = (self.seg.off0[c] as usize, self.seg.off0[c + 1] as usize);
             let list = self.seg.edges0.get(from..to).unwrap_or_default();
             let (mut pick, mut dist) = (std::mem::take(&mut s.pick), std::mem::take(&mut s.dist));
+            pick.clear();
             let stopped = self.gather(s, list, &mut pick);
             visited += pick.len();
             self.score_rows(&s.query, &pick, &mut dist);
@@ -1526,6 +1545,7 @@ fn walk_leaving_out<'a>(
             }
         }
     }
+    s.expand = 0; // a build measures the walk of a search that names nothing
     s.start_walk(n);
     s.stamp[left_out] = s.walk; // seen before the walk starts: never scored, never expanded, never a result
     // the walk that a search of this segment uses (issue #803)
@@ -1581,6 +1601,7 @@ pub(crate) fn search_found(
         s,
     );
     s.early_marks = params.early_marks;
+    s.expand = params.expand;
     let found = search_with(&search, seg, params, ef, s, defer);
     s.fp32 = search.fp32.get();
     s.work += search.fp32.get() + search.walked.get();

@@ -86,6 +86,25 @@ fn narrows_only_the_smaller_segments() {
     };
     assert_eq!(filtered(true), filtered(false));
 
+    // a view answers as of its version, also after later deletes in either segment
+    let view = t.view().unwrap();
+    let held = || {
+        let mut s = Scratch::new();
+        let params = SearchParams::new(10, 100)
+            .compact_ef(100)
+            .small_segment_beam(true);
+        let hits = view.search(&vector(1_000_000), &params, &mut s).unwrap();
+        (
+            hits.iter().map(|h| h.id).collect::<Vec<_>>(),
+            s.distance_work(),
+        )
+    };
+    let before = held();
+    for id in (6000..7500).chain(0..3000).step_by(2) {
+        t.delete(id).unwrap();
+    }
+    assert_eq!(held(), before);
+
     // deletes, an update, and a reopened copy
     let gone: Vec<i64> = on.0.iter().filter_map(|h| h.first().copied()).collect();
     for &id in &gone {

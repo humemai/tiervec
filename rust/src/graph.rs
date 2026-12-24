@@ -674,7 +674,13 @@ impl Search<'_> {
                 Metric::Dot => q * (coded + 2.0 * mean),
             };
             // twice under L2, whose distance holds twice the dot
-            unit * size + floor + dots * lost * (coded + mean)
+            // nothing is added for a float query: `0.0 * inf` of a norm that overflowed would make the bound NaN
+            let query = if lost > 0.0 {
+                dots * lost * (coded + mean)
+            } else {
+                0.0
+            };
+            unit * size + floor + query
         }
     }
 

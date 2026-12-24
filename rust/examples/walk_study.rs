@@ -84,7 +84,12 @@ fn perf(command: &str) {
 }
 
 fn save(t: &TieredIndex, dir: &str, n: usize) {
-    let _ = std::fs::remove_dir_all(dir);
+    // only an index that was saved before is replaced
+    let path = std::path::Path::new(dir);
+    if path.join("LOCK").exists() {
+        std::fs::remove_dir_all(path).unwrap();
+    }
+    assert!(!path.exists(), "{dir} exists and is not an index");
     t.checkpoint(dir).unwrap();
     eprintln!(
         "{dir}: segments {:?}, tail {}, bytes a row {:.1}",
@@ -218,7 +223,11 @@ fn run() {
 fn ab() {
     let (queries, _, dim) = rows(&format!("{}/q.bin", arg("--data", "")));
     let queries: Vec<f32> = queries.flatten().collect();
-    let rounds: usize = arg("--rounds", "10").parse().unwrap();
+    // an even number: each variant then takes every block equally often
+    let rounds = arg("--rounds", "10")
+        .parse::<usize>()
+        .unwrap()
+        .next_multiple_of(2);
     let t = TieredIndex::open(arg("--dir", "walk-index"), config()).unwrap();
     if !std::env::args().any(|a| a == "--no-records") {
         while t.maintain_step().unwrap().is_some() {}

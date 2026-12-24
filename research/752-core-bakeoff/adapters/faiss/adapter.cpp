@@ -39,10 +39,10 @@
 //   float32 graph {"index":"hnswflat","M":32,"ef_construction":200}          dead rows excluded by a selector, rebuilt at 10 percent dead
 //   8-bit graph   {"index":"hnswsq","rerank_k":0}                            codes only, no fp32 copy
 //   RaBitQ graph  {"index":"hnswrabitq","nb_bits":8,"rerank_k":0}            IndexHNSWRaBitQ: a 1-bit estimate first, the 8-bit distance only where
-//   HNSW kinds also take "keep_max_size_level0":true (off by default, as in FAISS).
 //                 the bound cannot rule the row out (SM_RABITQ, nb_bits >= 2). 788 bytes a row at 768 dimensions. L2 only, so cosine is L2 on
 //                 unit rows. FAISS prunes the graph's links by 1-bit distances, and its reconstruct() gives only the 1-bit part: the rebuild
 //                 decodes the whole code itself for the link search and copies the stored codes unchanged.
+//   HNSW kinds also take "keep_max_size_level0":true (off by default, as in FAISS).
 // Each code kind also runs with "rerank_k":0 to show the memory of the codes alone (the fp32 rerank copy is 3.07 GB at 1,000,000 rows).
 // Conformance runs on 2,000 rows of 32 dimensions, where codes rank poorly: run the code kinds with "rerank_k":2000 there (the other kinds with defaults).
 #include <algorithm>
@@ -427,7 +427,6 @@ void make_index(bk_index* h, size_t n) {
     case Kind::HNSWFlat: h->hnsw = new faiss::IndexHNSWFlat(d, (int)p.M, faiss::METRIC_L2); break;
     case Kind::HNSWSQ: h->hnsw = new faiss::IndexHNSWSQ(d, faiss::ScalarQuantizer::QT_8bit, (int)p.M, faiss::METRIC_L2); break;
     case Kind::HNSWRaBitQ: {
-      if (p.nb_bits < 2 || p.nb_bits > 9) throw std::invalid_argument("hnswrabitq: nb_bits must be 2 to 9");
       h->hnsw = new faiss::IndexHNSWRaBitQ(d, (int)p.M, (uint8_t)p.nb_bits, faiss::METRIC_L2);
       if (p.rabitq_qb > 0) dynamic_cast<faiss::IndexRaBitQ*>(h->hnsw->storage)->qb = (uint8_t)p.rabitq_qb;
       break;
@@ -459,6 +458,7 @@ int parse_params(bk_index* h, const char* params_json) {
   Json j{pj.data(), pj.data() + pj.size()};
   std::string why = "params JSON is malformed";
   if (!j.parse(&h->prm, &why)) return fail(nullptr, BK_E_ARG, why);
+  if (h->prm.kind == Kind::HNSWRaBitQ && (h->prm.nb_bits < 2 || h->prm.nb_bits > 9)) return fail(nullptr, BK_E_ARG, "hnswrabitq: nb_bits must be 2 to 9");
   Params& p = h->prm;
   if (p.rabitq_bits < 1 || p.rabitq_bits > 9) return fail(nullptr, BK_E_ARG, "rabitq_bits must be 1..9");
   if (p.rabitq_qb > 8) return fail(nullptr, BK_E_ARG, "rabitq_qb must be 0 (the library's default) to 8");
@@ -529,8 +529,8 @@ const char* bk_capabilities(void) {
       "\"vectors\":\"ram\",\"borrows_vectors\":false,"
       "\"native_update\":false,\"native_delete\":true,"
       "\"delete_note\":\"ivf*: IndexIVF::remove_ids (hash direct map for ivfflat, ivfpq, ivfrabitq; ivfpqfs and ivfrabitqfs scan every list), space "
-      "returns at once. hnswflat and hnswsq: FAISS has no delete; the adapter marks the row dead, excludes it with an IDSelector, and rebuilds the graph "
-      "in bk_maintain at 10 percent dead (native_delete is false for those two kinds)\","
+      "returns at once. hnswflat, hnswsq and hnswrabitq: FAISS has no delete; the adapter marks the row dead, excludes it with an IDSelector, and rebuilds the graph "
+      "in bk_maintain at 10 percent dead (native_delete is false for those three kinds)\","
       "\"filters\":true,\"add_before_build\":false,"
       "\"maintain\":true,\"maintain_concurrent\":true,\"persist\":true,"
       "\"effort_name\":\"ivf*: nprobe; hnsw*: efSearch (at least k)\","
@@ -1109,6 +1109,11 @@ int bk_load(const char* path, uint32_t dim, int metric, const char* params_json,
     if (!h->ivf && !h->hnsw) return fail(nullptr, BK_E_IO, "unknown index type in the file");
     // the params must name the same kind as the file
     if ((h->hnsw != nullptr) != is_hnsw(h.get())) return fail(nullptr, BK_E_ARG, "params.index does not match the saved index");
+    if (h->hnsw && h->prm.kind == Kind::HNSWRaBitQ) {
+      auto* st = dynamic_cast<faiss::IndexRaBitQ*>(h->hnsw->storage);
+      if (!st || st->rabitq.nb_bits != h->prm.nb_bits) return fail(nullptr, BK_E_ARG, "params.nb_bits does not match the saved index");
+      if (h->prm.rabitq_qb > 0) st->qb = (uint8_t)h->prm.rabitq_qb;
+    }
     if (h->hnsw && (dynamic_cast<faiss::IndexHNSWRaBitQ*>(h->hnsw) != nullptr) != (h->prm.kind == Kind::HNSWRaBitQ)) return fail(nullptr, BK_E_ARG, "params.index does not match the saved index");
     if (h->hnsw) { h->hnsw->use_visited_hashset = true; h->hnsw->hnsw.efConstruction = (int)h->prm.ef_construction; h->hnsw->keep_max_size_level0 = h->prm.keep_max_size_level0; }
     h->live.reserve(nlive + nlive / 8);

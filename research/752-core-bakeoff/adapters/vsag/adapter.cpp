@@ -335,7 +335,6 @@ vsag::DatasetPtr rows(const bk_index* h, int64_t n, const int64_t* ids, const fl
   return d;
 }
 
-// the rows as the index takes them: under cosine a copy of unit length (the caller has checked that each has a length)
 // `n` rows of `dim` to unit length, from `in` to `out` (which may be the same memory)
 void normalize(const float* in, float* out, uint64_t n, uint32_t dim) {
   for (uint64_t i = 0; i < n; ++i, in += dim, out += dim) {
@@ -346,6 +345,7 @@ void normalize(const float* in, float* out, uint64_t n, uint32_t dim) {
   }
 }
 
+// the rows as the index takes them: under cosine a copy of unit length (the caller has checked that each has a length)
 const float* unit(const bk_index* h, const float* v, uint64_t n, std::vector<float>& buf) {
   if (!h->cosine) return v;
   buf.resize(n * h->dim);
@@ -450,7 +450,12 @@ int make(uint32_t dim, int metric, const char* params, uint32_t threads, bk_inde
         if (!(marks >> label)) return fail(nullptr, BK_E_IO, "marks.txt is missing or short");
         h->pending.push_back(label);
         h->pending_set.insert(label);
+        if (label >= kFreshLabel) {  // a marked row holds it: it is never given out again
+          h->used_fresh = true;
+          h->next_label = std::max(h->next_label, label + 1);
+        }
       }
+      h->tag_rows[0] -= std::min<uint64_t>(h->tag_rows[0], count);
       if (count) {
         auto removed = h->index->Remove(h->pending, vsag::RemoveMode::MARK_REMOVE);
         if (!removed.has_value() || removed.value() != count) return fail(nullptr, BK_E_IO, "cannot apply the saved marks");
@@ -484,7 +489,7 @@ const char* bk_capabilities(void) {
          "\"native_update\":false,\"native_delete\":true,"
          "\"delete_note\":\"FORCE_REMOVE: neighbours are pruned again, the last row moves into the hole, storage shrinks on every call. "
          "With remove_batch N > 1 (default 1): a delete only marks (never returned by a search), and every N-th delete force removes the N "
-         "marked rows in one call\","
+         "marked rows in one call. base rabitq8: a delete only marks, at every remove_batch, and the space is not reclaimed\","
          "\"search_beside_write\":true,"
          "\"filters\":true,\"add_before_build\":false,\"maintain\":false,\"maintain_concurrent\":false,\"persist\":true,"
          "\"effort_name\":\"ef_search\",\"effort_grid\":[10,20,30,40,60,80,100,120,160,200,240,320,400,480,640,800,1000],\"effort_auto\":false,\"abi\":1}";

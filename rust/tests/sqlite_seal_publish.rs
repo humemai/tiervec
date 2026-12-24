@@ -381,3 +381,47 @@ fn a_stale_plan_is_refused_before_the_rows_are_read() {
     no_authorizer(&mut d.c);
     assert_eq!(reads.load(Ordering::SeqCst), 0);
 }
+
+/// A connection that may not read the host's vector or key column cannot publish a seal: every planned row would read as gone.
+#[cfg(feature = "sqlite-bundled")]
+#[test]
+fn a_hidden_vector_or_key_column_refuses_the_publish() {
+    use rusqlite::hooks::Authorization;
+    for (name, column, answer) in [
+        ("mask-v", "v", Authorization::Ignore),
+        ("deny-v", "v", Authorization::Deny),
+        ("mask-k", "id", Authorization::Ignore),
+        ("deny-k", "id", Authorization::Deny),
+    ] {
+        for in_transaction in [false, true] {
+            let mut d = db(&format!("{name}-{in_transaction}"));
+            let p = plan(&d, true);
+            changes(&d.c);
+            let before = state(&d);
+            on_read(&mut d.c, "h", column, move || answer);
+            if in_transaction {
+                d.c.execute_batch("BEGIN").unwrap();
+            }
+            let err = d.ix.publish(&d.c, &p).unwrap_err().to_string();
+            assert!(err.contains(&format!("`h.{column}`")), "{name}: {err}");
+            if in_transaction {
+                d.c.execute_batch("COMMIT").unwrap();
+            }
+            no_authorizer(&mut d.c);
+            assert_eq!(segments(&d), 1, "{name}");
+            assert_eq!(state(&d), before, "{name}");
+            assert!(d.ix.publish(&d.c, &p).unwrap(), "{name}");
+            assert_eq!(segments(&d), 2);
+        }
+    }
+}
+
+/// Vectors that really are NULL, even every one of them, do not look like a hidden column.
+#[test]
+fn a_publish_over_vectors_that_are_all_null_is_not_refused() {
+    let d = db("all-null");
+    let p = plan(&d, false);
+    d.c.execute_batch("UPDATE h SET v = NULL").unwrap();
+    assert!(d.ix.publish(&d.c, &p).unwrap());
+    assert_eq!(segments(&d), 2);
+}

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use rusqlite::limits::Limit;
 use rusqlite::{Connection, params};
-use tiervec::{Config, MergeMode, Metric, Scratch, SqliteError, SqliteIndex};
+use tiervec::{Config, MergeMode, Metric, Scratch, SealPlan, SqliteError, SqliteIndex};
 
 const DIM: usize = 32;
 /// far more than a stop takes, so that a loaded machine cannot fail the test
@@ -30,11 +30,15 @@ fn blob(i: u64) -> Vec<u8> {
     vector(i).iter().flat_map(|x| x.to_le_bytes()).collect()
 }
 
+type Run = Box<dyn FnOnce() + Send>;
+
 /// the phase and the number of the check in it at which the hook sets the flag, and when it did
 #[derive(Default)]
 struct Trap {
     armed: Option<(&'static str, usize)>,
     fired: Option<Instant>,
+    /// what the hook runs, once, at the first check of a phase
+    then: Option<(&'static str, Run)>,
 }
 
 struct T {
@@ -94,6 +98,10 @@ impl T {
         let trap = Arc::new(Mutex::new(Trap::default()));
         let (hooked, weak) = (Arc::clone(&trap), Arc::downgrade(&ix));
         ix.on_maintenance_check(move |at| {
+            let then = hooked.lock().unwrap().then.take_if(|then| then.0 == at);
+            if let Some((_, run)) = then {
+                run();
+            }
             let mut t = hooked.lock().unwrap();
             if let Some((phase, left)) = t.armed
                 && phase == at
@@ -147,7 +155,7 @@ impl T {
         let (answers, segments) = (self.answers(), self.segments());
         *self.trap.lock().unwrap() = Trap {
             armed: Some((phase, nth)),
-            fired: None,
+            ..Trap::default()
         };
         let result = call();
         let fired = self.trap.lock().unwrap().fired;
@@ -186,7 +194,7 @@ impl T {
     fn set_at(&self, phase: &'static str, nth: usize) {
         *self.trap.lock().unwrap() = Trap {
             armed: Some((phase, nth)),
-            fired: None,
+            ..Trap::default()
         };
     }
 
@@ -385,6 +393,38 @@ fn the_cleanup_of_a_merge_keeps_a_staged_image() {
     assert!(t.ix.publish_merge(&t.c, &merge).unwrap());
     // the inputs of the merge are gone and the staged image of the seal is not
     assert_eq!(t.unnamed_images(), staged);
+    t.whole();
+}
+
+/// A merge on one handle leaves the image that another handle stages while the merge cleans up.
+#[test]
+fn a_merge_keeps_the_image_that_another_handle_is_staging() {
+    let t = T::new("other", MergeMode::Insert, true, 3000);
+    t.two_segments(3000);
+    let merge = t.ix.prepare_merge(&t.c, true).unwrap().unwrap();
+    insert(&t.c, 10_000..11_000);
+    let other = Connection::open(&t.path).unwrap();
+    other
+        .set_limit(Limit::SQLITE_LIMIT_LENGTH, 100_000)
+        .unwrap();
+    let ix = SqliteIndex::open(&other, "i", config(MergeMode::Insert, true)).unwrap();
+    let staged: Arc<Mutex<Option<SealPlan>>> = Arc::default();
+    let b = Arc::new((Mutex::new(other), ix));
+    let (b_hook, staged_hook) = (Arc::clone(&b), Arc::clone(&staged));
+    let stage = move || {
+        let c = b_hook.0.lock().unwrap();
+        let mut plan = b_hook.1.prepare_seal(&c).unwrap().unwrap();
+        assert!(b_hook.1.stage_seal(&c, &mut plan).unwrap());
+        *staged_hook.lock().unwrap() = Some(plan);
+    };
+    t.trap.lock().unwrap().then = Some(("cleanup-start", Box::new(stage)));
+    assert!(t.ix.publish_merge(&t.c, &merge).unwrap());
+    let plan = staged
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the other handle staged");
+    assert!(b.1.publish(&b.0.lock().unwrap(), &plan).unwrap());
     t.whole();
 }
 

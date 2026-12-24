@@ -71,6 +71,7 @@
 //! | `search` | `<name>_tv_seg` (`id`, `uid`), `<name>_tv_img` (`seg`, `part`, `bytes`), `<name>_tv_del` (`seg`, `id`), the tail: `<name>_tv_vec` (`id`, `v`, `seg`) or, over a host column, the manifest `watermark` and the host table's id and vector columns; a connection that may not read `<name>_tv_log` keeps nothing and reads the whole tail at every search |
 //! | a host `INSERT` or `UPDATE` (index over a host column) | the host vector column: the triggers `<name>_tv_nul` and `<name>_tv_upd` test it for NULL to keep the `seg = -1` hint, so a writing connection that denies its read fails the write |
 //! | `settle`, and the publish of a seal | what says which entries of the change log are needed: `<name>_tv_log` (`seq`, `id`) and `<name>_tv_vec` (`id`, `seg`) or, over a host column, `<name>_tv_del` (`seg`, `id`) and the key column of the host table (checked: the call is refused) |
+//! | the publish of a seal over a host column | also the host vector column and the key column (checked: the call is refused; a vector that really is NULL is not a hidden column) |
 //! | `prepare_merge`, `publish_merge` | `<name>_tv_del.seg` and, in own-vector mode, `<name>_tv_vec.seg`, or over a host column the key column of the host table (all checked, at the plan and again at the publish); over a host column, the host vector column (a live row that reads as NULL with no mark refuses the plan) |
 //!
 //! The tail is the rows with `seg = 0` (own-vector mode). A seal is two steps so that the graph is built with no write lock held: [`SqliteIndex::prepare_seal`]
@@ -87,7 +88,7 @@
 //! publish then checks that the staged rows are all there (their count and total length), moves `version`, inserts the `<name>_tv_seg`
 //! row and moves the rows: its transaction holds no image bytes. Staged rows that no publish names (a kill, a refused or dropped plan) are
 //! deleted by the next staging, four parts a transaction, when their id is below the ids that the staging has just taken and no plan of the same
-//! handle holds them (a seal on one thread leaves the staged image of a merge on another; they share one handle). The staging also checkpoints
+//! handle holds them, or by the cleanup of a later merge, when their id is below that of the newest segment that it merged (a seal on one thread leaves the staged image of a merge on another; they share one handle). The staging also checkpoints
 //! the WAL (`PASSIVE`, [`SqliteIndex::checkpoint_wal`]) after every 32 MiB of image and at its end, and turns the automatic checkpoint off for its own
 //! length and for the length of a publish that owns its transaction, so the WAL never holds much of an image and no publish or host commit pays for
 //! an image's WAL pages. `maintain` does all of this. The format is the one of released versions (the parts of an image are only smaller).
@@ -118,7 +119,8 @@
 //! library never read them. `publish_merge` deletes them, four parts a transaction, after its own transaction has committed and only when the
 //! connection is idle (so every host gets it, not only `maintain`); the write lock is free between two transactions. Inside the host's
 //! transaction nothing is deleted (a rollback brings the segments back), and what a crash or a stop between the publish and the cleanup leaves,
-//! the next cleanup or staging deletes: each removes every image that no segment names and that no plan of the handle holds. A plan holds its new segments, not their images: the parts of an image are made from the segment one at a
+//! the next staging deletes, or the cleanup of a later merge of a newer segment: both remove only images that no segment names and that no plan
+//! of the handle holds. A plan holds its new segments, not their images: the parts of an image are made from the segment one at a
 //! time as they are written (issue #773). The merge hands the segment to the handle: the publish of a staged plan (a seal's too) keeps it with
 //! its `uid` where `segments` finds it, so the first search after the publish reads no image from the database. It is held apart from the cache,
 //! which a search on an older snapshot trims, it is taken only for the same `(id, uid)` (a rolled back publish leaves an entry that nothing
@@ -1303,13 +1305,18 @@ fn require_readable(conn: &Connection, table: &str, column: &str, needed_for: &s
         Err(e) => return Err(e.into()),
     };
     if masked {
-        let table = local(table).trim_matches('"');
-        return Err(Error::Argument(format!(
-            "the column `{table}.{column}` is hidden from this connection (an SQLite authorizer masks or denies its read), and {needed_for}: allow reads of `{table}.{column}` on this connection, or run the call on a connection that may read it"
-        ))
-        .into());
+        return Err(hidden_column(table, column, needed_for));
     }
     Ok(())
+}
+
+/// the refusal of a call on a connection that may not read `table.column`
+fn hidden_column(table: &str, column: &str, needed_for: &str) -> SqliteError {
+    let table = local(table).trim_matches('"');
+    Error::Argument(format!(
+        "the column `{table}.{column}` is hidden from this connection (an SQLite authorizer masks or denies its read), and {needed_for}: allow reads of `{table}.{column}` on this connection, or run the call on a connection that may read it"
+    ))
+    .into()
 }
 
 impl SqliteIndex {
@@ -2638,6 +2645,7 @@ impl SqliteIndex {
                 if watermark != plan.watermark {
                     return Ok(false);
                 }
+                self.require_publish_columns(conn)?;
                 gone = match self.refresh_changed(conn, plan, checked.as_ref())? {
                     Some(gone) => gone,
                     None => return Ok(false),
@@ -2723,6 +2731,48 @@ impl SqliteIndex {
             self.hand_over(false, vec![(id, uid, Arc::clone(&plan.segment))]);
         }
         Ok(published)
+    }
+
+    /// Host-column mode: the publish of a seal compares the planned rows with the host's, so a connection that masks the key or the vector
+    /// column is refused: every planned row would read as gone and be hidden. The vector column may hold NULL, so its first row does not say
+    /// whether it is masked. It is readable when some row has a value, and also when no row does and every row is noted as NULL
+    /// (`seg = -1`, which the triggers keep).
+    fn require_publish_columns(&self, conn: &Connection) -> Result<()> {
+        let Some(Host {
+            table: t,
+            col: c,
+            id: k,
+            ..
+        }) = &self.host
+        else {
+            return Ok(());
+        };
+        let why = "a publish that cannot read it would hide the planned rows from search";
+        require_readable(conn, t, k, why)?;
+        let exists = |filter: String| {
+            conn.query_row(
+                &format!("SELECT EXISTS (SELECT 1 FROM {t} AS tv_host WHERE {filter})"),
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+        };
+        let hidden = match exists(format!("tv_host.{c} IS NOT NULL")) {
+            Ok(true) => false,
+            Ok(false) => exists(format!(
+                "NOT EXISTS (SELECT 1 FROM {} AS tv_mark WHERE tv_mark.seg = -1 AND tv_mark.id = tv_host.{k})",
+                self.t_del
+            ))?,
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::AuthorizationForStatementDenied =>
+            {
+                true
+            }
+            Err(e) => return Err(e.into()),
+        };
+        if hidden {
+            return Err(hidden_column(t, c.trim_matches('"'), why));
+        }
+        Ok(())
     }
 
     /// Host-column mode: the new watermark covers every host row between the old one and itself only when the plan read them all. A row
@@ -2829,6 +2879,7 @@ impl SqliteIndex {
             let Some((Some(seq), Some(token))) = head else {
                 return Ok(None);
             };
+            self.require_publish_columns(conn)?;
             let mut suspects = self.unplanned_rows(conn, plan)?;
             let (changed, gone) = self.compare_planned(conn, plan, 0..plan.rows.len())?;
             suspects.extend(changed);
@@ -3546,31 +3597,24 @@ impl SqliteIndex {
     }
 
     /// The cleanup after a merge: deletes the image rows of the segments `merged`, which the publish has taken out of `<name>_tv_seg`, and
-    /// whatever else no segment names and no plan of this handle holds (what an earlier cleanup left), in statements of four parts, each a
+    /// whatever else under a lower id than the newest of them no segment names and no plan of this handle holds (what an earlier cleanup
+    /// left), in statements of four parts, each a
     /// transaction of its own, so that a writer of the host gets the lock between them (issue #745). A segment that is back (a rolled back
     /// publish) keeps its image. Call it on an idle connection. The cleanup is best effort and ends quietly on any error (a lock held by
     /// another writer, a full disk, an I/O error) and on a stop: the merge has committed and must not be reported as failed. No image is
-    /// left for good: the next cleanup or staging deletes it, and a staging returns its errors.
+    /// left for good: the next staging, or the cleanup of a later merge of a newer segment, deletes it, and a staging returns its errors.
     fn clean_after_merge(&self, conn: &Connection, merged: &[i64]) {
-        // the ids below `next_seg` that no plan holds: read under the lock that a staging holds while it takes ids and enters them
-        let (below, live) = {
-            let _order = self.stage_order.lock().unwrap_or_else(|p| p.into_inner());
-            let below: i64 = conn
-                .query_row(
-                    &format!("SELECT next_seg FROM {} WHERE k = 1", self.t_manifest),
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap_or(0);
-            let live: Vec<i64> = self
-                .live_stages
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .iter()
-                .copied()
-                .collect();
-            (below, live)
-        };
+        // a test comes here between the commit of the publish and the cleanup; nothing stops here
+        let _ = self.stopped("cleanup-start");
+        // only ids below the newest input are swept: what another handle is staging now was taken after that segment was published
+        let below = merged.iter().copied().max().unwrap_or(0);
+        let live: Vec<i64> = self
+            .live_stages
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .copied()
+            .collect();
         let _guard = NoAutoCheckpoint::new(conn).ok().flatten();
         // a host that stops the maintenance does not wait for the cleanup either
         let stop = || self.stopped("cleanup");
@@ -5404,9 +5448,9 @@ impl SqliteIndex {
     /// the `Err` as such a mismatch. It also fails, naming the column, when an SQLite authorizer hides a column that the merge depends on
     /// (see `# Columns that a connection must read`).
     ///
-    /// Cleanup: after the commit, on an idle connection, the images of the inputs are deleted in small transactions (inside the host's
-    /// transaction nothing is deleted). That cleanup never changes the result: an error in it is not returned, and the next staging
-    /// deletes what is left and reports its own errors.
+    /// Cleanup: after the commit, on an idle connection, the images of the inputs, and older ones that an earlier cleanup left, are deleted
+    /// in small transactions (inside the host's transaction nothing is deleted). That cleanup never changes the result: an error in it is
+    /// not returned, and a later merge cleanup or the next staging deletes what is left; a staging reports its own errors.
     pub fn publish_merge(&self, conn: &Connection, plan: &MergePlan) -> Result<bool> {
         if plan.source != self.t_vec {
             return Err(Error::Argument(format!(
@@ -5502,7 +5546,7 @@ impl SqliteIndex {
                 return Ok(false);
             }
             // the images of the inputs stay: no segment names them now, so they are rows like a staged image that nobody published, and
-            // `drop_images` deletes them in small transactions after the commit (issue #745). Freeing the pages of a large image here held the
+            // `clean_after_merge` deletes them in small transactions after the commit (issue #745). Freeing the pages of a large image here held the
             // write lock for as long as SQLite takes to walk them
             conn.execute(
                 &format!("DELETE FROM {} WHERE seg IN ({list})", self.t_del),
@@ -5611,7 +5655,7 @@ impl SqliteIndex {
         }
         kill_point!("merge.published");
         // on an idle connection the inputs' images are deleted now, in small transactions; inside the host's transaction nothing is
-        // deleted (a rollback would bring the segments back), and the next staging does it
+        // deleted (a rollback would bring the segments back), and a later merge cleanup or staging does it
         if conn.is_autocommit() {
             let ids: Vec<i64> = plan.inputs.iter().map(|i| i.0).collect();
             self.clean_after_merge(conn, &ids);

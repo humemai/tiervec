@@ -434,10 +434,11 @@ static void reserve_graph(faiss::IndexHNSW& ix, size_t rows) {
 }
 
 // The rows a graph is reserved for. It holds the dead rows too, up to the share that starts a rebuild, and goes on taking the writes while the
-// rebuild runs (a quarter of the rows on top of that). Only written pages take memory, so this is generous.
+// rebuild runs (as many rows again on top of that: a quarter was passed when 20,000 rows aged at 3,000 operations a second, ten times the
+// stream's rate). Only written pages take memory, so this is generous.
 size_t graph_room(const bk_index* h, size_t live) {
   const size_t cap = std::max(live, h->prm.capacity);
-  return (size_t)((double)cap / (1.0 - std::min(h->prm.rebuild_dead_frac, 0.5))) + cap / 4;
+  return (size_t)((double)cap / (1.0 - std::min(h->prm.rebuild_dead_frac, 0.5))) + cap;
 }
 
 // Where the growing arrays of a graph and its row maps are. An add that moved one of them copied it inside a timed call: bk_stats counts that.

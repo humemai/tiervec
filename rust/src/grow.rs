@@ -357,6 +357,7 @@ impl Segment {
         let max = 2 * self.info.m as usize;
         let entry = self.info.entry_row;
         for row in 0..n {
+            cache.trim();
             if indeg[row] > 0 || row == entry || hidden[row >> 6] >> (row & 63) & 1 != 0 {
                 continue;
             }

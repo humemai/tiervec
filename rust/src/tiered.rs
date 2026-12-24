@@ -200,12 +200,10 @@ fn old_neighbors<V: RowVector>(others: &[(i64, u64, V)], first: usize) -> (Vec<u
     for other in others {
         if let Some((seg, row)) = other.2.source()
             && let Some((_, map)) = at.iter().find(|a| a.0 == std::ptr::from_ref(seg))
-            && let Some(list) = seg
-                .edges0
-                .get(seg.off0[row] as usize..seg.off0[row + 1] as usize)
         {
             rows.extend(
-                list.iter()
+                seg.links0(row)
+                    .iter()
                     .filter_map(|&v| map.get(v as usize).copied())
                     .filter(|&v| v != u32::MAX),
             );

@@ -3,7 +3,8 @@ Three runs of each of the six libraries. Each run has 4 performance cores of its
 tiervec-r1 of fair-752-1m-20261224 was alone on the host for its first 33 minutes (the load, the build, and the start of the stream). Then an untimed job took 4 efficiency cores, so by that kit's rule the run does not count. It is not one of the three. Its first part, beside tiervec's paired runs, shows what a neighbor costs.
 Claims: core_type performance, 4 cpu. Labels: smoke first, then two lines of runs side by side:
   round 1: tiervec|diskann3, faiss|vsag, qdrant|rabitq
-  round 2: rabitq|tiervec, diskann3|faiss, vsag|qdrant
-  round 3: tiervec|vsag, diskann3|qdrant, faiss|rabitq
+  round 2: vsag|qdrant, rabitq|tiervec, diskann3|faiss
+  round 3: faiss|rabitq, diskann3|qdrant, tiervec|vsag
+Every library runs once first, once second, and once third in a round, and never twice beside the same library.
 The aging kit (fair-752-aging-20261224b) runs between rounds 1 and 2. Then summary.
 After any change of a file: sha256sum README.txt config.env run_ab.sh picked.tsv > SHA256SUMS

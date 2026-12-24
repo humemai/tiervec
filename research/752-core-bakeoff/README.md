@@ -96,8 +96,10 @@ Each kit makes the exact answers of its own stream (`truth`). All three rounds a
 | Round | Side by side |
 |---|---|
 | 1 | tiervec and DiskANN3, FAISS and VSAG, Qdrant and RaBitQ |
-| 2 | RaBitQ and tiervec, DiskANN3 and FAISS, VSAG and Qdrant |
-| 3 | tiervec and VSAG, DiskANN3 and Qdrant, FAISS and RaBitQ |
+| 2 | VSAG and Qdrant, RaBitQ and tiervec, DiskANN3 and FAISS |
+| 3 | FAISS and RaBitQ, DiskANN3 and Qdrant, tiervec and VSAG |
+
+Every library runs once first, once second, and once third in a round, and never twice beside the same library.
 
 `tiervec-r1` of the first kit was alone for its first 33 minutes (the load, the build, and the start of the stream). Then an untimed job took 4 efficiency cores, so by that kit's rule the run does not count. It is not one of the three: its first part, beside tiervec's paired runs, shows what a neighbor costs. The aging runs (now `fair-752-aging-20261224b`, the same kit without the wait for the final) go between rounds 1 and 2. The order above and the paragraph below are the first kit's.
 

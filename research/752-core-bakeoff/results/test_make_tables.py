@@ -372,6 +372,7 @@ def clean_line(n=100_000, search_us=500, cpu=2.0, **extra):
         "probe_checked": 50,
         "late_probe_not_found": 0,
         "late_probe_checked": 40,
+        "violations_deleted_returned": 0,
         "work_dir": "/home/someone/work/x",
         "maintain": {"full_cleanups": None, "drain": {"wall_s": 1.5, "cpu_s": 0.5, "complete": True}},
     }
@@ -484,6 +485,14 @@ def test_the_clean_round_is_imported_whole_and_shown_by_size_test_host_and_core(
         assert "**dropped after round 3**: another is no worse" in dropped and "0.500 (0.500 to 0.600)" in dropped
 
 
+def test_a_deleted_row_that_came_back_is_said_in_the_status():
+    with tempfile.TemporaryDirectory() as tmp:
+        kit, out = clean_kit(tmp), Path(tmp) / "out"
+        clean_run(kit, "faiss-100k-write-p-r1", clean_line(violations_deleted_returned=37))
+        import_run.import_clean(kit, results=out)
+        assert "**returned 37 deleted rows**" in "\n".join(m.clean.render(out, m.library, m.stored_form))
+
+
 def test_three_spread_runs_ask_for_two_more():
     with tempfile.TemporaryDirectory() as tmp:
         kit, out = clean_kit(tmp), Path(tmp) / "out"
@@ -504,8 +513,9 @@ def test_the_clean_round_refuses_what_it_must_not_count():
         clean_run(kit, "faiss-100k-write-p-r3", clean_line(), override="KIT_ANY_CPUS=1")
         clean_run(kit, "faiss-100k-write-p-r4", clean_line(), state=None)
         clean_run(kit, "faiss-100k-write-p-r5", clean_line(n=1_000_000))
+        clean_run(kit, "faiss-200k-write-p-r1", None, state="program failed")
         written, skipped = import_run.import_clean(kit, results=out)
-        assert not written and len(skipped) == 5
+        assert not written and len(skipped) == 6
         why = dict(skipped)
         assert "result_version 1" in why["faiss-100k-write-p-r1"] and "pins" in why["faiss-100k-write-p-r2"]
         assert "KIT_" in why["faiss-100k-write-p-r3"] and "not counted" in why["faiss-100k-write-p-r4"]

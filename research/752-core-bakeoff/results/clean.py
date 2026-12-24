@@ -75,6 +75,8 @@ def build(folder, kit, neutral, host=None):
     setting = None if main else re.fullmatch(r"(?P<name>[a-z0-9]+-[a-z0-9]+)-write", folder.name)
     if not (main or setting):
         raise Skip("not a run folder")
+    if main and main["size"] not in SIZES:
+        raise Skip(f"size {main['size']} is none of {', '.join(SIZES)}")
     if not (folder / "RAN").exists():
         raise Skip("not counted (still running, or stopped from outside): run it again")
     env = (folder / "env.txt").read_text()
@@ -315,6 +317,8 @@ def status(name, size, runs, kit):
     if failed:
         said.append(f"**failed** in {len(failed)} of {len(runs)}: {', '.join(sorted(set(failed)))}")
     results = [r["result"] for r in runs if r["result"]]
+    if back := sum(r["violations_deleted_returned"] for r in results):
+        said.append(f"**returned {back:,} deleted rows**")
     if early := sum(stopped_early(r) for r in results):
         said.append(f"**stopped early** in {early} of {len(runs)} (not in the medians)")
     said.append(

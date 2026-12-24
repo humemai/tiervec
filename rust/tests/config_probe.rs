@@ -305,6 +305,7 @@ fn script() -> Lines {
         sq8: true,
         seed: 9,
         outside_draws: 3,
+        flat: false,
         fp16: true,
         sq8_only: false,
         rabitq_bits: 0,

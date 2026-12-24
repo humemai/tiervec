@@ -370,7 +370,8 @@ pub(crate) fn emit<E>(p: &Parts<'_>, sink: impl FnMut(&[u8]) -> Result<(), E>) -
         | (u32::from(p.params.fp16) << 1)
         | (u32::from(p.external) << 2)
         | (u32::from(p.params.sq8_only) << 3)
-        | (p.rabitq.map_or(0, |r| r.rq.bits() as u32) << 4);
+        | (p.rabitq.map_or(0, |r| r.rq.bits() as u32) << 4)
+        | (u32::from(p.params.flat) << 8);
     footer.extend_from_slice(&flags.to_le_bytes());
     footer.extend_from_slice(&(img.sections.len() as u32).to_le_bytes());
     let meta = meta_len(p.changed);
@@ -736,6 +737,7 @@ impl Segment {
                 sq8: flag,
                 seed: i.seed,
                 outside_draws: 0,
+                flat: i.flat,
                 fp16: i.fp16,
                 sq8_only: i.sq8_only,
                 rabitq_bits: i.rabitq_bits,
@@ -986,6 +988,7 @@ mod tests {
                 ef_search: i.ef_search,
                 alpha: i.alpha,
                 sq8: i.sq8,
+                flat: i.flat,
                 seed: i.seed,
                 // the segment file does not record the outside slot: the case says it (`outsideDraws`, only when it is set)
                 outside_draws: f

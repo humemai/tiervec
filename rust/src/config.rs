@@ -66,6 +66,9 @@ pub struct GraphParams {
     pub sq8: bool,
     pub seed: i64,
     pub outside_draws: u32,
+    /// no upper layers: every row is on layer 0 only, and a search starts at the live row nearest to the mean of the rows, which the build picks
+    /// (`graph.flat`). The footer of a segment records it
+    pub flat: bool,
     /// keep the full-precision vectors as an fp16 copy (`GraphIndex.Params.fp16`, section `VEC16`, docs/SEGMENT-FORMAT.md, "The fp16 copy")
     pub fp16: bool,
     /// keep no full-precision vector at all, only the SQ8 codes, and score every sealed row on them (`GraphIndex.Params.sq8Only`, docs/SEGMENT-FORMAT.md,
@@ -99,6 +102,7 @@ impl GraphParams {
             sq8: false,
             seed: 42,
             outside_draws: 0,
+            flat: false,
             fp16: false,
             sq8_only: false,
             rabitq_bits: 0,
@@ -341,6 +345,7 @@ impl Config {
         put("graph.sq8", g.sq8.to_string());
         put("graph.seed", g.seed.to_string());
         put("graph.outsideDraws", g.outside_draws.to_string());
+        put("graph.flat", g.flat.to_string());
         put("graph.fp16", g.fp16.to_string());
         put("graph.sq8Only", g.sq8_only.to_string());
         put(
@@ -394,7 +399,7 @@ impl Config {
         }
         let g = &self.graph;
         let text = format!(
-            "tiervec-fingerprint=1;dim={dim};metric={};idBytes={ID_WIDTH};graph.M={};graph.efConstruction={};graph.alpha={};graph.sq8={}{}{}{}{}{};layer0=csr",
+            "tiervec-fingerprint=1;dim={dim};metric={};idBytes={ID_WIDTH};graph.M={};graph.efConstruction={};graph.alpha={};graph.sq8={}{}{}{}{}{}{};layer0=csr",
             metric_name(metric),
             g.m,
             g.ef_construction,
@@ -405,6 +410,7 @@ impl Config {
             } else {
                 format!(";graph.outsideDraws={}", g.outside_draws)
             },
+            if g.flat { ";graph.flat=true" } else { "" },
             if g.fp16 { ";graph.fp16=true" } else { "" },
             if g.sq8_only {
                 ";graph.sq8Only=true"
@@ -532,6 +538,7 @@ fn read<K: AsRef<str>, V: AsRef<str>>(
             0,
             GraphParams::MAX_OUTSIDE_DRAWS as i64,
         )? as u32,
+        flat: flag(&m, "graph.flat")?,
         fp16: flag(&m, "graph.fp16")?,
         sq8_only: flag(&m, "graph.sq8Only")?,
         rabitq_bits: match m["graph.codes"].as_str() {
@@ -829,7 +836,7 @@ mod tests {
             "the order of Java, not a sorted one"
         );
         let m: BTreeMap<&str, String> = ordered.into_iter().collect();
-        assert_eq!(m.len(), 28, "the 18 components, the graph as 11 keys");
+        assert_eq!(m.len(), 29, "the 18 components, the graph as 12 keys");
         assert_eq!(m["graph.M"], "16");
         assert_eq!(m["deadFraction"], "0.3");
         assert_eq!(m["graph.alpha"], "1.0");

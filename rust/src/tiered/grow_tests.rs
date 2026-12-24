@@ -264,3 +264,23 @@ fn a_growth_carries_the_one_bit_records() {
     assert!(records(&t) > before);
     assert_eq!(lock(&t.write).segs[0].rows(), 2600);
 }
+
+/// one flat graph: it grows with no upper layer, and its entry is a live row
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_flat_graph_grows_and_keeps_a_live_entry() {
+    let mut cfg = config();
+    cfg.graph.flat = true;
+    let mut s = Stream::new(cfg, 3000);
+    for round in 0..20 {
+        s.round(round);
+        s.t.merge_if_due().unwrap();
+        let w = lock(&s.t.write);
+        let p = &w.segs[0];
+        let info = p.segment.info();
+        assert_eq!((info.max_level, info.flat), (0, true), "round {round}");
+        assert!(p.has_visible(p.segment.ids[info.entry_row]), "round {round}");
+    }
+    let r = recall(&s.t, &s.live, 96);
+    assert!(r > 0.95, "recall {r}");
+}

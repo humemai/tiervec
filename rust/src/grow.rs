@@ -33,6 +33,9 @@ pub(crate) fn takes(seg: &Segment) -> bool {
         && i.n > 0
 }
 
+/// the rows whose mean stands for that of a flat graph when its entry is picked
+const ENTRY_SAMPLE: usize = 2048;
+
 /// the rows of a segment as construction reads them, decoded once per step
 struct Decoded(HashMap<u32, Arc<[f32]>>);
 
@@ -338,6 +341,40 @@ impl Segment {
         }
     }
 
+    /// The entry of a flat graph (`graph.flat`), picked again as rows come and go: the row that a walk finds nearest to the mean of a sample
+    /// of the rows that are not hidden. A build takes the nearest of all rows to the mean of all, which is two passes over the graph.
+    fn pick_entry(
+        &mut self,
+        cache: &mut Decoded,
+        hidden: &[u64],
+        scratch: &mut Scratch,
+        params: &SearchParams<'_>,
+    ) {
+        let mut mean = vec![0.0f32; self.info.dim];
+        let step = (self.info.n / ENTRY_SAMPLE).max(1);
+        let mut count = 0u32;
+        for r in (0..self.info.n).step_by(step) {
+            if hidden[r >> 6] >> (r & 63) & 1 == 0 {
+                let v = cache.get(self, r as u32);
+                mean.iter_mut().zip(v.iter()).for_each(|(s, &x)| *s += x);
+                count += 1;
+            }
+        }
+        if count == 0 {
+            return;
+        }
+        mean.iter_mut().for_each(|x| *x /= count as f32);
+        if self.info.metric == Metric::Cosine {
+            crate::view::normalize(&self.kernel, self.info.metric, &mut mean);
+        }
+        let hidden = Some(graph::Hidden::Bits(hidden));
+        let hits = graph::search(self, &mean, params, params.k, hidden, scratch);
+        if let Some(row) = hits.first().and_then(|h| self.row_of(h.id)) {
+            self.info.entry_row = row;
+        }
+        cache.trim();
+    }
+
     /// Gives every row that is not hidden and that no layer 0 list leads to a link from a near row: a pruned or a replaced list can have held
     /// the last one. The near row gives up its farthest link whose target keeps another, when its list is full (`GraphBuilder::force_into`).
     fn link_orphans(
@@ -475,7 +512,11 @@ impl Segment {
         };
         let (mut base, mut delta, mut norm) = (grown(&q.base), grown(&q.delta), grown(&q.norm));
         for r in n..end {
-            let lv = level_of(info.seed, r as u64, info.m);
+            let lv = if info.flat {
+                0
+            } else {
+                level_of(info.seed, r as u64, info.m)
+            };
             level.push(lv as u8);
             if lv == 0 {
                 up_idx.push(-1);
@@ -625,6 +666,9 @@ impl Segment {
                 out.info.max_level = lv;
                 out.info.entry_row = row as usize;
             }
+        }
+        if out.info.flat {
+            out.pick_entry(&mut cache, &hidden, &mut scratch, &params);
         }
         out.link_orphans(&mut cache, &hidden, &mut scratch, &params);
         tick(added.len() as u64)?;

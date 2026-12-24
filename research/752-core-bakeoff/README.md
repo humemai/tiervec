@@ -382,6 +382,8 @@ It drives `diskann_inmem::Index<_, u64>` (the library's own in-memory provider, 
 
 `repr` also takes `product` (`pq_chunks`, k-means trained once; a codebook can go stale under updates) and `scalar`/`spherical` with `"rerank":"none"` (ranked by code distance). The live rows at the end of 600,000 operations are about 1.18 million, so a capacity of 1,300,000 leaves room for slots that wait for an epoch advance; the adapter returns `BK_E_FULL` when the slots are used up. Memory is about the capacity times the row size (100,000-row check, anonymous memory per slot: float32 3.5 kB, scalar 8 bit plus float16 2.8 kB, spherical 4 bit plus float16 2.4 kB), so roughly 4.5, 3.7 and 3.1 GB at 1,300,000 slots, plus the driver's mapped pool.
 
+Slots and memory: `capacity` is allocated in full at the start, so it should be the highest number of live rows of the stream (the aging stream holds one row more than `n` for the length of a write) plus a margin for removed rows that wait for the epoch. An add that finds no free slot while fewer rows are live than the capacity calls `try_reclaim` and tries again for up to 200 ms (counted in `slot_waits`), and returns `BK_E_FULL` when the index is full. `bk_stats` gives `dead_rows` (removed rows whose slots are not yet free; an upper bound, because an add that drains the library's queue itself is not counted). The adapter calls `malloc_trim(0)` once after `bk_build`.
+
 The check at 100,000 vectors only shows that the adapter works under the stream; it says nothing about the library at 1,000,000. One run of each, write mix, the laptop busy (load average 15 to 20), 20,000 operations, `--cpus 0-3`, 3 threads:
 
 | Setting | Effort chosen | Recall min | Deleted ids returned | Probes not found | Meets limits | Note |
@@ -496,6 +498,8 @@ What the 100,000-row measurement of the refresh showed: the refresh per write co
 Not fitting: Lucene accepts only `float[]` (one copy of every vector at the boundary, so `borrows_vectors` is false and the mapped pool is read once); the scores of the quantized formats are approximate until rescored (the distances are only for ordering); `bk_maintain` does not do the merge work itself, the scheduler's threads do (counted in `bk_stats` as `merges`, `merge_ms`).
 
 ## The FAISS adapter (`adapters/faiss`)
+
+`malloc_trim(0)` is called once after `bk_build` and once after each rebuild of an HNSW graph (tiervec does the same for itself), inside the timed call. `bk_stats` reports `full_cleanups` (rebuilds), `full_cleanup_ms`, `full_cleanup_cpu_ms` (the CPU of the process during the rebuild calls, less the driver thread when they run beside it) and `dead_rows` (removed but still stored).
 
 FAISS 1.16.1 (MIT) with OpenBLAS, both built from pinned commits by `build-deps.sh` (no root). One adapter holds eight index kinds, chosen by `params.index`. The five IVF kinds delete in the library (`remove_ids`). The three graph kinds have no delete in FAISS: the adapter marks the row dead, excludes it in every search, and builds the graph again from the live rows when `rebuild_dead_frac` of them (default 10 percent) are dead. The rebuild runs on the maintenance thread beside searches and writes, and the swap exchanges pointers, so no search waits for it. A rebuild needs about twice the memory. The code kinds keep a float32 copy of each row in the adapter for the exact rescore (`rerank_k` candidates), because FAISS's own refine index cannot remove rows.
 

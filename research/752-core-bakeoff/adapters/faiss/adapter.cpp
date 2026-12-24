@@ -62,6 +62,11 @@
 #include <vector>
 
 #include <omp.h>
+#include <pthread.h>
+#include <time.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 #include <faiss/IndexFlatCodes.h>
 #include <faiss/impl/maybe_owned_vector.h>
@@ -314,10 +319,45 @@ struct bk_index {
   RowStore rb_store;
   size_t rb_next = 0;
   uint64_t rebuilds = 0, rb_rows_copied = 0;
+  // the calls of bk_maintain that worked on a rebuild: wall and CPU, for bk_stats
+  std::atomic<uint64_t> cleanup_us{0}, cleanup_cpu_us{0};
+  // the thread that called bk_open or bk_load (the driver's), whose CPU is not the rebuild's when the calls run beside it
+  pthread_t opener = pthread_self();
   std::vector<float> scratch;
 };
 
 namespace {
+
+// glibc keeps freed memory resident: the build and each rebuild hand it back (tiervec does that for itself)
+void trim_heap() {
+#ifdef __GLIBC__
+  malloc_trim(0);
+#endif
+}
+
+uint64_t cpu_us(clockid_t c) {
+  timespec t{};
+  return clock_gettime(c, &t) == 0 ? (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u : 0;
+}
+
+// Adds the wall time of its scope and the CPU of the process during it, less the driver thread when the scope runs beside that thread
+// (an upper bound when searches run too)
+struct CleanupTimer {
+  bk_index* h;
+  clockid_t other{};
+  bool beside = false;
+  std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+  uint64_t p0 = cpu_us(CLOCK_PROCESS_CPUTIME_ID), o0 = 0;
+  explicit CleanupTimer(bk_index* h) : h(h) {
+    beside = !pthread_equal(pthread_self(), h->opener) && pthread_getcpuclockid(h->opener, &other) == 0;
+    if (beside) o0 = cpu_us(other);
+  }
+  ~CleanupTimer() {
+    const uint64_t p = cpu_us(CLOCK_PROCESS_CPUTIME_ID) - p0, o = beside ? cpu_us(other) - o0 : 0;
+    h->cleanup_cpu_us += p > o ? p - o : 0;
+    h->cleanup_us += (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+  }
+};
 
 int fail(bk_index* h, int code, const std::string& msg) {
   if (h) h->err = msg; else tls_error = msg;
@@ -644,6 +684,8 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors)
   h->live = std::move(live);
   h->built = true;
   set_omp(1);
+  std::vector<float>().swap(buf);
+  trim_heap();
   return BK_OK;
   GUARD_END(h)
 }
@@ -921,11 +963,14 @@ int bk_maintain(bk_index* h, uint64_t budget_us, uint32_t* did_work) {
   set_omp((int)h->threads);
   auto t0 = std::chrono::steady_clock::now();
   auto over = [&] { return (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count() >= budget_us; };
+  std::unique_ptr<CleanupTimer> timer;
+  if (h->rb_active) timer.reset(new CleanupTimer(h));
   if (!h->rb_active) {
     WriterGate gate(h);
     std::unique_lock<std::shared_mutex> lk(h->mu);
     size_t total = h->hnsw->ntotal;
     if (total < 1000 || (double)h->n_dead < h->prm.rebuild_dead_frac * (double)total) return BK_OK;
+    timer.reset(new CleanupTimer(h));
     if (h->prm.kind == Kind::HNSWFlat) h->rb_index.reset(new faiss::IndexHNSWFlat((int)h->dim, (int)h->prm.M, faiss::METRIC_L2));
     else if (h->prm.kind == Kind::HNSWRaBitQ) {
       auto* n = new faiss::IndexHNSWRaBitQ((int)h->dim, (int)h->prm.M, (uint8_t)h->prm.nb_bits, faiss::METRIC_L2);
@@ -1004,6 +1049,14 @@ int bk_maintain(bk_index* h, uint64_t budget_us, uint32_t* did_work) {
     rebuild_reset(h);
     ++h->rebuilds;
     *did_work = 1;
+    // the old graph, codes and maps are freed first (the lock too, so that no write waits for the trim)
+    lk.unlock();
+    old_index.reset();
+    old_store = RowStore();
+    std::vector<uint64_t>().swap(old_ext);
+    std::vector<uint8_t>().swap(old_dead);
+    g = Gathered();
+    trim_heap();
   }
   return BK_OK;
   GUARD_END(h)
@@ -1027,11 +1080,12 @@ int bk_stats(bk_index* h, char* buf, size_t cap, size_t* needed) {
   // the float32 rows that bk_save writes: the rerank copy of the live rows, and the float32 storage of ivfflat and hnswflat
   double saved_full = uses_store(h) ? (double)h->live.size() * h->dim * 4.0 : 0.0;
   if (h->prm.kind == Kind::IVFFlat || h->prm.kind == Kind::HNSWFlat) saved_full += (double)ntotal * h->dim * 4.0;
-  char tmp[1024];
+  char tmp[2048];
   int n = std::snprintf(tmp, sizeof tmp,
-      "{\"saved_full_vector_bytes\":%.0f,\"index\":\"%s\",\"faiss\":\"%s\",\"live\":%zu,\"ntotal\":%zu,\"nlist\":%zu,\"nprobe_max\":%zu,\"code_bytes_per_row\":%zu,\"rerank_k\":%zu,"
+      "{\"full_cleanups\":%llu,\"full_cleanup_ms\":%llu,\"full_cleanup_cpu_ms\":%llu,\"saved_full_vector_bytes\":%.0f,\"index\":\"%s\",\"faiss\":\"%s\",\"live\":%zu,\"ntotal\":%zu,\"nlist\":%zu,\"nprobe_max\":%zu,\"code_bytes_per_row\":%zu,\"rerank_k\":%zu,"
       "\"dead_rows\":%zu,\"rebuilds\":%llu,\"rebuild_active\":%d,\"rebuild_rows_copied\":%llu,\"bytes_held\":%.0f,\"bytes_rerank_store\":%.0f,\"build_threads\":%u,"
       "\"op_threads\":1,\"blas\":\"OpenBLAS (see build-deps.sh)\"}",
+      (unsigned long long)h->rebuilds, (unsigned long long)(h->cleanup_us / 1000), (unsigned long long)(h->cleanup_cpu_us / 1000),
       saved_full, h->prm.kind_name.c_str(), FAISS_TAG, h->live.size(), ntotal, h->nlist_used, h->nlist_used, code_size, h->prm.rerank_k, h->n_dead,
       (unsigned long long)h->rebuilds, h->rb_active ? 1 : 0, (unsigned long long)h->rb_rows_copied, bytes, (double)h->store.bytes(), h->threads);
   *needed = (size_t)n + 1;

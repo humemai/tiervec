@@ -216,7 +216,25 @@ pub struct bk_index {
     /// for the filtered search
     tags: RwLock<Tags>,
     reclaimed: AtomicUsize,
+    removed: AtomicUsize,
+    /// adds that found no free slot and waited for retired ones
+    slot_waits: AtomicUsize,
     params_text: String,
+}
+
+/// Rounds of 1 ms that an add waits for retired slots before it says that the index is full: longer than any search holds its guard.
+const SLOT_WAIT_ROUNDS: usize = 200;
+
+/// glibc keeps freed memory resident; the build frees its workers' scratch and the training sample.
+fn trim_heap() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        // SAFETY: glibc's own call, no pointers
+        unsafe { malloc_trim(0) };
+    }
 }
 
 thread_local! {
@@ -510,6 +528,8 @@ pub unsafe extern "C" fn bk_open(
             live: Mutex::new(HashSet::new()),
             tags: RwLock::new(Tags::default()),
             reclaimed: AtomicUsize::new(0),
+            removed: AtomicUsize::new(0),
+            slot_waits: AtomicUsize::new(0),
             params_text: text,
         });
         // SAFETY: out is writable
@@ -644,6 +664,7 @@ unsafe fn build_rows(
             };
             t.add(*id, tag);
         }
+        trim_heap();
         Ok(())
     })
 }
@@ -684,16 +705,36 @@ unsafe fn add_row(h: *mut bk_index, id: u64, vector: *const f32, tag: u32) -> c_
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .add(id, tag);
-        core.insert(v, id).map_err(|e| {
+        let mut inserted = core.insert(v, id);
+        // Fewer live rows than slots and still no room: removed rows hold slots until the library's epoch has moved on (bk_maintain does that,
+        // and so does this). A refused insert leaves nothing behind, so it is tried again.
+        let cap = ix.capacity.load(Ordering::Relaxed);
+        if inserted.is_err() && live.len() < cap {
+            ix.slot_waits.fetch_add(1, Ordering::Relaxed);
+            for round in 0..SLOT_WAIT_ROUNDS {
+                for _ in 0..3 {
+                    ix.reclaimed.fetch_add(core.reclaim(), Ordering::Relaxed);
+                }
+                inserted = core.insert(v, id);
+                if inserted.is_ok() {
+                    break;
+                }
+                if round > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            }
+        }
+        inserted.map_err(|e| {
             ix.tags
                 .write()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(id);
             // the library's message when its slots are used up
-            if live.len() >= ix.capacity.load(Ordering::Relaxed)
-                || e.to_lowercase().contains("capacity")
-            {
-                (E_FULL, format!("insert: {e}"))
+            if live.len() >= cap || e.to_lowercase().contains("capacity") {
+                (
+                    E_FULL,
+                    format!("insert: the index is full ({} live rows, capacity {cap}): {e}", live.len()),
+                )
             } else {
                 (E_INTERNAL, format!("insert: {e}"))
             }
@@ -764,6 +805,7 @@ pub unsafe extern "C" fn bk_remove(h: *mut bk_index, id: u64) -> c_int {
             .unwrap_or_else(|e| e.into_inner())
             .remove(id);
         live.remove(&id);
+        ix.removed.fetch_add(1, Ordering::Relaxed);
         Ok(())
     })
 }
@@ -907,7 +949,14 @@ pub unsafe extern "C" fn bk_stats(
         let ix = handle(h)?;
         let live = ix.live.lock().unwrap_or_else(|e| e.into_inner()).len();
         let p = &ix.params;
+        // retired slots that are not yet free. An add that drains the library's queue itself is not counted by us, hence the upper bound.
+        let dead = ix
+            .removed
+            .load(Ordering::Relaxed)
+            .saturating_sub(ix.reclaimed.load(Ordering::Relaxed))
+            .min(ix.capacity.load(Ordering::Relaxed).saturating_sub(live));
         let v = serde_json::json!({
+            "dead_rows": dead, "slot_waits": ix.slot_waits.load(Ordering::Relaxed),
             "live": live, "capacity": ix.capacity.load(Ordering::Relaxed), "reclaimed_slots": ix.reclaimed.load(Ordering::Relaxed),
             "repr": p.repr, "bits": p.bits, "rerank_f16": p.rerank_f16, "R": p.degree, "max_degree": p.max_degree,
             "L_build": p.l_build, "alpha": p.alpha, "build_threads": ix.threads, "params": ix.params_text, "train_rows": p.train_rows, "commit": COMMIT,
@@ -1074,6 +1123,59 @@ mod tests {
             assert_eq!(bk_add(h, 9001, data.as_ptr().add(n * dim)), E_EXISTS);
             assert_eq!(bk_remove(h, 9002), E_NOT_FOUND);
             assert_eq!(bk_close(h), 0);
+        }
+    }
+    /// capacity = the rows of the build plus `margin`: the streams' remove and add, one thread, with and without bk_maintain beside it.
+    fn churn_at(margin: usize, maintain: bool) {
+        use super::*;
+        let (dim, n) = (32usize, 3000usize);
+        let data: Vec<f32> = (0..(4 * n) * dim)
+            .map(|i| ((i as u64).wrapping_mul(2654435761) % 1009) as f32 - 504.0)
+            .collect();
+        let ids: Vec<u64> = (1..=n as u64).collect();
+        let text = CString::new(format!(
+            r#"{{"repr":"scalar","bits":8,"rerank":"none","capacity":{}}}"#,
+            n + margin
+        ))
+        .unwrap();
+        let mut h: *mut bk_index = std::ptr::null_mut();
+        unsafe {
+            assert_eq!(bk_open(dim as u32, 0, text.as_ptr(), 2, &mut h), 0);
+            assert_eq!(bk_build(h, n as u64, ids.as_ptr(), data.as_ptr()), 0);
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            let addr = h as usize;
+            std::thread::scope(|s| {
+                if maintain {
+                    s.spawn(|| {
+                        let mut did = 0u32;
+                        while !stop.load(Ordering::Relaxed) {
+                            bk_maintain(addr as *mut bk_index, 1000, &mut did);
+                        }
+                    });
+                }
+                for i in 0..3 * n {
+                    assert_eq!(bk_remove(h, i as u64 + 1), 0);
+                    let v = data.as_ptr().add((n + i) * dim);
+                    assert_eq!(bk_add(h, (n + i) as u64 + 1, v), 0, "row {i}, margin {margin}");
+                }
+                stop.store(true, Ordering::Relaxed);
+            });
+            // full: margin more rows fit, the next one is refused with BK_E_FULL, and a remove makes room again
+            let v = data.as_ptr();
+            for i in 0..margin {
+                assert_eq!(bk_add(h, 100_000 + i as u64, v.add(i * dim)), 0);
+            }
+            assert_eq!(bk_add(h, 200_000, v), E_FULL);
+            assert_eq!(bk_remove(h, 3 * n as u64 + 1), 0);
+            assert_eq!(bk_add(h, 200_000, v), 0);
+            assert_eq!(bk_close(h), 0);
+        }
+    }
+    #[test]
+    fn full_index_waits_for_retired_slots_and_refuses_beyond() {
+        for maintain in [false, true] {
+            churn_at(0, maintain);
+            churn_at(16, maintain);
         }
     }
     #[test]

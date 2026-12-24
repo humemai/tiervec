@@ -13,8 +13,10 @@ pub(crate) struct IntQuery {
     pub(crate) error: f32,
     /// which of the forms under measurement the dots take, and the query in the order of the split forms
     #[cfg(feature = "kernel-bench")]
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
     form: u8,
     #[cfg(feature = "kernel-bench")]
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
     split: Vec<i16>,
 }
 
@@ -48,7 +50,10 @@ impl IntQuery {
         }
         let mut out = IntQuery::rounded(q)?;
         out.form = form;
-        out.split = forms::split(&out.values, if form == 6 { 16 } else { 32 });
+        // only the split forms read it: the others pay for nothing that the library does not do
+        if form >= 4 {
+            out.split = forms::split(&out.values, if form == 6 { 16 } else { 32 });
+        }
         Some(out)
     }
 

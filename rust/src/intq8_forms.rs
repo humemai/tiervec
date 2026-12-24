@@ -48,10 +48,14 @@ pub(crate) fn tail_form() -> u8 {
 
 /// whether this CPU runs the form
 pub fn available(form: usize) -> bool {
+    if form >= FORMS.len() {
+        return false;
+    }
     #[cfg(target_arch = "x86_64")]
     {
         match form {
-            0 => true,
+            // `avx2` falls back to the portable dot, as the library does
+            0 | 1 => true,
             2 | 5 => {
                 std::arch::is_x86_feature_detected!("avx2")
                     && std::arch::is_x86_feature_detected!("avxvnni")

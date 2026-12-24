@@ -1,7 +1,7 @@
 //! The integer dot of SQ8 codes beside the float kernel (tiervec#752, a research tool, not for the library). The forms are in
 //! `src/intq8_forms.rs`; all integer forms give the same bits, which both parts check.
 //!
-//! `int_kernel kernel`: nanoseconds a row of each form, one row and four rows a call, over 32 rows that stay in the cache and over 256 MB
+//! `int_kernel kernel`: nanoseconds a row of each form, one row and four rows a call, over 16 rows that stay in the cache and over 256 MB
 //! of rows in a random order, without and with a prefetch of the next rows.
 //! `int_kernel walk --pool FILE --queries FILE --dir NEW_DIR [--rows N] [--threads T]`: an index of the first `N` rows of the pool (two
 //! graphs and 2,000 rows in the tail), then the first 500 queries with each form, the forms taking turns in blocks of 50 queries: recall@10
@@ -109,7 +109,8 @@ fn kernel() {
             assert_eq!(q.dot4(four).map(f32::to_bits), want, "{}", FORMS[f]);
         }
         let n = large / dim;
-        let cached: Vec<usize> = (0..16).collect();
+        // `time` takes four rows and looks four ahead, so the first four come again at the end
+        let cached: Vec<usize> = (0..16).chain(0..4).collect();
         let straight: Vec<usize> = (0..n).collect();
         let mut memory: Vec<usize> = (0..n).collect();
         for i in (1..n).rev() {
@@ -121,6 +122,9 @@ fn kernel() {
             ("memory", &memory, false),
             ("memory-prefetch", &memory, true),
         ] {
+            if ahead && !cfg!(target_arch = "x86_64") {
+                continue;
+            }
             for group in [1usize, 4] {
                 let mut ns = vec![Vec::new(); forms.len()];
                 for _ in 0..reps {
@@ -252,10 +256,13 @@ fn walk() {
         .chunks_exact(dim)
         .map(|r| r.iter().map(|x| x * x).sum::<f32>().sqrt())
         .collect();
-    let want: Vec<Vec<i64>> = queries
-        .chunks_exact(dim)
-        .map(|q| truth(&base, &lengths, q))
-        .collect();
+    // a `sealed` search cannot return the 2,000 rows of the tail: its recall is against the other rows
+    let [sealed_want, fresh_want] = [n - 2_000, n].map(|rows| {
+        queries
+            .chunks_exact(dim)
+            .map(|q| truth(&base[..rows * dim], &lengths, q))
+            .collect::<Vec<_>>()
+    });
     let queries: Vec<&[f32]> = queries.chunks_exact(dim).collect();
     let forms: Vec<usize> = (0..FORMS.len()).filter(|&f| available(f)).collect();
     let mut s = Scratch::new();
@@ -269,6 +276,11 @@ fn walk() {
             pairs.push((1, 0));
         }
         let np = pairs.len();
+        let want = if sealed_only {
+            &sealed_want
+        } else {
+            &fresh_want
+        };
         // every pair takes every block of queries equally often
         let rounds = arg("--rounds", "40")
             .parse::<usize>()

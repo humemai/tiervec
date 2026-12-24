@@ -901,7 +901,10 @@ pub fn test_cmd(a: &Args) -> Res<()> {
     // the child opens the pool under one name
     let link = work.join("pool");
     let _ = std::fs::remove_file(&link);
+    #[cfg(unix)]
     std::os::unix::fs::symlink(std::fs::canonicalize(&pool)?, &link)?;
+    #[cfg(windows)]
+    std::fs::hard_link(&pool, &link)?;
     let mut t = T {
         bin: Bin::open(&pool)?,
         db: work.join("t.db"),

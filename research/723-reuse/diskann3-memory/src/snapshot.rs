@@ -143,6 +143,8 @@ pub fn save(
     f.sync_all()?;
     hook("snapshot-before-rename");
     fs::rename(&tmp, path)?;
+    // makes the rename durable; Windows cannot open a directory as a file, and NTFS journals the rename itself
+    #[cfg(unix)]
     if let Some(dir) = path.parent() {
         // the parent of a bare file name is the empty path
         let dir = if dir.as_os_str().is_empty() {

@@ -4491,7 +4491,14 @@ impl SqliteIndex {
         } else {
             GraphBuilder::from_segment
         };
-        let mut builder = copy(self.dim, self.metric, self.kernel, &build, &segment)?;
+        let mut builder = copy(
+            self.dim,
+            self.metric,
+            self.kernel,
+            &build,
+            &segment,
+            added.len(),
+        )?;
         // the hidden rows leave before the inserts: an added row may be the newer vector of the same id
         builder.delete_rows(&hidden);
         let dropped = hidden.iter().map(|b| b.count_ones() as usize).sum();

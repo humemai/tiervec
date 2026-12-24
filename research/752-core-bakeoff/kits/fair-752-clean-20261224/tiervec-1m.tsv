@@ -1,0 +1,4 @@
+# tiervec's versions at 1,000,000 rows, on development rows: the write test of the kit tviter2-752-1m-20261224 (effort 192, two or more runs a version; the median).
+# One line for base and for every version of versions.tsv; `-` in all five columns for one that was not run there (it cannot qualify then):
+# version<TAB>lowest recall@10<TAB>back-to-back search p50 in ms<TAB>CPU s per 1,000 operations<TAB>slowest update in ms<TAB>peak memory in MiB
+# Filled in before OUT=pick; a change makes the pick stale.

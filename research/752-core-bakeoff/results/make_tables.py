@@ -94,6 +94,8 @@ def stored_form(adapter, p):
         exact = 32 if p.get("rerank_k", 100) > 0 else None
         if index == "hnswsq":
             return codes(8, exact)
+        if index == "hnswrabitq":
+            return codes(p.get("nb_bits", 8), exact)
         if index == "ivfpqfs":
             return codes(4, exact, "PQ ")
         if index in ("ivfrabitq", "ivfrabitqfs"):
@@ -112,12 +114,18 @@ def stored_form(adapter, p):
         if p.get("graph.sq8Only"):
             return codes(bits, None)
         return codes(bits, 16 if p.get("graph.fp16") else 32)
+    if adapter == "qdrant" and p.get("quantization") == "tq8only":  # the 8-bit store with no float32 beside it
+        return codes(8, None)
+    if adapter == "qdrant" and p.get("quantization") == "tq1tq8":  # a look at 1-bit codes, then a check at 8 bits; no float32 anywhere
+        return codes(1, 8 if p.get("rescore", True) else None)
     if adapter in ("qdrant", "lance"):
         if p.get("quantization", "sq8") == "none":
             return "32-bit floats only"
         return codes(8, 32 if p.get("rescore", True) else None)
     if adapter == "vsag":
         base, rerank = p.get("base", "sq8"), p.get("rerank", "fp16")
+        if base == "rabitq8":  # its own 1 + 7 bits, no exact copy
+            return codes(8, None)
         if base in widths:
             return f"{widths[base]}-bit floats only"
         return codes(int(base.removeprefix("sq").split("_")[0]), None if rerank == "none" else widths[rerank])

@@ -1,7 +1,7 @@
 """The pick rule of humemai/tiervec#752, the same for every library, and the check of settings.tsv.
 
     uv run --no-project python -I pick.py check settings.tsv
-    uv run --no-project python -I pick.py settings <settings with the tiervec versions> <results> <picked.tsv> <tiervec-aging.tsv>
+    uv run --no-project python -I pick.py settings <settings with the tiervec versions> <results> <picked.tsv> <tiervec-aging.tsv> <tiervec-1m.tsv>
     uv run --no-project python -I pick.py between <picked.tsv> <results> <chosen.tsv>
 
 The rule: among the settings that meet every limit, the lowest geometric mean of back-to-back search p50 and CPU per 1,000 operations; of equals,
@@ -10,9 +10,12 @@ the one listed first. (The rule of the first round took the lowest CPU alone. It
 failed maintenance, those whose lowest recall is within 0.005 of the highest, by the same geometric mean; without such a run, its first setting.
 A picked setting whose build effort is below 200 is also written as `<library>b200`, the same setting at 200 (Qdrant without ef_construct: indexing_effort high): it runs round 1 of the 1m write test,
 and `between` chooses one of the two for the rest of 1m by the same rule.
-tiervec's candidates are the versions of versions.tsv (columns 4 and 5 of a line: version and commit), and its pick has a second condition, from the
-version tests' aging runs (tiervec-aging.tsv): against `base`, not more than 0.005 lower in recall and not more than 10% slower in back-to-back search;
-otherwise the next one by the pick rule. When none passes, `base`.
+tiervec's candidates are the versions of versions.tsv (columns 4 and 5 of a line: version and commit). The best THREE enter the main rounds, the
+same three at 100k and at 1m, chosen on development rows from the settings step, the version tests' aging runs (tiervec-aging.tsv), and the
+1,000,000-row write test (tiervec-1m.tsv). One of them is the lead, named `tiervec`; the other two are named tiervec-<version>. A version qualifies
+when its settings run meets every limit, it is in the aging runs not more than 0.005 lower in recall and not more than 10% slower in back-to-back
+search than `base`, and at 1m its lowest recall is at least 0.95 and no update is slower than 1 s. Qualified versions come first, each group by the
+pick rule over both sizes (the geometric mean of the 100k and the 1m figure of it). The lead is the first; when none qualifies, `base`.
 """
 
 import json
@@ -27,6 +30,8 @@ RECALL_MARGIN = 0.005
 
 
 AGING_RECALL, AGING_SEARCH = 0.005, 1.10
+LARGE_RECALL, LARGE_SLOWEST_MS = 0.95, 1000.0  # the driver's own limits that tiervec-1m.tsv can show
+VERSIONS_ENTERED = 3
 
 
 def settings(path):
@@ -57,23 +62,46 @@ def unfinished(r):
     return not r["maintain"]["drain"]["complete"]
 
 
-def aging_table(path):
-    """tiervec-aging.tsv: version<TAB>lowest recall@10<TAB>back-to-back search p50 in ms, of the version tests' aging runs."""
-    rows = [x.split("\t") for x in Path(path).read_text().splitlines() if x and not x.startswith("#")]
-    return {v: (float(recall), float(ms)) for v, recall, ms in rows}
+def version_table(path, versions, figures):
+    """A table of a version test: version<TAB>figures. A line for every version, with `-` in every column for one that was not run; base was run."""
+    text = Path(path).read_text() if Path(path).is_file() else ""
+    out = {}
+    for line in text.splitlines():
+        if not line or line.startswith("#"):
+            continue
+        version, *cells = line.split("\t")
+        if len(cells) != figures or version in out:
+            sys.exit(f"{Path(path).name}: {version}: one line with {figures} figures for each version")
+        out[version] = None if cells == ["-"] * figures else tuple(map(float, cells))
+    if missing := [v for v in versions if v not in out]:
+        sys.exit(f"{Path(path).name} has no line for {', '.join(missing)} (`-` in every column when it was not run)")
+    if out.get("base") is None:
+        sys.exit(f"{Path(path).name} has no figures for base")
+    return out
 
 
-def by_aging(ranked, table):
-    """ranked: version names, the best by the pick rule first. Returns (version, why) by the second condition."""
-    for v in ranked:
-        for need in ("base", v):
-            if need not in table:
-                sys.exit(f"tiervec-aging.tsv has no row for {need}: fill in the version tests' aging figures")
-        recall, ms = table[v]
-        if recall >= table["base"][0] - AGING_RECALL - 1e-9 and ms <= table["base"][1] * AGING_SEARCH + 1e-9:
-            return v, f"aging against base: recall {recall} vs {table['base'][0]}, search {ms} vs {table['base'][1]} ms"
-        print(f"tiervec: {v} is worse than base in the aging version tests (recall {recall}, search {ms} ms): the next one")
-    return "base", "no version passes the aging condition: base"
+def rank_versions(runs, aging, large):
+    """runs: (version, settings result or None) in the order of versions.tsv. aging: lowest recall, back-to-back p50 ms. large (1,000,000 rows): lowest
+    recall, back-to-back p50 ms, CPU s per 1,000 operations, slowest update ms, peak memory MiB. Returns [(version, qualifies, what failed)], best first."""
+    out = []
+    for place, (v, r) in enumerate(runs):
+        ended = bool(r) and clean(r)
+        failed = [] if ended and r["meets_limits"] and not unfinished(r) else ["limits at 100k"]
+        a, b = aging[v], large[v]
+        if a is None or a[0] < aging["base"][0] - AGING_RECALL - 1e-9 or a[1] > aging["base"][1] * AGING_SEARCH + 1e-9:
+            failed.append("aging against base")
+        if b is None or b[0] < LARGE_RECALL or b[3] > LARGE_SLOWEST_MS:
+            failed.append("1m")
+        small = cost(r) if ended else 0.0
+        score = small if b is None else sqrt(small * sqrt(b[1] * 1000 * b[2]))  # p50 in microseconds, as cost() has it
+        out.append(((bool(failed), not ended, b is None, score, place), v, not failed, ", ".join(failed)))
+    return [(v, ok, failed) for _, v, ok, failed in sorted(out)]
+
+
+def three(ranked):
+    """The versions that enter, the lead first."""
+    lead = ranked[0][0] if ranked[0][1] else "base"
+    return [lead, *[v for v, _, _ in ranked if v != lead]][:VERSIONS_ENTERED]
 
 
 def pick(runs):
@@ -117,34 +145,41 @@ def main(argv):
         settings(argv[1])
     elif what == "settings":
         rows, results, out = settings(argv[1]), Path(argv[2]), []
+
+        def enter(name, library, params, version):
+            tail = f"\t{version}" if version else ""
+            out.append(f"{name}\t{library}\t{params}{tail}\n")
+            if higher := at_200(library, params):
+                print(f"{name}: its build effort is below {MIN_EFFORT}, {name}b200 enters round 1 of the 1m write test")
+                out.append(f"{name}b200\t{library}\t{higher}{tail}\n")
+
         for library in dict.fromkeys(lib for _, lib, _, _ in rows):
             mine = {n: (p, v) for n, lib, p, v in rows if lib == library}
             runs = [(n, read(results / f"{n}-write")) for n in mine]
-            if library == "tiervec":
-                ranked, rest = [], runs
-                while rest:  # the order of the pick rule: the pick, then the pick among the others, and so on
-                    best, _ = pick(rest)
-                    ranked.append(best)
-                    rest = [x for x in rest if x[0] != best]
-                version, why = by_aging([mine[n][1] for n in ranked], aging_table(argv[4]))
-                name = next(n for n in mine if mine[n][1] == version)
-            else:
+            if library != "tiervec":
                 name, why = pick(runs)
-            params, version = mine[name]
-            print(f"{library}: {name} ({why})")
-            out.append(f"{library}\t{library}\t{params}" + (f"\t{version}" if version else "") + "\n")
-            if higher := at_200(library, params):
-                print(f"{library}: its build effort is below {MIN_EFFORT}, {library}b200 enters round 1 of the 1m write test")
-                out.append(f"{library}b200\t{library}\t{higher}" + (f"\t{version}" if version else "") + "\n")
+                print(f"{library}: {name} ({why})")
+                enter(library, library, *mine[name])
+                continue
+            versions = [v for _, v in mine.values()]
+            params = {v: p for p, v in mine.values()}
+            ranked = rank_versions([(mine[n][1], r) for n, r in runs], version_table(argv[4], versions, 2), version_table(argv[5], versions, 5))
+            for place, (v, ok, failed) in enumerate(ranked, 1):
+                print(f"tiervec version {place}: {v} ({'qualifies' if ok else 'does not qualify: ' + failed})")
+            for i, v in enumerate(three(ranked)):
+                name = "tiervec" if i == 0 else f"tiervec-{v}"
+                print(f"{name}: version {v}" + (", the lead" if i == 0 else ""))
+                enter(name, library, params[v], v)
         Path(argv[3]).write_text("".join(out))
     elif what == "between":
         results, out = Path(argv[2]), []
         for line in Path(argv[1]).read_text().splitlines():
-            name, library = line.split("\t")[:2]
-            if name == f"{library}b200":
-                name, why = pick([(n, read(results / f"{n}-1m-write-p-r1")) for n in (library, f"{library}b200")])
-                print(f"{library}: {name} for the rest of 1m ({why})")
-                out.append(f"{library}\t{name}\n")
+            name = line.split("\t")[0]
+            if name.endswith("b200"):
+                base = name[:-4]
+                chosen, why = pick([(n, read(results / f"{n}-1m-write-p-r1")) for n in (base, name)])
+                print(f"{base}: {chosen} for the rest of 1m ({why})")
+                out.append(f"{base}\t{chosen}\n")
         Path(argv[3]).write_text("".join(out))
     else:
         sys.exit(f"pick.py: unknown step {what}")

@@ -1,0 +1,9 @@
+# name<TAB>commit<TAB>params[<TAB>arm it is compared with; else base]. Not in SHA256SUMS: append lines.
+base	eed77cb7d50fe618e730a7cda97e863846f6b327	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT"}
+main	5d0514ebe711ee0992a8f5c680a18ccb34eb5e09	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT"}
+loop	cc272d72381637bf00aa4594aacef5389664283e	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT"}	main
+tail500	eed77cb7d50fe618e730a7cda97e863846f6b327	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500}
+tail1000	eed77cb7d50fe618e730a7cda97e863846f6b327	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":1000}
+onegraph	eed77cb7d50fe618e730a7cda97e863846f6b327	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","maxSegments":1,"tailLimit":5000}
+beam	b56d1132aaf269452092f343643e3ccf519d41b8	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT"}
+beam500	b56d1132aaf269452092f343643e3ccf519d41b8	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500}	tail500

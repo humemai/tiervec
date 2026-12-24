@@ -1,6 +1,6 @@
 # name<TAB>library<TAB>params, any number for a library, no two with the same params. The library is the second column. Six each: FAISS and DiskANN3 (the first
 # round's), Qdrant, vsag, and rabitq (from the repairs of their adapters). Two 1-bit forms each for FAISS, Qdrant, and vsag, settings of the same library (the
-# pick chooses among all of them), and a row s7 of each with twice the links (64 at the bottom layer, build effort 200). tiervec's candidates are not here but in
+# pick chooses among all of them), and a row s7 of each with twice the links (64 at the bottom layer, build effort 200). qdrant-s8: the row count of the old graph threshold. tiervec's candidates are not here but in
 # versions.tsv. After a change: write SHA256SUMS again.
 faiss-s1	faiss	{"index":"hnswsq","M":16,"rerank_k":0,"ef_construction":40}
 faiss-s2	faiss	{"index":"hnswsq","M":16,"rerank_k":0,"ef_construction":100}
@@ -14,12 +14,12 @@ diskann3-s3	diskann3	{"repr":"scalar","bits":8,"rerank":"none","R":28,"max_degre
 diskann3-s4	diskann3	{"repr":"scalar","bits":8,"rerank":"none","R":28,"max_degree":32,"L_build":100,"alpha":1.2,"scalar_std":1.5}
 diskann3-s5	diskann3	{"repr":"scalar","bits":8,"rerank":"none","R":28,"max_degree":32,"L_build":100,"alpha":1.2,"scalar_std":3.0}
 diskann3-s6	diskann3	{"repr":"scalar","bits":8,"rerank":"none","R":28,"max_degree":32,"L_build":100,"alpha":1.4,"scalar_std":2.0}
-qdrant-s1	qdrant	{"m":16,"quantization":"tq8","rescore":false}
-qdrant-s2	qdrant	{"m":16,"quantization":"tq8","rescore":false,"indexing_effort":"high"}
-qdrant-s3	qdrant	{"m":16,"quantization":"tq8","rescore":false,"indexing_effort":"xhigh"}
-qdrant-s4	qdrant	{"m":16,"quantization":"tq8","rescore":false,"indexing_algorithm":"hnsw","ef_construct":100}
-qdrant-s5	qdrant	{"m":16,"quantization":"tq8","rescore":false,"indexing_algorithm":"hnsw","ef_construct":200}
-qdrant-s6	qdrant	{"m":16,"quantization":"tq8","rescore":false,"indexing_algorithm":"hnsw","ef_construct":400}
+qdrant-s1	qdrant	{"m":16,"quantization":"tq8only","rescore":false}
+qdrant-s2	qdrant	{"m":16,"quantization":"tq8only","rescore":false,"indexing_effort":"high"}
+qdrant-s3	qdrant	{"m":16,"quantization":"tq8only","rescore":false,"indexing_effort":"xhigh"}
+qdrant-s4	qdrant	{"m":16,"quantization":"tq8only","rescore":false,"indexing_algorithm":"hnsw","ef_construct":100}
+qdrant-s5	qdrant	{"m":16,"quantization":"tq8only","rescore":false,"indexing_algorithm":"hnsw","ef_construct":200}
+qdrant-s6	qdrant	{"m":16,"quantization":"tq8only","rescore":false,"indexing_algorithm":"hnsw","ef_construct":400}
 vsag-s1	vsag	{"base":"sq8","rerank":"none","max_degree":32,"ef_construction":200,"remove_batch":16}
 vsag-s2	vsag	{"base":"sq8","rerank":"none","max_degree":32,"ef_construction":100,"remove_batch":16}
 vsag-s3	vsag	{"base":"sq8","rerank":"none","max_degree":32,"ef_construction":400,"remove_batch":16}
@@ -41,5 +41,6 @@ qdrant-1bit-s2	qdrant	{"m":16,"quantization":"tq1tq8","oversampling":"beam","ind
 faiss-s7	faiss	{"index":"hnswsq","M":32,"rerank_k":0,"ef_construction":200}
 diskann3-s7	diskann3	{"repr":"scalar","bits":8,"rerank":"none","R":56,"max_degree":64,"L_build":200,"alpha":1.2,"scalar_std":2.0}
 vsag-s7	vsag	{"base":"sq8","rerank":"none","max_degree":64,"ef_construction":200,"remove_batch":16}
-qdrant-s7	qdrant	{"m":32,"quantization":"tq8","rescore":false,"indexing_effort":"high"}
+qdrant-s7	qdrant	{"m":32,"quantization":"tq8only","rescore":false,"indexing_effort":"high"}
+qdrant-s8	qdrant	{"m":16,"quantization":"tq8only","rescore":false,"indexing_threshold_kb":2500}
 rabitq-s7	rabitq	{"nbits":8,"M":32,"ef_construction":200,"num_clusters":16,"rebuild_dead_frac":0.1}

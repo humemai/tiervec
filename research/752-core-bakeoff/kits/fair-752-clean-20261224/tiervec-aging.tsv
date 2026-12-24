@@ -1,3 +1,4 @@
 # The second condition of tiervec's pick, on development rows: the figures of the version tests' aging runs (kit tviter2-752-100k-20261224). One line for base and
-# for every version of versions.tsv: version<TAB>lowest recall@10 over the checkpoints<TAB>back-to-back search p50 in ms (median over the checkpoints).
+# for every version of versions.tsv: version<TAB>lowest recall@10 over the checkpoints<TAB>back-to-back search p50 in ms (median over the checkpoints),
+# or `-` in both columns for one that was not run there.
 # Filled in before OUT=pick; a change makes the pick stale.

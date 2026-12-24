@@ -311,8 +311,8 @@ def repeats(cells, names):
 PICK_RULE = (
     "Pick rule, the same for every library: among the settings that meet every limit, the lowest geometric mean of back-to-back search p50 and CPU per "
     "1,000 operations (the lowest CPU alone gave FAISS a weak graph that needed three times the search time at 1,000,000 rows). A pick with a build "
-    "effort below 200 also enters round 1 of the 1m write test at 200, and the same rule chooses between the two for the rest of 1m. tiervec enters with three "
-    "versions, chosen on development rows from the settings step, the version tests' aging runs, and a 1,000,000-row write test: the lead (`tiervec`) and two more."
+    "effort below 200 also enters round 1 of the 1m write test at 200, and the same rule chooses between the two for the rest of 1m. tiervec enters with up to "
+    "five versions, at most two of one design, chosen on development rows from the settings step, the version tests' aging runs, and a 1,000,000-row write test: the lead (`tiervec`) and the others."
 )
 DROP_RULE = (
     "Drop rule: X is dropped when another candidate that meets all limits is, in the write test and in the aging test of the same size, no worse than X "
@@ -324,7 +324,7 @@ DROP_RULE = (
     "back-to-back search p50, CPU, and peak own memory, and the first three stay. An index that cannot be saved has no disk figure: not a reason to drop. A run whose cleanup was not finished when the driver "
     "stopped waiting has a CPU figure that is a lower bound: its candidate drops nobody, its CPU counts as the highest in the ranking, and the pick takes "
     "its setting only when none finished. The rule and the ranking are applied twice, without and with the vectors that a library makes its caller keep "
-    "(added to its own memory and disk): a candidate is dropped only when both views drop it. Only the lead decides tiervec against the libraries: the two "
+    "(added to its own memory and disk): a candidate is dropped only when both views drop it. Only the lead decides tiervec against the libraries: the "
     "other versions (tiervec-<version>) drop nobody and do not count toward the three places; each is dropped by the same rule."
 )
 # main measures where less is better: title, figure of a run, is a time in ms
@@ -385,7 +385,7 @@ def beats(y, x, with_kept=False):
 
 
 def extra(name):
-    """One of the two versions of tiervec beside the lead."""
+    """A version of tiervec beside the lead."""
     return name.startswith("tiervec-")
 
 
@@ -421,7 +421,7 @@ def drop_in_view(size, groups, candidates, versions, with_kept):
                     y
                     for y in candidates
                     if y != x
-                    and not extra(y)  # three tries on scored rows would favour tiervec: only the lead decides
+                    and not extra(y)  # several tries on scored rows would favour tiervec: only the lead decides
                     and all(
                         (both := [t for t in tables[test] if x in t and t[x]["runs"] and y in t]) and all(t[y]["meets"] and beats(t[y], t[x], with_kept) for t in both)
                         for test in ("write", "aging")

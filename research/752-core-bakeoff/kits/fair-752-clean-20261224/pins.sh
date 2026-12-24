@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # bash pins.sh <commit>: sets DRIVER_SHA and ADAPTERS_SHA of config.env to one merged commit and writes SHA256SUMS. Before the first run only.
-# It refuses while settings.tsv (6 settings of each library at least) or versions.tsv (1 to 8 versions) is incomplete, or the commit lacks what the kit needs.
+# It refuses while settings.tsv (6 settings of each library at least) or versions.tsv (1 to 30 versions) is incomplete, README.txt still has a count to fill in, or the commit lacks what the
+# kit needs.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; cd "$HERE"
 refuse() { echo "pins: $1" >&2; exit 2; }
@@ -18,13 +19,14 @@ done
 versions=0
 while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in '' | '#'*) continue ;; esac
-    IFS=$'\t' read -r name commit params _ <<< "$line"
-    [[ "$name" =~ ^[a-z0-9]+$ && "$commit" =~ ^[0-9a-f]{40}$ && "$params" == \{*\} ]] || refuse "versions.tsv: incomplete line: $line"
+    IFS=$'\t' read -r name commit params design _ <<< "$line"
+    [[ "$name" =~ ^[a-z0-9]+$ && "$commit" =~ ^[0-9a-f]{40}$ && "$params" == \{*\} && -n "$design" ]] || refuse "versions.tsv: incomplete line: $line"
     git cat-file -e "$commit:rust" 2> /dev/null || refuse "versions.tsv: $name: commit $commit is not in this clone"
     versions=$((versions + 1))
 done < versions.tsv
 grep -q "^base$(printf '\t')" versions.tsv || refuse "versions.tsv: no version base"
-[ "$versions" -ge 1 ] && [ "$versions" -le 8 ] || refuse "versions.tsv: 1 to 8 versions, found $versions"
+[ "$versions" -ge 1 ] && [ "$versions" -le 30 ] || refuse "versions.tsv: 1 to 30 versions, found $versions"
+! grep -q '@[A-Z_]*@' README.txt || refuse "README.txt: fill in $(grep -o '@[A-Z_]*@' README.txt | tr '\n' ' ')"
 sed -i "s/^DRIVER_SHA=.*/DRIVER_SHA=$sha/; s/^ADAPTERS_SHA=.*/ADAPTERS_SHA=$sha/" config.env
 sha256sum README.txt config.env run_ab.sh data.py order.py pick.py pins.sh settings.tsv summary.py > SHA256SUMS
 echo "pins: DRIVER_SHA and ADAPTERS_SHA are $sha; SHA256SUMS written. Commit config.env and SHA256SUMS."

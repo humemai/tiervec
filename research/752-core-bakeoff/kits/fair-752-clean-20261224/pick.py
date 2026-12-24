@@ -1,7 +1,7 @@
 """The pick rule of humemai/tiervec#752, the same for every library, and the check of settings.tsv.
 
     uv run --no-project python -I pick.py check settings.tsv
-    uv run --no-project python -I pick.py settings <settings with the tiervec versions> <results> <picked.tsv> <tiervec-aging.tsv> <tiervec-1m.tsv>
+    uv run --no-project python -I pick.py settings <settings with the tiervec versions> <results> <picked.tsv> <tiervec-aging.tsv> <tiervec-1m.tsv> <versions.tsv> <how many versions enter>
     uv run --no-project python -I pick.py between <picked.tsv> <results> <chosen.tsv>
     uv run --no-project python -I pick.py room <result folder> <params>
 
@@ -14,12 +14,15 @@ and `between` chooses one of the two for the rest of 1m by the same rule.
 RaBitQ: a row whose settings run reports capacity_doublings above 0 (its adapter's reserve was outgrown, and the graph copied under the lock) is never
 taken. It runs again as <row>-room with a larger reserve_factor (`room` prints those params, or nothing when the run had none), and that row
 stands in its place.
-tiervec's candidates are the versions of versions.tsv (columns 4 and 5 of a line: version and commit). The best THREE enter the main rounds, the
-same three at 100k and at 1m, chosen on development rows from the settings step, the version tests' aging runs (tiervec-aging.tsv), and the
-1,000,000-row write test (tiervec-1m.tsv). One of them is the lead, named `tiervec`; the other two are named tiervec-<version>. A version qualifies
-when its settings run meets every limit, it is in the aging runs not more than 0.005 lower in recall and not more than 10% slower in back-to-back
-search than `base`, and at 1m its lowest recall is at least 0.95 and no update is slower than 1 s. Qualified versions come first, each group by the
-pick rule over both sizes (the geometric mean of the 100k and the 1m figure of it). The lead is the first; when none qualifies, `base`.
+tiervec's candidates are the versions of versions.tsv (columns 4 and 5 of a line of <settings>: version and commit; column 4 of versions.tsv: its
+design). Up to <how many> of them enter the main rounds, the same at 100k and at 1m, chosen on development rows from the settings step, the version
+tests' aging runs (tiervec-aging.tsv), and the 1,000,000-row write test (tiervec-1m.tsv). A version qualifies when its settings run meets every limit,
+it is in the aging runs not more than 0.005 lower in recall and not more than 10% slower in back-to-back search than `base`, and at 1m its lowest
+recall is at least 0.95 and no update is slower than 1 s. A version of another design than `segments` must also beat the best `segments` version in at
+least one main measure of the drop rule, by more than its noise margin (10% for one run at 100k, 5% for the medians at 1m; recall: 0.005). Qualified
+versions are ordered by the pick rule over both sizes (the geometric mean of the 100k and the 1m figure of it). The lead, named `tiervec`, is the
+first; when none qualifies, `base`. Then the best of each further design, in that order; then second versions, at most two of a design. The others are
+named tiervec-<version>. Fewer than <how many> enter when fewer qualify.
 """
 
 import json
@@ -35,7 +38,10 @@ RECALL_MARGIN = 0.005
 
 AGING_RECALL, AGING_SEARCH = 0.005, 1.10
 LARGE_RECALL, LARGE_SLOWEST_MS = 0.95, 1000.0  # the driver's own limits that tiervec-1m.tsv can show
-VERSIONS_ENTERED = 3
+VERSIONS_OF_A_DESIGN = 2
+BASE_DESIGN = "segments"
+NOISE_ONE_RUN, NOISE_MEDIANS = 1.10, 1.05  # the drop rule's margins
+EQUAL_MS, EQUAL_DIFF_MS = 0.1, 0.02
 
 
 def settings(path):
@@ -102,10 +108,68 @@ def rank_versions(runs, aging, large):
     return [(v, ok, failed) for _, v, ok, failed in sorted(out)]
 
 
-def three(ranked):
-    """The versions that enter, the lead first."""
-    lead = ranked[0][0] if ranked[0][1] else "base"
-    return [lead, *[v for v, _, _ in ranked if v != lead]][:VERSIONS_ENTERED]
+def measures(r):
+    """The main measures of the drop rule in a settings run, where less is better, as (name, figure, is a time in ms). Recall is apart."""
+
+    def paced(kind):
+        return r[kind]["sched_p50_us"] / 1000 if r[kind]["n"] else None
+
+    return [
+        ("back-to-back search p50", median(c["idle_p50_us"] for c in r["checkpoints"]) / 1000, True),
+        ("add p50", paced("add"), True),
+        ("update p50", paced("update"), True),
+        ("CPU", r["cpu_s_per_1000_ops"], False),
+        ("own memory", max(r["mem"][f"library_peak_{p}"]["anon_kib"] for p in ("load", "save_and_tune", "stream")) / 1024, False),
+        ("disk", r["size_end"] / 1e6 if r["size_end"] else None, False),  # 0: the index cannot be saved
+        ("build time", r["load_s"], False),
+    ]
+
+
+def better_somewhere(run, large, ref_run, ref_large):
+    """The first main measure in which a version beats another by more than the noise margin, at 100k (settings runs) or 1m (tiervec-1m.tsv), or None."""
+    if min(c["recall"] for c in run["checkpoints"]) > min(c["recall"] for c in ref_run["checkpoints"]) + RECALL_MARGIN:
+        return "recall at 100k"
+    for (name, a, is_ms), (_, b, _) in zip(measures(run), measures(ref_run)):
+        if a is None or b is None or (is_ms and max(a, b) < EQUAL_MS and abs(a - b) < EQUAL_DIFF_MS):
+            continue
+        if a * NOISE_ONE_RUN < b:
+            return f"{name} at 100k"
+    if large and ref_large:
+        if large[0] > ref_large[0] + RECALL_MARGIN:
+            return "recall at 1m"
+        for name, i, is_ms in (("back-to-back search p50", 1, True), ("CPU", 2, False), ("own memory", 4, False)):
+            a, b = large[i], ref_large[i]
+            if not (is_ms and max(a, b) < EQUAL_MS and abs(a - b) < EQUAL_DIFF_MS) and a * NOISE_MEDIANS < b:
+                return f"{name} at 1m"
+    return None
+
+
+def by_design(ranked, design, runs, large):
+    """The second condition of a design other than `segments`: better than the best `segments` version (the first of the order whose settings run got to
+    the end) in a main measure. Without such a version there is nothing to compare with."""
+    runs = dict(runs)
+    ref = next((v for v, _, _ in ranked if design[v] == BASE_DESIGN and runs[v] and clean(runs[v])), None)
+    out = []
+    for v, ok, failed in ranked:
+        why = ""
+        if ok and ref and design[v] != BASE_DESIGN:
+            where = better_somewhere(runs[v], large[v], runs[ref], large[ref])
+            ok, why = bool(where), f"new design, better than {ref} in {where}" if where else f"new design, better than {ref} in no main measure"
+        out.append((v, ok, failed or why))
+    return out
+
+
+def entered(ranked, design, n):
+    """The versions that enter, the lead first: the first that qualifies (else base), the best of each further design, then second versions."""
+    good = [v for v, ok, _ in ranked if ok]
+    if not good:
+        return ["base"]
+    out = [good[0]]
+    for limit in range(1, VERSIONS_OF_A_DESIGN + 1):
+        for v in good:
+            if len(out) < n and v not in out and sum(design[x] == design[v] for x in out) < limit:
+                out.append(v)
+    return [out[0], *[v for v in good if v in out[1:]]]
 
 
 def doublings(r):
@@ -199,12 +263,15 @@ def main(argv):
                 continue
             versions = [v for _, v in mine.values()]
             params = {v: p for p, v in mine.values()}
-            ranked = rank_versions([(mine[n][1], r) for n, r in runs], version_table(argv[4], versions, 2), version_table(argv[5], versions, 5))
-            for place, (v, ok, failed) in enumerate(ranked, 1):
-                print(f"tiervec version {place}: {v} ({'qualifies' if ok else 'does not qualify: ' + failed})")
-            for i, v in enumerate(three(ranked)):
+            by_version = [(mine[n][1], r) for n, r in runs]
+            design = {x.split("\t")[0]: x.split("\t")[3] for x in Path(argv[6]).read_text().splitlines() if x and not x.startswith("#")}
+            large = version_table(argv[5], versions, 5)
+            ranked = by_design(rank_versions(by_version, version_table(argv[4], versions, 2), large), design, by_version, large)
+            for place, (v, ok, why) in enumerate(ranked, 1):
+                print(f"tiervec version {place}: {v}, design {design[v]} ({'qualifies' if ok else 'does not qualify'}{': ' + why if why else ''})")
+            for i, v in enumerate(entered(ranked, design, int(argv[7]))):
                 name = "tiervec" if i == 0 else f"tiervec-{v}"
-                print(f"{name}: version {v}" + (", the lead" if i == 0 else ""))
+                print(f"{name}: version {v}, design {design[v]}" + (", the lead" if i == 0 else ""))
                 enter(name, library, params[v], v)
         Path(argv[3]).write_text("".join(out))
     elif what == "between":

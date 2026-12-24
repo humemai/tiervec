@@ -1,6 +1,6 @@
-"""The labels of one test, three rounds one after the other, each name with a similar mix of neighbours: uv run --no-project python -I order.py [--first a,b] [--last c,d] [--use name=other,...] <lanes> <size-test> <p|e> <name>...
+"""The labels of one test, three rounds one after the other, each name with a similar mix of neighbours: uv run --no-project python -I order.py [--first a,b] [--use name=other,...] <lanes> <size-test> <p|e> <name>...
 
---first: names that run in round 1 only. --last: names that come after all the others in every round. --use: a name that stands for another from round 2 on (and, without --first, from round 1).
+--first: names that run in round 1 only. --use: a name that stands for another from round 2 on (and, without --first, from round 1).
 
 A group is the labels that the lanes run at the same time (a lane starts its next one when it is free, so the groups overlap a little). The rounds
 follow one another without a gap, so the lanes stay full; only with --first is round 1 finished before round 2, so that a name can be stopped
@@ -57,33 +57,24 @@ def main():
         args = args[2:]
     lanes, test, core, names = int(args[0]), args[1], args[2], args[3:]
     first = [x for x in opts.get("--first", "").split(",") if x]
-    last = {x for x in opts.get("--last", "").split(",") if x}
     use = dict(x.split("=") for x in opts.get("--use", "").split(",") if x)
     rnd = random.Random(752)
     sets = [[*names, *first] if r == 1 else [use.get(n, n) for n in names] for r in range(1, ROUNDS + 1)]
     if not first:
         sets[0] = sets[1]
     apart = bool(first)
-    last |= {use.get(n, n) for n in last}
     everyone = list(dict.fromkeys(n for s in sets for n in s))
-    # each round: the names of --last after all the others; names move within their part only
-    parts = [[[(n, r) for n in rnd.sample(part, len(part))] for part in ([n for n in s if n not in last], [n for n in s if n in last])] for r, s in enumerate(sets, 1)]
-
-    def flat():
-        return [a + b for a, b in parts]
-
-    movable = [p for round_ in parts for p in round_ if len(p) > 1]
-    best = cost(flat(), lanes, everyone, apart)
-    for _ in range(40000 if movable else 0):
-        part = movable[rnd.randrange(len(movable))]
-        i, j = rnd.sample(range(len(part)), 2)
-        part[i], part[j] = part[j], part[i]
-        new = cost(flat(), lanes, everyone, apart)
+    rounds = [[(n, r) for n in rnd.sample(s, len(s))] for r, s in enumerate(sets, 1)]
+    best = cost(rounds, lanes, everyone, apart)
+    for _ in range(40000):
+        round_ = rounds[rnd.randrange(ROUNDS)]
+        i, j = rnd.sample(range(len(round_)), 2)
+        round_[i], round_[j] = round_[j], round_[i]
+        new = cost(rounds, lanes, everyone, apart)
         if new <= best:
             best = new
         else:
-            part[i], part[j] = part[j], part[i]
-    rounds = flat()
+            round_[i], round_[j] = round_[j], round_[i]
     pairs, beside, _ = meetings(rounds, lanes, everyone, apart)
     every = waves(rounds, lanes, apart)
     hours = EST_HOURS.get(test)

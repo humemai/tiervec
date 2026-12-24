@@ -15,7 +15,7 @@ The core comes down to three choices. A comparison changes one of them and keeps
 | Choice | How it is compared | A setting for the user? |
 |---|---|---|
 | Code width: 32, 8, 4, 2, or 1 bit | tiervec against itself, with the same algorithm | Yes |
-| Algorithm: how the graph is linked, changed, and merged | tiervec against other libraries at the same code width, with the same number of links and the same build beam | No: one algorithm, with settings for links, build effort, search effort, and merging. Small collections keep the exact scan |
+| Algorithm: how the graph is linked, changed, and merged | tiervec against other libraries at the same code width, each with settings picked by the same rule | No: one algorithm, with settings for links, build effort, search effort, and merging. Small collections keep the exact scan |
 | Memory or disk: what is held in memory | the winning setting under smaller and smaller memory limits | Yes, a few tested layouts |
 
 There is one algorithm because each has to be tested, kept safe through crashes, and maintained for every host. By default a host gives a memory budget and nothing else, and the library chooses the code width and the layout ([#774](https://github.com/humemai/tiervec/issues/774)). Today the budget chooses between fp32 in memory and SQ8 codes with mapped fp32 only.
@@ -44,16 +44,16 @@ The rules of the comparison:
 
 - **Candidates:** eight. They are the best three versions of tiervec, FAISS, DiskANN3, VSAG, Qdrant's index, and RaBitQ-Library. One tiervec version is named the lead before the main runs, and only the lead decides tiervec against the libraries. The other two are shown in full.
 - **Practice:** tiervec's versions and every library's settings are chosen on practice rows and queries that the comparison does not use. One exception: a library whose picked build effort is below 200 also runs at 200 in the first write round at 1,000,000 vectors, and the better of the two goes on.
-- **Codes:** 8 bits for all, without a recheck against more exact vectors. A first look on 1-bit codes is used where a library has one: it is built into tiervec and RaBitQ-Library, FAISS, VSAG, and Qdrant have it among their settings, and DiskANN3 has none.
+- **Codes:** 8 bits for all, without a recheck against more exact vectors. A first look on 1-bit codes is used where a library has one: it is built into tiervec and RaBitQ-Library, FAISS, VSAG, and Qdrant have it among their settings, and DiskANN3 has no such first look.
 - **Equal resources:** each run gets 2 cores of one type, 2 threads, and the same memory limit. Many runs share a machine, with changing neighbours. A table never mixes machines, sizes, or core types.
-- **Repeats:** 3 runs, and 5 when they differ by more than 5%. The median counts. No run is repeated because of its numbers.
+- **Repeats:** 3 runs, and 5 when they differ by more than 5%. The median counts. No run is replaced because of its numbers.
 - **Dropping:** clear losers are dropped by a rule written before the runs.
 
 Differences that remain: tiervec was developed against tests like these and had more versions to choose from, it keeps its newest rows as float32, and RaBitQ-Library makes its caller keep the full vectors.
 
 **Older figures (note of 2026-12-24).** The speed and CPU tables of the earlier runs are superseded, and so are some of their recall and memory figures: DiskANN3 was compiled without AVX2, and there were [other mistakes](https://github.com/humemai/tiervec/issues/752#issuecomment-8035822722) in the adapters and the test program. The old results stay as a record.
 
-Later, the best ones also get searches while writes run and a second set of vectors. The test program stays as the standing benchmark of vector libraries in this repository ([#787](https://github.com/humemai/tiervec/issues/787)).
+Later, the best ones also get searches while writes run, search with a filter, a tight memory limit, and a second set of vectors. The test program stays as the standing benchmark of vector libraries in this repository ([#787](https://github.com/humemai/tiervec/issues/787)).
 
 ### How the engine is picked
 

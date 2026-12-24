@@ -1,5 +1,6 @@
 //! `replaycheck --pool P --work DIR --n N`: the time to open after a tenth of the rows changed since the last save (half updates, a
-//! quarter adds, a quarter deletes), as after a crash, with `DKM_THREADS` threads; and the save file's bytes.
+//! quarter adds, a quarter deletes), as after a crash, with `DKM_THREADS` threads; and the save file's bytes. `--search L` also
+//! times 2,000 searches with a list of L, three times.
 use crate::arms::{open_db, options};
 use crate::data::Bin;
 use crate::{Args, Res};
@@ -9,6 +10,7 @@ use std::path::PathBuf;
 
 pub fn replaycheck_cmd(a: &Args) -> Res<()> {
     let bin = Bin::open(&a.req("pool"))?;
+    let a_search: usize = a.num("search", Some(0));
     let n: usize = a.num("n", None);
     let work = PathBuf::from(a.req("work"));
     std::fs::create_dir_all(&work)?;
@@ -59,6 +61,24 @@ pub fn replaycheck_cmd(a: &Args) -> Res<()> {
     std::fs::copy(work.join("keep.dkindex"), &file)?;
     let ix = Index::open(&db, o).map_err(|e| e.to_string())?;
     let s = ix.stats();
+    if a_search > 0 {
+        let c = open_db(&db)?;
+        ix.set_effort(a_search, usize::MAX);
+        let q: Vec<Vec<f32>> = (0..2000).map(|i| bin.row(n + n / 5 + i)).collect();
+        for _ in 0..3 {
+            let mut us = Vec::new();
+            for q in &q {
+                let t = std::time::Instant::now();
+                ix.search(&c, q, 10).map_err(|e| e.to_string())?;
+                us.push(t.elapsed().as_micros() as u64);
+            }
+            us.sort_unstable();
+            println!(
+                "search list {a_search}: p50 {} us, p99 {} us",
+                us[1000], us[1980]
+            );
+        }
+    }
     println!(
         "n {n} threads {}: open {:.0} ms, {} log rows replayed, opened from {}, save file {} bytes",
         options(bin.d).threads,

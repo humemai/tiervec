@@ -189,7 +189,21 @@ impl glue::SearchAccessor for Acc<'_> {
         for id in ids {
             self.nbrs.clear();
             self.nbrs.extend_from_slice(&read!(self.p.slot(id).nb));
-            for &n in self.nbrs.iter().filter(|i| pred.eval_mut(i)) {
+            self.nbrs.retain(|i| pred.eval_mut(i));
+            // ask for the codes before the first distance: each is its own allocation
+            #[cfg(target_arch = "x86_64")]
+            for &n in &self.nbrs {
+                let code = read!(self.p.slot(n).code);
+                for line in code.chunks(64) {
+                    // SAFETY: a prefetch is a hint; it reads nothing
+                    unsafe {
+                        std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_T0 }>(
+                            line.as_ptr().cast(),
+                        );
+                    }
+                }
+            }
+            for &n in &self.nbrs {
                 if n == START || !self.p.dead(n) {
                     on(
                         n,

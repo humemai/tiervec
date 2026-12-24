@@ -1,0 +1,8 @@
+faiss	faiss	{"index":"hnswsq","M":16,"rerank_k":0,"ef_construction":40}
+faiss200	faiss	{"index":"hnswsq","M":16,"rerank_k":0,"ef_construction":200}
+rabitq	rabitq	{"nbits":8,"M":16,"ef_construction":200,"num_clusters":16,"rebuild_dead_frac":0.2}
+vsag	vsag	{"base":"sq8","rerank":"none","max_degree":32,"ef_construction":200,"remove_batch":16}
+qdrant	qdrant	{"m":16,"rescore":false,"ef_construct":100,"quantization":"tq8"}
+qdrant200	qdrant	{"m":16,"rescore":false,"ef_construct":200,"quantization":"tq8"}
+diskann3	diskann3	{"repr":"scalar","bits":8,"rerank":"none","R":28,"max_degree":32,"L_build":100,"alpha":1.2,"scalar_std":3.0}
+diskann3200	diskann3	{"repr":"scalar","bits":8,"rerank":"none","R":28,"max_degree":32,"L_build":200,"alpha":1.2,"scalar_std":3.0}

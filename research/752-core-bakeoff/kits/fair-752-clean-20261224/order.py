@@ -68,6 +68,8 @@ def main():
     best = cost(rounds, lanes, everyone, apart)
     for _ in range(40000):
         round_ = rounds[rnd.randrange(ROUNDS)]
+        if len(round_) < 2:
+            continue
         i, j = rnd.sample(range(len(round_)), 2)
         round_[i], round_[j] = round_[j], round_[i]
         new = cost(rounds, lanes, everyone, apart)
@@ -84,7 +86,7 @@ def main():
         print(" all of round 1 (labels -r1) before round 2")
     for number, group in enumerate(every, 1):
         print(f"  group {number}: " + " ".join(f"{n}-{test}-{core}-r{r}" for n, r in group))
-    print(f"  a pair of names shares {min(pairs.values())} to {max(pairs.values())} groups; a name has {min(beside.values())} to {max(beside.values())} neighbours in all")
+    print(f"  a pair of names shares {min(pairs.values(), default=0)} to {max(pairs.values(), default=0)} groups; a name has {min(beside.values(), default=0)} to {max(beside.values(), default=0)} neighbours in all")
 
 
 main()

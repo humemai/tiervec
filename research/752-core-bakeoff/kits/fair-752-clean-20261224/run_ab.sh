@@ -141,7 +141,7 @@ data_checked() { [ "$(cat "$HERE/results/data/OK" 2> /dev/null)" = "$(data_line)
 TRUTHS="$WORK/truth-$(cat "$TREE/KEY" 2> /dev/null || echo unbuilt)"
 # A truth file's name carries its rows and query ranges: one made with other ranges is not found (the driver would refuse it as the run's own failure)
 files_key() { echo "$*" | sha256sum | cut -c1-8; }
-FROM="f$(files_key "$POOL_SOURCE" "$QUERIES_SOURCE")"
+FROM="f$(files_key "$POOL_SOURCE" "$QUERIES_SOURCE" "$NEW_ROWS")" # NEW_ROWS too: a file is checked against it when made
 MAIN_AT="$FROM-r$NEW_START-q$SCORED_FIRST+$SCORED-e$EFFORT_FIRST+$EFFORT"
 TRUTH_DEV="$TRUTHS/truth-dev-$TUNE_N-${TUNE_OPS:-default}-s$TUNE_SEED-f$(files_key "$POOL_DEV" "$QUERIES_SOURCE")-q$DEV_SCORED_FIRST+$SCORED-e$DEV_EFFORT_FIRST+$EFFORT.bin"
 size_vars() { # size : N, WRITE_OPS, AGING_OPS, SETTLE, TRUTH, AGING_POOL, TRUTH_AGING of it

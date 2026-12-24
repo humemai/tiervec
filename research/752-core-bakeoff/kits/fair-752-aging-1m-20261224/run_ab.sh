@@ -42,6 +42,8 @@ B="$FINAL_WORK/tiervec/research/752-core-bakeoff"
 LIBRARIES="tiervec diskann3 faiss rabitq vsag qdrant"
 POOL_AGING="$WORK/aging-pool-$N-$OPS-s$SEED.bin"
 TRUTH="$WORK/truth-aging-$N-$OPS-s$SEED-w$SETTLE_OPS.bin"
+SMOKE_POOL="$WORK/smoke-pool-$SMOKE_N-$SMOKE_OPS-s$SEED-w$SMOKE_SETTLE_OPS.bin"
+SMOKE_TRUTH="$WORK/smoke-truth-$SMOKE_N-$SMOKE_OPS-s$SEED-w$SMOKE_SETTLE_OPS.bin"
 linked() { [ -s "$HERE/results/link/built.sha256" ] && sha256sum --quiet -c "$HERE/results/link/built.sha256" > /dev/null 2>&1; }
 OTHERS="diskann3 faiss rabitq vsag qdrant"  # the adapters of ADAPTERS_SHA
 adapters_built() { [ "$(cat "$HERE/results/adapters/commit" 2> /dev/null)" = "$ADAPTERS_SHA" ] && sha256sum --quiet -c "$HERE/results/adapters/built.sha256" > /dev/null 2>&1; }
@@ -75,12 +77,12 @@ one() { # name so params pool truth n ops out extra... : one run of an adapter w
     [ -n "$params" ] || { echo "no setting of $name" >&2; return 2; }
     w="$WORK/run/$OUT-$name"; rm -rf "$w"; mkdir -p "$w"
     TMPDIR="$w" "$D" run --adapter "$so" --pool "$p" --queries "$QUERIES" --truth "$t" --n "$n" --ops "$ops" --seed "$SEED" --mix aging --metric cos \
-        --threads "$THREADS" --effort-grid "$EFFORT_GRID" --label "${LABEL:-$name}" --params "$params" --work "$w" --out "$o" "$@" >> "$R/console.txt" 2>&1 || rc=3
+        --threads "$THREADS" --effort-grid "$EFFORT_GRID" --label "${LABEL:-$name}" --params "$params" --work "$w" --out "$o" "$@" >> "$R/console.txt" 2>&1 || rc=$?
     rm -rf "$w"; return "$rc"
 }
 picked() { awk -F'\t' -v s="$1" '$1==s{print $3}' picked.tsv; } # library
 small() { # name so params out : a run at the small size, on the smoke step's pool and answers
-    one "$1" "$2" "$3" "$WORK/smoke-pool.bin" "$WORK/smoke-truth.bin" "$SMOKE_N" "$SMOKE_OPS" "$4" --settle-ops "$SMOKE_SETTLE_OPS"
+    one "$1" "$2" "$3" "$SMOKE_POOL" "$SMOKE_TRUTH" "$SMOKE_N" "$SMOKE_OPS" "$4" --settle-ops "$SMOKE_SETTLE_OPS"
 }
 
 if [ "$OUT" = link ]; then
@@ -142,7 +144,7 @@ case "$OUT" in
         stream "$POOL_AGING" "$TRUTH" "$N" "$OPS" "$SETTLE_OPS" || fail truth ;;
     smoke)
         rm -f "$R/PASS"; : > "$R/result.jsonl"
-        stream "$WORK/smoke-pool.bin" "$WORK/smoke-truth.bin" "$SMOKE_N" "$SMOKE_OPS" "$SMOKE_SETTLE_OPS" || fail truth
+        stream "$SMOKE_POOL" "$SMOKE_TRUTH" "$SMOKE_N" "$SMOKE_OPS" "$SMOKE_SETTLE_OPS" || fail truth
         for l in $LIBRARIES; do
             small "$l" "$BIN/libbk_$l.so" "$(picked "$l")" "$R/result.jsonl" || fail "smoke $l"
         done
@@ -153,7 +155,7 @@ case "$OUT" in
         [ -n "$line" ] && [ "$(wc -l <<< "$line")" = 1 ] || refuse "extra.tsv needs exactly one line for $name" 2
         awk -F'\t' 'NF!=3 || $3==""{exit 1}' <<< "$line" || refuse "the line of $name needs three fields with one tab between them" 2
         case " $LIBRARIES " in *" $name "*) refuse "$name is the name of a library" 2 ;; esac
-        [[ "$name" != *-aging && "$name" != *-r2 && "$name" != build-* ]] || refuse "bad name $name" 2
+        [[ "$name" != aging && "$name" != *-aging && "$name" != *-r2 && "$name" != build-* ]] || refuse "bad name $name" 2
         IFS=$'\t' read -r _ commit params <<< "$line"
         [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || refuse "the commit must have 40 digits" 2
         [ "$(cat "$HERE/results/smoke/PASS" 2> /dev/null)" = "$ADAPTERS_SHA" ] || refuse "run OUT=smoke first: it has not passed with these adapters"
@@ -213,10 +215,12 @@ case "$OUT" in
         held "before the run"; a="$(snap)"; LABEL="$OUT" one "$lib" "$so" "$params" "$POOL_AGING" "$TRUTH" "$N" "$OPS" "$R/result.jsonl" --settle-ops "$SETTLE_OPS" --cpus "$allowed" 9>&- || rc=$?
         b="$(snap)"; held "after the run"; kill "$mon" 2> /dev/null || true; wait "$mon" 2> /dev/null || true
         echo "other cores during the run: mean $(other_cores "$a" "$b"), loadavg after $(cat /proc/loadavg)" >> "$R/env.txt"
+        echo "driver exit $rc; memory.events: $(tr '\n' ' ' < "$cg/memory.events" 2> /dev/null)" >> "$R/env.txt"
+        [ "$rc" != 137 ] || fail "$lib: killed (memory or a stop from outside): not counted, run it again"
         if [ "$rc" != 0 ] || [ "$(wc -l < "$R/result.jsonl")" != 1 ]; then echo "program failed" > "$R/RAN"; fail "$lib: no result row (exit $rc)"; fi
         ! grep -q '"violations_deleted_returned":[1-9]' "$R/result.jsonl" || { echo "a deleted row came back" > "$R/RAN"; fail "a deleted row came back"; }
         echo "result" > "$R/RAN"
-        uv run --no-project python -I -B "$BIN/summarize.py" "$R/result.jsonl" | tee -a "$R/console.txt" ;;
+        uv run --no-project python -I -B "$BIN/summarize.py" "$R/result.jsonl" | sed 's/| a minute later |/| 10 minutes after the burst |/' | tee -a "$R/console.txt" ;;
     *) echo "unknown OUT $OUT" >&2; exit 2 ;;
 esac
 [[ "$OUT" != smoke && "$OUT" != build-* ]] || echo "$ADAPTERS_SHA" > "$R/PASS"

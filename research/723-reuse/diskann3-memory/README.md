@@ -27,6 +27,8 @@ One run of each, with other jobs on the other cores of the machine (EX63), so sm
 - **With the graph updated at the commit, single writes wait for up to 11 seconds** at 1,000,000 vectors. The writer then pays for the cleanup of edges to deleted rows and for the snapshot. That this is the cause is read from the code, not measured.
 - **An open after the run takes about 57 seconds** at 1,000,000 vectors, because the last snapshot was 101,555 changed rows old and they are inserted again. More snapshots would make it shorter, at about 1.1 GB written for each.
 
+**Changed after these runs** (the tables above are from the code before): a search answers for its connection's view; a filtered search; the saved file is checked against every row it may hold; in-place deletes run in parallel at open; a clean close saves; neighbour codes are prefetched; a save no longer fails on Windows. On a laptop, at 100,000 rows, replaying 10,000 changes at open went from 6.9 to 7.8 s down to 3.3 to 3.8 s on 4 threads (`replaycheck`). The open after a clean close replays nothing; `DKM_SAVE_ON_CLOSE=0` turns that save off.
+
 ## How it works
 
 | part | what it does |
@@ -34,12 +36,33 @@ One run of each, with other jobs on the other cores of the machine (EX63), so sm
 | `base(id INTEGER PRIMARY KEY, v BLOB)` | the user's table, the only place with the exact vectors |
 | `dk_log(seq, id, tag)` | one row per changed id, added by triggers on `base`, so in the user's own transaction |
 | graph in RAM | DiskANN3 v0.64.0 (MIT): 32 links after a prune (up to 41 with slack), build beam 200, alpha 1.2, one byte per dimension |
-| search | the log rows that the graph does not have yet are compared exactly and hidden in the graph; the graph candidates that can be among the `k` nearest are reranked with the vectors of `base` ([rows read from the host](#rows-read-from-the-host)) |
+| search | answers for the view of the searching connection ([below](#which-rows-a-search-answers-for)); the graph candidates that can be among the `k` nearest are reranked with the vectors of `base` ([rows read from the host](#rows-read-from-the-host)) |
 | graph update | reads committed log rows, then inserts or deletes in the graph with no database lock held; removes edges to deleted rows with DiskANN3's consolidation; when it runs is a parameter (below) |
-| `<database>.dkindex` | snapshot of codes, links, and quantizer, written when more than 10% of the rows changed, then the log before it is trimmed |
-| open | loads the snapshot and applies the log after it; otherwise builds from `base` |
+| `<database>.dkindex` | snapshot of codes, links, and quantizer, written when more than 10% of the rows changed and at a clean close (more than 1% changed); the log before the previous snapshot is then trimmed |
+| open | loads the snapshot, if the log still holds its last applied row and the newest row it may hold vectors from, and applies the log after it; otherwise builds from `base` |
 
 Writes are plain SQL, so commit, rollback, and savepoints are SQLite's own.
+
+## Which rows a search answers for
+
+A search answers for the rows that its connection sees, also inside an older read transaction and in a second process.
+
+- Rows that the graph lacks come from the log rows after the last applied one, and are compared exactly.
+- Rows that the graph holds newer than the view (read by the applying side after the view was taken) are named in a history in memory, hidden in the graph, and compared as the view has them. The history keeps 1,048,576 changes.
+- A view that the graph cannot be related to is answered by comparing every row of `base`: older than the history or than the loaded snapshot, a log that another process trimmed past the graph, or a restored backup. `Stats::full_scans` counts these.
+- Several `Index`es, in one process or several, may open one database. The one that holds `<database>.dkindex.lock` saves and trims; the others follow the log, and load again when it was trimmed past them. Opening one needs write access to the database.
+
+## Filtered search
+
+`search_filtered(c, q, k, allowed)` searches the rows of `allowed` (row ids, ascending) and returns `k` rows whenever that many are in the view. Up to 2,000 allowed rows, or 2% of the table, are compared exactly. Above that it uses DiskANN3's two-hop filtered walk, and compares exactly when the walk meets too few allowed rows. `filtercheck` measures recall@10 and time with 50%, 20%, 10%, and 1% allowed, spread at random or close together with queries that point elsewhere. On a shared laptop, cosine:
+
+| | 20,000 rows | 100,000 rows |
+|---|---|---|
+| recall@10, all eight cases | 1.000 | 0.994 to 1.000 |
+| searches that returned fewer than 10 rows | 0 | 0 |
+| p50, ms | 0.3 to 3.4 | 1.9 to 6.1 |
+
+DiskANN3's other walk (inline, with a list that grows when few rows are allowed) took 1 to 1.5 ms at 100,000 rows with 10% to 50% allowed, but reached a recall@10 of only 0.95 to 0.98.
 
 ## When the graph is updated
 
@@ -63,19 +86,16 @@ The number form passed the cosine tests with N = 100 ([`results/test-cos-upto100
 
 ## Limits of the prototype
 
-- One process and one `Index` per database. The base table has the fixed names above.
+- The base table has the fixed names above.
 - The quantizer is trained once, at the build. Vectors that drift away from that sample are not handled.
-- A transaction that keeps an old read snapshot while others commit may miss rows that changed after it, because the graph is newer than its view.
 - In `commit` mode, a caller that forgets `committed()` leaves rows in the list until the next call or the next open.
-- A blob of the wrong size makes a build fail. Applied later, it is left out and counted.
-- No filters, no many small collections.
-- Found by a review after the runs, read from the code and not fixed, so that the code stays the one that was measured. A product would need them fixed:
-  - A search can return fewer than `k` rows when many rows near the query were changed and are not in the graph yet: they are hidden after the graph search, and no more are fetched.
-  - With `apply` as a number, a small commit may wait for the thread, so it is not always in the graph when `committed()` returns.
-  - A snapshot that is written while more than 256 changes wait can hold changes newer than its anchor. After a power loss or a restored backup that lost those changes, rows can be missing from the index.
-  - Below 1,000 rows there is no graph, and `dk_log` is not trimmed.
-  - A snapshot that fails (a full disk) is tried again after every batch.
-  - A vector of the wrong size makes searches fail until it is applied.
+- With `apply` as a number, a small commit may wait for the thread, so it is not always in the graph when `committed()` returns.
+- A blob of the wrong size makes a build fail. Applied later, it is left out and counted; until then it makes searches fail.
+- Below 1,000 rows there is no graph, and `dk_log` is not trimmed.
+- A snapshot that fails (a full disk) is tried again after every batch.
+- A database restored underneath an open `Index` is noticed by the applying side. A search that runs before that, with a view that ends before what the graph holds, is not checked against the restored history.
+- Not run on Windows.
+- No many small collections.
 
 ## tiervec's own adapter on the same stream
 

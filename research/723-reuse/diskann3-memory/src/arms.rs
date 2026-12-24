@@ -293,7 +293,7 @@ impl Arm for DkmArm {
         let s = ix.stats();
         let (n, max) = self.during_snapshot.get();
         format!(
-            "{{\"opened_from\":\"{}\",\"open_ms\":{:.0},\"snapshots\":{},\"snapshot_ms_total\":{:.0},\"snapshot_ms_max\":{:.0},\"snapshot_bytes_last\":{},\"snapshot_bytes_total\":{},\"trim_busy\":{},\"passes\":{},\"errors\":{},\"last_error\":\"{}\",\"pending_max\":{},\"searches_during_snapshot\":{n},\"search_max_us_during_snapshot\":{max},\"rerank\":{},\"sigmas\":{},\"rows_per_search\":{:.2},\"apply\":\"{:?}\",\"list_by_tenth\":{},\"shape\":{}}}",
+            "{{\"opened_from\":\"{}\",\"open_ms\":{:.0},\"snapshots\":{},\"snapshot_ms_total\":{:.0},\"snapshot_ms_max\":{:.0},\"snapshot_bytes_last\":{},\"snapshot_bytes_total\":{},\"trim_busy\":{},\"passes\":{},\"errors\":{},\"full_scans\":{},\"reloads\":{},\"last_error\":\"{}\",\"pending_max\":{},\"searches_during_snapshot\":{n},\"search_max_us_during_snapshot\":{max},\"rerank\":{},\"sigmas\":{},\"rows_per_search\":{:.2},\"apply\":\"{:?}\",\"list_by_tenth\":{},\"shape\":{}}}",
             s.opened_from,
             s.open_ms,
             s.snapshots,
@@ -304,6 +304,8 @@ impl Arm for DkmArm {
             s.trim_busy,
             s.passes,
             s.errors,
+            s.full_scans,
+            s.reloads,
             s.last_error
                 .replace(|c: char| c == '"' || c == '\\' || c.is_control(), "'"),
             ix.pending_max(),

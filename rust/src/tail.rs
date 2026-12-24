@@ -20,6 +20,10 @@
 //! whose residual lies along the query. A fixed number of candidates lost far more: among rows that differ by little against their length,
 //! recall@10 of 5 * k candidates was 0.29 at 5,000 rows.
 //!
+//! Research arm: with `graph.sq8`, an unset `tailQuant` and `MIN_RECORD_DIM` dimensions or more, a list keeps a 1-bit record a row and no
+//! SQ8 codes. Its interval is `RECORD_BOUND` times the error of the estimate, which is statistical: unlike the SQ8 interval above, it can
+//! leave out a row of the fp32 answer.
+//!
 //! An unset `tailQuant` leaves the choice to the tail (issue #722): an index with `graph.sq8` keeps codes and reads them from
 //! `AUTO_CODED_VALUES / dim` rows on; below, fp32 is as fast and exact. A list that does not reach that size keeps no codes: its size is the
 //! seal threshold in force with the codes (`seal_limit`), or `smallLimit`, below which no seal is due, when that is larger. `quant_of` decides
@@ -415,12 +419,7 @@ impl TailWriter {
 
     /// what the estimates count for one row of this list (`row_bytes`)
     pub(crate) fn row_bytes(&self) -> u64 {
-        let records = if self.records {
-            4 * record_words(self.dim) as u64
-        } else {
-            0
-        };
-        row_bytes(self.dim, self.metric, self.quant) + records
+        list_row_bytes(self.dim, self.metric, self.quant, self.records)
     }
 
     pub(crate) fn contains(&self, id: i64) -> bool {
@@ -584,6 +583,7 @@ impl TailWriter {
             max: self.max,
             quant: self.quant,
             min_coded: self.min_coded,
+            records: self.records,
             one: self.one.clone(),
             slots: self.used,
             rows: self.slot_of.len(),
@@ -610,6 +610,8 @@ pub(crate) struct TailRef {
     max: usize,
     quant: Quant,
     min_coded: usize,
+    /// the list keeps 1-bit records
+    records: bool,
     /// the quantizer of the records, when the slots from `CENTROID_ROWS` on have one
     one: Option<Arc<OneBit>>,
     slots: usize,
@@ -624,6 +626,7 @@ impl TailRef {
             max: FIRST,
             quant: Quant::None,
             min_coded: 0,
+            records: false,
             one: None,
             slots: 0,
             rows: 0,
@@ -634,8 +637,9 @@ impl TailRef {
         self.rows
     }
 
-    pub(crate) fn quant(&self) -> Quant {
-        self.quant
+    /// what one row of the list holds, as `TailWriter::row_bytes`
+    pub(crate) fn row_bytes(&self, dim: usize, metric: Metric) -> u64 {
+        list_row_bytes(dim, metric, self.quant, self.records)
     }
 
     /// whether a search for `k` hits reads the codes of this tail, and so may miss a row
@@ -993,7 +997,8 @@ impl Scan<'_> {
                 } else {
                     -distance
                 };
-                let half = RECORD_BOUND * error;
+                // and the rounding of the fp32 sums, as `keep` allows for it
+                let half = RECORD_BOUND * error + 16.0 * f32::EPSILON * score.abs();
                 let (mut low, mut high) = (score - half, score + half);
                 if !(low.is_finite() && high.is_finite()) {
                     (low, high) = (f32::NEG_INFINITY, f32::INFINITY);
@@ -1136,6 +1141,12 @@ pub(crate) fn code_bytes(dim: usize, metric: Metric, quant: Quant) -> usize {
     } else {
         0
     }
+}
+
+/// `row_bytes` of a list, with its 1-bit record when it keeps one.
+pub(crate) fn list_row_bytes(dim: usize, metric: Metric, quant: Quant, records: bool) -> u64 {
+    let record = if records { 4 * record_words(dim) } else { 0 };
+    row_bytes(dim, metric, quant) + record as u64
 }
 
 /// What one row of a list of `quant` holds: 4 * dim + 64 bytes, and its codes. Every estimate of a list uses this.

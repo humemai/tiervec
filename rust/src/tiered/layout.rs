@@ -477,8 +477,7 @@ impl TieredIndex {
     /// `effective_tail_limit` for a `tail_limit` the caller has read (it takes no lock: a caller that holds the write lock can use it). It is
     /// that of the list that is filling, by what its rows hold.
     pub(super) fn tail_limit_of(&self, limit: usize) -> usize {
-        let quant = self.view.load().tail.quant();
-        let per_row = crate::tail::row_bytes(self.dim, self.metric, quant);
+        let per_row = self.view.load().tail.row_bytes(self.dim, self.metric);
         crate::tail::seal_limit(limit, self.list_budget(), per_row)
     }
 

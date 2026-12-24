@@ -466,22 +466,16 @@ fn a_mixed_directory_opens_compact_without_codes_on_the_fp16_segments() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// issue #722: an unset `tailQuant` keeps codes only where the list can grow long enough to read them. A small budget seals a list of 768
-/// dimensions below that size, so it keeps none, and its rows do not pay for them in the seal threshold.
+/// issue #722 gave a list codes only where it can grow long enough to read them. In this research arm a list of 768 dimensions keeps a
+/// 1-bit record a row at every budget: 96 bytes of code and 12 of factors.
 #[test]
-fn a_hosted_list_that_seals_before_its_codes_are_read_keeps_none() {
-    const DIM: u64 = 768; // codes are read from 1,366 rows on
-    let fp32 = 4 * DIM + 64;
-    let coded = fp32 + DIM + 12; // cosine: the codes and three floats
+fn a_hosted_list_counts_its_records_in_the_seal_threshold() {
+    const DIM: u64 = 768;
+    let per_row = 4 * DIM + 64 + 108;
     let mut cfg = config(VectorStorage::Heap);
     cfg.graph.sq8 = true;
     cfg.small_limit = 1000;
-    for (budget, per_row) in [
-        (16u64 << 20, fp32),
-        (32 << 20, fp32),
-        (48 << 20, coded),
-        (u64::MAX, coded),
-    ] {
+    for budget in [16u64 << 20, 32 << 20, 48 << 20, u64::MAX] {
         let t =
             TieredIndex::create_in(DIM as usize, Metric::Cosine, cfg.clone(), Host::new(budget))
                 .unwrap();
@@ -494,7 +488,8 @@ fn a_hosted_list_that_seals_before_its_codes_are_read_keeps_none() {
 #[test]
 fn a_living_list_seals_by_what_its_rows_hold() {
     const DIM: u64 = 768;
-    let coded = 4 * DIM + 64 + DIM + 12;
+    // the list keeps a 1-bit record a row (research arm): 96 bytes of code and 12 of factors
+    let coded = 4 * DIM + 64 + 108;
     let mut cfg = config(VectorStorage::Heap);
     cfg.graph.sq8 = true;
     let host = Host::new(u64::MAX);

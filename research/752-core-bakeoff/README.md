@@ -95,7 +95,17 @@ Each kit makes the exact answers of its own stream (`truth`). All three rounds a
 
 On the mini the same rule gives three runs at a time on its 6 performance cores: the kits [`fair-752-1m-mini-20261224b`](kits/fair-752-1m-mini-20261224b/README.txt) and [`fair-752-data2-20261224b`](kits/fair-752-data2-20261224b/README.txt). The cores there have two threads each, so a quota of 2 may run on one physical core.
 
-The groups of four change from round to round (the kit's README has them), and the median of the three runs counts. The kit's README says that no two libraries always share the machine. That is wrong for FAISS and VSAG, which are in the same group in all three rounds; if a repeat is needed, they are put in different groups. When the three differ by more than 5% from their median in a figure that decides, runs 4 and 5 follow in new groups. `tiervec-r1` of the first kit had 4 cores and does not count (untimed jobs ran beside its second half): it is reported apart. The order above and the paragraph below are the first kit's.
+The groups of four change, and no two libraries share more than two of them. The median of the three runs counts. The order was changed once more while the first group ran, before any result: the aging test moved to the 12 efficiency cores (2 cores a run, all six libraries alike) and runs beside the rounds, which leaves the performance cores to this kit. The groups in the README of the kit are therefore not the ones that ran. These are (a line goes on when its run ends, so groups overlap a little):
+
+| Group | Runs |
+|---|---|
+| 1 | `tiervec-r1`, `diskann3-r1`, `faiss-r1`, `vsag-r1` |
+| 2 | `qdrant-r1`, `rabitq-r1`, `tiervec-r2`, `faiss-r2` |
+| 3 | `diskann3-r2`, `vsag-r2`, `qdrant-r2`, `tiervec-r3` |
+| 4 | `rabitq-r2`, `faiss-r3`, `diskann3-r3`, `qdrant-r3` |
+| 5 | `rabitq-r3`, `vsag-r3` |
+
+When the three differ by more than 5% from their median in a figure that decides, runs 4 and 5 follow in new groups. `tiervec-r1` of the first kit had 4 cores and does not count (untimed jobs ran beside its second half): it is reported apart. The order above and the paragraph below are the first kit's.
 
 **Other programs.** The final's runs are alone on the host. Before each one the kit measures 60 seconds of the host's busy CPU time less its own, and refuses to start above 0.5 cores. It measures the same during the run, and a run with more than 0.5 cores on average, or more than 2 cores in any minute, does not count and is run again. `env.txt` has the figures and the load average before and after. The tuning runs may share the host, two at a time: they only choose between the settings of one library, and the one CPU figure that decides is a sum of CPU time, not a latency. What ran beside them is in `load.tsv`, and no figure of theirs is compared between libraries.
 
@@ -207,7 +217,7 @@ What it does, in plain words:
                      --mix aging --metric cos --threads 3 --cpus 0-3 --work <scratch dir> --out results.jsonl
 ```
 
-The aging runs of the fair round's picked settings are the kit [`fair-752-aging-20261224c`](kits/fair-752-aging-20261224c/README.txt). The write mix at 100,000 rows on a second embedding model's vectors is the kit [`fair-752-data2-20261224b`](kits/fair-752-data2-20261224b/README.txt).
+The aging runs of the fair round's picked settings are the kit [`fair-752-aging-20261224c`](kits/fair-752-aging-20261224c/README.txt). They run on efficiency cores, so their latencies are compared with each other only. The write mix at 100,000 rows on a second embedding model's vectors is the kit [`fair-752-data2-20261224b`](kits/fair-752-data2-20261224b/README.txt).
 
 `run_check.sh` with `MIXES=aging` does the three steps at 10,000 rows and 40,000 operations (about two and a half minutes per adapter; `AGING_N`, `AGING_OPS` and `AGING_SETTLE_OPS` change the size).
 

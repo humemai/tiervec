@@ -177,22 +177,16 @@ impl SealedPart {
         })
     }
 
-    /// The rows that are visible at version `at`. The count of the hidden rows answers when none was hidden after `at`; a view that a
-    /// later delete or replace has passed counts its marks.
-    fn live_at(&self, at: u64) -> usize {
-        let dead = self.dead.load(Ordering::Acquire); // before `last_hidden`: every row in it has its mark there
-        if self.last_hidden.load(Ordering::Acquire) <= at {
-            return self.n() - dead;
-        }
-        let hidden = |m: &AtomicU64| (1..=at).contains(&m.load(Ordering::Acquire));
-        self.n() - self.marks.iter().filter(|m| hidden(m)).count()
-    }
-
     /// whether every row was hidden at version `at`
     fn gone_at(&self, at: u64) -> bool {
         self.dead.load(Ordering::Acquire) >= self.n()
             && self.last_hidden.load(Ordering::Acquire) <= at
     }
+}
+
+/// The visible rows of each segment, for a view that is made now: under the write lock, where no mark changes meanwhile.
+pub(crate) fn seg_live(segs: &[Arc<SealedPart>]) -> Box<[usize]> {
+    segs.iter().map(|p| p.rows() - p.dead()).collect()
 }
 
 /// What a search reads: an immutable value, shared by `Arc`. `TieredIndex::view` returns the current one; a search on it answers as of its
@@ -206,6 +200,8 @@ pub struct View {
     pub(crate) frozen: TailRef,
     /// the live ids at this version
     pub(crate) live: usize,
+    /// the rows of each segment of `segs` that are visible at this version, counted when the view was made
+    pub(crate) seg_live: Box<[usize]>,
     pub(crate) dim: usize,
     pub(crate) metric: Metric,
     pub(crate) kernel: Kernel,
@@ -270,6 +266,12 @@ impl View {
     /// the sealed segments, oldest first (`Segment::write` writes one as a file)
     pub fn segments(&self) -> Vec<&Segment> {
         self.segs.iter().map(|p| &p.segment).collect()
+    }
+
+    /// the rows of `part`, a segment of this view, that are visible at its version
+    fn live_in(&self, part: &Arc<SealedPart>) -> usize {
+        let at = self.segs.iter().position(|p| Arc::ptr_eq(p, part));
+        at.map_or(0, |i| self.seg_live[i])
     }
 
     /// the live rows of the tail at this version
@@ -362,16 +364,7 @@ impl View {
             .map(|s| Source {
                 segment: &s.segment,
                 hidden: s.hidden_at(self.at),
-                // read where `small_segment_beam` can narrow alone: a view that a later delete has passed counts its marks here
-                live: if params.small_beam
-                    && params.filter.is_none()
-                    && searched.len() > 1
-                    && s.segment.info().sq8_only
-                {
-                    s.live_at(self.at)
-                } else {
-                    0
-                },
+                live: self.live_in(s),
                 ef: if size_sum > 0 {
                     k.max((ef as u64 * s.segment.info().n as u64).div_ceil(size_sum) as usize)
                 } else {

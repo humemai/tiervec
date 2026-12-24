@@ -721,6 +721,7 @@ impl TieredIndex {
                 tail: writer.tail.snapshot(),
                 frozen: crate::tail::TailRef::empty(),
                 live,
+                seg_live: crate::view::seg_live(&writer.segs),
                 dim,
                 metric,
                 kernel: Kernel::of(order),
@@ -1069,6 +1070,7 @@ impl TieredIndex {
                 .as_ref()
                 .map_or_else(crate::tail::TailRef::empty, TailWriter::snapshot),
             live: w.live,
+            seg_live: crate::view::seg_live(&w.segs),
             dim: self.dim,
             metric: self.metric,
             kernel: self.kernel,

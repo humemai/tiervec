@@ -360,7 +360,7 @@ def tuning_intro(runs):
     """What stands above the tables of the tuning runs, with the setting of each library by the rule of pick.py."""
     out = [
         "These are the tuning runs of the [fair round](README.md#the-fair-round-the-rules-written-before-its-runs): "
-        f"one run of each setting, {len(runs):,} runs with the repeats, with up to two runs beside each other on a shared "
+        f"one run of each setting, {len(runs):,} runs with the repeats, each of {one_of([r['result'] for r in runs], 'ops'):,} operations, with up to two runs beside each other on a shared "
         "machine, and seed 2. **They are only for choosing the settings of each library. They do not compare the libraries.** "
         "A run that was repeated on newer code is marked as replaced.\n",
         "Picked by the rule of [`pick.py`](results/pick.py):\n",

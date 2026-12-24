@@ -250,7 +250,7 @@ Qdrant and Lance also keep the 32-bit rows on disk here. No search reads them.
 
 ## Tuning at 100,000 vectors
 
-These are the tuning runs of the [fair round](README.md#the-fair-round-the-rules-written-before-its-runs): one run of each setting, 42 runs with the repeats, with up to two runs beside each other on a shared machine, and seed 2. **They are only for choosing the settings of each library. They do not compare the libraries.** A run that was repeated on newer code is marked as replaced.
+These are the tuning runs of the [fair round](README.md#the-fair-round-the-rules-written-before-its-runs): one run of each setting, 42 runs with the repeats, each of 60,000 operations, with up to two runs beside each other on a shared machine, and seed 2. **They are only for choosing the settings of each library. They do not compare the libraries.** A run that was repeated on newer code is marked as replaced.
 
 Picked by the rule of [`pick.py`](results/pick.py):
 

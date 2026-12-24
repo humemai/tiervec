@@ -57,6 +57,7 @@ fn open(mapped: bool) -> (Arc<TieredIndex>, Option<std::path::PathBuf>) {
     }
     let mut cfg = Config::defaults();
     cfg.split_beam = true;
+    cfg.graph.sq8 = true; // the tail keeps 1-bit records (research arm, #752)
     if mapped {
         cfg.vector_storage = VectorStorage::Mapped;
     }

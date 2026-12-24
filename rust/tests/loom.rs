@@ -49,6 +49,35 @@ fn pair(id: i64) -> Vec<IdVector> {
 }
 
 /// A batch adds 10 and 11 and a later batch deletes both: a view has both or neither, and its length says the same, in every interleaving.
+/// The 1-bit records of the tail (research arm, #752): the writer fills the record of a slot and makes the quantizer before it publishes the
+/// view, so a reader that sees the slot reads both whole. Under loom a list takes its centroid from two rows and has records from 16
+/// dimensions on.
+#[test]
+fn a_reader_of_the_tail_records_sees_every_published_row() {
+    model(2, || {
+        let mut cfg = Config::defaults();
+        cfg.graph.sq8 = true;
+        let t = Arc::new(TieredIndex::create_with(16, Metric::L2, cfg, SumOrder::Scalar).unwrap());
+        let row = |id: i64| vec![id as f32; 16];
+        // two rows without a record, then rows with one: more than 5 per hit, so that a search for one hit reads the records
+        for id in 0..6 {
+            t.add(id, &row(id)).unwrap();
+        }
+        let writer = {
+            let t = Arc::clone(&t);
+            thread::spawn(move || t.add(6, &[0.25; 16]).unwrap())
+        };
+        let mut scratch = Scratch::new();
+        let view = t.view().unwrap();
+        let hits = view
+            .search(&[0.25; 16], &SearchParams::new(1, 1), &mut scratch)
+            .unwrap();
+        // the row that the writer adds is the nearest: a view holds it whole or not at all
+        assert!(hits[0].id == 6 || hits[0].id == 0, "{}", hits[0].id);
+        writer.join().unwrap();
+    });
+}
+
 #[test]
 fn a_batch_is_seen_whole_or_not_at_all() {
     model(3, || {

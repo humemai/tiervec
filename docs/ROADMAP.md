@@ -25,17 +25,19 @@ The expected design, to be confirmed or changed by the runs: codes and graph in 
 1. [#773](https://github.com/humemai/tiervec/issues/773): merges that insert into the large graph instead of building it again. In the first run with 4-bit codes, the memory peaked at 11.0 GiB and was 2.4 GiB at the end, and the merges are the likely cause. The core and the SQLite adapter can merge this way (`mergeMode` `INSERT`, off by default): in the adapter it took 0.19 times the distance calculations at 100,000 vectors, with the recall of a rebuild within 0.005. It does not lower the peak by itself: that needs #642 and a merge that holds no second copy, which is in work. Done when the peak is no higher than that of DiskANN3 with the same codes, links, and stream.
 2. [#642](https://github.com/humemai/tiervec/issues/642): builds that read only the codes, so that a build or a merge does not hold the vectors.
 3. [#646](https://github.com/humemai/tiervec/issues/646): the fp16 copy on disk. It can be set (`graph.fp16` with `vectorStorage` `MAPPED`); the comparison at 1,000,000 vectors is next, also under a tight memory limit.
-4. Versions that combine the choices, because the choices affect each other. The best three enter [the comparison](#how-the-libraries-are-tested) with the other libraries.
+4. Versions that combine the choices, because the choices affect each other. A new design (below) that helps goes into them too. The best three of all versions, old and new, enter [the comparison](#how-the-libraries-are-tested) with the other libraries.
+
+New designs are tried one by one in the practice step, before the main runs start: one graph that takes new rows directly (in place of the segments), how the graph is stored in memory, how rows are linked, and more exact 8-bit codes ([#752](https://github.com/humemai/tiervec/issues/752)). They may replace parts of the expected design.
 
 For 100 million vectors, 2-bit codes come first and a graph on disk ([#405](https://github.com/humemai/tiervec/issues/405)) after that.
 
 ### How the libraries are tested
 
-Fourteen libraries were screened once, and the screening was [not a ranking](VECTOR-LIBRARIES.md#why-these-six). On 2026-12-24 the comparison started again from the beginning. Its rules are in the kit `fair-752-clean-20261224`, which comes into the repository with the results pull request.
+Fourteen libraries were screened once, and the screening was [not a ranking](VECTOR-LIBRARIES.md#why-these-six). On 2026-12-24 the comparison started again from the beginning, with the practice step. Its rules are in the kit `fair-752-clean-20261224`, which comes into the repository with the results pull request.
 
-The order:
+The order, after the practice step (below):
 
-1. **100,000 and 1,000,000 vectors** of 768 dimensions, at the same time on two machines, each with a write test (constant adds, updates, and deletes) and an aging test (rows replaced oldest first while the topics drift).
+1. **100,000 and 1,000,000 vectors** of 768 dimensions, at the same time where the machines have room, each with a write test (constant adds, updates, and deletes) and an aging test (rows replaced oldest first while the topics drift).
 2. **10,000,000 vectors,** the write test only, with the lead version of tiervec (below) and at most three other libraries. This leaves two or three candidates.
 3. **Inside SQLite** ([#723](https://github.com/humemai/tiervec/issues/723)), only those candidates are compared again.
 4. **The engine is picked** ([the rule](#how-the-engine-is-picked)).
@@ -43,14 +45,14 @@ The order:
 The rules of the comparison:
 
 - **Candidates:** eight. They are the best three versions of tiervec, FAISS, DiskANN3, VSAG, Qdrant's index, and RaBitQ-Library. One tiervec version is named the lead before the main runs, and only the lead decides tiervec against the libraries. The other two are shown in full.
-- **Practice:** tiervec's versions and every library's settings are chosen on practice rows and queries that the comparison does not use. One exception: a library whose picked build effort is below 200 also runs at 200 in the first write round at 1,000,000 vectors, and the better of the two goes on.
+- **Practice:** tiervec's versions, new designs included, and every library's settings are chosen on practice rows and queries that the comparison does not use. One exception: a library whose picked build effort is below 200 also runs at 200 in the first write round at 1,000,000 vectors, and the better of the two goes on.
 - **Codes:** 8 bits for all, without a recheck against more exact vectors. A first look on 1-bit codes is allowed where a library has one: tiervec and RaBitQ-Library always use it, FAISS, VSAG, and Qdrant have it among their settings, and DiskANN3 has no such first look.
 - **Same for all:** the data, the stream, the limits, and the rule for the search effort ([#752](https://github.com/humemai/tiervec/issues/752)).
 - **Equal resources:** each run gets 2 cores of one type, 2 threads, and the same memory limit. Many runs share a machine, with changing neighbours. A table never mixes machines, sizes, or core types.
 - **Repeats:** 3 runs, and 5 when they differ by more than 5%. The median counts. No run is replaced because of its numbers.
 - **Dropping:** clear losers are dropped by a rule written before the runs.
 
-Differences that remain: tiervec was developed against tests like these and had more versions to choose from, it keeps its newest rows as float32, and RaBitQ-Library makes its caller keep the full vectors.
+Differences that remain: tiervec was developed against tests like these and had more versions to choose from, its versions with segments keep the newest rows as float32, and RaBitQ-Library makes its caller keep the full vectors.
 
 **Older figures (note of 2026-12-24).** The speed and CPU tables of the earlier runs are superseded, and so are some of their recall and memory figures: DiskANN3 was compiled without AVX2, and there were [other mistakes](https://github.com/humemai/tiervec/issues/752#issuecomment-8035822722) in the adapters and the test program. The old results stay as a record.
 

@@ -252,7 +252,7 @@ void graph_build(const bk_index* h, Graph& g, size_t n, At at, const float* cont
 // for a few ms. Each round replays outside the lock what came in during the one before. Only writes that arrive faster than the replay keep it
 // going for kMaxRounds; then the whole backlog is replayed under the lock, so that a rebuild always ends.
 constexpr size_t kReplayStep = 4;
-constexpr int kMaxRounds = 64;
+constexpr int kMaxRounds = 16;
 
 void apply(const bk_index* h, Graph& g, const std::vector<LogOp>& ops) {
   for (const auto& op : ops) {
@@ -559,10 +559,15 @@ int bk_save(bk_index* h, const char* path) {
 
 const char* bk_last_error(bk_index* h) {
   if (!h) return tls_error.c_str();
-  // a copy: bk_maintain may set the text on its own thread while the caller reads it
-  std::lock_guard<std::mutex> lk(h->err_mu);
-  tls_error = h->err;
-  return tls_error.c_str();
+  // a copy, in a buffer of its own: bk_maintain may set the text on its own thread while the caller reads it
+  static thread_local std::string copy;
+  try {
+    std::lock_guard<std::mutex> lk(h->err_mu);
+    copy = h->err;
+    return copy.c_str();
+  } catch (...) {
+    return "rabitqlib: cannot copy the error text";
+  }
 }
 
 int bk_close(bk_index* h) {

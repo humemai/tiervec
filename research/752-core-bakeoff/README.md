@@ -61,10 +61,9 @@ The earlier 1,000,000-row runs cannot decide between libraries: tiervec could sp
 | s4, s5 | ef_construction 400; deletes removed 16 or 64 at a time. | [`remove_batch`](#the-vsag-adapter-adaptersvsag), the adapter's |
 | s6 | ef_construction 200, 16 at a time. | [`remove_batch`](#the-vsag-adapter-adaptersvsag) |
 | **rabitq** | Every setting: 8 bits, M 16. | [hnsw.md](https://github.com/VectorDB-NTU/RaBitQ-Library/blob/68724b362c34fa9e27bab00708735a5195024845/docs/docs/index/hnsw.md#L73-L75) |
-| s1 | ef_construction 200, 16 centroids: the defaults. | [hnsw.md](https://github.com/VectorDB-NTU/RaBitQ-Library/blob/68724b362c34fa9e27bab00708735a5195024845/docs/docs/index/hnsw.md#L73-L75) |
-| s2, s3 | ef_construction 100, 400. | [hnsw.md](https://github.com/VectorDB-NTU/RaBitQ-Library/blob/68724b362c34fa9e27bab00708735a5195024845/docs/docs/index/hnsw.md#L73-L75) |
-| s4, s5 | 64, 256 centroids. | [hnsw.md](https://github.com/VectorDB-NTU/RaBitQ-Library/blob/68724b362c34fa9e27bab00708735a5195024845/docs/docs/index/hnsw.md#L73-L75) |
-| s6 | the adapter rebuilds at 20 percent marked rows (its default is 10). | the library never frees a removed row: [adapter](adapters/rabitq/adapter.cpp) |
+| s1, s2 | ef_construction 200, 100; 16 centroids; rebuild at 10 percent marked rows. | [hnsw.md](https://github.com/VectorDB-NTU/RaBitQ-Library/blob/68724b362c34fa9e27bab00708735a5195024845/docs/docs/index/hnsw.md#L73-L75); the library never frees a removed row: [adapter](adapters/rabitq/adapter.cpp) |
+| s3, s4 | ef_construction 200, 100; 16 centroids; rebuild at 20 percent. | the library never frees a removed row: [adapter](adapters/rabitq/adapter.cpp) |
+| s5, s6 | ef_construction 200, 100; 256 centroids; rebuild at 20 percent. | [hnsw.md](https://github.com/VectorDB-NTU/RaBitQ-Library/blob/68724b362c34fa9e27bab00708735a5195024845/docs/docs/index/hnsw.md#L73-L75) |
 
 The exact params are in [`settings.tsv`](kits/fair-752-tune-100k-20261224b/settings.tsv).
 
@@ -680,11 +679,11 @@ One run of each at 100,000 vectors (20,000 operations; `aging` at 10,000 rows an
 
 RaBitQ-Library v0.10.1 (Apache-2.0; it carries Eigen, MPL-2.0, and hnswlib headers) at the commit in `adapters/rabitq/PIN`, its own CMake build, static. The adapter uses the public `rabitqlib::HnswIndex`: codes of `nbits` bits (`params.nbits`, default 8; the runs use 4 and 8), no stored floats and no rerank, `M` 16 (32 base links), build beam 200, 16 centroids, the library's cosine. Dimensions below 64 are padded with zeros.
 
-- **Delete only marks.** The row keeps its codes, links and slot, the search walks through it, and no later add reuses it. At 10 percent marked rows `bk_maintain` builds the graph again from the live rows, on the maintenance thread with one build thread, while the old graph serves searches and writes; the writes made meanwhile are replayed before the swap.
-- **The rebuild needs the raw vectors,** which the library does not keep. The adapter keeps the pointers into the driver's mapped file (`borrows_vectors`), as an application would read them back from its own store. A rebuild also needs a temporary float32 copy of the live rows and both graphs at once. An index loaded from disk is never rebuilt.
+- **Delete only marks.** The row keeps its codes, links and slot, the search walks through it, and no later add reuses it. Once `rebuild_dead_frac` (default 0.1) of the stored rows are marked, `bk_maintain` builds the graph again from the live rows, on the maintenance thread with the build threads, while the old graph serves searches and writes. The writes made meanwhile are replayed before the swap, the last 4 under the lock (the whole backlog if 16 rounds did not get there).
+- **The rebuild needs the raw vectors,** which the library does not keep. The adapter keeps the pointers into the driver's mapped file (`borrows_vectors`), as an application would read them back from its own store. It copies them 10,000 rows at a time (`rebuild_batch`; 0 copies all at once), after training new centroids on a tenth of them, so only the first batch is linked by exact distances. An index loaded from disk is not rebuilt while a loaded row is live.
+- **Room.** Each graph is reserved for 1.5 times its rows when `rebuild_dead_frac` is at most 0.1 and for 2 times above it (`reserve_factor`), so that the streams do not make the library double it. The reserved slots are resident. `bk_stats` reports `capacity_doublings`, `full_cleanups`, `full_cleanup_ms`, and `full_cleanup_cpu_ms` (the CPU of the process less the driver's thread during the rebuilds).
 - **No update** (the driver removes and adds), and `add`, `remove` need exclusive access: the adapter has a read/write lock.
 - **Added rows are linked differently.** The first add links by exact distances; every later add links through the codes (the library's documentation, "How added points are linked").
-- The adapter reserves 1.5 n slots at the build (the library zero-fills them), so that the `write` stream does not make it double its capacity.
 
 `bakeoff conformance` passes 14 of 14 at 8 bits. At 4 bits 11 pass; the 3 that fail are recall floors on the 32-dimensional synthetic data (0.87 to 0.92 against 0.95 required), which codes without a rerank do not reach.
 
@@ -700,7 +699,7 @@ One run of each at 100,000 vectors (20,000 operations; `aging` at 10,000 rows an
 - 4-bit codes did not reach 0.95 even at the highest effort of the grid.
 - The `aging` run rebuilt 14 times under the stream; aged minus fresh recall at the end was -0.0026. The `write` check stopped below 10 percent marked rows and did not rebuild.
 - The `aging` result is close to the limit: an earlier run of the same build had a lowest recall of 0.949 (and a search p99 of 264 ms on a busier laptop), so it did not meet the limits that time.
-- In these runs a rebuild ran on one thread (it now uses the build threads), as for the FAISS graphs, so at 1,000,000 rows one rebuild may last most of the stream.
+- These runs are of an earlier adapter: its rebuild ran on one thread and from one block.
 
 ## The Qdrant adapter (`adapters/qdrant`)
 

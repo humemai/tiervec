@@ -18,6 +18,10 @@
 // would read them back from its own store; bk_stats reports the size of the vectors the caller has to keep for that as "borrowed_bytes".
 // After bk_load the pointers are gone, so a loaded index is not rebuilt while a loaded row is live.
 //
+// Room. Every graph is reserved for the rows it will hold until its own rebuild (room_for, params "reserve_factor"), and the reserved slots are
+// resident. bk_stats counts a "capacity_doublings" when an add found no room all the same, and reports "full_cleanups" (the rebuilds),
+// "full_cleanup_ms", and "full_cleanup_cpu_ms", cumulative since bk_open.
+//
 // A rebuild copies the rows a batch at a time (params "rebuild_batch", default 10000), after training new centroids on a tenth of them: one
 // block of all rows, and the library's normalized copy of it, would be about 6 GB at 1,000,000 rows of 768 dimensions. The price: only the first
 // batch is linked by exact distances, the others through their codes, and the rebuild takes about twice as long. "rebuild_batch" 0 rebuilds
@@ -29,6 +33,8 @@
 // exclusive). The rebuild works on an index of its own and takes the lock only to copy the live row list, to take the writes logged meanwhile,
 // and to swap.
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -43,7 +49,9 @@
 #include <unordered_set>
 #include <vector>
 
+#include <pthread.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <rabitqlib/index/hnsw_index.hpp>
@@ -68,6 +76,7 @@ struct Params {
   size_t nbits = 8, M = 16, ef_construction = 200, num_clusters = 16, seed = 100;
   double rebuild_dead_frac = 0.1;
   size_t rebuild_batch = 10000;  // rows a rebuild copies and adds at a time; 0: all in one block
+  double reserve_factor = 0;     // slots reserved for each row of a build; 0: what rebuild_dead_frac needs (room_for)
 };
 
 // a flat JSON object of numbers, strings, booleans and null; unknown keys are ignored; false on anything malformed
@@ -113,6 +122,9 @@ struct Json {
       if (dst) {
         if (!is_num || !(v >= 0 && v <= 4294967295.0)) return false;
         *dst = (size_t)v;
+      } else if (key == "reserve_factor") {
+        if (!is_num || !(v == 0 || (v >= 1 && v <= 16))) return false;
+        out->reserve_factor = v;
       } else if (key == "rebuild_dead_frac") {
         if (!is_num || !(v > 0 && v < 1)) return false;
         out->rebuild_dead_frac = v;
@@ -151,7 +163,11 @@ struct bk_index {
   mutable std::shared_mutex mu;
   bool rebuilding = false;   // under mu
   std::vector<LogOp> log;    // under mu: the writes made during a rebuild
-  uint64_t rebuilds = 0, rows_rebuilt = 0;
+  uint64_t rebuilds = 0, rows_rebuilt = 0;            // under mu
+  double cleanup_ms = 0, cleanup_cpu_ms = 0;          // under mu
+  mutable std::atomic<uint64_t> capacity_doublings{0};  // counted by graph_add, on either thread
+  clockid_t owner_clock = CLOCK_THREAD_CPUTIME_ID;     // the thread that built or loaded the index: the driver's
+  pthread_t owner{};
   std::string err, err_copy;  // err_copy: what bk_last_error gave out
   std::mutex err_mu;          // bk_maintain fails on its own thread
 };
@@ -187,6 +203,20 @@ const char* bad_vector(const bk_index* h, const float* v) {
   return nullptr;
 }
 
+// Slots to reserve in a graph of n rows, so that the library never doubles it: a doubling rebuilds the record block under the exclusive lock.
+// A slot is taken by every add and update since the graph was built, and a graph lives until it is rebuilt at rebuild_dead_frac, plus the rows
+// added while the rebuild runs. In the driver's write mix (50 percent add, 30 update, 20 delete) a graph of n rows holds, when the rebuild
+// starts, 1.19 n at 0.1 and 1.47 n at 0.2; the aging mix needs less (1.11 n, 1.25 n, and its burst). So 1.5 n up to 0.1 and 2 n above it.
+size_t room_for(const bk_index* h, size_t n) {
+  const double f = h->prm.reserve_factor > 0 ? h->prm.reserve_factor : h->prm.rebuild_dead_frac <= 0.1 ? 1.5 : 2.0;
+  return (size_t)((double)n * f) + 16;
+}
+
+double clock_ms(clockid_t c) {
+  timespec t{};
+  return clock_gettime(c, &t) == 0 ? (double)t.tv_sec * 1e3 + (double)t.tv_nsec / 1e6 : 0.0;
+}
+
 std::unique_ptr<rabitqlib::HnswIndex> new_index(const bk_index* h) {
   rabitqlib::HnswOptions o;
   o.metric = h->metric == BK_METRIC_COSINE ? rabitqlib::METRIC_COSINE : rabitqlib::METRIC_L2;
@@ -208,7 +238,9 @@ void graph_add(const bk_index* h, Graph& g, uint64_t id, const float* v) {
   }
   rabitqlib::AddOptions a;
   a.num_threads = 1;
+  const size_t capacity = g.ix->capacity();
   const auto lib = (uint32_t)g.ix->add(p, 1, a);
+  if (g.ix->capacity() != capacity) ++h->capacity_doublings;
   g.ext.push_back(id);
   g.ptr.push_back(v);
   g.dead.push_back(0);
@@ -256,8 +288,8 @@ void graph_build(const bk_index* h, Graph& g, size_t n, At at, const float* cont
   }
   // Room for the marked rows and the adds. After the add, never before it: the first add into an untrained index builds a second index of
   // the same capacity and moves it in, so a block reserved first would be held, zero-filled, beside the new one and then thrown away.
-  // The library zero-fills what it reserves, and doubles when it runs out.
-  const size_t room = n + n / 2 + 16;
+  // The library zero-fills what it reserves.
+  const size_t room = room_for(h, n);
   g.ix->reserve(room);
   graph_tables(g, n, room, at);
 }
@@ -282,7 +314,7 @@ void graph_rebuild(const bk_index* h, Graph& g, const std::vector<std::pair<uint
   copy(sample, [&](size_t i) { return i * n / sample; });  // evenly over the whole list, the latest rows too
   g.ix->train(block.data(), sample, threads);
   std::vector<float>().swap(block);
-  const size_t room = n + n / 2 + 16;
+  const size_t room = room_for(h, n);
   g.ix->reserve(room);  // trained: the adds go into this index
   rabitqlib::AddOptions a;
   a.num_threads = threads;
@@ -307,6 +339,11 @@ void apply(const bk_index* h, Graph& g, const std::vector<LogOp>& ops) {
   }
 }
 
+void note_owner(bk_index* h) {
+  h->owner = pthread_self();
+  if (pthread_getcpuclockid(h->owner, &h->owner_clock) != 0) h->owner_clock = CLOCK_THREAD_CPUTIME_ID;
+}
+
 int make(uint32_t dim, int metric, const char* params, uint32_t threads, std::unique_ptr<bk_index>* out) {
   if (dim == 0 || dim > 65536) return fail(nullptr, BK_E_ARG, "dim must be 1..65536");
   if (metric != BK_METRIC_L2 && metric != BK_METRIC_COSINE) return fail(nullptr, BK_E_ARG, "unknown metric");
@@ -324,6 +361,7 @@ int make(uint32_t dim, int metric, const char* params, uint32_t threads, std::un
   if (p.nbits < 1 || p.nbits > 9 || p.M < 2 || p.M > 10000 || p.ef_construction < 1 || p.num_clusters < 1)
     return fail(nullptr, BK_E_ARG, "nbits must be 1..9, M 2..10000, ef_construction and num_clusters >= 1");
   h->g.ix = new_index(h.get());
+  note_owner(h.get());
   *out = std::move(h);
   return BK_OK;
 }
@@ -423,6 +461,7 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors)
     if (const char* why = bad_vector(h, vectors + i * h->dim)) return fail(h, BK_E_ARG, why);
   }
   h->built = true;
+  note_owner(h);
   if (n == 0) return BK_OK;
   auto at = [&](size_t i) { return std::pair<uint64_t, const float*>(ids[i], vectors + i * h->dim); };
   graph_build(h, h->g, n, at, vectors, h->threads);
@@ -518,6 +557,10 @@ int bk_maintain(bk_index* h, uint64_t, uint32_t* did_work) {
     h->log.clear();
   }
   Graph fresh, old;  // declared before the locks below: the old graph is freed after they are released
+  // CPU of a rebuild: the process less the driver's thread, which serves the stream beside it (when that thread itself rebuilds, all of it).
+  // The library's build threads are gone when it returns, so their own clocks cannot be read; other threads of the caller count too.
+  const bool beside = !pthread_equal(h->owner, pthread_self());
+  const double wall0 = clock_ms(CLOCK_MONOTONIC), cpu0 = clock_ms(CLOCK_PROCESS_CPUTIME_ID), own0 = beside ? clock_ms(h->owner_clock) : 0;
   try {
     fresh.ix = new_index(h);
     // with the threads of the build: `fresh` is this thread's own, and the library takes the number with the call, so no other call gets more
@@ -535,6 +578,8 @@ int bk_maintain(bk_index* h, uint64_t, uint32_t* did_work) {
           h->g = std::move(fresh);
           ++h->rebuilds;
           h->rows_rebuilt += rows.size();
+          h->cleanup_ms += clock_ms(CLOCK_MONOTONIC) - wall0;
+          h->cleanup_cpu_ms += std::max(0.0, clock_ms(CLOCK_PROCESS_CPUTIME_ID) - cpu0 - (beside ? clock_ms(h->owner_clock) - own0 : 0));
           break;
         }
         ops.swap(h->log);
@@ -570,7 +615,10 @@ int bk_stats(bk_index* h, char* buf, size_t cap, size_t* needed) {
                         ",\"stored\":" + std::to_string(g.ext.size()) + ",\"dead_rows\":" + std::to_string(g.n_dead) +
                         ",\"capacity\":" + std::to_string(capacity) + ",\"M\":" + std::to_string(h->prm.M) +
                         ",\"ef_construction\":" + std::to_string(h->prm.ef_construction) + ",\"rebuilds\":" + std::to_string(h->rebuilds) +
-                        ",\"rows_rebuilt\":" + std::to_string(h->rows_rebuilt) + ",\"rebuild_active\":" + std::to_string(h->rebuilding ? 1 : 0) +
+                        ",\"rows_rebuilt\":" + std::to_string(h->rows_rebuilt) +
+                        ",\"full_cleanups\":" + std::to_string(h->rebuilds) + ",\"full_cleanup_ms\":" + std::to_string((uint64_t)h->cleanup_ms) +
+                        ",\"full_cleanup_cpu_ms\":" + std::to_string((uint64_t)h->cleanup_cpu_ms) +
+                        ",\"capacity_doublings\":" + std::to_string(h->capacity_doublings.load()) + ",\"rebuild_active\":" + std::to_string(h->rebuilding ? 1 : 0) +
                         ",\"bytes_held\":" + std::to_string(bytes) + ",\"threads_build\":" + std::to_string(h->threads) + "}";
   if (needed) *needed = s.size() + 1;
   if (!buf || cap < s.size() + 1) return fail(h, BK_E_ARG, "stats buffer too small");

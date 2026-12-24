@@ -13,9 +13,11 @@
 // does not reuse the slot. The adapter adds no filter. Space comes back only by building the graph again from the live rows, which bk_maintain
 // does once `rebuild_dead_frac` (default 0.1, the rule of the FAISS HNSW adapter) of the stored rows are marked: on the maintenance thread,
 // with the threads of the build, beside the searches and writes, which the old graph keeps serving; the writes made meanwhile are replayed into the new graph
-// before the swap. The library keeps no raw vector to rebuild from, so the adapter keeps the pointers of the vectors in the driver's mapped
-// file (`borrows_vectors`), as an application would read them back from its own store. A rebuild also needs a temporary contiguous float32 copy
-// of the live rows (the library's add takes one block) and the old and new graph at once. Because the rebuild is one `add` call, it also
+// before the swap, the last few (kReplayStep) under the lock. The library keeps no raw vector to rebuild from, so the adapter keeps the pointers of the vectors in the driver's mapped
+// file (`borrows_vectors`), as an application would read them back from its own store; bk_stats reports the size of the vectors the caller has
+// to keep for that as "borrowed_bytes". A rebuild also needs a temporary contiguous float32 copy of the live rows and the old and new graph at
+// once. The copy stays because only the first add links by exact distances and it takes one block: rows added in later batches would be linked
+// through their codes. Because the rebuild is one `add` call, it also
 // trains new centroids. After bk_load the pointers are gone, so a loaded index is never rebuilt.
 //
 // Update. The library has none: bk_update is BK_E_UNSUPPORTED and the driver removes and adds.
@@ -218,18 +220,23 @@ void graph_remove(Graph& g, uint64_t id) {
 // the first add of a graph: trains the centroids and links by exact distances. `rows` are read through `at(i)`.
 template <class At>
 void graph_build(const bk_index* h, Graph& g, size_t n, At at, const float* contiguous, size_t threads) {
-  std::vector<float> block;
-  if (!contiguous || h->pdim != h->dim) {
-    block.assign((size_t)n * h->pdim, 0.0f);
-    for (size_t i = 0; i < n; ++i) std::memcpy(block.data() + i * h->pdim, at(i).second, sizeof(float) * h->dim);
-    contiguous = block.data();
+  {
+    // the one block that the first add takes; freed before the reserve below
+    std::vector<float> block;
+    if (!contiguous || h->pdim != h->dim) {
+      block.assign((size_t)n * h->pdim, 0.0f);
+      for (size_t i = 0; i < n; ++i) std::memcpy(block.data() + i * h->pdim, at(i).second, sizeof(float) * h->dim);
+      contiguous = block.data();
+    }
+    rabitqlib::AddOptions a;
+    a.num_threads = threads;
+    g.ix->add(contiguous, n, a);
   }
-  // room for the marked rows: the write stream stores about 1.43 times n if no rebuild finishes. The library zero-fills what it reserves, and doubles when it runs out.
+  // Room for the marked rows and the adds. After the add, never before it: the first add into an untrained index builds a second index of
+  // the same capacity and moves it in, so a block reserved first would be held, zero-filled, beside the new one and then thrown away.
+  // The library zero-fills what it reserves, and doubles when it runs out.
   const size_t room = n + n / 2 + 16;
   g.ix->reserve(room);
-  rabitqlib::AddOptions a;
-  a.num_threads = threads;
-  g.ix->add(contiguous, n, a);
   g.ext.reserve(room);
   g.ptr.reserve(room);
   g.dead.assign(n, 0);
@@ -240,6 +247,11 @@ void graph_build(const bk_index* h, Graph& g, size_t n, At at, const float* cont
     g.live[at(i).first] = (uint32_t)i;
   }
 }
+
+// Logged writes a rebuild replays under the exclusive lock at a time. An add through the codes costs 1 to 2 ms, so a step holds searches back
+// for a few ms. kFreeRounds rounds of replay run outside the lock before the replay starts to hold the writes back.
+constexpr size_t kReplayStep = 4;
+constexpr int kFreeRounds = 64;
 
 void apply(const bk_index* h, Graph& g, const std::vector<LogOp>& ops) {
   for (const auto& op : ops) {
@@ -279,7 +291,7 @@ const char* bk_capabilities(void) {
   return "{\"name\":\"rabitqlib\",\"version\":\"" RABITQ_TAG "\",\"commit\":\"" RABITQ_COMMIT "\",\"license\":\"Apache-2.0\",\"language\":\"c++\","
          "\"metrics\":[\"l2\",\"cosine\"],\"code_widths\":[1,2,3,4,5,6,7,8,9],\"code_note\":\"RaBitQ, params nbits (default 8) bits per component\","
          "\"rerank\":\"codes\",\"vectors\":\"borrowed\",\"borrows_vectors\":true,\"native_update\":false,\"native_delete\":true,"
-         "\"delete_note\":\"remove only marks: codes, links and slot are kept and never reused; the adapter rebuilds the graph from the borrowed vectors in bk_maintain at 10 percent marked\","
+         "\"delete_note\":\"remove only marks: codes, links and slot are kept and never reused; the adapter rebuilds the graph from the borrowed vectors in bk_maintain once rebuild_dead_frac (default 0.1) of the stored rows are marked\","
          "\"filters\":false,\"add_before_build\":false,\"maintain\":true,\"maintain_concurrent\":true,\"persist\":true,"
          "\"effort_name\":\"ef_search\",\"effort_grid\":[10,20,40,60,80,100,120,160,200,240,320,400,480,640,800,1000,1400,2000,2800,4000],"
          "\"effort_auto\":false,\"abi\":1}";
@@ -457,12 +469,12 @@ int bk_maintain(bk_index* h, uint64_t, uint32_t* did_work) {
     fresh.ix = new_index(h);
     // with the threads of the build: `fresh` is this thread's own, and the library takes the number with the call, so no other call gets more
     graph_build(h, fresh, rows.size(), [&](size_t i) { return rows[i]; }, nullptr, h->threads);
-    // catch up outside the lock while there is much to do, then finish under it
+    // catch up outside the lock while there is more than a step to do, then finish under it
     for (int round = 0;; ++round) {
       std::vector<LogOp> ops;
       {
         Lock lk(h->mu);
-        if (h->log.size() <= 64 || round >= 16) {
+        if (h->log.size() <= kReplayStep) {
           apply(h, fresh, h->log);
           h->log.clear();
           h->rebuilding = false;
@@ -471,6 +483,13 @@ int bk_maintain(bk_index* h, uint64_t, uint32_t* did_work) {
           ++h->rebuilds;
           h->rows_rebuilt += rows.size();
           break;
+        }
+        if (round >= kFreeRounds) {
+          // writes arrive faster than the replay: hold them back for one step at a time, so that searches get in between
+          const auto end = h->log.begin() + kReplayStep;
+          apply(h, fresh, std::vector<LogOp>(h->log.begin(), end));
+          h->log.erase(h->log.begin(), end);
+          continue;
         }
         ops.swap(h->log);
       }
@@ -496,7 +515,11 @@ int bk_stats(bk_index* h, char* buf, size_t cap, size_t* needed) {
   // an estimate: codes, 2 M base links and about 32 bytes of factors and ids per slot
   const uint64_t bytes = (uint64_t)capacity * (h->pdim * h->prm.nbits / 8 + 2 * h->prm.M * 4 + 32);
   // the library stores codes and no raw vector, so a save holds no full-precision vector
-  const std::string s = "{\"saved_full_vector_bytes\":0,\"code_bits\":" + std::to_string(h->prm.nbits) + ",\"live\":" + std::to_string(g.live.size()) +
+  // the vectors of the live rows that the caller has to keep for a rebuild (none for rows of a loaded index)
+  uint64_t borrowed = 0;
+  for (size_t i = 0; i < g.ptr.size(); ++i)
+    if (!g.dead[i] && g.ptr[i]) borrowed += (uint64_t)h->dim * sizeof(float);
+  const std::string s = "{\"borrowed_bytes\":" + std::to_string(borrowed) + ",\"saved_full_vector_bytes\":0,\"code_bits\":" + std::to_string(h->prm.nbits) + ",\"live\":" + std::to_string(g.live.size()) +
                         ",\"stored\":" + std::to_string(g.ext.size()) + ",\"dead_rows\":" + std::to_string(g.n_dead) +
                         ",\"capacity\":" + std::to_string(capacity) + ",\"M\":" + std::to_string(h->prm.M) +
                         ",\"ef_construction\":" + std::to_string(h->prm.ef_construction) + ",\"rebuilds\":" + std::to_string(h->rebuilds) +

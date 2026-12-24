@@ -209,6 +209,7 @@ case "$OUT" in
         [ -s "$TRUTH" ] && [ -s "$POOL_AGING" ] || refuse "run OUT=truth first"
         [ "$allowed" = "${HUMEM_HOST_CPUS:-}" ] || refuse "cpus $allowed, given ${HUMEM_HOST_CPUS:-none}" 5
         q="${HUMEM_HOST_CPU:-}"; [ "${q%.0}" = "$CLAIM_CPU" ] || refuse "the claim must be $CLAIM_CPU cpu, is ${HUMEM_HOST_CPU:-none}" 5
+        [ ! -s "$R/load.tsv" ] || cat "$R/load.tsv" >> "$R/attempts.log"  # an earlier, uncounted attempt: its memory trace is kept
         : > "$R/result.jsonl"; rc=0
         watch_load > "$R/load.tsv" 9>&- & mon=$!
         held() { echo "quota $1: $(grep -E '^(nr_periods|nr_throttled|throttled_usec) ' "$cg/cpu.stat" 2> /dev/null | tr '\n' ' ') memory.peak $(cat "$cg/memory.peak" 2> /dev/null || echo unknown)" >> "$R/env.txt"; }
@@ -216,7 +217,7 @@ case "$OUT" in
         b="$(snap)"; held "after the run"; kill "$mon" 2> /dev/null || true; wait "$mon" 2> /dev/null || true
         echo "other cores during the run: mean $(other_cores "$a" "$b"), loadavg after $(cat /proc/loadavg)" >> "$R/env.txt"
         echo "driver exit $rc; memory.events: $(tr '\n' ' ' < "$cg/memory.events" 2> /dev/null)" >> "$R/env.txt"
-        [ "$rc" != 137 ] || fail "$lib: killed (memory or a stop from outside): not counted, run it again"
+        case "$rc" in 129 | 130 | 137 | 143) fail "$lib: killed (memory or a stop from outside): not counted, run it again" 4 ;; esac
         if [ "$rc" != 0 ] || [ "$(wc -l < "$R/result.jsonl")" != 1 ]; then echo "program failed" > "$R/RAN"; fail "$lib: no result row (exit $rc)"; fi
         ! grep -q '"violations_deleted_returned":[1-9]' "$R/result.jsonl" || { echo "a deleted row came back" > "$R/RAN"; fail "a deleted row came back"; }
         echo "result" > "$R/RAN"

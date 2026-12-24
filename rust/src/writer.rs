@@ -638,6 +638,7 @@ impl Segment {
             vectors,
             level,
             off0,
+            grown: None,
             edges0,
             up_idx,
             up_off,
@@ -652,11 +653,13 @@ impl Segment {
     /// Passes the bytes of the file of this segment to `sink`, in order and a chunk at a time, so that a writer holds no image (`emit`).
     #[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // used by the SQLite adapter (and the unit tests) only
     pub(crate) fn emit_image<E>(&self, sink: impl FnMut(&[u8]) -> Result<(), E>) -> Result<(), E> {
+        assert!(self.grown.is_none(), "a grown segment cannot be saved");
         emit(&self.parts(self.sq8.as_ref(), self.info.sq8), sink).map(|_| ())
     }
 
     /// The bytes of the file of this segment.
     pub(crate) fn to_image(&self) -> Vec<u8> {
+        assert!(self.grown.is_none(), "a grown segment cannot be saved");
         self.to_image_with(self.sq8.as_ref(), self.info.sq8)
     }
 

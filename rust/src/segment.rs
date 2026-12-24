@@ -731,6 +731,8 @@ pub struct Segment {
     /// the top layer of each row
     pub(crate) level: Vec<u8>,
     pub(crate) off0: Vec<u32>,
+    /// layer 0 as fixed slots, for a graph that rows were added to (`grow.rs`); `off0` and `edges0` are then empty
+    pub(crate) grown: Option<Rows<u32>>,
     pub(crate) edges0: Vec<u32>,
     pub(crate) up_idx: Vec<i32>,
     pub(crate) up_off: Vec<u32>,
@@ -1103,6 +1105,7 @@ impl Segment {
             vectors,
             level,
             off0,
+            grown: None,
             edges0,
             up_idx,
             up_off,

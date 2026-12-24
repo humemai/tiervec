@@ -829,8 +829,7 @@ impl Search<'_> {
                 break;
             }
             let c = c as usize;
-            let (from, to) = (self.seg.off0[c] as usize, self.seg.off0[c + 1] as usize);
-            let list = self.seg.edges0.get(from..to).unwrap_or_default();
+            let list = self.seg.links0(c);
             let (mut pick, mut dist) = (std::mem::take(&mut s.pick), std::mem::take(&mut s.dist));
             let stopped = self.gather(s, list, &mut pick);
             visited += pick.len();
@@ -903,8 +902,7 @@ impl Search<'_> {
             }
             s.candidates.pop();
             let c = c as usize;
-            let (from, to) = (self.seg.off0[c] as usize, self.seg.off0[c + 1] as usize);
-            let list = self.seg.edges0.get(from..to).unwrap_or_default();
+            let list = self.seg.links0(c);
             let (mut pick, mut dist) = (std::mem::take(&mut s.pick), std::mem::take(&mut s.dist));
             let stopped = self.gather(s, list, &mut pick);
             visited += pick.len();

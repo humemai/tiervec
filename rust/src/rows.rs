@@ -105,6 +105,20 @@ impl<T: Copy + Default> Rows<T> {
         elements * size_of::<T>() + self.slot.len() * 4
     }
 
+    /// makes the last chunk this array's own, so that the next row goes into it and no table of slots is made
+    pub(crate) fn own_last(&mut self) {
+        if let Some(c) = self.chunks.last_mut() {
+            Arc::make_mut(c);
+        }
+    }
+
+    /// a row to be written: its chunk is copied first when another array shares it
+    pub(crate) fn row_mut(&mut self, row: usize) -> &mut [T] {
+        let s = self.slot_of(row);
+        let at = (s & (CHUNK_ROWS - 1)) * self.width;
+        &mut Arc::make_mut(&mut self.chunks[s >> SHIFT])[at..at + self.width]
+    }
+
     /// appends a row of zeros and returns it, to be filled: in the last chunk when that one is not shared and has room, else in a new one
     pub(crate) fn push_zeroed(&mut self) -> &mut [T] {
         let full = CHUNK_ROWS.saturating_mul(self.width);

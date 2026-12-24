@@ -361,6 +361,22 @@ fn rescore_once(
     for &(_, j, x) in keys.iter().take(ef.min(total)) {
         picked[j].push(x);
     }
+    if pending.iter().any(|p| p.segment.info().external) {
+        // issue #723: rows in the host are read in one pass over all segments, and only while they can still be among the `k` nearest
+        let parts: Vec<graph::HostedPart<'_>> = (pending.iter().zip(&picked))
+            .map(|(p, places)| graph::HostedPart {
+                segment: p.segment,
+                hidden: p.hidden,
+                rows: places.iter().map(|&x| (p.rows[x], p.d[x])).collect(),
+            })
+            .collect();
+        if let Some(found) = graph::rescore_hosted(&parts, query, k, context, vectors, scratch) {
+            for (p, hits) in pending.iter().zip(found) {
+                lists[p.slot] = hits;
+            }
+        }
+        return scratch.fp32;
+    }
     for (p, places) in pending.iter().zip(&mut picked) {
         skip_far_codes(places, &p.d, &p.slack, k);
         let rows: Vec<u32> = places.iter().map(|&x| p.rows[x]).collect();

@@ -12,13 +12,16 @@
 // Deletes. `remove` only marks: the row keeps its codes, links and slot, the search walks through it and never returns it, and a later add
 // does not reuse the slot. The adapter adds no filter. Space comes back only by building the graph again from the live rows, which bk_maintain
 // does once `rebuild_dead_frac` (default 0.1, the rule of the FAISS HNSW adapter) of the stored rows are marked: on the maintenance thread,
-// with the threads of the build, beside the searches and writes, which the old graph keeps serving; the writes made meanwhile are replayed into the new graph
-// before the swap, the last few (kReplayStep) under the lock. The library keeps no raw vector to rebuild from, so the adapter keeps the pointers of the vectors in the driver's mapped
-// file (`borrows_vectors`), as an application would read them back from its own store; bk_stats reports the size of the vectors the caller has
-// to keep for that as "borrowed_bytes". A rebuild also needs a temporary contiguous float32 copy of the live rows and the old and new graph at
-// once. The copy stays because only the first add links by exact distances and it takes one block: rows added in later batches would be linked
-// through their codes. Because the rebuild is one `add` call, it also
-// trains new centroids. After bk_load the pointers are gone, so a loaded index is never rebuilt.
+// with the threads of the build, beside the searches and writes, which the old graph keeps serving. The writes made meanwhile are replayed into
+// the new graph before the swap, the last few (kReplayStep) under the lock, or all that is left after kMaxRounds. The library keeps no raw
+// vector to rebuild from, so the adapter keeps the pointers of the vectors in the driver's mapped file (`borrows_vectors`), as an application
+// would read them back from its own store; bk_stats reports the size of the vectors the caller has to keep for that as "borrowed_bytes".
+// After bk_load the pointers are gone, so a loaded index is not rebuilt while a loaded row is live.
+//
+// A rebuild copies the rows a batch at a time (params "rebuild_batch", default 10000), after training new centroids on a tenth of them: one
+// block of all rows, and the library's normalized copy of it, would be about 6 GB at 1,000,000 rows of 768 dimensions. The price: only the first
+// batch is linked by exact distances, the others through their codes, and the rebuild takes about twice as long. "rebuild_batch" 0 rebuilds
+// from one block. Small indexes (no more rows than a batch) always do. The old and the new graph are both held until the swap.
 //
 // Update. The library has none: bk_update is BK_E_UNSUPPORTED and the driver removes and adds.
 //
@@ -61,6 +64,7 @@ thread_local std::string tls_error;
 struct Params {
   size_t nbits = 8, M = 16, ef_construction = 200, num_clusters = 16, seed = 100;
   double rebuild_dead_frac = 0.1;
+  size_t rebuild_batch = 10000;  // rows a rebuild copies and adds at a time; 0: all in one block
 };
 
 // a flat JSON object of numbers, strings, booleans and null; unknown keys are ignored; false on anything malformed
@@ -101,7 +105,8 @@ struct Json {
         is_num = true;
       }
       size_t* dst = key == "nbits" ? &out->nbits : key == "M" ? &out->M : key == "ef_construction" ? &out->ef_construction
-                    : key == "num_clusters" ? &out->num_clusters : key == "random_seed" ? &out->seed : nullptr;
+                    : key == "num_clusters" ? &out->num_clusters : key == "random_seed" ? &out->seed
+                    : key == "rebuild_batch" ? &out->rebuild_batch : nullptr;
       if (dst) {
         if (!is_num || !(v >= 0 && v <= 4294967295.0)) return false;
         *dst = (size_t)v;
@@ -217,6 +222,20 @@ void graph_remove(Graph& g, uint64_t id) {
   g.live.erase(it);
 }
 
+// the adapter's tables of a graph whose first n library ids are the rows at(0..n)
+template <class At>
+void graph_tables(Graph& g, size_t n, size_t room, At at) {
+  g.ext.reserve(room);
+  g.ptr.reserve(room);
+  g.dead.assign(n, 0);
+  g.live.reserve(n + n / 8);
+  for (size_t i = 0; i < n; ++i) {
+    g.ext.push_back(at(i).first);
+    g.ptr.push_back(at(i).second);
+    g.live[at(i).first] = (uint32_t)i;
+  }
+}
+
 // the first add of a graph: trains the centroids and links by exact distances. `rows` are read through `at(i)`.
 template <class At>
 void graph_build(const bk_index* h, Graph& g, size_t n, At at, const float* contiguous, size_t threads) {
@@ -237,15 +256,38 @@ void graph_build(const bk_index* h, Graph& g, size_t n, At at, const float* cont
   // The library zero-fills what it reserves, and doubles when it runs out.
   const size_t room = n + n / 2 + 16;
   g.ix->reserve(room);
-  g.ext.reserve(room);
-  g.ptr.reserve(room);
-  g.dead.assign(n, 0);
-  g.live.reserve(n + n / 8);
-  for (size_t i = 0; i < n; ++i) {
-    g.ext.push_back(at(i).first);
-    g.ptr.push_back(at(i).second);
-    g.live[at(i).first] = (uint32_t)i;
+  graph_tables(g, n, room, at);
+}
+
+// The graph of a rebuild. Its rows are scattered in the caller's file, so they are copied: a batch at a time, not all at once, which the library
+// documents for this (usage.md, "train on a representative sample, then add the vectors in batches"). The centroids come from a sample, the
+// first batch is linked by exact distances, and the later ones through the codes.
+void graph_rebuild(const bk_index* h, Graph& g, const std::vector<std::pair<uint64_t, const float*>>& rows, size_t threads) {
+  const size_t n = rows.size(), batch = h->prm.rebuild_batch;
+  auto at = [&](size_t i) { return rows[i]; };
+  if (batch == 0 || n <= batch) {
+    graph_build(h, g, n, at, nullptr, threads);
+    return;
   }
+  std::vector<float> block;
+  auto copy = [&](size_t first, size_t count, size_t step) {
+    block.assign(count * h->pdim, 0.0f);
+    for (size_t i = 0; i < count; ++i) std::memcpy(block.data() + i * h->pdim, rows[first + i * step].second, sizeof(float) * h->dim);
+  };
+  const size_t sample = std::min(n, std::max<size_t>(n / 10, 10000));
+  copy(0, sample, n / sample);
+  g.ix->train(block.data(), sample, threads);
+  std::vector<float>().swap(block);
+  const size_t room = n + n / 2 + 16;
+  g.ix->reserve(room);  // trained: the adds go into this index
+  rabitqlib::AddOptions a;
+  a.num_threads = threads;
+  for (size_t first = 0; first < n; first += batch) {
+    const size_t count = std::min(batch, n - first);
+    copy(first, count, 1);
+    g.ix->add(block.data(), count, a);
+  }
+  graph_tables(g, n, room, at);
 }
 
 // Logged writes a rebuild replays under the exclusive lock at a time. An add through the codes costs 1 to 2 ms, so a step holds searches back
@@ -469,7 +511,7 @@ int bk_maintain(bk_index* h, uint64_t, uint32_t* did_work) {
   try {
     fresh.ix = new_index(h);
     // with the threads of the build: `fresh` is this thread's own, and the library takes the number with the call, so no other call gets more
-    graph_build(h, fresh, rows.size(), [&](size_t i) { return rows[i]; }, nullptr, h->threads);
+    graph_rebuild(h, fresh, rows, h->threads);
     // catch up outside the lock while there is more than a step to do, then finish under it
     for (int round = 0;; ++round) {
       std::vector<LogOp> ops;

@@ -19,8 +19,8 @@
 // After bk_load the pointers are gone, so a loaded index is not rebuilt while a loaded row is live.
 //
 // Room. A graph that the adapter builds is reserved for the rows it will hold until its own rebuild (room_for, params "reserve_factor"), and the
-// reserved slots are resident. A loaded index, which is not rebuilt, and one built from no rows get no room. bk_stats counts a
-// "capacity_doublings" when an add found no room all the same, and reports "full_cleanups" (the rebuilds),
+// reserved slots are resident. A loaded index keeps the capacity its file has (the library saves it) and gets no new reserve, and one
+// built from no rows gets no room. bk_stats counts a "capacity_doublings" when an add found no room all the same, and reports "full_cleanups" (the rebuilds),
 // "full_cleanup_ms", and "full_cleanup_cpu_ms", cumulative since bk_open.
 //
 // A rebuild copies the rows a batch at a time (params "rebuild_batch", default 10000), after training new centroids on a tenth of them (at least 10,000):
@@ -294,8 +294,13 @@ void graph_build(const bk_index* h, Graph& g, size_t n, At at, const float* cont
   // Room for the marked rows and the adds. After the add, never before it: the first add into an untrained index builds a second index of
   // the same capacity and moves it in, so a block reserved first would be held, zero-filled, beside the new one and then thrown away.
   // The library zero-fills what it reserves.
-  const size_t room = room_for(h, n);
-  g.ix->reserve(room);
+  // Without the memory for it the index stands as it is, with no room: a failed build here would leave rows in the library and none in the tables.
+  size_t room = room_for(h, n);
+  try {
+    g.ix->reserve(room);
+  } catch (const std::bad_alloc&) {
+    room = n;
+  }
   graph_tables(g, n, room, at);
 }
 

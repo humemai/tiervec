@@ -503,6 +503,186 @@ impl T {
         Ok(())
     }
 
+    /// How many of `rows` (row id, pool index of the vector the row holds in this connection's view) a search finds by that vector.
+    fn found(&self, ix: &Index, c: &Connection, rows: &[(i64, usize)]) -> Res<usize> {
+        let mut n = 0;
+        for &(id, pi) in rows {
+            n += usize::from(
+                self.ask(ix, c, pi, 5)?
+                    .iter()
+                    .any(|h| h.0 == id && h.1.abs() < 1e-4),
+            );
+        }
+        Ok(n)
+    }
+
+    /// A connection with an open read transaction while others commit: a search answers for the rows that this connection sees.
+    fn old_reader(&mut self) -> Res<()> {
+        let n = self.n;
+        let c = self.fresh(n)?;
+        let ix = self.manual()?;
+        let reader = self.conn()?;
+        reader.execute_batch("BEGIN")?;
+        let ids = Self::base_ids(&reader)?;
+        // update a third of the rows, delete a third, add as many as the table holds
+        c.execute_batch("BEGIN")?;
+        for i in 1..=n / 3 {
+            self.put(&c, i as i64, n + i)?;
+            self.del(&c, (n / 3 + i) as i64)?;
+        }
+        for i in 1..=n {
+            self.put(&c, (n + i) as i64, 2 * n + i)?;
+        }
+        c.execute_batch("COMMIT")?;
+        let old: Vec<(i64, usize)> = (1..=10)
+            .chain(n as i64 / 3 + 1..=n as i64 / 3 + 10)
+            .map(|id| (id, id as usize - 1))
+            .collect();
+        for settled in [false, true] {
+            if settled {
+                Self::settle(&ix)?;
+            }
+            let found = self.found(&ix, &reader, &old)?;
+            let mut foreign = 0;
+            for i in 1..=20 {
+                for h in self.ask(&ix, &reader, 2 * n + i, 10)? {
+                    foreign += usize::from(!ids.contains(&h.0));
+                }
+            }
+            let recall = self.recall(&ix, &reader)?;
+            self.check(
+                found == old.len() && foreign == 0 && recall >= 0.95,
+                format!("old read view (graph changed {settled}): {found} of {} old rows found, {foreign} rows of later commits returned, recall@10 {recall:.3}", old.len()),
+            );
+        }
+        let st = ix.stats();
+        self.check(
+            st.full_scans == 0,
+            format!(
+                "old read view: answered through the graph, {} full scans",
+                st.full_scans
+            ),
+        );
+        reader.execute_batch("COMMIT")?;
+        self.state(&ix, &reader, "the reader after its transaction")?;
+        // a view older than the opened index: nothing names what changed, so every row is compared
+        reader.execute_batch("BEGIN")?;
+        let ids = Self::base_ids(&reader)?;
+        let by_vector: Vec<(i64, usize)> = (1..=10).map(|i| (i as i64, n + i)).collect();
+        for &(id, _) in &by_vector {
+            self.del(&c, id)?;
+        }
+        // saved after the reader's view: the loaded graph no longer has these rows, and nothing names them
+        Self::settle(&ix)?;
+        ix.snapshot().map_err(|e| e.to_string())?;
+        drop(ix);
+        let ix = self.manual()?;
+        let found = self.found(&ix, &reader, &by_vector)?;
+        let foreign = self
+            .ask(&ix, &reader, 0, 10)?
+            .iter()
+            .filter(|h| !ids.contains(&h.0))
+            .count();
+        let st = ix.stats();
+        self.check(
+            found == 10 && foreign == 0 && st.full_scans > 0,
+            format!("view older than the open: {found} of 10 rows found, {foreign} foreign, {} full scans", st.full_scans),
+        );
+        reader.execute_batch("COMMIT")?;
+        Ok(())
+    }
+
+    /// A second `Index` on the database, as a second process that only reads has it: the first applies, saves, and trims the log.
+    fn second_index(&mut self) -> Res<()> {
+        let n = self.n;
+        let c = self.fresh(n)?;
+        let first = self.manual()?;
+        let second = self.manual()?;
+        let mut rows = Vec::new();
+        for round in 0..3 {
+            c.execute_batch("BEGIN")?;
+            for i in 0..300 {
+                let pi = (round + 1) * n + i;
+                self.put(&c, (pi + 1) as i64, pi)?;
+                rows.push(((pi + 1) as i64, pi));
+            }
+            c.execute_batch("COMMIT")?;
+            Self::settle(&first)?;
+            first.snapshot().map_err(|e| e.to_string())?;
+            let found = self.found(&second, &c, &rows)?;
+            self.check(
+                found == rows.len(),
+                format!(
+                    "second index, round {round}, before it applied: {found} of {} new rows found",
+                    rows.len()
+                ),
+            );
+        }
+        Self::settle(&second)?;
+        self.state(&second, &c, "the second index")?;
+        let st = second.stats();
+        self.check(
+            st.reloads >= 1 && st.snapshots == 0,
+            format!(
+                "second index: {} reloads after the log was trimmed past it, {} files saved by it",
+                st.reloads, st.snapshots
+            ),
+        );
+        // a connection that cannot write: the search needs no write
+        let ro = Connection::open_with_flags(&self.db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let found = self.found(&second, &ro, &rows)?;
+        self.check(
+            found == rows.len(),
+            format!("read-only connection: {found} of {} rows found", rows.len()),
+        );
+        drop(ro);
+        drop(first);
+        drop(second);
+        let ix = self.manual()?;
+        self.state(&ix, &c, "after both closed")
+    }
+
+    /// The saved file is written while committed rows wait, so it holds rows as they are later than its log position. A backup from
+    /// between the two is then restored beside it.
+    fn backup_older_than_the_saved_rows(&mut self) -> Res<()> {
+        let c = self.fresh(self.n)?;
+        let ix = self.manual()?;
+        c.execute_batch("BEGIN")?;
+        for i in 0..300 {
+            self.put(&c, i as i64 + 1, self.n + i)?;
+        }
+        c.execute_batch("COMMIT; PRAGMA wal_checkpoint(TRUNCATE)")?;
+        let backup = std::fs::read(&self.db)?;
+        for i in 0..50 {
+            self.del(&c, i + 1)?;
+        }
+        // one batch: the first 256 log rows, with the rows as they are now
+        ix.step().map_err(|e| e.to_string())?;
+        ix.snapshot().map_err(|e| e.to_string())?;
+        let file = format!("{}.dkindex", self.db.display());
+        let keep = std::fs::read(&file)?;
+        drop(ix);
+        drop(c);
+        for e in ["-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{e}", self.db.display()));
+        }
+        std::fs::write(&self.db, &backup)?;
+        std::fs::write(&file, &keep)?;
+        let c = self.conn()?;
+        let ix = self.manual()?;
+        let rows: Vec<(i64, usize)> = (0..50).map(|i| (i as i64 + 1, self.n + i)).collect();
+        let found = self.found(&ix, &c, &rows)?;
+        let from = ix.stats().opened_from;
+        self.check(
+            found == 50,
+            format!(
+                "a backup older than the saved rows: {found} of 50 rows found, opened from {from}"
+            ),
+        );
+        Self::settle(&ix)?;
+        self.state(&ix, &c, "after that restore")
+    }
+
     fn growing_from_empty(&mut self) -> Res<()> {
         let c = self.fresh(0)?;
         let ix = self.manual()?;
@@ -644,6 +824,9 @@ pub fn test_cmd(a: &Args) -> Res<()> {
     t.transactions(t.apply)?;
     t.churn_and_snapshots()?;
     t.restored_backup()?;
+    t.old_reader()?;
+    t.second_index()?;
+    t.backup_older_than_the_saved_rows()?;
     t.bounded_recheck()?;
     t.drifted_cluster()?;
     t.growing_from_empty()?;

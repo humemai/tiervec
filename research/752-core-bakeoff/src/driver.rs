@@ -543,6 +543,8 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     };
     let pool_resident_before = pool_resident(&pool);
     let sampler = Sampler::start();
+    // what the driver's own setup freed goes back first, so that the adapter does not fill it unseen
+    memstat::trim_heap();
     memstat::reset_hwm();
     let base = memstat::now();
     let cpus_allowed = fs::read_to_string("/proc/self/status")
@@ -829,6 +831,9 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let (r_anon, r_file, r_total) = sampler.peak(2);
     let (t_anon, t_file, t_total) = sampler.peak(1);
     let end = memstat::now();
+    // the same reading once freed heap memory has gone back: only here, after the last timed call, so no library runs on a trimmed heap
+    memstat::trim_heap();
+    let end_trimmed = memstat::now();
     let pool_rss = pool_resident(&pool);
     let stats_end = as_json(&idx.stats()?);
     let mut size_end = 0u64;
@@ -921,11 +926,12 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         "late_probe_not_found_but_found_at_top_effort": late_at_top, "late_probe_row_gone": late_gone, "late_probe_never_due": late.len(),
         "vectors_caller_must_keep_bytes_after_load": kept(n), "vectors_caller_must_keep_bytes_end": kept(w.len()),
         "vmhwm_load_kib": hwm_load, "vmhwm_end_kib": status("VmHWM:"), "rss_max_stream_kib": rss_max,
-        "rss_anon_end_kib": end.anon_kib, "rss_file_end_kib": end.file_kib,
+        "rss_anon_end_kib": end.anon_kib, "rss_file_end_kib": end.file_kib, "rss_anon_end_trimmed_kib": end_trimmed.anon_kib,
         "mem": {
             "driver_before_open": {"rss_anon_kib": base.anon_kib, "rss_file_kib": base.file_kib, "rss_kib": base.total_kib},
             "library_peak_load": library((b_anon, b_file, b_total)), "library_peak_save_and_tune": library((t_anon, t_file, t_total)),
             "library_peak_stream": library((r_anon, r_file, r_total)),
+            "library_end_anon_kib": end.anon_kib.saturating_sub(base.anon_kib), "library_end_anon_trimmed_kib": end_trimmed.anon_kib.saturating_sub(base.anon_kib),
             "pool_populated": pool_populated, "pool_resident_kib_before_open": pool_resident_before,
             "pool_mapping_rss_kib": pool_rss, "pool_file_bytes": pool.map.len(),
             "peak_load": {"anon_kib": b_anon, "file_kib": b_file, "total_kib": b_total},

@@ -28,6 +28,19 @@ pub fn now() -> Now {
     }
 }
 
+/// Gives what glibc's allocator holds after frees back to the kernel, so that the next reading is what is in use. It changes the state for
+/// what follows, so it is called only before the first reading and before the final one. A library with its own allocator is not reached.
+pub fn trim_heap() {
+    #[cfg(target_env = "gnu")]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        // SAFETY: no pointers; glibc allows the call from any thread at any time
+        unsafe { malloc_trim(0) };
+    }
+}
+
 /// The CPU clock of one thread, readable from any thread.
 #[derive(Clone, Copy)]
 pub struct ThreadClock(i32);
@@ -251,6 +264,22 @@ mod tests {
             anon >= 60 << 10,
             "anon peak {anon} kB should include the 64 MiB vector {}",
             v[5]
+        );
+    }
+    #[cfg(target_env = "gnu")]
+    #[test]
+    fn trimming_returns_freed_memory() {
+        // small blocks come from the heap, not from mappings of their own; the last one stays, so the top of the heap cannot shrink
+        let mut v: Vec<Vec<u8>> = (0..200_000).map(|_| vec![1u8; 1024]).collect();
+        let last = v.pop().unwrap();
+        drop(v);
+        let before = now().anon_kib;
+        trim_heap();
+        let after = now().anon_kib;
+        assert!(
+            after + (100 << 10) < before,
+            "{before} kB before, {after} kB after the trim, {}",
+            last[0]
         );
     }
     #[test]

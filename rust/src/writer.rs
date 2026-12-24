@@ -16,7 +16,7 @@ use crate::error::Error;
 use crate::kernel::{Kernel, SumOrder};
 use crate::mapped::{HalfWords, Vectors};
 use crate::rabitq::records::OneBit;
-use crate::rows::Rows;
+use crate::rows::{CHUNK_ROWS, Rows, Stored};
 use crate::segment::{
     BYID, ENDIAN_PROBE, ENTRY_LEN, HEADER_BLOCK, HEADER_LEN, IDS, L0_EDGES, L0_OFF, LEVEL,
     LOCATOR_LEN, LOCATOR_MAGIC, MAGIC, MAJOR, MAJOR_CODES_ONLY, META_LEN, META_LEN_CHANGED, Metric,
@@ -58,8 +58,8 @@ pub(crate) struct Parts<'a> {
     pub(crate) up_off: &'a [u32],
     pub(crate) up_edges: &'a [u32],
     pub(crate) sq8: Option<&'a Sq8>,
-    /// write `SQ8_CHUNKS` in place of the codes (`Segment::emit_image_chunked`)
-    pub(crate) chunked: bool,
+    /// the host's copies of the chunks of codes: write `SQ8_CHUNKS`, which lists them, in place of the codes (`Segment::emit_image_chunked`)
+    pub(crate) chunked: Option<&'a [Stored]>,
     /// the RaBitQ codes of the rows (footer flag bits 4 to 7, minor version 3)
     pub(crate) rabitq: Option<&'a RabitqSeg>,
     pub(crate) entry_row: usize,
@@ -238,9 +238,30 @@ pub(crate) struct Frame {
 }
 
 /// the codes of a chunk as the bytes that a host stores and a checksum covers
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // the SQLite adapter
 pub(crate) fn code_bytes(codes: &[i8]) -> &[u8] {
     // SAFETY: `i8` and `u8` have the same size and alignment, and every bit pattern is a value of both
     unsafe { std::slice::from_raw_parts(codes.as_ptr().cast(), codes.len()) }
+}
+
+/// The slot of each of the `n` rows in the host's copies of the chunks, from the slots in memory; empty when row `r` is in slot `r`.
+fn places_in_copies(slot: &[u32], n: usize, copies: &[Stored]) -> Vec<u32> {
+    let places: Vec<Option<Vec<u32>>> = copies.iter().map(Stored::places).collect();
+    if slot.is_empty() && places.iter().all(Option::is_none) {
+        return Vec::new();
+    }
+    let out: Vec<u32> = (0..n)
+        .map(|r| {
+            let s = slot.get(r).map_or(r, |&s| s as usize);
+            let (chunk, at) = (s / CHUNK_ROWS, s % CHUNK_ROWS);
+            let at = places[chunk].as_ref().map_or(at, |p| p[at] as usize);
+            (chunk * CHUNK_ROWS + at) as u32
+        })
+        .collect();
+    if out.iter().enumerate().all(|(r, &s)| r == s as usize) {
+        return Vec::new();
+    }
+    out
 }
 
 /// Passes the bytes of the segment file of these parts to `sink`, in order, in chunks of at most `CHUNK` bytes. The error is the first one of
@@ -328,14 +349,13 @@ pub(crate) fn emit<E>(p: &Parts<'_>, sink: impl FnMut(&[u8]) -> Result<(), E>) -
         o.le(p.up_edges, u32::to_le_bytes)
     });
     if let Some(q) = p.sq8 {
-        if p.chunked {
-            // the host keeps the chunks of codes: here are the rows and the checksum of each, and where each row lies
-            let mut list = vec![q.codes.chunks().len() as u32];
-            for c in q.codes.chunks() {
-                list.push((c.len() / p.dim) as u32);
-                list.push(crc32c(code_bytes(c)));
+        if let Some(copies) = p.chunked {
+            // the host keeps the chunks of codes: here are the rows and the checksum of each copy, and where each row lies in them
+            let mut list = vec![copies.len() as u32];
+            for c in copies {
+                list.extend([c.rows, c.crc]);
             }
-            list.extend_from_slice(q.codes.slots());
+            list.extend(places_in_copies(q.codes.slots(), n, copies));
             img.section(SQ8_CHUNKS, REQUIRED, 4, list.len() as u64, |o| {
                 o.le(&list, u32::to_le_bytes)
             });
@@ -491,7 +511,7 @@ pub(crate) fn built_image_with(
         up_off: &built.up_off,
         up_edges: &built.up_edges,
         sq8: built.sq8.as_ref(),
-        chunked: false,
+        chunked: None,
         rabitq: rabitq.as_ref(),
         entry_row: built.entry_row,
         max_level: built.max_level,
@@ -628,7 +648,7 @@ impl Segment {
                 up_off: &up_off,
                 up_edges: &up_edges,
                 sq8: sq8.as_ref(),
-                chunked: false,
+                chunked: None,
                 rabitq: rabitq.as_ref(),
                 entry_row,
                 max_level,
@@ -679,14 +699,16 @@ impl Segment {
     }
 
     /// `emit_image` for a host that keeps the chunks of the SQ8 codes on their own (`Sq8::codes`): the image lists them and holds no code.
+    /// `copies` are those of the chunks, in their order, with which the rows of the image are read back.
     /// A segment with no SQ8 codes gives the image of `emit_image`. Such an image is read by `from_hosted_image` alone.
     #[cfg(feature = "sqlite")]
     pub(crate) fn emit_image_chunked<E>(
         &self,
+        copies: &[Stored],
         sink: impl FnMut(&[u8]) -> Result<(), E>,
     ) -> Result<(), E> {
         let mut parts = self.parts(self.sq8.as_ref(), self.info.sq8);
-        parts.chunked = true;
+        parts.chunked = Some(copies);
         emit(&parts, sink).map(|_| ())
     }
 
@@ -775,7 +797,7 @@ impl Segment {
             up_off: &self.up_off,
             up_edges: &self.up_edges,
             sq8,
-            chunked: false,
+            chunked: None,
             rabitq: self.rabitq.as_ref(),
             entry_row: i.entry_row,
             max_level: i.max_level,

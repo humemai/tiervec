@@ -155,5 +155,18 @@ The one rule: **a chunk row is deleted only when no ref row names it, and a ref 
 ### What it costs
 
 - A database made before this change is refused by `open` with a message that says so. No release wrote that layout, so nothing is migrated. A build from before the change refuses a new image because `SQ8_CHUNKS` is a required section that it does not know.
-- Stored chunks keep the removed rows that the chunks in memory keep (at most a quarter of the rows of shared chunks, usually near a sixteenth). A handle that opens the database now holds them too, with 4 bytes a row for the slots, as the handle that made the merge already did. Before, a reader got a compacted copy.
+- A stored chunk keeps rows that were removed since it was written, until a merge copies it: 20 to 28 percent more code rows than the segments hold, in the runs below. An open leaves those rows out of memory and remembers, with one bit a row of the chunk, which rows of the stored chunk it holds, so that a reader holds what it held before and can still name the chunk. A merge counts the removed rows of the stored chunk when it decides what to copy, as if the handle had never been closed.
 - Only SQ8 codes are chunked. The fp32 rows and the fp16 copy in the images of an index with its own vectors are written whole, as before.
+
+### Measured
+
+`rust/examples/churn_bytes.rs`: a host column of Cohere Wikipedia vectors (768 dimensions), codes only, centered, `mergeMode` `INSERT`, as many rows changed as there were at the start, in batches of 5,000 (60% updates, 20% adds, 20% deletes) with `maintain` after each. Bytes are `write_bytes` of `/proc/self/io` per added or updated row, with a checkpoint after each step, on a laptop. "Index" is what `maintain` wrote; "total" adds the host's own writes and the triggers (13 to 14 kB, the same before and after). "Segments" is the default settings, "one graph" is `maxSegments` 1 and `tailLimit` 5,000.
+
+| Rows, settings | Index, kB a row, before | after | Total, before | after |
+|---|---|---|---|---|
+| 100,000, segments | 17.9 | 10.1 | 30.5 | 22.7 |
+| 100,000, one graph | 24.1 | 11.3 | 36.8 | 24.1 |
+| 300,000, segments | 24.4 | 12.0 | 38.0 | 25.8 |
+| 300,000, one graph | 71.1 | 19.8 | 84.9 | 33.4 |
+
+At 300,000 rows, memory after an open and a first search was 285 MiB before and 288 MiB after (segments), and 291 and 293 MiB (one graph); the peak of the open fell from 560 to 390 MiB and from 568 to 370 MiB; the database file grew by 1 to 3 percent; and the peak of the churn rose from 719 to 737 MiB and from 664 to 687 MiB. 1,000,000 rows were not measured.

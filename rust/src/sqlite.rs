@@ -196,6 +196,7 @@ use crate::config::Config;
 use crate::config::MergeMode;
 use crate::config::Quant;
 use crate::context::Freshness;
+use crate::crc32c::crc32c;
 use crate::effort::{Carried, measured_segment, measured_segment_on_codes};
 use crate::error::Error;
 use crate::flat::FlatIndex;
@@ -203,7 +204,7 @@ use crate::graph::{Hidden, Hit, Scratch, SearchParams};
 use crate::index::{Source, cancelled, merge, search_sources};
 use crate::kernel::{Kernel, SumOrder};
 use crate::quantkernel::QuantKernel;
-use crate::rows::{ChunkTag, Rows};
+use crate::rows::{ChunkTag, Rows, Stored};
 use crate::segment::{Metric, Segment, f32_to_f16};
 use crate::source::VectorSource;
 use crate::sq8mean::{MeanSum, quantize_about};
@@ -438,27 +439,17 @@ struct Handed {
 /// publish checks that the rows are all there and only flips the metadata.
 struct Staged {
     seg: i64,
-    parts: i64,
-    bytes: i64,
-    /// the chunks of codes that its ref rows name, and their bytes
-    chunks: i64,
-    codes: i64,
+    written: Written,
     /// keeps the image from the cleanup of another staging of this handle, for as long as the plan lives
     _live: Arc<LiveStage>,
 }
 
-impl Staged {
-    fn new(seg: i64, parts: i64, bytes: i64, segment: &Segment, live: Arc<LiveStage>) -> Staged {
-        let codes = segment.sq8.as_ref().map(|q| &q.codes);
-        Staged {
-            seg,
-            parts,
-            bytes,
-            chunks: codes.map_or(0, |c| c.chunks().len() as i64),
-            codes: codes.map_or(0, |c| c.chunks().map(|c| c.len() as i64).sum()),
-            _live: live,
-        }
-    }
+/// what `write_parts` wrote and named for one segment: the parts of its image and their bytes, and the chunks of codes and their bytes
+struct Written {
+    parts: i64,
+    bytes: i64,
+    chunks: i64,
+    codes: i64,
 }
 
 /// The ids whose images a plan of this handle is staging or holds staged. A host may run the seal on one thread and the merge on another, and
@@ -3464,7 +3455,7 @@ impl SqliteIndex {
         codes: &Rows<i8>,
         mut staging: Option<&mut usize>,
         _step: &str,
-    ) -> Result<()> {
+    ) -> Result<Vec<Stored>> {
         let limit = conn.limit(Limit::SQLITE_LIMIT_LENGTH)?.max(2) as usize;
         let cap = STAGE_BYTES.min(limit / 2);
         let staged = staging.is_some();
@@ -3497,21 +3488,23 @@ impl SqliteIndex {
         let mut further = conn.prepare_cached(&format!(
             "INSERT INTO {c} (id, part, uid, bytes) SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM {r} WHERE seg = ?5 AND k = ?6 AND chunk = ?1) AND (SELECT instance FROM {m} WHERE k = 1) = ?7"
         ))?;
+        let mut copies = Vec::with_capacity(codes.chunks().len());
         for (k, chunk) in codes.chunks().enumerate() {
             let bytes = code_bytes(chunk);
             let k_sql = k as i64;
-            if let Some(tag) = codes.chunk_tag(k)
+            if let Some(copy) = codes.stored(k)
                 && one(&mut || {
                     Ok(name_kept.execute(params![
                         seg,
                         k_sql,
-                        tag.id,
-                        tag.uid,
-                        bytes.len() as i64,
+                        copy.tag.id,
+                        copy.tag.uid,
+                        copy.rows as i64 * codes.width() as i64,
                         self.instance
                     ])?)
                 })? == 1
             {
+                copies.push(copy);
                 kill_point!("{_step}.chunk_kept.{k}");
                 continue;
             }
@@ -3556,11 +3549,18 @@ impl SqliteIndex {
                     self.staged_bytes(conn, since, part.len())?;
                 }
             }
-            // only now: a tag stands for a whole chunk
-            codes.set_chunk_tag(k, tag);
+            // only now: a copy stands for a whole chunk
+            let copy = Stored {
+                tag,
+                rows: (chunk.len() / codes.width()) as u32,
+                crc: crc32c(bytes),
+                held: None,
+            };
+            codes.set_stored(k, copy.clone());
+            copies.push(copy);
             kill_point!("{_step}.chunk.{k}");
         }
-        Ok(())
+        Ok(copies)
     }
 
     /// The chunks of codes (`write_chunks`) and the parts of `write_image`, made from the segment one at a time (no image of the whole is held), each at most `cap` bytes (and at most half of the connection's value limit); returns the number of parts and their bytes.
@@ -3574,12 +3574,13 @@ impl SqliteIndex {
         cap: usize,
         mut staging: Option<&mut usize>,
         _step: &str,
-    ) -> Result<(i64, i64)> {
+    ) -> Result<Written> {
         let limit = conn.limit(Limit::SQLITE_LIMIT_LENGTH)?.max(2) as usize;
         let part = cap.min(limit / 2);
-        if let Some(q) = &segment.sq8 {
-            self.write_chunks(conn, seg, &q.codes, staging.as_deref_mut(), _step)?;
-        }
+        let copies = match &segment.sq8 {
+            Some(q) => self.write_chunks(conn, seg, &q.codes, staging.as_deref_mut(), _step)?,
+            None => Vec::new(),
+        };
         // a staged part is written only while the manifest still has this handle's instance: an index dropped and made again under the
         // same name must not get the bytes of an old plan
         let mut st = conn.prepare_cached(&if staging.is_some() {
@@ -3622,7 +3623,7 @@ impl SqliteIndex {
         };
         // the bytes come in chunks of any length; a part is filled from them and written when it is full
         let mut buf = Vec::with_capacity(part.min(segment.info().file_length as usize));
-        segment.emit_image_chunked(|mut chunk| {
+        segment.emit_image_chunked(&copies, |mut chunk| {
             while !chunk.is_empty() {
                 let (now, rest) = chunk.split_at(chunk.len().min(part - buf.len()));
                 buf.extend_from_slice(now);
@@ -3637,7 +3638,13 @@ impl SqliteIndex {
         if !buf.is_empty() {
             put(&buf)?;
         }
-        Ok((parts, total))
+        let width = segment.sq8.as_ref().map_or(0, |q| q.codes.width() as i64);
+        Ok(Written {
+            parts,
+            bytes: total,
+            chunks: copies.len() as i64,
+            codes: copies.iter().map(|c| c.rows as i64 * width).sum(),
+        })
     }
 
     /// the version of the manifest moves by one (the part of the bump that a publish of a staged image does; the ids were taken at the staging)
@@ -3673,11 +3680,12 @@ impl SqliteIndex {
             [staged.seg],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
+        let w = &staged.written;
         Ok(parts > 0
-            && parts == staged.parts
-            && bytes == staged.bytes
-            && chunks == staged.chunks
-            && codes == staged.codes)
+            && parts == w.parts
+            && bytes == w.bytes
+            && chunks == w.chunks
+            && codes == w.codes)
     }
 
     /// Takes `n` segment ids in a write transaction of its own and returns the first. Nothing a search reads changes (no `version`, no
@@ -3803,10 +3811,14 @@ impl SqliteIndex {
         let guard = NoAutoCheckpoint::new(conn)?;
         let (seg, live) = self.begin_stage(conn, 1)?;
         kill_point!("stage.reserved");
-        let (parts, bytes) =
+        let written =
             self.write_parts(conn, seg, &plan.segment, STAGE_BYTES, Some(&mut 0), "stage")?;
         kill_point!("stage.done");
-        plan.staged = Some(Staged::new(seg, parts, bytes, &plan.segment, live));
+        plan.staged = Some(Staged {
+            seg,
+            written,
+            _live: live,
+        });
         drop(guard);
         // the image is staged: a stop from here on leaves the checkpoint out and nothing else
         if !self.stopped("checkpoint") {
@@ -3837,7 +3849,7 @@ impl SqliteIndex {
         let mut since_checkpoint = 0;
         for (k, out) in plan.outputs.iter().enumerate() {
             let seg = first + k as i64;
-            let (parts, bytes) = self.write_parts(
+            let written = self.write_parts(
                 conn,
                 seg,
                 &out.segment,
@@ -3845,13 +3857,11 @@ impl SqliteIndex {
                 Some(&mut since_checkpoint),
                 "stage",
             )?;
-            staged.push(Staged::new(
+            staged.push(Staged {
                 seg,
-                parts,
-                bytes,
-                &out.segment,
-                Arc::clone(&live),
-            ));
+                written,
+                _live: Arc::clone(&live),
+            });
         }
         for (out, st) in plan.outputs.iter_mut().zip(staged) {
             out.staged = Some(st);

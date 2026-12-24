@@ -16,7 +16,7 @@ use crate::kernel::{Kernel, SumOrder};
 use crate::mapped::{HalfWords, Map, Mapping, Vectors};
 use crate::quantkernel::{QuantKernel, Widen};
 use crate::rabitq::records::OneBit;
-use crate::rows::{ChunkTag, Rows};
+use crate::rows::{ChunkTag, Rows, Stored};
 use crate::sync::Cell;
 
 pub(crate) const MAGIC: &[u8; 8] = b"TVSEG001";
@@ -772,10 +772,17 @@ fn chunked_codes(
     let (each, slot) = list[1..].split_at(2 * count);
     let mut chunks = Vec::with_capacity(count);
     for (of, (bytes, tag)) in each.chunks(2).zip(stored) {
-        if bytes.len() != of[0] as usize * dim || crc32c(&bytes) != of[1] {
+        let (rows, crc) = (of[0], of[1]);
+        if bytes.len() != rows as usize * dim || crc32c(&bytes) != crc {
             return Err(wrong("a chunk of codes is not the one of the image"));
         }
-        chunks.push((bytes.into_iter().map(|b| b as i8).collect(), tag));
+        let copy = Stored {
+            tag,
+            rows,
+            crc,
+            held: None,
+        };
+        chunks.push((bytes.into_iter().map(|b| b as i8).collect(), copy));
     }
     Rows::from_chunks(dim, chunks, slot.to_vec(), n)
         .ok_or_else(|| wrong("a row lies outside the chunks"))

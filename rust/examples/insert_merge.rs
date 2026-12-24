@@ -483,7 +483,8 @@ fn main() {
             let images: i64 = w
                 .conn
                 .query_row(
-                    "SELECT coalesce(sum(length(bytes)), 0) FROM x_tv_img WHERE seg = (SELECT max(id) FROM x_tv_seg)",
+                    // the image and the chunks of codes that it names
+                    "SELECT (SELECT coalesce(sum(length(bytes)), 0) FROM x_tv_img WHERE seg = (SELECT max(id) FROM x_tv_seg)) + (SELECT coalesce(sum(length(c.bytes)), 0) FROM x_tv_ref r JOIN x_tv_chunk c ON c.id = r.chunk WHERE r.seg = (SELECT max(id) FROM x_tv_seg))",
                     [],
                     |r| r.get(0),
                 )

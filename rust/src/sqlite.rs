@@ -92,6 +92,11 @@
 //! the WAL (`PASSIVE`, [`SqliteIndex::checkpoint_wal`]) after every 32 MiB of image and at its end, and turns the automatic checkpoint off for its own
 //! length and for the length of a publish that owns its transaction, so the WAL never holds much of an image and no publish or host commit pays for
 //! an image's WAL pages. `maintain` does all of this. The format is the one of released versions (the parts of an image are only smaller).
+//!
+//! A writer that waits for SQLite's lock does not queue for it: it polls, with pauses of up to 100 ms under SQLite's own busy handler. So
+//! the staging and the cleanup of old images, which are many short transactions, leave the lock free between two of them for about as long
+//! as the last one held it (at least 1 ms, at most 100 ms), and a waiting writer finds it free at about every second poll. A staging and a
+//! cleanup take about twice as long for it, or longer where their transactions are shorter than 1 ms.
 //! In own-vector mode the publish still rewrites the `seg` of every
 //! tail row, which copies each vector (about `tail_limit` x the vector size).
 //!
@@ -174,6 +179,7 @@ use std::fmt;
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use rusqlite::limits::Limit;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -393,6 +399,10 @@ const PART_BYTES: usize = 256 << 20;
 /// at most one such transaction, never for the whole image
 const STAGE_BYTES: usize = 1 << 20;
 
+/// the least and the most time that the maintenance leaves the write lock free between two of its write transactions (see `WritePace`)
+const MIN_PAUSE: Duration = Duration::from_millis(1);
+const MAX_PAUSE: Duration = Duration::from_millis(100);
+
 /// the bytes of a staged image after which the staging checkpoints the WAL (`PASSIVE`, on the staging's own connection): the WAL then
 /// never holds much more than this of the image, and the checkpoint that a commit of the host runs later has little to flush (issue #745).
 /// 32 MiB is about the size where one checkpoint is a fraction of a second on a laptop SSD and the number of checkpoints of a 1 GB image is
@@ -484,6 +494,52 @@ impl Drop for NoAutoCheckpoint<'_> {
         let _ = self
             .conn
             .execute_batch(&format!("PRAGMA wal_autocheckpoint = {}", self.pages));
+    }
+}
+
+/// Spaces the back-to-back write transactions of one maintenance step (the parts of a staged image, the deletes of a cleanup). A waiting
+/// writer of SQLite does not queue: it polls, so transactions with no pause between them can keep it out for as long as the whole step
+/// runs. Before each transaction the lock has been free for about as long as the one before it held it, at least `MIN_PAUSE` and at most
+/// `MAX_PAUSE`, so that a poll finds it free about every second time, whatever the writer's busy handler is. The time between the two
+/// that the step spends on other work counts as free. The pause is taken with no transaction, statement, or mutex held.
+struct WritePace<'a> {
+    ix: &'a SqliteIndex,
+    /// how long the last transaction held the lock (with the wait for it, so at most too long), and when it ended
+    last: Option<(Duration, Instant)>,
+    /// takes the time of the slowest transaction, for the one who asks
+    longest: Option<&'a AtomicU64>,
+}
+
+impl<'a> WritePace<'a> {
+    fn new(ix: &'a SqliteIndex) -> Self {
+        Self {
+            ix,
+            last: None,
+            longest: None,
+        }
+    }
+
+    /// sleeps out the rest of the pause after the last transaction; the caller looks at the stop flag after it
+    fn pause(&self) {
+        if let Some((held, ended)) = self.last {
+            let pause = held.clamp(MIN_PAUSE, MAX_PAUSE);
+            std::thread::sleep(pause.saturating_sub(ended.elapsed()));
+        }
+    }
+
+    /// runs one write transaction, from its `BEGIN` to the end of its `COMMIT`
+    fn hold<T>(&mut self, transaction: impl FnOnce() -> T) -> T {
+        // the two calls of the hook are for the tests
+        let _ = self.ix.stopped("write");
+        let start = Instant::now();
+        let out = transaction();
+        let held = start.elapsed();
+        if let Some(longest) = self.longest {
+            longest.fetch_max(held.as_nanos() as u64, Ordering::Relaxed);
+        }
+        let _ = self.ix.stopped("written");
+        self.last = Some((held, Instant::now()));
+        out
     }
 }
 
@@ -3292,7 +3348,7 @@ impl SqliteIndex {
         seg: i64,
         segment: &Segment,
         cap: usize,
-        mut staging: Option<&mut usize>,
+        mut staging: Option<(&mut usize, &mut WritePace<'_>)>,
         _step: &str,
     ) -> Result<i64> {
         let limit = conn.limit(Limit::SQLITE_LIMIT_LENGTH)?.max(2) as usize;
@@ -3314,9 +3370,10 @@ impl SqliteIndex {
         let mut parts = 0;
         let mut put = |bytes: &[u8]| -> Result<()> {
             let k = parts;
-            if staging.is_some() {
+            if let Some((_, pace)) = &mut staging {
+                pace.pause();
                 self.check_stop("stage")?;
-                if st.execute(params![seg, k, bytes, self.instance])? != 1 {
+                if pace.hold(|| st.execute(params![seg, k, bytes, self.instance]))? != 1 {
                     return Err(Error::Argument(
                         "this handle belongs to an index that was dropped and made again: open the index again".into(),
                     )
@@ -3329,11 +3386,11 @@ impl SqliteIndex {
             parts += 1;
             // the staged parts stay in the WAL until a checkpoint: a PASSIVE one every `STAGE_CHECKPOINT_BYTES`, so that the WAL does not
             // grow to the size of the image and a commit of the host never has to flush all of it (issue #745)
-            if let Some(since_checkpoint) = staging.as_deref_mut() {
-                *since_checkpoint += bytes.len();
-                if *since_checkpoint >= STAGE_CHECKPOINT_BYTES.load(Ordering::Relaxed) {
+            if let Some((since_checkpoint, _)) = &mut staging {
+                **since_checkpoint += bytes.len();
+                if **since_checkpoint >= STAGE_CHECKPOINT_BYTES.load(Ordering::Relaxed) {
                     self.checkpoint_wal(conn)?;
-                    *since_checkpoint = 0;
+                    **since_checkpoint = 0;
                 }
             }
             Ok(())
@@ -3400,10 +3457,15 @@ impl SqliteIndex {
 
     /// Takes `n` ids for a staging, enters them in `live_stages`, and deletes the images that nothing can still be waiting for. Returns the first id
     /// and what keeps the ids entered.
-    fn begin_stage(&self, conn: &Connection, n: i64) -> Result<(i64, Arc<LiveStage>)> {
+    fn begin_stage(
+        &self,
+        conn: &Connection,
+        n: i64,
+        pace: &mut WritePace<'_>,
+    ) -> Result<(i64, Arc<LiveStage>)> {
         let (first, held, live) = {
             let _order = self.stage_order.lock().unwrap_or_else(|p| p.into_inner());
-            let first = self.reserve_ids(conn, n)?;
+            let first = pace.hold(|| self.reserve_ids(conn, n))?;
             let live: Vec<i64> = self
                 .live_stages
                 .lock()
@@ -3418,7 +3480,7 @@ impl SqliteIndex {
             )
         };
         let stop = || self.stopped("stage");
-        self.delete_unnamed_images(conn, first, &live, &[], &stop, None)?;
+        self.delete_unnamed_images(conn, first, &live, &[], &stop, pace)?;
         Ok((first, held))
     }
 
@@ -3426,7 +3488,7 @@ impl SqliteIndex {
     /// of this handle holds (a plan that was killed, refused, or dropped, and the inputs of a merge whose cleanup did not finish), and the
     /// images of `merged`, the inputs that a publish has just taken out, whoever holds their ids. A staging of another handle that is still
     /// in progress under an older id loses its rows and its publish is refused (`staged_intact`), so the caller plans again. Four parts a
-    /// statement, each a transaction of its own; `Stopped` when `stop` says so before one. `longest` takes the time of the slowest one.
+    /// statement, each a transaction of its own; `Stopped` when `stop` says so before one. `pace` leaves the lock free between them.
     fn delete_unnamed_images(
         &self,
         conn: &Connection,
@@ -3434,7 +3496,7 @@ impl SqliteIndex {
         live: &[i64],
         merged: &[i64],
         stop: &dyn Fn() -> bool,
-        longest: Option<&AtomicU64>,
+        pace: &mut WritePace<'_>,
     ) -> Result<()> {
         let list = |ids: &[i64]| ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
         let sql = format!(
@@ -3446,14 +3508,11 @@ impl SqliteIndex {
             m = self.t_manifest
         );
         loop {
+            pace.pause();
             if stop() {
                 return Err(SqliteError::Stopped);
             }
-            let start = std::time::Instant::now();
-            let n = conn.execute(&sql, params![below, self.instance])?;
-            if let Some(longest) = longest {
-                longest.fetch_max(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
-            }
+            let n = pace.hold(|| conn.execute(&sql, params![below, self.instance]))?;
             if n == 0 {
                 return Ok(());
             }
@@ -3481,10 +3540,11 @@ impl SqliteIndex {
             return Ok(false);
         }
         let guard = NoAutoCheckpoint::new(conn)?;
-        let (seg, live) = self.begin_stage(conn, 1)?;
+        let mut pace = WritePace::new(self);
+        let (seg, live) = self.begin_stage(conn, 1, &mut pace)?;
         kill_point!("stage.reserved");
-        let parts =
-            self.write_parts(conn, seg, &plan.segment, STAGE_BYTES, Some(&mut 0), "stage")?;
+        let staging = Some((&mut 0, &mut pace));
+        let parts = self.write_parts(conn, seg, &plan.segment, STAGE_BYTES, staging, "stage")?;
         kill_point!("stage.done");
         plan.staged = Some(Staged {
             seg,
@@ -3515,7 +3575,8 @@ impl SqliteIndex {
             return Ok(false);
         }
         let guard = NoAutoCheckpoint::new(conn)?;
-        let (first, live) = self.begin_stage(conn, plan.outputs.len() as i64)?;
+        let mut pace = WritePace::new(self);
+        let (first, live) = self.begin_stage(conn, plan.outputs.len() as i64, &mut pace)?;
         kill_point!("stage.reserved");
         // no output is marked as staged until every one is: an error on a later output must leave the plan as it was
         let mut staged = Vec::with_capacity(plan.outputs.len());
@@ -3527,7 +3588,7 @@ impl SqliteIndex {
                 seg,
                 &out.segment,
                 STAGE_BYTES,
-                Some(&mut since_checkpoint),
+                Some((&mut since_checkpoint, &mut pace)),
                 "stage",
             )?;
             staged.push(Staged {
@@ -3618,8 +3679,9 @@ impl SqliteIndex {
         let _guard = NoAutoCheckpoint::new(conn).ok().flatten();
         // a host that stops the maintenance does not wait for the cleanup either
         let stop = || self.stopped("cleanup");
-        let longest = Some(&self.cleanup_longest_ns);
-        let _ = self.delete_unnamed_images(conn, below, &live, merged, &stop, longest);
+        let mut pace = WritePace::new(self);
+        pace.longest = Some(&self.cleanup_longest_ns);
+        let _ = self.delete_unnamed_images(conn, below, &live, merged, &stop, &mut pace);
     }
 
     /// sets the bytes of staged image after which the staging checkpoints the WAL (a test lowers it; the default is 32 MiB). It is

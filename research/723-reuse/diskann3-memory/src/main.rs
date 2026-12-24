@@ -6,6 +6,7 @@ extern crate self as diskann3_sqlite_proto;
 mod arms;
 #[path = "../../diskann3/src/data.rs"]
 mod data;
+mod filtercheck;
 /// The allocator probe of the old harness (issue #734) belongs to its tiervec arms; here it is off.
 mod memprobe {
     pub fn start() -> Option<()> {
@@ -90,6 +91,7 @@ fn main() {
         "filterdb" => filter::db_cmd(&a),
         "filterrun" => filter::run_cmd(&a),
         "recheck" => recheck::recheck_cmd(&a),
+        "filtercheck" => filtercheck::filtercheck_cmd(&a),
         "test" => tests::test_cmd(&a),
         "killer" => tests::killer_cmd(&a),
         "metriccheck" => data::metriccheck_cmd(&a),

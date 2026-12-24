@@ -1,5 +1,5 @@
-//! The snapshot file `<database>.dkindex`: the codes, the lists, the quantizer, and the last change-log row it includes (`seq` and its
-//! random tag). Written to a temporary file, synced, then renamed over the old one. A CRC-32 of everything ends it.
+//! The snapshot file `<database>.dkindex`: the codes, the lists, the quantizer, and two change-log rows (`seq` and its random tag): the
+//! last one applied, and the newest one that any of its rows may come from. Written to a temporary file, synced, then renamed over the old one. A CRC-32 of everything ends it.
 //!
 //! Why a file and not blobs: blobs would pass through the WAL under the write lock, and a snapshot of 1,000,000 rows is about 1 GB.
 
@@ -13,9 +13,9 @@ use diskann_quantization::scalar::ScalarQuantizer;
 
 use crate::graph::{Build, Graph, START, Slots};
 
-const MAGIC: &[u8; 8] = b"DKSNAP01";
+const MAGIC: &[u8; 8] = b"DKSNAP02";
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub struct Anchor {
     pub seq: i64,
     pub tag: i64,
@@ -77,6 +77,7 @@ pub fn save(
     l2: bool,
     b: Build,
     at: Anchor,
+    seen: Anchor,
     hook: fn(&str),
 ) -> io::Result<u64> {
     let tmp = path.with_extension("dkindex.tmp");
@@ -92,6 +93,8 @@ pub fn save(
     }
     w.i64(at.seq)?;
     w.i64(at.tag)?;
+    w.i64(seen.seq)?;
+    w.i64(seen.tag)?;
     w.u32(g.quant.scale().to_bits())?;
     for x in g.quant.shift() {
         w.u32(x.to_bits())?;
@@ -173,14 +176,20 @@ fn check_crc(path: &Path) -> io::Result<bool> {
 }
 
 /// Reads a snapshot. `Err` carries why it cannot be used.
-pub fn load(path: &Path, dim: usize, l2: bool, b: Build) -> Result<(Graph, Slots, Anchor), String> {
+pub fn load(
+    path: &Path,
+    dim: usize,
+    l2: bool,
+    b: Build,
+) -> Result<(Graph, Slots, Anchor, Anchor), String> {
     match check_crc(path) {
         Ok(true) => {}
         Ok(false) => return Err("damaged snapshot (checksum)".into()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Err("no snapshot".into()),
         Err(e) => return Err(format!("unreadable snapshot: {e}")),
     }
-    let parse = || -> Result<(Graph, Slots, Anchor), Box<dyn std::error::Error>> {
+    type Loaded = (Graph, Slots, Anchor, Anchor);
+    let parse = || -> Result<Loaded, Box<dyn std::error::Error>> {
         let mut r = Rd(BufReader::with_capacity(1 << 20, File::open(path)?));
         if r.take(8)? != MAGIC {
             return Err("not a snapshot of this version".into());
@@ -191,6 +200,10 @@ pub fn load(path: &Path, dim: usize, l2: bool, b: Build) -> Result<(Graph, Slots
             }
         }
         let at = Anchor {
+            seq: r.i64()?,
+            tag: r.i64()?,
+        };
+        let seen = Anchor {
             seq: r.i64()?,
             tag: r.i64()?,
         };
@@ -227,7 +240,7 @@ pub fn load(path: &Path, dim: usize, l2: bool, b: Build) -> Result<(Graph, Slots
                 g.rows().insert(row, i);
             }
         }
-        Ok((g, slots, at))
+        Ok((g, slots, at, seen))
     };
     parse().map_err(|e| e.to_string())
 }

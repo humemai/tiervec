@@ -5,20 +5,25 @@
 //!   this adapter has no write call, so commit, rollback and savepoints are SQLite's.
 //! * `dk_log` has no `op` column: the current state of an id is read from `base` (present: put, absent: delete). It has a random `tag`
 //!   because SQLite hands out the `seq` of a rolled-back row again, and a restored backup can reach the same `seq` with other rows.
-//! * A search reads the log rows after `applied` through the user's connection (committed rows and its own uncommitted ones), hides those
-//!   ids in the graph, compares their vectors exactly, and reranks the graph's candidates with the vectors of `base`.
+//! * A search answers for the view of the user's connection. The graph may lack rows of that view (the log rows after `applied`) or be
+//!   newer than it (rows that the applying side read in a later view, kept in `History::changes`). Both sets of ids are hidden in the
+//!   graph and compared exactly with the vectors of this view; the graph's other candidates are reranked with the vectors of `base`.
+//!   When the view and the graph cannot be related (a view older than the history kept here, a log that another process trimmed past
+//!   the graph, a restored backup), the search compares every row of `base`.
 //! * The committed rows go into the graph on the caller's thread after the commit, or on a background thread (`Apply`). Either way,
 //!   with a connection of its own that only reads `base` and `dk_log` while it applies committed changes to the graph. It
 //!   writes to the database only to trim the log after a snapshot.
 //!
-//! Not production code: one process and one `Index` per database, the quantizer is trained once, no filters.
+//! Not production code: the quantizer is trained once, no filters. Several `Index`es (and processes) may open one database: one of
+//! them holds the lock of `<database>.dkindex.lock` and is the only one that saves the graph and trims the log.
 pub mod graph;
 pub mod snapshot;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{
-    AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed, Ordering::SeqCst,
+    AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed, Ordering::SeqCst,
 };
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
@@ -32,7 +37,7 @@ use diskann_vector::DistanceFunction;
 use diskann_vector::distance::Metric;
 use rusqlite::{Connection, OptionalExtension, params};
 
-pub use graph::Build;
+pub use graph::{Build, Walk};
 use graph::{Graph, Slots};
 use snapshot::Anchor;
 
@@ -68,6 +73,11 @@ pub struct Options {
     /// below this many rows there is no graph, and a search compares every row of `base`
     pub min_rows: usize,
     pub apply: Apply,
+    /// how `search_filtered` walks the graph
+    pub walk: Walk,
+    /// `search_filtered` compares the allowed rows exactly, without the graph, when they are at most this many, or at most 2% of the
+    /// rows of the graph (below that share the walk's recall falls, and an exact comparison is about 2 us a row). 0 always walks.
+    pub filter_exact: usize,
     /// called at named points, so that a test can kill the process there
     pub hook: fn(&str),
 }
@@ -90,6 +100,8 @@ impl Options {
             threads: std::thread::available_parallelism().map_or(1, |n| n.get()),
             min_rows: 1000,
             apply: Apply::Background,
+            walk: Walk::Multihop,
+            filter_exact: 2000,
             hook: |_| {},
         }
     }
@@ -109,6 +121,14 @@ pub struct Stats {
     pub snapshot_bytes_total: u64,
     pub trim_busy: u64,
     pub passes: u64,
+    /// loads or builds after the log no longer continued what the graph holds
+    pub reloads: u64,
+    /// searches that compared every row of `base` because the graph could not be related to their view
+    pub full_scans: u64,
+    /// filtered searches that compared the allowed rows exactly because there were few
+    pub filter_exact: u64,
+    /// filtered searches that did the same after the graph walk met too few of them
+    pub filter_fallbacks: u64,
     pub errors: u64,
     pub last_error: String,
 }
@@ -126,14 +146,52 @@ pub enum Apply {
     Manual,
 }
 
+/// The most changes that `History` keeps (16 bytes each). A connection whose view is older than all of them is answered by a full scan.
+const MOST_CHANGES: usize = 1 << 20;
+
+/// What the graph holds, in terms of the log.
+#[derive(Default)]
+struct History {
+    /// every committed log row up to this one is in the graph
+    at: Anchor,
+    /// the newest log row of the newest view that the graph has read a row from: the graph may hold rows as of this point
+    seen: Anchor,
+    /// (the newest seq of the view it was read in, id) of every row that went into the graph, oldest first
+    changes: VecDeque<(i64, i64)>,
+    /// a view whose newest seq is below this may differ from the graph in rows that `changes` no longer names
+    floor: i64,
+}
+impl History {
+    fn of(at: Anchor, seen: Anchor) -> History {
+        History {
+            at,
+            seen,
+            changes: VecDeque::new(),
+            floor: seen.seq,
+        }
+    }
+    fn push(&mut self, view: i64, id: i64) {
+        if self.changes.len() == MOST_CHANGES
+            && let Some((dropped, _)) = self.changes.pop_front()
+        {
+            self.floor = dropped;
+        }
+        self.changes.push_back((view, id));
+    }
+}
+
 /// What only the applying side touches.
 struct Worker {
     c: Connection,
-    anchor: Anchor,
     changed: usize,
     slots: Slots,
     /// slots retired before the running pass, and the next slot it looks at
     pass: Option<(Vec<u32>, u32)>,
+    /// the lock file, held while this `Index` is the one that saves and trims
+    owner: Option<File>,
+    /// the log position of the last file that this `Index` loaded or wrote: the trim keeps the rows from there on, so that another
+    /// `Index` that is less than one saved file behind can still follow the log
+    saved: i64,
 }
 
 #[derive(Default)]
@@ -147,8 +205,7 @@ struct Shared {
     o: Options,
     path: PathBuf,
     graph: RwLock<Option<Graph>>,
-    /// every committed log row up to this seq is in the graph
-    applied: AtomicI64,
+    history: Mutex<History>,
     worker: Mutex<Worker>,
     cache: Mutex<Cache>,
     stats: Mutex<Stats>,
@@ -167,6 +224,13 @@ struct Shared {
 pub struct Index {
     s: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
+}
+
+/// The `k` nearest of `hits`, nearest first.
+fn nearest(mut hits: Vec<(i64, f32)>, k: usize) -> Vec<(i64, f32)> {
+    hits.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+    hits.truncate(k);
+    hits
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -201,6 +265,46 @@ fn row_vector(o: &Options, c: &Connection, id: i64) -> Res<Option<Vec<f32>>> {
         .query_row([id], |r| r.get(0))
         .optional()?;
     b.map(|b| vector(o, &b)).transpose()
+}
+
+/// The newest log row that this connection sees.
+fn newest(c: &Connection) -> Res<Anchor> {
+    Ok(
+        c.prepare_cached("SELECT seq, tag FROM dk_log ORDER BY seq DESC LIMIT 1")?
+            .query_row([], |r| {
+                Ok(Anchor {
+                    seq: r.get(0)?,
+                    tag: r.get(1)?,
+                })
+            })
+            .optional()?
+            .unwrap_or_default(),
+    )
+}
+
+/// Whether this connection sees this very log row.
+fn holds(c: &Connection, at: Anchor) -> Res<bool> {
+    let tag: Option<i64> = c
+        .prepare_cached("SELECT tag FROM dk_log WHERE seq = ?1")?
+        .query_row([at.seq], |r| r.get(0))
+        .optional()?;
+    Ok(tag == Some(at.tag))
+}
+
+/// The saved graph, if it belongs to the history that this connection sees: the log has its position, and also the newest row that it
+/// may hold rows from. A backup from between the two has the first and not the second.
+fn load_saved(
+    path: &Path,
+    o: &Options,
+    c: &Connection,
+) -> Res<Result<(Graph, Slots, Anchor, Anchor), String>> {
+    let got = snapshot::load(path, o.dim, o.l2, o.build);
+    if let Ok((_, _, at, seen)) = &got
+        && !(holds(c, *at)? && holds(c, *seen)?)
+    {
+        return Ok(Err("the snapshot is not of this database's history".into()));
+    }
+    Ok(got)
 }
 
 /// `wal_autocheckpoint` of every connection of every arm. With SQLite's default of 1,000 pages about one commit in a hundred copies the log
@@ -247,25 +351,23 @@ impl Index {
         c.execute_batch(
             "INSERT INTO dk_log(id, tag) SELECT NULL, random() WHERE NOT EXISTS (SELECT 1 FROM dk_log); COMMIT",
         )?;
-        let mut snap = match triggers {
-            3 => snapshot::load(&path, o.dim, o.l2, o.build),
+        let snap = match triggers {
+            3 => load_saved(&path, &o, &c)?,
             0 => Err("no triggers: the first open, or they were dropped".into()),
             _ => Err("a trigger was missing".into()),
         };
-        if let Ok((_, _, at)) = &snap {
-            let tag: Option<i64> = c
-                .query_row("SELECT tag FROM dk_log WHERE seq = ?1", [at.seq], |r| {
-                    r.get(0)
-                })
-                .optional()?;
-            if tag != Some(at.tag) {
-                snap = Err("the snapshot is not of this database's history".into());
-            }
-        }
-        let (graph, slots, anchor, from) = match snap {
-            Ok((g, slots, at)) => (Some(g), slots, at, "snapshot".to_string()),
-            Err(why) => (None, Slots::default(), Anchor { seq: 0, tag: 0 }, why),
+        let (graph, slots, history, from) = match snap {
+            Ok((g, slots, at, seen)) => (
+                Some(g),
+                slots,
+                History::of(at, seen),
+                "snapshot".to_string(),
+            ),
+            Err(why) => (None, Slots::default(), History::default(), why),
         };
+        let owner = File::create(format!("{}.lock", path.display()))?;
+        let owner = owner.try_lock().is_ok().then_some(owner);
+        let saved = history.at.seq;
         c.busy_timeout(Duration::from_millis(100))?;
         let (l_search, rerank) = (o.l_search.into(), o.rerank.into());
         let sigmas = AtomicU32::new(o.sigmas.to_bits());
@@ -273,13 +375,14 @@ impl Index {
             o,
             path,
             graph: RwLock::new(graph),
-            applied: AtomicI64::new(anchor.seq),
+            history: Mutex::new(history),
             worker: Mutex::new(Worker {
                 c,
-                anchor,
                 changed: 0,
                 slots,
                 pass: None,
+                owner,
+                saved,
             }),
             cache: Mutex::default(),
             stats: Mutex::new(Stats {
@@ -333,7 +436,21 @@ impl Index {
 
     /// The nearest `k` rows as this connection sees them, its own uncommitted writes included: (id, distance), nearest first.
     pub fn search(&self, c: &Connection, q: &[f32], k: usize) -> Res<Vec<(i64, f32)>> {
-        self.s.search(c, q, k)
+        self.s.search(c, q, k, None)
+    }
+    /// `search` over the rows of `allowed` only (row ids, ascending, each once). It answers for the view of `c` as `search` does, and
+    /// returns `k` rows whenever that many of `allowed` are in `base`. Ids that `base` does not hold are ignored.
+    pub fn search_filtered(
+        &self,
+        c: &Connection,
+        q: &[f32],
+        k: usize,
+        allowed: &[i64],
+    ) -> Res<Vec<(i64, f32)>> {
+        if !allowed.is_sorted_by(|a, b| a < b) {
+            return Err("the allowed ids are not ascending".into());
+        }
+        self.s.search(c, q, k, Some(allowed))
     }
     pub fn set_effort(&self, l_search: usize, rerank: usize) {
         self.s.l_search.store(l_search, Relaxed);
@@ -359,7 +476,7 @@ impl Index {
     }
     /// The number of ids that a search on this connection takes from the log, not from the graph.
     pub fn waiting(&self, c: &Connection) -> Res<usize> {
-        Ok(self.s.tail(c, self.s.applied.load(SeqCst))?.len())
+        Ok(self.s.tail(c, self.s.applied())?.len())
     }
     /// The number of ids in the list of the last search.
     pub fn pending_last(&self) -> u64 {
@@ -410,8 +527,8 @@ impl Index {
         let dist = <f32 as VectorRepr>::distance(Metric::L2, Some(o.dim));
         let mut out = Vec::new();
         // a changed row still has the code of its old vector here; a search hides it and compares it exactly
-        let tail = self.s.tail(c, self.s.applied.load(SeqCst))?;
-        for (id, est) in g.search(&q, self.s.l_search.load(Relaxed), true)? {
+        let tail = self.s.tail(c, self.s.applied())?;
+        for (id, est) in g.search(&q, self.s.l_search.load(Relaxed), true, None)? {
             if !tail.contains_key(&id)
                 && let Some(v) = row_vector(o, c, id)?
             {
@@ -428,7 +545,7 @@ impl Index {
     /// code of the vector that `base` holds now.
     pub fn audit(&self, c: &Connection) -> Res<(Vec<i64>, bool)> {
         let g = self.s.graph.read().unwrap_or_else(PoisonError::into_inner);
-        let tail = self.s.tail(c, self.s.applied.load(SeqCst))?;
+        let tail = self.s.tail(c, self.s.applied())?;
         let mut ids = Vec::new();
         let mut codes_ok = true;
         if let Some(g) = g.as_ref() {
@@ -471,6 +588,10 @@ impl Drop for Index {
 }
 
 impl Shared {
+    fn applied(&self) -> i64 {
+        lock(&self.history).at.seq
+    }
+
     /// The last log row of every id changed after `after`: id -> (seq, tag).
     fn tail(&self, c: &Connection, after: i64) -> Res<HashMap<i64, (i64, i64)>> {
         let mut st =
@@ -485,7 +606,29 @@ impl Shared {
         Ok(out)
     }
 
-    fn search(&self, c: &Connection, q: &[f32], k: usize) -> Res<Vec<(i64, f32)>> {
+    /// Every row of `ids` that this view holds, compared exactly.
+    fn compare(
+        &self,
+        c: &Connection,
+        ids: impl Iterator<Item = i64>,
+        hits: &mut Vec<(i64, f32)>,
+        d: &dyn Fn(&[f32]) -> f32,
+    ) -> Res<()> {
+        for id in ids {
+            if let Some(v) = row_vector(&self.o, c, id)? {
+                hits.push((id, d(&v)));
+            }
+        }
+        Ok(())
+    }
+
+    fn search(
+        &self,
+        c: &Connection,
+        q: &[f32],
+        k: usize,
+        allowed: Option<&[i64]>,
+    ) -> Res<Vec<(i64, f32)>> {
         if q.len() != self.o.dim {
             return Err("the query has another dimension".into());
         }
@@ -502,18 +645,51 @@ impl Shared {
             None
         };
         let g = self.graph.read().unwrap_or_else(PoisonError::into_inner);
-        match g.as_ref() {
+        let may = |id: i64| allowed.is_none_or(|a| a.binary_search(&id).is_ok());
+        // few allowed rows: reading them all is cheaper or better than the graph, and exact
+        if let Some(a) = allowed {
+            let few = match self.o.filter_exact {
+                0 => k,
+                n => n.max(g.as_ref().map_or(0, Graph::len) / 50).max(k),
+            };
+            if a.len() <= few {
+                lock(&self.stats).filter_exact += 1;
+                self.compare(c, a.iter().copied(), &mut hits, &d)?;
+                return Ok(nearest(hits, k));
+            }
+        }
+        // The newest row of the view first, then `applied`: the log rows that a trim had removed before this view was taken are then
+        // all at or below `applied`.
+        let view = newest(c)?;
+        let (at, floor) = {
+            let h = lock(&self.history);
+            (h.at, h.floor)
+        };
+        // the graph and the view can be related: the view is not older than what is kept, and if it reaches `applied`, the log
+        // still continues there (another process has not trimmed past it, and the database is not another history)
+        let graph = match g.as_ref() {
+            Some(g) if view.seq >= floor && (view.seq < at.seq || holds(c, at)?) => Some(g),
+            Some(_) => {
+                lock(&self.stats).full_scans += 1;
+                None
+            }
+            None => None,
+        };
+        match graph {
             None => {
                 let mut st = c.prepare_cached("SELECT id, v FROM base")?;
                 let mut rows = st.query([])?;
                 while let Some(r) = rows.next()? {
-                    let v = vector(&self.o, r.get_ref(1)?.as_blob()?)?;
-                    hits.push((r.get(0)?, d(&v)));
+                    let id = r.get(0)?;
+                    if may(id) {
+                        let v = vector(&self.o, r.get_ref(1)?.as_blob()?)?;
+                        hits.push((id, d(&v)));
+                    }
                 }
             }
             Some(g) => {
-                // `applied` is read first: what it covers is in the graph, what it does not cover is in the tail
-                let after = self.applied.load(SeqCst);
+                // what `applied` does not cover is in the tail
+                let after = at.seq;
                 let tail = self.tail(c, after)?;
                 self.pending_max.fetch_max(tail.len() as u64, Relaxed);
                 self.pending_last.store(tail.len() as u64, Relaxed);
@@ -526,7 +702,7 @@ impl Shared {
                 if cache.rows.len() > 4 * tail.len() + 1024 {
                     cache.rows.clear();
                 }
-                for (&id, &(seq, tag)) in &tail {
+                for (&id, &(seq, tag)) in tail.iter().filter(|(id, _)| may(**id)) {
                     let v = match cache.rows.get(&tag) {
                         Some((_, v)) => v.clone(),
                         // absent from `base`: deleted
@@ -542,12 +718,19 @@ impl Shared {
                     hits.push((id, d(&v)));
                 }
                 drop(cache);
-                self.recheck(c, g, &q, k, &tail, &mut hits, &d)?;
+                self.recheck(c, g, &q, k, view.seq, &tail, allowed, &mut hits, &d)?;
             }
         }
-        hits.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
-        hits.truncate(k);
-        Ok(hits)
+        // fewer than `k` of more than `filter_exact` allowed rows: the walk, or the hidden rows, left some out
+        if let Some(a) = allowed
+            && graph.is_some()
+            && hits.len() < k
+        {
+            lock(&self.stats).filter_fallbacks += 1;
+            hits.clear();
+            self.compare(c, a.iter().copied(), &mut hits, &d)?;
+        }
+        Ok(nearest(hits, k))
     }
 
     /// Adds to `hits` (which holds the changed rows, already compared exactly) the graph's candidates that can be among the `k` nearest.
@@ -571,17 +754,52 @@ impl Shared {
         g: &Graph,
         q: &[f32],
         k: usize,
+        view: i64,
         tail: &HashMap<i64, (i64, i64)>,
+        allowed: Option<&[i64]>,
         hits: &mut Vec<(i64, f32)>,
         d: &dyn Fn(&[f32]) -> f32,
     ) -> Res<()> {
         let sigmas = f32::from_bits(self.sigmas.load(Relaxed));
         let bounded = sigmas > 0.0;
-        let found = g.search(q, self.l_search.load(Relaxed).max(k), bounded)?;
-        let mut seen = std::collections::HashSet::new();
+        let mut l = self.l_search.load(Relaxed).max(k);
+        // The rows that the graph holds newer than this view: hidden in the graph, and compared as this view has them. They are read
+        // from the history after the graph search, which names a row before it changes the graph.
+        let mut newer = HashSet::new();
+        let only = allowed.map(|a| (a, self.o.walk));
+        let found = loop {
+            let found = g.search(q, l, bounded, only)?;
+            // A walk that filled less than half of its list with allowed rows met too few of them to trust: the allowed rows lie
+            // away from where the query led it. Compare them all.
+            if let Some(a) = allowed
+                && found.len() * 2 < l.min(a.len())
+            {
+                lock(&self.stats).filter_fallbacks += 1;
+                hits.clear();
+                return self.compare(c, a.iter().copied(), hits, d);
+            }
+            {
+                let h = lock(&self.history);
+                let from = h.changes.partition_point(|&(v, _)| v <= view);
+                newer.extend(h.changes.range(from..).map(|&(_, id)| id).filter(|id| {
+                    !tail.contains_key(id) && allowed.is_none_or(|a| a.binary_search(id).is_ok())
+                }));
+            }
+            // hidden rows take places in the list: when a quarter of it is lost, search with a longer one
+            let hidden = found
+                .iter()
+                .filter(|(id, _)| tail.contains_key(id) || newer.contains(id))
+                .count();
+            if hidden * 4 < l || found.len() * 2 < l.min(g.len()) || l >= g.len() {
+                break found;
+            }
+            l *= 2;
+        };
+        self.compare(c, newer.iter().copied(), hits, d)?;
+        let mut seen = HashSet::new();
         let candidates = found
             .into_iter()
-            .filter(|(id, _)| !tail.contains_key(id) && seen.insert(*id))
+            .filter(|(id, _)| !tail.contains_key(id) && !newer.contains(id) && seen.insert(*id))
             .take(self.rerank.load(Relaxed).max(k));
         let half = if self.o.l2 { 1.0 } else { 0.5 };
         let step = g.step_size();
@@ -637,19 +855,27 @@ impl Shared {
         Ok(())
     }
 
-    /// Applies the next committed log rows (at most 256). Returns how many it took.
+    /// Applies the next committed log rows (at most 256). Returns how many it took. When the log no longer continues what the graph
+    /// holds (another process trimmed past it, or the database is another history), the graph is loaded or built again.
     fn apply_batch(&self, w: &mut Worker, threads: usize) -> Res<usize> {
         let g = self.graph.read().unwrap_or_else(PoisonError::into_inner);
         let Some(g) = g.as_ref() else { return Ok(0) };
+        let (at, seen) = {
+            let h = lock(&self.history);
+            (h.at, h.seen)
+        };
         // one read transaction for the rows and their vectors, closed before the graph work
         let tx = w.c.unchecked_transaction()?;
+        let view = newest(&tx)?;
+        if !holds(&tx, at)? || view.seq < seen.seq {
+            tx.commit()?;
+            return Ok(0);
+        }
         let rows: Vec<(i64, Option<i64>, i64)> = tx
             .prepare_cached(
                 "SELECT seq, id, tag FROM dk_log WHERE seq > ?1 ORDER BY seq LIMIT 256",
             )?
-            .query_map([self.applied.load(SeqCst)], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            })?
+            .query_map([at.seq], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<Result<_, _>>()?;
         let Some(&(seq, _, tag)) = rows.last() else {
             return Ok(0);
@@ -663,10 +889,58 @@ impl Shared {
         }
         tx.commit()?;
         w.changed += batch.len();
+        {
+            // before the graph changes: a search that sees the change then also sees its name
+            let mut h = lock(&self.history);
+            h.seen = view;
+            batch.iter().for_each(|(id, _)| h.push(view.seq, *id));
+        }
         g.apply(&mut w.slots, batch, threads)?;
-        w.anchor = Anchor { seq, tag };
-        self.applied.store(seq, SeqCst);
+        lock(&self.history).at = Anchor { seq, tag };
         Ok(rows.len())
+    }
+
+    /// Whether the log no longer continues what the graph holds.
+    fn lost(&self, w: &Worker) -> Res<bool> {
+        if self
+            .graph
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_none()
+        {
+            return Ok(false);
+        }
+        let (at, seen) = {
+            let h = lock(&self.history);
+            (h.at, h.seen)
+        };
+        let tx = w.c.unchecked_transaction()?;
+        Ok(!holds(&tx, at)? || newest(&tx)?.seq < seen.seq)
+    }
+
+    /// Loads the saved graph again, or builds it from `base`, after `lost`.
+    fn reload(&self, w: &mut Worker) -> Res<()> {
+        lock(&self.stats).reloads += 1;
+        let tx = w.c.unchecked_transaction()?;
+        let got = load_saved(&self.path, &self.o, &tx)?;
+        tx.commit()?;
+        w.changed = 0;
+        w.pass = None;
+        let mut graph = self.graph.write().unwrap_or_else(PoisonError::into_inner);
+        match got {
+            Ok((g, slots, at, seen)) => {
+                *lock(&self.history) = History::of(at, seen);
+                w.slots = slots;
+                w.saved = at.seq;
+                *graph = Some(g);
+            }
+            Err(_) => {
+                *graph = None;
+                drop(graph);
+                self.build(w)?;
+            }
+        }
+        Ok(())
     }
 
     fn code_of(&self, g: &Graph, c: &Connection, id: i64) -> Res<Option<Box<[u8]>>> {
@@ -690,16 +964,7 @@ impl Shared {
         if n < self.o.min_rows.max(1) {
             return Ok(false);
         }
-        let anchor = tx.query_row(
-            "SELECT seq, tag FROM dk_log ORDER BY seq DESC LIMIT 1",
-            [],
-            |r| {
-                Ok(Anchor {
-                    seq: r.get(0)?,
-                    tag: r.get(1)?,
-                })
-            },
-        )?;
+        let anchor = newest(&tx)?;
         // the quantizer and the start point come from a sample of at most 50,000 rows
         let step = n.div_ceil(50_000);
         let mut sample: Vec<f32> = Vec::new();
@@ -742,11 +1007,13 @@ impl Shared {
         }
         tx.commit()?;
         w.slots = slots;
-        w.anchor = anchor;
         w.changed = 0;
         w.pass = None;
-        self.applied.store(anchor.seq, SeqCst);
-        *self.graph.write().unwrap_or_else(PoisonError::into_inner) = Some(g);
+        {
+            let mut graph = self.graph.write().unwrap_or_else(PoisonError::into_inner);
+            *lock(&self.history) = History::of(anchor, anchor);
+            *graph = Some(g);
+        }
         self.snapshot(w)?;
         Ok(true)
     }
@@ -806,7 +1073,7 @@ impl Shared {
                 };
                 let waiting: i64 = w.c.query_row(
                     "SELECT count(*) FROM (SELECT 1 FROM dk_log WHERE seq > ?1 LIMIT ?2)",
-                    params![self.applied.load(SeqCst), max as i64 + 1],
+                    params![self.applied(), max as i64 + 1],
                     |r| r.get(0),
                 )?;
                 if waiting as usize > max {
@@ -825,6 +1092,9 @@ impl Shared {
             self.build(&mut w)?;
             return Ok(());
         }
+        if self.lost(&w)? {
+            return self.reload(&mut w);
+        }
         while self.apply_batch(&mut w, 1)? > 0 {}
         self.tidy(&mut w)?;
         Ok(())
@@ -839,6 +1109,10 @@ impl Shared {
             .is_none()
         {
             return self.build(&mut w);
+        }
+        if self.lost(&w)? {
+            self.reload(&mut w)?;
+            return Ok(true);
         }
         let n = self.apply_batch(&mut w, 1)?;
         let cleaned = self.tidy(&mut w)?;
@@ -863,8 +1137,21 @@ impl Shared {
     fn snapshot(&self, w: &mut Worker) -> Res<()> {
         let g = self.graph.read().unwrap_or_else(PoisonError::into_inner);
         let Some(g) = g.as_ref() else { return Ok(()) };
+        if w.owner.is_none() {
+            // only one `Index` of a database saves and trims; its lock is free again when it is gone
+            let f = File::create(format!("{}.lock", self.path.display()))?;
+            if f.try_lock().is_err() {
+                w.changed = 0;
+                return Ok(());
+            }
+            w.owner = Some(f);
+        }
         let t = Instant::now();
         self.snapshotting.store(true, Relaxed);
+        let (at, seen) = {
+            let h = lock(&self.history);
+            (h.at, h.seen)
+        };
         let in_pass = w.pass.as_ref().map_or(&[][..], |p| &p.0);
         let saved = snapshot::save(
             &self.path,
@@ -872,7 +1159,8 @@ impl Shared {
             (&w.slots, in_pass),
             self.o.l2,
             self.o.build,
-            w.anchor,
+            at,
+            seen,
             self.o.hook,
         );
         self.snapshotting.store(false, Relaxed);
@@ -892,7 +1180,7 @@ impl Shared {
         loop {
             match w.c.execute(
                 "DELETE FROM dk_log WHERE seq IN (SELECT seq FROM dk_log WHERE seq < ?1 ORDER BY seq LIMIT 2000)",
-                params![w.anchor.seq],
+                params![w.saved],
             ) {
                 Ok(0) => break,
                 Ok(_) => {}
@@ -905,6 +1193,7 @@ impl Shared {
                 Err(e) => return Err(e.into()),
             }
         }
+        w.saved = at.seq;
         Ok(())
     }
 }

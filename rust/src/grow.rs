@@ -42,6 +42,9 @@ pub(crate) fn takes(seg: &Segment) -> bool {
 /// the rows whose mean stands for that of a flat graph when its entry is picked
 const ENTRY_SAMPLE: usize = 2048;
 
+/// the entry of a flat graph is picked again each time that its rows pass a multiple of this many
+const ENTRY_STEP: usize = 4096;
+
 /// A decoded row. One growth owns its rows, so this is the `Arc` of `std` also where `crate::sync` swaps in that of loom or shuttle, which
 /// cannot be made from a `Vec`.
 type Row = std::sync::Arc<[f32]>;
@@ -522,8 +525,8 @@ impl Segment {
             .or_else(|| (0..self.info.n).find(|&r| live(r) && leads(r)))
     }
 
-    /// The entry of a flat graph (`graph.flat`), picked again as rows come and go: of a sample of the rows that are not hidden, the one
-    /// nearest (squared L2) to their mean, and from there down the links of layer 0 while a linked row is nearer. A build takes the nearest
+    /// The entry of a flat graph (`graph.flat`), picked again when it goes and as rows come: of a sample of the rows that are not hidden, the
+    /// one nearest (squared L2) to their mean, and from there down the links of layer 0 while a linked row is nearer. A build takes the nearest
     /// of all rows to the mean of all, which is two passes over the graph.
     fn pick_entry(&mut self, cache: &mut Decoded, hidden: &[u64]) {
         let live = |r: &usize| hidden[r >> 6] >> (r & 63) & 1 == 0;
@@ -904,7 +907,13 @@ impl Segment {
                 out.info.entry_row = row as usize;
             }
         }
-        if out.info.flat {
+        // to pick the entry takes passes over all rows, so it stays while it is not hidden, was not taken, and leads on
+        let e = out.info.entry_row;
+        let keeps = e == self.info.entry_row
+            && hidden[e >> 6] >> (e & 63) & 1 == 0
+            && !out.links0(e).is_empty()
+            && n / ENTRY_STEP == end / ENTRY_STEP;
+        if out.info.flat && !keeps {
             out.pick_entry(&mut cache, &hidden);
         }
         out.link_orphans(&mut cache, &hidden, &mut scratch, &params);

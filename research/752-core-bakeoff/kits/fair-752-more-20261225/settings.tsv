@@ -21,3 +21,6 @@ ngt.f16	{"object":"f16","edges":10,"epsilon_build":0.1}	fallback: wider vector f
 svs.f16	{"repr":"f16","R":32,"L_build":200}	fallback: wider vector form
 usearch.f16e256	{"dtype":"f16","connectivity":16,"expansion_add":256}	fallback: build effort doubled
 zvec.efc1000	{"quantize":"int8","M":50,"ef_construction":1000}	fallback: build effort doubled
+scann.bf16	{"reorder":"bfloat16"}	wider vector form
+zvec.fp16	{"quantize":"fp16","M":50,"ef_construction":500}	wider vector form
+lance.f32	{"quantization":"none","m":20,"ef_construction":150,"partitions":1,"nprobes":1,"rescore":false}	wider vector form (no 16 bit HNSW index)

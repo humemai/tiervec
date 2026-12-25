@@ -180,6 +180,7 @@ impl Search<'_> {
                 let Some(c) = sorted.pop() else { break };
                 c
             } as usize;
+            s.expands(c);
             let list = self.seg.links0(c);
             stopped = self.gather(s, list, pick);
             visited += pick.len();

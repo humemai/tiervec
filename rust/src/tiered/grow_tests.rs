@@ -540,3 +540,84 @@ fn a_checkpoint_of_a_grown_graph_fails_at_any_operation_and_keeps_a_generation()
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&copy);
 }
+
+/// one flat graph: it grows with no upper layer, and its entry is a live row
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_flat_graph_grows_and_keeps_a_live_entry() {
+    let mut cfg = config();
+    cfg.graph.flat = true;
+    let mut s = Stream::new(cfg, 3000);
+    for round in 0..20 {
+        s.round(round);
+        s.t.merge_if_due().unwrap();
+        let w = lock(&s.t.write);
+        let p = &w.segs[0];
+        let info = p.segment.info();
+        assert_eq!((info.max_level, info.flat), (0, true), "round {round}");
+        assert!(
+            p.has_visible(p.segment.ids[info.entry_row]),
+            "round {round}"
+        );
+    }
+    {
+        let w = lock(&s.t.write);
+        let segment = &w.segs[0].segment;
+        let entry = segment.info().entry_row;
+        let near = segment.links0(entry).to_vec();
+        let none = |_: usize| false;
+        assert_eq!(segment.walk_start(&near, &none, &none), Some(entry));
+        // the entry is taken: one of its neighbours, and when they are all taken too, another row
+        let start = segment.walk_start(&near, &|r| r == entry, &none).unwrap();
+        assert!(start != entry && near.contains(&(start as u32)));
+        let all = |r: usize| r == entry || near.contains(&(r as u32));
+        let start = segment.walk_start(&near, &all, &none).unwrap();
+        assert!(!all(start));
+    }
+    // the row that comes back is the entry itself
+    let id = {
+        let w = lock(&s.t.write);
+        let p = &w.segs[0];
+        p.segment.ids[p.segment.info().entry_row]
+    };
+    let v = vector(id as u64 + 500_000);
+    s.t.add(id, &v).unwrap();
+    s.live.insert(id, v);
+    assert!(s.t.seal_now().unwrap());
+    {
+        let w = lock(&s.t.write);
+        let p = &w.segs[0];
+        let entry = p.segment.info().entry_row;
+        assert!(p.has_visible(p.segment.ids[entry]));
+        assert!(!p.segment.links0(entry).is_empty());
+    }
+    let r = recall(&s.t, &s.live, 96);
+    assert!(r > 0.95, "recall {r}");
+}
+
+/// one flat graph under the link rule of DiskANN (`graph.prunedDegree`): no list is longer than the cap, the lists are pruned below it, and
+/// rows are found after growths, replaces and merges
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_flat_graph_with_pruned_lists_grows() {
+    let mut cfg = config();
+    cfg.graph.flat = true;
+    cfg.graph.alpha = 1.2;
+    cfg.graph.pruned_degree = cfg.graph.m * 3 / 2;
+    let cap = 2 * cfg.graph.m as usize;
+    let mut s = Stream::new(cfg, 3000);
+    for round in 0..20 {
+        s.round(round);
+        s.t.merge_if_due().unwrap();
+        let w = lock(&s.t.write);
+        let segment = &w.segs[0].segment;
+        let rows = segment.info().n;
+        // the orphan repair may exceed the cap by one (`force_into`)
+        let longest = (0..rows).map(|r| segment.links0(r).len()).max().unwrap();
+        assert!(longest <= cap + 1, "round {round}: {longest}");
+        let mean = (0..rows).map(|r| segment.links0(r).len()).sum::<usize>() as f64 / rows as f64;
+        assert!(mean < cap as f64 - 0.5, "round {round}: {mean}");
+    }
+    let r = recall(&s.t, &s.live, 96);
+    assert!(r > 0.95, "recall {r}");
+}

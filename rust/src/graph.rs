@@ -362,6 +362,9 @@ pub struct Scratch {
     dist: Vec<f32>,
     /// the lists of the walk on 1-bit records (`onebit.rs`)
     one_bit: onebit::Lists,
+    /// the rows that walks expand, while a growth under the rule of DiskANN asks for them
+    expanded: Vec<u32>,
+    record: bool,
 }
 
 impl Scratch {
@@ -381,6 +384,19 @@ impl Scratch {
     /// distances of the sealed segments (the walk and the rescore), not those of the exact scan of a tail.
     pub fn distance_work(&self) -> u64 {
         self.work
+    }
+
+    /// starts or stops the record of the rows that walks expand, and gives what was recorded
+    pub(crate) fn record_expanded(&mut self, on: bool) -> Vec<u32> {
+        self.record = on;
+        std::mem::take(&mut self.expanded)
+    }
+
+    #[inline(always)]
+    fn expands(&mut self, row: usize) {
+        if self.record {
+            self.expanded.push(row as u32);
+        }
     }
 
     /// Forces the prefetch of the walk off (`Some(false)`) or on (`Some(true)`, for SQ8 codes, fp32 rows and fp16 rows at any size), or
@@ -858,10 +874,13 @@ impl Search<'_> {
                 break;
             }
             let c = c as usize;
+            s.expands(c);
             let list = self.seg.links0(c);
             let (mut pick, mut dist) = (std::mem::take(&mut s.pick), std::mem::take(&mut s.dist));
             let stopped = self.gather(s, list, &mut pick);
             visited += pick.len();
+            count_walk(0, 1);
+            count_walk(2, pick.len());
             self.score_rows(&s.query, &pick, &mut dist);
             for (&x, &d) in pick.iter().zip(&dist) {
                 if s.results.len() < ef || s.results.top().is_some_and(|(key, _)| d < -key) {
@@ -939,10 +958,13 @@ impl Search<'_> {
                 break;
             }
             let c = c as usize;
+            s.expands(c);
             let list = self.seg.links0(c);
             let (mut pick, mut dist) = (std::mem::take(&mut s.pick), std::mem::take(&mut s.dist));
             let stopped = self.gather(s, list, &mut pick);
             visited += pick.len();
+            count_walk(0, 1);
+            count_walk(2, pick.len());
             self.score_rows(&s.query, &pick, &mut dist);
             for (&x, &d) in pick.iter().zip(&dist) {
                 sorted.insert(d, x);
@@ -1008,10 +1030,13 @@ impl Search<'_> {
             }
             s.candidates.pop();
             let c = c as usize;
+            s.expands(c);
             let list = self.seg.links0(c);
             let (mut pick, mut dist) = (std::mem::take(&mut s.pick), std::mem::take(&mut s.dist));
             let stopped = self.gather(s, list, &mut pick);
             visited += pick.len();
+            count_walk(0, 1);
+            count_walk(2, pick.len());
             self.score_rows(&s.query, &pick, &mut dist);
             for (&x, &d) in pick.iter().zip(&dist) {
                 if s.results.len() < ef || s.results.top().is_some_and(|(key, _)| d < -key) {

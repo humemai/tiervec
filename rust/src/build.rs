@@ -295,6 +295,9 @@ struct Work {
     later: Vec<bool>,
     /// a copy of one list, taken under its lock
     nb: Vec<u32>,
+    /// the rows that the last walk expanded, with their distances, kept when the rule of DiskANN asks for them (`pool`)
+    expanded: Vec<(f32, u32)>,
+    pool: bool,
     /// the rows of one list that a walk scores, and their distances (scored four at a time, accepted in list order; issue #722)
     pick: Vec<u32>,
     dd: Vec<f32>,
@@ -317,6 +320,8 @@ impl Work {
             taken: Vec::new(),
             later: Vec::new(),
             nb: Vec::new(),
+            expanded: Vec::new(),
+            pool: false,
             pick: Vec::new(),
             dd: Vec::new(),
             seeds: Vec::new(),
@@ -443,7 +448,7 @@ pub mod distances {
 }
 
 #[inline]
-fn counted(_n: u64) {
+pub(crate) fn counted(_n: u64) {
     #[cfg(feature = "dist-count")]
     distances::add(_n);
 }
@@ -1191,7 +1196,53 @@ impl GraphBuilder {
     fn level_for(&mut self) -> usize {
         let level = level_with(self.p.seed, self.seq, self.ml);
         self.seq += 1;
+        if self.p.flat {
+            return 0;
+        }
         level
+    }
+
+    /// The live row nearest (squared L2) to the mean of the live rows becomes the entry point of a flat graph; the first such row on a tie.
+    /// Two passes over the rows, so the entry moves with the rows that merges add and drop.
+    fn medoid_entry(&mut self) {
+        let hi = self.ids.len();
+        if hi == self.n_dead {
+            return;
+        }
+        let mut row = vec![0f32; self.dim];
+        let mut sum = vec![0f64; self.dim];
+        for o in (0..hi).filter(|&o| !self.dead[o]) {
+            self.row_form(o as u32, &mut row);
+            sum.iter_mut()
+                .zip(&row)
+                .for_each(|(s, &x)| *s += f64::from(x));
+        }
+        let n = (hi - self.n_dead) as f64;
+        let mean: Vec<f32> = sum.iter().map(|&s| (s / n) as f32).collect();
+        let mut best = (f32::INFINITY, None);
+        for o in (0..hi).filter(|&o| !self.dead[o]) {
+            self.row_form(o as u32, &mut row);
+            let d: f32 = row.iter().zip(&mean).map(|(a, b)| (a - b) * (a - b)).sum();
+            if d < best.0 || best.1.is_none() {
+                best = (d, Some(o as u32));
+            }
+        }
+        if let Some(o) = best.1 {
+            *self.entry() = Some((o, 0));
+        }
+    }
+
+    /// a row as fp32 values, from what the builder holds of it
+    fn row_form(&self, row: u32, out: &mut [f32]) {
+        // an `Sq8Sym` build takes its codes also when it holds fp32 rows, so that every builder of the same rows picks the same entry
+        if self.precision != BuildPrecision::Sq8Sym && !self.vectors.is_empty() {
+            out.copy_from_slice(self.vec(row));
+            return;
+        }
+        self.decode(row, out);
+        if self.precision != BuildPrecision::Fp16 {
+            out.iter_mut().zip(&self.mean).for_each(|(x, &m)| *x += m);
+        }
     }
 
     /// Adds a row (`GraphIndex.add`), on this thread. The vector has the dimension of the graph.
@@ -1678,7 +1729,12 @@ impl GraphBuilder {
                         ef = ef * WARM_FIFTHS / 5;
                     }
                 }
+                // the rule of DiskANN chooses from every row that the walk expanded, not only from the best `ef`: the rows on the way from the
+                // entry give the long links
+                work.pool = l == 0 && self.p.pruned_degree > 0;
+                work.expanded.clear();
                 self.beam_from(work, &q, cur, d0, &seeds, ef, l);
+                work.pool = false;
                 work.seeds = seeds;
                 work.cn.clear();
                 work.cd.clear();
@@ -1688,11 +1744,15 @@ impl GraphBuilder {
                         work.cd.push(work.out_d[i]);
                     }
                 }
-                let n = work.cn.len();
-                if n > 0 {
-                    cur = work.cn[0];
+                if let Some(&first) = work.cn.first() {
+                    cur = first;
                 }
-                let k = self.select(work, n, self.m, false);
+                if l == 0 && self.p.pruned_degree > 0 {
+                    self.add_expanded(work, o);
+                }
+                let n = work.cn.len();
+                let want = if l == 0 { self.forward_deg0() } else { self.m };
+                let k = self.select(work, n, want, false);
                 fwd[l] = work.sel[..k].to_vec();
                 if l == 0 {
                     first_cand0 = work.cn[..n.min(8)].to_vec();
@@ -1755,6 +1815,32 @@ impl GraphBuilder {
                 *entry = Some((o, level));
             }
         }
+    }
+
+    /// the most links that a new row takes on layer 0, and that a pruned list keeps under the rule of DiskANN
+    fn forward_deg0(&self) -> usize {
+        match self.p.pruned_degree as usize {
+            0 => self.m,
+            r => r.min(self.max_deg0),
+        }
+    }
+
+    /// merges the rows that the walk expanded and that fell out of its best `ef` into the candidates, which stay ascending
+    fn add_expanded(&self, work: &mut Work, o: u32) {
+        let mut expanded = std::mem::take(&mut work.expanded);
+        work.new_generation();
+        let candidates = std::mem::take(&mut work.cn);
+        for &x in &candidates {
+            work.visit(x);
+        }
+        work.cn = candidates;
+        expanded.retain(|&(_, x)| x != o && work.visit(x));
+        for &(d, x) in &expanded {
+            let at = work.cd.partition_point(|&have| have <= d);
+            work.cd.insert(at, d);
+            work.cn.insert(at, x);
+        }
+        work.expanded = expanded;
     }
 
     /// replaces a list of row `x`, which the caller holds the lock of; layer 0 keeps the in-degree counts (`GraphIndex.setList`)
@@ -1854,6 +1940,9 @@ impl GraphBuilder {
             work.cand.pop();
             if work.res.len() >= ef && cdist > -work.res.top().map_or(0.0, |t| t.0) {
                 break;
+            }
+            if work.pool && !self.dead[cn as usize] {
+                work.expanded.push((cdist, cn));
             }
             self.list_into(cn, layer, &mut nb);
             let mut pick = std::mem::take(&mut work.pick);
@@ -2051,7 +2140,11 @@ impl GraphBuilder {
         }
         work.pick = rows;
         let n = work.cn.len();
-        let m = self.select(work, n, max_deg, true);
+        let m = if layer == 0 && self.p.pruned_degree > 0 {
+            self.select(work, n, self.forward_deg0(), false)
+        } else {
+            self.select(work, n, max_deg, true)
+        };
         if layer == 0 {
             self.protect(work, &cur, m);
         }
@@ -2325,7 +2418,11 @@ impl GraphBuilder {
         let mut new = if n <= max_deg {
             work.cn[..n].to_vec()
         } else {
-            let m = self.select(work, n, max_deg, true);
+            let m = if layer == 0 && self.p.pruned_degree > 0 {
+                self.select(work, n, self.forward_deg0(), false)
+            } else {
+                self.select(work, n, max_deg, true)
+            };
             work.sel[..m].to_vec()
         };
         let mut node = self.write(x);
@@ -2345,6 +2442,9 @@ impl GraphBuilder {
 
     /// `GraphIndex.seal`: the arrays of a segment
     pub(crate) fn finish(mut self) -> Built {
+        if self.p.flat {
+            self.medoid_entry();
+        }
         if self.n_dead > 0 {
             self.consolidate();
         } else {

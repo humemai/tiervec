@@ -66,6 +66,12 @@ pub struct GraphParams {
     pub sq8: bool,
     pub seed: i64,
     pub outside_draws: u32,
+    /// no upper layers: every row is on layer 0 only, and a search starts at the live row nearest to the mean of the rows, which the build picks
+    /// (`graph.flat`). The footer of a segment records it
+    pub flat: bool,
+    /// the link rule of DiskANN on layer 0 (`graph.prunedDegree`), 0 for the rule of HNSW. A new row takes up to this many links from all the
+    /// rows that its walk expanded and found; a list may then grow to `2 * m` (the slack) and is pruned back to this many, with no fill
+    pub pruned_degree: u32,
     /// keep the full-precision vectors as an fp16 copy (`GraphIndex.Params.fp16`, section `VEC16`, docs/SEGMENT-FORMAT.md, "The fp16 copy")
     pub fp16: bool,
     /// keep no full-precision vector at all, only the SQ8 codes, and score every sealed row on them (`GraphIndex.Params.sq8Only`, docs/SEGMENT-FORMAT.md,
@@ -99,6 +105,8 @@ impl GraphParams {
             sq8: false,
             seed: 42,
             outside_draws: 0,
+            flat: false,
+            pruned_degree: 0,
             fp16: false,
             sq8_only: false,
             rabitq_bits: 0,
@@ -260,6 +268,13 @@ impl Config {
                 GraphParams::MAX_OUTSIDE_DRAWS
             )));
         }
+        let (pruned, m) = (self.graph.pruned_degree, self.graph.m);
+        if pruned > m.saturating_mul(2) {
+            return Err(Error::Argument(format!(
+                "prunedDegree is {pruned}, it must be at most 2 * M ({})",
+                m.saturating_mul(2)
+            )));
+        }
         self.graph.check_sq8_only().map_err(Error::Argument)?;
         self.graph.check_sq8_centered().map_err(Error::Argument)?;
         self.graph.check_rabitq().map_err(Error::Argument)?;
@@ -341,6 +356,8 @@ impl Config {
         put("graph.sq8", g.sq8.to_string());
         put("graph.seed", g.seed.to_string());
         put("graph.outsideDraws", g.outside_draws.to_string());
+        put("graph.flat", g.flat.to_string());
+        put("graph.prunedDegree", g.pruned_degree.to_string());
         put("graph.fp16", g.fp16.to_string());
         put("graph.sq8Only", g.sq8_only.to_string());
         put(
@@ -387,14 +404,14 @@ impl Config {
 
     /// The fingerprint of an index with this configuration (`Config.fingerprint`): what decides the data of the graphs and their files. The
     /// search-time knobs, the settings of the tail, the maintenance policy, `vectorStorage` and `graph.seed` are not in it; `graph.outsideDraws`
-    /// is, only when it is not 0.
+    /// is, only when it is not 0, and `graph.flat` only when it is set.
     pub fn fingerprint(&self, dim: usize, metric: Metric) -> Result<Fingerprint, Error> {
         if dim < 1 {
             return Err(Error::Argument("dim".into()));
         }
         let g = &self.graph;
         let text = format!(
-            "tiervec-fingerprint=1;dim={dim};metric={};idBytes={ID_WIDTH};graph.M={};graph.efConstruction={};graph.alpha={};graph.sq8={}{}{}{}{}{};layer0=csr",
+            "tiervec-fingerprint=1;dim={dim};metric={};idBytes={ID_WIDTH};graph.M={};graph.efConstruction={};graph.alpha={};graph.sq8={}{}{}{}{}{}{}{};layer0=csr",
             metric_name(metric),
             g.m,
             g.ef_construction,
@@ -404,6 +421,12 @@ impl Config {
                 String::new()
             } else {
                 format!(";graph.outsideDraws={}", g.outside_draws)
+            },
+            if g.flat { ";graph.flat=true" } else { "" },
+            if g.pruned_degree == 0 {
+                String::new()
+            } else {
+                format!(";graph.prunedDegree={}", g.pruned_degree)
             },
             if g.fp16 { ";graph.fp16=true" } else { "" },
             if g.sq8_only {
@@ -532,6 +555,8 @@ fn read<K: AsRef<str>, V: AsRef<str>>(
             0,
             GraphParams::MAX_OUTSIDE_DRAWS as i64,
         )? as u32,
+        flat: flag(&m, "graph.flat")?,
+        pruned_degree: whole(&m, "graph.prunedDegree", 0, (i32::MAX / 2) as i64)? as u32,
         fp16: flag(&m, "graph.fp16")?,
         sq8_only: flag(&m, "graph.sq8Only")?,
         rabitq_bits: match m["graph.codes"].as_str() {
@@ -829,7 +854,7 @@ mod tests {
             "the order of Java, not a sorted one"
         );
         let m: BTreeMap<&str, String> = ordered.into_iter().collect();
-        assert_eq!(m.len(), 28, "the 18 components, the graph as 11 keys");
+        assert_eq!(m.len(), 30, "the 18 components, the graph as 13 keys");
         assert_eq!(m["graph.M"], "16");
         assert_eq!(m["deadFraction"], "0.3");
         assert_eq!(m["graph.alpha"], "1.0");

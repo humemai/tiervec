@@ -90,11 +90,14 @@ impl TieredIndex {
         // the records of the base, which the growth carries to the grown segment
         let held = base.segment.one_bit.load().as_ref().clone();
         let held = held.filter(|_| records);
-        let (mut segment, taken) =
-            base.segment
-                .grow(&added, &hidden, ef, held.as_deref(), &|linked| {
-                    self.batch_done(started, linked, rate)
-                })?;
+        let (mut segment, taken) = base.segment.grow(
+            &added,
+            &hidden,
+            ef,
+            held.as_deref(),
+            cfg.graph.pruned_degree as usize,
+            &|linked| self.batch_done(started, linked, rate),
+        )?;
         grown_effort(
             &mut segment,
             base.segment.info(),

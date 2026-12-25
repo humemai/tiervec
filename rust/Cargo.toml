@@ -110,3 +110,8 @@ required-features = ["dist-count"]
 [[example]]
 name = "tail_reread"
 required-features = ["search-profile"]
+
+# research only (issue #752): distances of one graph form (examples/vamana_count.rs)
+[[example]]
+name = "vamana_count"
+required-features = ["dist-count", "walk-count"]

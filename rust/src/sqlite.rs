@@ -3270,7 +3270,8 @@ impl SqliteIndex {
     /// those, a delete with no condition drops the whole log (SQLite frees the table's pages without visiting an index entry by entry), and
     /// the last entry of each id is written back as it was. The two statements of `cut_log` group and test every entry, which after a load of
     /// 1,000,000 rows held the write lock for most of the publish (issue #747). None, with nothing changed, when more entries than that are
-    /// needed or a column cannot be read.
+    /// needed or a column cannot be read. It writes to the log (the connection must be allowed to insert there, as for any logged change),
+    /// and the second number it returns counts the removed entries of ids that are no tail row, not the ids.
     fn cut_log_whole(&self, conn: &Connection) -> Result<Option<(usize, usize)>> {
         let log = &self.t_log;
         // the rows that the second statement of `cut_log` keeps, those of a NULL test included (a masked watermark); the marks and the

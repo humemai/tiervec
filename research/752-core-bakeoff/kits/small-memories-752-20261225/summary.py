@@ -69,6 +69,10 @@ MANY = [
 
 def missed(r, path):
     """Whether the search behind a search time ended the effort grid below the recall target."""
+    if path == "reopen.first_search.p50_ms":
+        return at(r, "built.search.target_met") is False
+    if path.startswith("open.after_search"):  # memory after searches that were refused is not a searched footprint
+        return at(r, "open.searching") is not None
     if path.startswith("open.search"):
         return at(r, "open.target_met") is False
     for tail in (".search.p50_ms", ".search.p99_ms"):
@@ -129,6 +133,7 @@ def smoke(path, names):
 def table(results):
     runs = defaultdict(list)  # (test, core, name) -> merged results
     failed, notes = [], set()
+    pins = {}  # name -> (commit, params) of its first run
     for d in sorted(Path(results).iterdir()):
         m = LABEL.match(d.name)
         if not m or not (d / "RAN").is_file():
@@ -137,12 +142,16 @@ def table(results):
         if (d / "RAN").read_text().strip() != "result":
             failed.append(d.name)
             continue
-        r = merged(rows_of(d / "result.jsonl"))
+        lines = rows_of(d / "result.jsonl")
+        pin = (lines[0]["commit"], json.dumps(lines[0]["params"], sort_keys=True))
+        if pins.setdefault(name, pin) != pin:
+            sys.exit(f"{d.name}: the commit or the params of {name} differ from an earlier run: a changed line needs a new name")
+        r = merged(lines)
         runs[(test, core, name)].append(r)
         notes |= {(name, test, w, str(e)) for w, e in errors(r)}
     print("# Many small indexes: medians over the runs\n")
     print("A dash: the library does not do that step (see the list below), or the figure was not measured.")
-    print("A star: that search did not reach the recall target at the largest effort, so its time does not compare with the others.\n")
+    print("A star: that search did not reach the recall target (or, for memory, was refused): the figure does not compare with the others.\n")
     for test, core in sorted({(t, c) for t, c, _ in runs}):
         cols = ONE if test.startswith("one") else MANY
         names = sorted(n for t, c, n in runs if (t, c) == (test, core))

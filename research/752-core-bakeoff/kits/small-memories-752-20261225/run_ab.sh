@@ -162,7 +162,7 @@ case "$OUT" in
         [ "$rc" != 137 ] || [ "${oom:-0}" != 0 ] || fail "killed from outside: not counted, run it again" 4
         # the driver records a refused step and goes on, so a full or failing disk can be in the result of a run that exited 0
         disk='No space left on device|Disk quota exceeded|Input/output error'
-        if grep -E "$disk" "$R/result.jsonl" > /dev/null || { [ "$rc" != 0 ] && tail -c "+$((said + 1))" "$R/console.txt" | grep -E "$disk" > /dev/null; }; then
+        if grep -E "$disk" "$R/result.jsonl" > /dev/null || { [ "$rc" != 0 ] && grep -E "$disk" <(tail -c "+$((said + 1))" "$R/console.txt") > /dev/null; }; then
             fail "the disk failed, not the library: not counted, run it again" 4
         fi
         # a crash of the program is the result of that run: counted, named by the summary, not repeated

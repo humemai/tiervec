@@ -84,7 +84,9 @@ fn truth(pool: &[f32], queries: &[f32], live: &BTreeMap<i64, usize>, cache: &str
             .collect();
     }
     let out: Vec<Vec<i64>> = queries
-        .chunks_exact(DIM)
+        .as_chunks::<DIM>()
+        .0
+        .iter()
         .map(|q| {
             let mut best: Vec<(f32, i64)> = Vec::new();
             for (&id, &row) in live {
@@ -113,7 +115,7 @@ fn search(t: &TieredIndex, queries: &[f32], truth: &[Vec<i64>], name: &str, stat
         let params = t.default_params(10).compact_ef(ef.parse().unwrap());
         take();
         let mut found = 0;
-        for (q, want) in queries.chunks_exact(DIM).zip(truth) {
+        for (q, want) in queries.as_chunks::<DIM>().0.iter().zip(truth) {
             let got = t.search(q, &params, &mut s).unwrap();
             found += got.iter().filter(|h| want.contains(&h.id)).count();
         }
@@ -161,7 +163,7 @@ fn main() {
         num("--replace", 10_000),
     );
     let mut pool = read(&format!("{data}/base.bin"), 0, n + more + replace);
-    for v in pool.chunks_exact_mut(DIM) {
+    for v in pool.as_chunks_mut::<DIM>().0 {
         let len = dot(v, v).sqrt().max(1e-20);
         v.iter_mut().for_each(|x| *x /= len);
     }

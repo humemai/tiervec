@@ -55,9 +55,12 @@ mod error;
 mod flat;
 mod fs;
 mod graph;
+#[cfg(feature = "walk-count")]
+pub use graph::walk_counts;
 mod heap_share;
 mod host;
 mod index;
+mod intq8;
 mod ivf;
 mod kernel;
 mod links;

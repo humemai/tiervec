@@ -74,6 +74,8 @@ pub(crate) struct Kernel {
     pub(crate) dot_q8_4: CodeKernel4,
     pub(crate) flat_dot4: FloatKernel4,
     pub(crate) flat_l2_4: FloatKernel4,
+    /// whether the walk of a graph and the scan of the coded tail may take their SQ8 dots in integers (`intq8`): every vector order, not the scalar one
+    pub(crate) int_q8: bool,
 }
 
 impl Kernel {
@@ -90,6 +92,7 @@ impl Kernel {
                 dot_q8_4: scalar::dot_q8_4,
                 flat_dot4: scalar::dot4,
                 flat_l2_4: scalar::l2_4,
+                int_q8: false,
             };
         }
         simd(order).unwrap_or_else(|| portable_kernel(order))
@@ -109,6 +112,7 @@ fn portable_kernel(order: SumOrder) -> Kernel {
             dot_q8_4: scalar::dot_q8_4,
             flat_dot4: scalar::dot4,
             flat_l2_4: scalar::l2_4,
+            int_q8: false,
         },
         // below 8 lanes the JVM has no vector SQ8 dot of VKern: aarch64 takes the narrow form, any other JVM the scalar twin
         SumOrder::Lanes4 => Kernel {
@@ -130,6 +134,7 @@ fn portable_kernel(order: SumOrder) -> Kernel {
             },
             flat_dot4: portable::flat_dot4::<4>,
             flat_l2_4: portable::flat_l2_4::<4>,
+            int_q8: true,
         },
         SumOrder::Lanes8 => Kernel {
             dot: portable::dot::<8>,
@@ -142,6 +147,7 @@ fn portable_kernel(order: SumOrder) -> Kernel {
             dot_q8_4: portable::dot_q8_4::<8>,
             flat_dot4: portable::flat_dot4::<8>,
             flat_l2_4: portable::flat_l2_4::<8>,
+            int_q8: true,
         },
         SumOrder::Lanes16 => Kernel {
             dot: portable::dot::<16>,
@@ -154,6 +160,7 @@ fn portable_kernel(order: SumOrder) -> Kernel {
             dot_q8_4: portable::dot_q8_4::<16>,
             flat_dot4: portable::flat_dot4::<16>,
             flat_l2_4: portable::flat_l2_4::<16>,
+            int_q8: true,
         },
     }
 }
@@ -970,6 +977,7 @@ fn simd(order: SumOrder) -> Option<Kernel> {
             l2_4: x86::l4::l2_4,
             flat_dot4: x86::l4::flat_dot4,
             flat_l2_4: x86::l4::flat_l2_4,
+            int_q8: true,
             dot_q8_4: scalar::dot_q8_4,
         },
         SumOrder::Lanes8 => Kernel {
@@ -982,6 +990,7 @@ fn simd(order: SumOrder) -> Option<Kernel> {
             l2_4: x86::l8::l2_4,
             flat_dot4: x86::l8::flat_dot4,
             flat_l2_4: x86::l8::flat_l2_4,
+            int_q8: true,
             dot_q8_4: x86::l8::dot_q8_4,
         },
         SumOrder::Lanes16 => Kernel {
@@ -994,6 +1003,7 @@ fn simd(order: SumOrder) -> Option<Kernel> {
             l2_4: x86::l16::l2_4,
             flat_dot4: x86::l16::flat_dot4,
             flat_l2_4: x86::l16::flat_l2_4,
+            int_q8: true,
             dot_q8_4: x86::l16::dot_q8_4,
         },
     })
@@ -1016,6 +1026,7 @@ fn simd(order: SumOrder) -> Option<Kernel> {
             l2_4: arm::l4::l2_4,
             flat_dot4: arm::l4::flat_dot4,
             flat_l2_4: arm::l4::flat_l2_4,
+            int_q8: true,
             dot_q8_4: arm::dot_q8_narrow4,
         },
         SumOrder::Lanes8 => Kernel {
@@ -1028,6 +1039,7 @@ fn simd(order: SumOrder) -> Option<Kernel> {
             l2_4: arm::l8::l2_4,
             flat_dot4: arm::l8::flat_dot4,
             flat_l2_4: arm::l8::flat_l2_4,
+            int_q8: true,
             dot_q8_4: arm::l8::dot_q8_4,
         },
         SumOrder::Lanes16 => Kernel {
@@ -1040,6 +1052,7 @@ fn simd(order: SumOrder) -> Option<Kernel> {
             l2_4: arm::l16::l2_4,
             flat_dot4: arm::l16::flat_dot4,
             flat_l2_4: arm::l16::flat_l2_4,
+            int_q8: true,
             dot_q8_4: arm::l16::dot_q8_4,
         },
     })

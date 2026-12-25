@@ -41,6 +41,8 @@ sqlite-bundled = ["sqlite", "rusqlite/bundled", "rusqlite/hooks"]
 kill-points = ["sqlite"]
 # measurements only: graph construction counts its distances (src/build.rs, `distances`)
 dist-count = []
+# measurements only: the walk of one graph counts its expanded rows and distances (src/graph.rs, `walk_counts`)
+walk-count = []
 # the example mem164 (issue #164) counts the host rows that a search fetches with SQLite's row trace; no library user pays for it
 bench-trace = ["sqlite-bundled", "rusqlite/trace"]
 # the time of the parts of a search (sqlite.rs `profile`), for the test of issue #735; no library user pays for it

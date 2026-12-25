@@ -5,6 +5,7 @@
 
 use crate::context::{Freshness, POLL_INTERVAL, SearchContext};
 use crate::error::Error;
+use crate::intq8::IntQuery;
 use crate::kernel;
 use crate::mapped::Vectors;
 use crate::prefetch;
@@ -12,6 +13,7 @@ use crate::rabitq::RabitqQuery;
 use crate::rabitq::records::OneBit;
 use crate::segment::{Metric, Segment, Sq8};
 use crate::source::VectorSource;
+use crate::sq8mean::unit_scale;
 use crate::sync::{AtomicU64, Ordering};
 
 /// The rows of a segment that a search must not return: a bit set that a tombstone file wrote, or the marks of a live tier read as of a
@@ -94,6 +96,16 @@ pub struct SearchParams<'a> {
     /// and the beam in its footer (`SegmentInfo::measured_effort`): measured by its build, or carried over by a merge that kept the graph
     /// (`effort.rs`). Set by `default_params`; `compact_ef` clears it
     pub(crate) measured: bool,
+    /// a smaller segment of codes alone walks with a narrower beam (`small_segment_beam`)
+    pub(crate) small_beam: bool,
+    /// a walk on 1-bit records also goes down the upper layers on their estimates (`one_bit_descent`)
+    pub(crate) one_bit_descent: bool,
+    /// the walk asks for the visited marks of a neighbor list before it reads them (`early_marks`)
+    pub(crate) early_marks: bool,
+    /// rows that a step of the walk on 1-bit records expands (`expand`)
+    pub(crate) expand: u8,
+    /// a scan of the tail's codes takes their dots in integers (`integer_tail`)
+    pub(crate) integer_tail: bool,
     pub(crate) scan_below: f64,
     pub(crate) walk_first: bool,
     pub(crate) filter: Option<&'a dyn IdFilter>,
@@ -111,6 +123,11 @@ impl<'a> SearchParams<'a> {
             ef,
             ef_compact: None,
             measured: false,
+            small_beam: true,
+            one_bit_descent: false,
+            early_marks: false,
+            expand: EXPAND,
+            integer_tail: true,
             scan_below: DEFAULT_BELOW,
             walk_first: true,
             filter: None,
@@ -145,6 +162,51 @@ impl<'a> SearchParams<'a> {
     pub fn compact_ef(mut self, ef: usize) -> Self {
         self.ef_compact = Some(ef);
         self.measured = false;
+        self
+    }
+
+    /// Research arm: on by default. When on, a segment that holds codes alone (`graph.sq8Only`) and has fewer live rows than the largest segment of the
+    /// search walks with the beam `max(k, ceil(beam * (live rows / live rows of the largest)^0.75))` instead of the full beam: its best rows
+    /// compete with those of the larger segments, so it needs to find fewer of its own. The narrowed beam may be below `compactEfSearch` and
+    /// below the beam that the segment's build measured. It does nothing in a search with a filter. A trade that was measured on one data
+    /// set only.
+    pub fn small_segment_beam(mut self, on: bool) -> Self {
+        self.small_beam = on;
+        self
+    }
+
+    /// Research switch, off by default. When on, a segment that walks on 1-bit records also goes down the upper layers of its graph on their
+    /// estimates: each step is one estimate a neighbor instead of one 8-bit distance, and the walk of layer 0 starts where the estimates
+    /// lead. It changes no file and no memory.
+    #[doc(hidden)]
+    pub fn one_bit_descent(mut self, on: bool) -> Self {
+        self.one_bit_descent = on;
+        self
+    }
+
+    /// Research switch, off by default. When on, the walk asks the cache for the visited marks of a whole neighbor list before it reads
+    /// them: they are at random places of an array of 2 bytes a row. The hits are the same.
+    #[doc(hidden)]
+    pub fn early_marks(mut self, on: bool) -> Self {
+        self.early_marks = on;
+        self
+    }
+
+    /// Research arm: the walk on 1-bit records expands the `rows` nearest candidates in one step (2 by default, at most 8), so that the
+    /// records of their neighbors are asked for together and their loads overlap. A step has then not seen what the one before it of a
+    /// walk of one row would have found, so it computes a few more distances, and its hits can differ. 1 is the walk of one row a step.
+    #[doc(hidden)]
+    pub fn expand(mut self, rows: usize) -> Self {
+        self.expand = rows.clamp(1, MAX_EXPAND) as u8;
+        self
+    }
+
+    /// Research arm: on by default. When on, the scan of the rows that are not yet sealed takes the dots with their 8-bit codes in
+    /// 16-bit integers, as the walk of a graph does, and widens the bound of each row by what the rounding of the query can add. The hits
+    /// and their scores are the same. It changes no file and no memory.
+    #[doc(hidden)]
+    pub fn integer_tail(mut self, on: bool) -> Self {
+        self.integer_tail = on;
         self
     }
 
@@ -208,6 +270,10 @@ impl<'a> SearchParams<'a> {
         Ok(())
     }
 }
+
+/// the rows that a step of the walk on 1-bit records expands (`SearchParams::expand`)
+const EXPAND: u8 = 2;
+const MAX_EXPAND: usize = 8;
 
 /// A binary min-heap on a float key with a row as payload. For a max-heap the key is negated. The order of equal keys is that of Java.
 #[derive(Default)]
@@ -276,12 +342,16 @@ impl Heap {
     }
 }
 
+/// What a `Scratch` marks a visited row with: two bytes a row, so that half as much of the cache and of the TLB goes to the marks as with
+/// four. The marks are cleared once in 65,535 searches.
+type Mark = u16;
+
 /// The working memory of searches: reuse one for one search after another. It belongs to one thread at a time.
 #[derive(Default)]
 pub struct Scratch {
     /// the walk that saw a row last
-    stamp: Vec<u32>,
-    walk: u32,
+    stamp: Vec<Mark>,
+    walk: Mark,
     candidates: Heap,
     results: Heap,
     query: Vec<f32>,
@@ -300,6 +370,10 @@ pub struct Scratch {
     /// set by `set_prefetch` (a timing switch; the hits are the same): `None` is the automatic choice, `Some(false)` never asks for the rows of
     /// the neighbors before the walk scores them, `Some(true)` always does, for the rows that the walk reads
     prefetch: Option<bool>,
+    /// `SearchParams::early_marks` of the search in progress
+    early_marks: bool,
+    /// `SearchParams::expand` of the search in progress; 0: the default
+    expand: u8,
     /// the unvisited neighbors of the candidate that the walk looks at, and their distances (issue #722: scored four at a time, then accepted in
     /// list order)
     pick: Vec<u32>,
@@ -398,6 +472,30 @@ impl Scratch {
 
 mod onebit;
 
+/// What the walks of this process did, for the measurements of the feature `walk-count`: rows expanded, 1-bit estimates, 8-bit distances
+/// of layer 0, and distances of the upper layers.
+#[cfg(feature = "walk-count")]
+pub mod walk_counts {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TOTAL: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+    pub(crate) fn add(at: usize, n: usize) {
+        TOTAL[at].fetch_add(n as u64, Ordering::Relaxed);
+    }
+
+    /// the counts since the last call
+    pub fn take() -> [u64; 4] {
+        std::array::from_fn(|i| TOTAL[i].swap(0, Ordering::Relaxed))
+    }
+}
+
+#[inline(always)]
+fn count_walk(_at: usize, _n: usize) {
+    #[cfg(feature = "walk-count")]
+    walk_counts::add(_at, _n);
+}
+
 /// The size of the SQ8 codes of a segment (rows times dimensions, in bytes) from which the walk asks for the rows of the neighbors before it
 /// scores them (issue #607, item 1); below it the walk does not, since the prefetch costs more than it saves when the codes sit in the cache.
 /// Measured on one EX63 P core, one thread, 768 dimensions, a shared host, random rows (`results/607-small`): the SQ8 walk was 0.927 times
@@ -434,6 +532,8 @@ struct Search<'a> {
     /// any `f32` without changing a bit
     shift: f32,
     q8: bool,
+    /// the query in integers, for the dots of the walk with SQ8 codes; `None`: the float kernel of the segment
+    int: Option<IntQuery>,
     /// what the walk asks for ahead of scoring, chosen once for the search
     ahead: Ahead,
     /// the query of the RaBitQ estimator, when the segment walks on RaBitQ codes (they replace the SQ8 codes for the walk)
@@ -467,7 +567,11 @@ impl Search<'_> {
         let v = self.seg.row_into(row, &mut buf);
         match self.seg.info.metric {
             Metric::L2 => (k.l2)(query, v),
-            Metric::Cosine => 1.0 - (k.dot)(query, v),
+            // a codes-only row is read as the walk reads it, at length 1 (`unit_scale`)
+            Metric::Cosine => match self.seg.sq8.as_ref().filter(|_| self.seg.info.sq8_only) {
+                Some(sq8) => 1.0 - (k.dot)(query, v) * unit_scale(sq8.norm[row]),
+                None => 1.0 - (k.dot)(query, v),
+            },
             Metric::Dot => -(k.dot)(query, v),
         }
     }
@@ -538,12 +642,14 @@ impl Search<'_> {
         self.walked.set(self.walked.get() + 1);
         let codes = sq8.codes.row(row);
         let coded = self.centered.as_deref().unwrap_or(query);
-        let dv = sq8.base[row] * self.query_sum
-            + sq8.delta[row] * (self.seg.kernel.dot_q8)(coded, codes)
-            + self.shift;
+        let dot = match &self.int {
+            Some(int) => int.dot(codes),
+            None => (self.seg.kernel.dot_q8)(coded, codes),
+        };
+        let dv = sq8.base[row] * self.query_sum + sq8.delta[row] * dot + self.shift;
         match self.seg.info.metric {
             Metric::L2 => self.query_norm - 2.0 * dv + sq8.norm[row],
-            Metric::Cosine => 1.0 - dv,
+            Metric::Cosine => 1.0 - dv * unit_scale(sq8.norm[row]),
             Metric::Dot => -dv,
         }
     }
@@ -558,7 +664,7 @@ impl Search<'_> {
     }
 
     /// Issue #722. In a codes-only segment `exact` decodes the codes, so it and `distance` are the same number in real arithmetic and differ
-    /// only by the rounding of their sums, which this bounds for each row of `out` (`rounding`). Empty for a segment that holds vectors,
+    /// by the rounding of their sums, and by the rounding of the query where the walk took it in integers (`intq8`), which this bounds for each row of `out` (`rounding`). Empty for a segment that holds vectors,
     /// whose rescore reads something else than the walk.
     fn slack(&self, out: &[(f32, u32)]) -> Vec<f32> {
         let Some(sq8) = self.seg.sq8.as_ref().filter(|_| self.seg.info.sq8_only) else {
@@ -579,6 +685,13 @@ impl Search<'_> {
         let floor = dim * f32::MIN_POSITIVE;
         let q = self.query_norm.sqrt();
         let mean = sq8.mean.iter().map(|&m| m * m).sum::<f32>().sqrt();
+        // the query of the walk is rounded to integers, which moves a dot by at most this times the norm of the decoded codes
+        let lost = self.int.as_ref().map_or(0.0, |int| int.error);
+        let dots = if self.seg.info.metric == Metric::L2 {
+            2.0
+        } else {
+            1.0
+        };
         move |row| {
             let coded = sq8.norm[row].sqrt() + dim.sqrt() * sq8.base[row].abs();
             let size = match self.seg.info.metric {
@@ -587,7 +700,19 @@ impl Search<'_> {
                 Metric::Cosine => q * (coded + 2.0 * mean) + 1.0,
                 Metric::Dot => q * (coded + 2.0 * mean),
             };
-            unit * size + floor
+            // twice under L2, whose distance holds twice the dot
+            // nothing is added for a float query: `0.0 * inf` of a norm that overflowed would make the bound NaN
+            let query = if lost > 0.0 {
+                dots * lost * (coded + mean)
+            } else {
+                0.0
+            };
+            // both forms multiply their dot by the same `unit_scale`, which scales what they differ by
+            let scale = match self.seg.info.metric {
+                Metric::Cosine => unit_scale(sq8.norm[row]).max(1.0),
+                Metric::L2 | Metric::Dot => 1.0,
+            };
+            (unit * size + floor + query) * scale
         }
     }
 
@@ -597,6 +722,10 @@ impl Search<'_> {
     /// vector by the squared length of the error, `dim * delta^2 / 12` on average, and off around that by twice the distance times
     /// `delta / sqrt(12)`, and by the spread of that length, `delta^2 * sqrt(dim / 180)`. The rounding of the sums is added. Without codes
     /// there is no bound.
+    ///
+    /// Under cosine `d` takes the row at length 1 (`unit_scale`), which also divides out the part of the coding error across the row and so
+    /// puts a positive score a little low. That is left in the margin: the mean error was about 0.15 of its spread on the near rows of two
+    /// data sets (issue #752).
     fn host_bound(&self) -> impl Fn(f32, usize) -> (f32, f32) + '_ {
         let codes = self.seg.sq8.as_ref().map(|sq8| (sq8, self.rounding(sq8)));
         let dim = self.seg.info.dim as f32;
@@ -646,13 +775,16 @@ impl Search<'_> {
         self.walked.set(self.walked.get() + 4);
         let codes = rows.map(|row| sq8.codes.row(row));
         let coded = self.centered.as_deref().unwrap_or(query);
-        let dots = (self.seg.kernel.dot_q8_4)(coded, codes);
+        let dots = match &self.int {
+            Some(int) => int.dot4(codes),
+            None => (self.seg.kernel.dot_q8_4)(coded, codes),
+        };
         let mut out = [0.0f32; 4];
         for (r, &row) in rows.iter().enumerate() {
             let dv = sq8.base[row] * self.query_sum + sq8.delta[row] * dots[r] + self.shift;
             out[r] = match self.seg.info.metric {
                 Metric::L2 => self.query_norm - 2.0 * dv + sq8.norm[row],
-                Metric::Cosine => 1.0 - dv,
+                Metric::Cosine => 1.0 - dv * unit_scale(sq8.norm[row]),
                 Metric::Dot => -dv,
             };
         }
@@ -675,10 +807,14 @@ impl Search<'_> {
         }
     }
 
-    /// Takes the unvisited rows of `list` into `pick`, in list order: asks the context before each, and marks each as seen. True when the
+    /// Appends the unvisited rows of `list` to `pick`, in list order: asks the context before each, and marks each as seen. True when the
     /// context said stop (the rows before that one are in `pick`, and the walk scores them as it did one by one).
     fn gather(&self, s: &mut Scratch, list: &[u32], pick: &mut Vec<u32>) -> bool {
-        pick.clear();
+        if s.early_marks {
+            for &x in list {
+                prefetch::range(&s.stamp, x as usize, 1);
+            }
+        }
         for &x in list {
             let row = x as usize;
             if s.stamp[row] == s.walk {
@@ -702,6 +838,9 @@ impl Search<'_> {
         ef: usize,
         budget: usize,
     ) -> (usize, bool) {
+        if self.hidden.is_none() && self.filter.is_none() && ef <= onebit::SORTED_MOST {
+            return self.beam_sorted(s, entry, entry_distance, ef, budget);
+        }
         s.candidates.clear();
         s.results.clear();
         let mut exhausted = false;
@@ -731,6 +870,7 @@ impl Search<'_> {
             let (from, to) = (self.seg.off0[c] as usize, self.seg.off0[c + 1] as usize);
             let list = self.seg.edges0.get(from..to).unwrap_or_default();
             let (mut pick, mut dist) = (std::mem::take(&mut s.pick), std::mem::take(&mut s.dist));
+            pick.clear();
             let stopped = self.gather(s, list, &mut pick);
             visited += pick.len();
             self.score_rows(&s.query, &pick, &mut dist);
@@ -749,8 +889,80 @@ impl Search<'_> {
             if stopped {
                 break 'walk; // the search is cancelled: do not pop the rest of the candidates
             }
+            if let Some((_, next)) = s.candidates.top() {
+                self.ask_links(Some(next), None);
+            }
         }
         s.drain_results();
+        (visited + 1, exhausted)
+    }
+
+    /// Asks the cache for the neighbor list of the row that is expanded next, and for the offset of the list of the one after it, which
+    /// the next step reads to ask for that list. A hint only.
+    #[inline(always)]
+    fn ask_links(&self, next: Option<u32>, after: Option<u32>) {
+        if self.ahead == Ahead::No {
+            return;
+        }
+        if let Some(row) = after {
+            prefetch::range(&self.seg.off0, row as usize, 2);
+        }
+        if let Some(row) = next {
+            prefetch::range(&self.seg.edges0, self.seg.off0[row as usize] as usize, 32);
+        }
+    }
+
+    /// The walk of `beam` for a search that hides and filters nothing: the candidates and the results are one sorted array of `ef`, as in
+    /// the walk on 1-bit records. Without ties it expands the same rows and returns the same ones; rows at exactly the same distance can
+    /// be ordered and cut differently, so which of the tied rows are returned can differ.
+    fn beam_sorted(
+        &self,
+        s: &mut Scratch,
+        entry: usize,
+        entry_distance: f32,
+        ef: usize,
+        budget: usize,
+    ) -> (usize, bool) {
+        let mut lists = std::mem::take(&mut s.one_bit);
+        let sorted = &mut lists.sorted;
+        sorted.clear(ef);
+        s.candidates.clear();
+        s.results.clear();
+        let mut exhausted = false;
+        let mut visited = 0usize;
+        s.stamp[entry] = s.walk;
+        sorted.insert(entry_distance, entry as u32);
+        if self.stop(s, 1) {
+            s.one_bit = lists;
+            s.out.clear();
+            return (0, false);
+        }
+        while let Some(c) = sorted.pop() {
+            if budget > 0 && visited > budget {
+                exhausted = true;
+                break;
+            }
+            let c = c as usize;
+            let (from, to) = (self.seg.off0[c] as usize, self.seg.off0[c + 1] as usize);
+            let list = self.seg.edges0.get(from..to).unwrap_or_default();
+            let (mut pick, mut dist) = (std::mem::take(&mut s.pick), std::mem::take(&mut s.dist));
+            pick.clear();
+            let stopped = self.gather(s, list, &mut pick);
+            visited += pick.len();
+            self.score_rows(&s.query, &pick, &mut dist);
+            for (&x, &d) in pick.iter().zip(&dist) {
+                sorted.insert(d, x);
+            }
+            (s.pick, s.dist) = (pick, dist);
+            if stopped {
+                break;
+            }
+            let (next, after) = sorted.peek_two();
+            self.ask_links(next, after);
+        }
+        s.out.clear();
+        s.out.extend(sorted.rows());
+        s.one_bit = lists;
         (visited + 1, exhausted)
     }
 
@@ -805,6 +1017,7 @@ impl Search<'_> {
             let (from, to) = (self.seg.off0[c] as usize, self.seg.off0[c + 1] as usize);
             let list = self.seg.edges0.get(from..to).unwrap_or_default();
             let (mut pick, mut dist) = (std::mem::take(&mut s.pick), std::mem::take(&mut s.dist));
+            pick.clear();
             let stopped = self.gather(s, list, &mut pick);
             visited += pick.len();
             self.score_rows(&s.query, &pick, &mut dist);
@@ -823,6 +1036,9 @@ impl Search<'_> {
             (s.pick, s.dist) = (pick, dist);
             if stopped {
                 return None; // the caller sees the stop in the scratch
+            }
+            if let Some((_, next)) = s.candidates.top() {
+                self.ask_links(Some(next), None);
             }
         }
         s.drain_results();
@@ -1020,6 +1236,11 @@ fn prepare<'a>(
     };
     let coded = centered.as_deref().unwrap_or(&s.query);
     let (query_sum, query_norm) = (kernel::sum(coded), (seg.kernel.dot)(coded, coded));
+    let q8 = walks_on_codes(seg);
+    // RaBitQ codes replace the SQ8 codes of the walk, and the scalar order stays the reference in float
+    let int = (q8 && seg.rabitq.is_none() && seg.kernel.int_q8)
+        .then(|| IntQuery::new(coded))
+        .flatten();
     Search {
         seg,
         hidden,
@@ -1028,7 +1249,8 @@ fn prepare<'a>(
         query_norm,
         centered,
         shift,
-        q8: walks_on_codes(seg),
+        q8,
+        int,
         ahead: ahead(seg, s.prefetch),
         rabitq: seg
             .rabitq
@@ -1419,6 +1641,7 @@ fn walk_leaving_out<'a>(
             }
         }
     }
+    s.expand = 0; // a build measures the walk of a search that names nothing
     s.start_walk(n);
     s.stamp[left_out] = s.walk; // seen before the walk starts: never scored, never expanded, never a result
     // the walk that a search of this segment uses (issue #803)
@@ -1473,6 +1696,8 @@ pub(crate) fn search_found(
         params.vectors,
         s,
     );
+    s.early_marks = params.early_marks;
+    s.expand = params.expand;
     let found = search_with(&search, seg, params, ef, s, defer);
     s.fp32 = search.fp32.get();
     s.work += search.fp32.get() + search.walked.get();
@@ -1498,7 +1723,16 @@ fn search_with(
         return Found::Hits(Vec::new());
     }
     let mut current = seg.info.entry_row;
-    let mut current_distance = search.distance(&s.query, current);
+    // the records of the segment, for both parts of the walk; only a walk on the codes can have records
+    let guard = search.q8.then(|| seg.one_bit.guard());
+    let records = guard.as_ref().and_then(|g| one_bit_of(g));
+    let coarse = records
+        .filter(|_| params.one_bit_descent)
+        .map(|one| (one, RabitqQuery::new(&one.rq, &s.query)));
+    let mut current_distance = match &coarse {
+        Some((one, q)) => one.estimate(q, current).0,
+        None => search.distance(&s.query, current),
+    };
     for level in (1..=seg.info.max_level).rev() {
         loop {
             let mut moved = false;
@@ -1525,7 +1759,16 @@ fn search_with(
                 }
                 pick.push(x);
             }
-            search.score_rows(&s.query, &pick, &mut dist);
+            match &coarse {
+                Some((one, q)) => {
+                    dist.clear();
+                    dist.extend(pick.iter().map(|&x| one.estimate(q, x as usize).0));
+                }
+                None => {
+                    search.score_rows(&s.query, &pick, &mut dist);
+                    count_walk(3, pick.len());
+                }
+            }
             for (&x, &d) in pick.iter().zip(&dist) {
                 if d < current_distance {
                     current_distance = d;
@@ -1542,6 +1785,9 @@ fn search_with(
             }
         }
     }
+    if coarse.is_some() {
+        current_distance = search.distance(&s.query, current);
+    }
     s.start_walk(n);
     // walk first (issue #298, the default): the sample and the scan wait for a walk that has not ended
     let walk_first = filtered && params.walk_first && params.scan_below > 0.0;
@@ -1557,8 +1803,7 @@ fn search_with(
         0
     };
     // a segment with 1-bit records walks on them (issue #803)
-    let guard = search.q8.then(|| seg.one_bit.guard()); // only a walk on the codes can have records
-    let (seen, exhausted) = if let Some(one) = guard.as_ref().and_then(|g| one_bit_of(g)) {
+    let (seen, exhausted) = if let Some(one) = records {
         let below = if walk_first { params.scan_below } else { 0.0 };
         let walked = search.beam_one_bit(s, one, current, current_distance, (ef, k), budget, below);
         match walked {

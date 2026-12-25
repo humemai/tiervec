@@ -4494,6 +4494,7 @@ impl SqliteIndex {
                 filter: params.filter,
                 at: *at,
                 context: params.context,
+                integer: params.integer_tail,
             };
             let hits = prof!(6, tail.search(&scan, &stored, params.k, scratch));
             if scratch.poll_stopped() {
@@ -4512,6 +4513,7 @@ impl SqliteIndex {
             .filter(|((_, segment), (_, dead))| *dead < segment.info().n)
             .map(|((_, segment), (bits, dead))| Source {
                 segment,
+                live: segment.info().n - *dead,
                 hidden: (*dead > 0).then_some(Hidden::Bits(bits.as_slice())),
                 ef,
             })

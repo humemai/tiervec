@@ -177,6 +177,7 @@ impl SealedIndex {
             .filter(|part| part.hidden_rows < part.segment.info().n)
             .map(|part| Source {
                 segment: &part.segment,
+                live: part.segment.info().n - part.hidden_rows,
                 hidden: (part.hidden_rows > 0).then_some(Hidden::Bits(part.hidden.as_slice())),
                 ef,
             })
@@ -202,6 +203,8 @@ pub(crate) struct Source<'a> {
     pub(crate) segment: &'a Segment,
     pub(crate) hidden: Option<Hidden<'a>>,
     pub(crate) ef: usize,
+    /// the rows of the segment that are not hidden
+    pub(crate) live: usize,
 }
 
 /// The error of a search that its context stopped: the best hits of the lists that were read to the end when the context wants them.
@@ -242,6 +245,12 @@ pub(crate) fn search_sources<'a>(
     // (`SearchParams::beam_of`), and the tier rescores at most as many rows as the widest of those walks: a segment that holds nearly all the rows
     // gets nearly all of its own measured beam, and the beam is not shared out by rows as `split_beam` does for fp32 walks
     let mut efr = efc;
+    // `small_segment_beam`: the live rows of the largest segment, against which a smaller one is narrowed. Not under a filter, whose rows may
+    // all lie in the small segments.
+    let largest = match params.filter {
+        None if params.small_beam => sources.iter().map(|s| s.live).max().unwrap_or(0),
+        _ => 0,
+    };
     // issue #326: a segment that walks on SQ8 codes hands over its candidates by code distance, and the tier rescores the best `ef` of all
     // of them in fp32, once. A list slot is kept for such a segment so that the order of the lists (newest first) does not change.
     let mut pending: Vec<Pending<'_>> = Vec::new();
@@ -263,7 +272,15 @@ pub(crate) fn search_sources<'a>(
                 graph::scan_found(segment, query, params, hidden, scratch, true)
             } else {
                 let beam = params.beam_of(segment);
-                efr = efr.max(beam);
+                efr = efr.max(beam); // the rows that the tier rescores are not narrowed
+                let beam = if segment.info().sq8_only && source.live < largest {
+                    let ratio = source.live as f64 / largest as f64;
+                    // ratio^0.75, from square roots, which give the same bits on every target
+                    let share = (ratio * ratio * ratio).sqrt().sqrt();
+                    ((beam as f64 * share).ceil() as usize).max(params.k)
+                } else {
+                    beam
+                };
                 graph::search_found(segment, query, params, beam, hidden, scratch, true)
             };
             out.fp32 += scratch.fp32;

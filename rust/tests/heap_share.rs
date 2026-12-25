@@ -126,12 +126,12 @@ fn records_of_one_tier_are_no_load_for_another() {
         a.add(id, &v).unwrap();
     }
     assert!(a.seal_now().unwrap());
-    let records = ROWS as u64 * (WIDE as u64 / 8 + 12);
+    let records = ROWS as u64 * (WIDE as u64 / 8 + 16);
     let held = a.bytes_held();
     let limit = held + others - records / 8;
     tiervec::set_process_limit(limit);
     assert!(
-        b.memory_room() >= limit - held + records,
+        b.memory_room() >= limit + records - held,
         "the records of `a` take nothing from `b`: {} {limit} {held}",
         b.memory_room()
     );

@@ -29,6 +29,21 @@ mod sq8mean_tests;
 /// the highest layer of a row
 const MAX_LEVEL: usize = 15;
 
+/// the layer 0 beam of an insert that starts from the row's old neighbors (`Warm`) is this many fifths of `efConstruction`: 120 at the
+/// default of 200
+const WARM_FIFTHS: usize = 3;
+/// the fewest old neighbors that must be in the graph for the smaller beam; with fewer the insert takes the whole `efConstruction`
+const WARM_MIN: usize = 4;
+
+/// What a merge by insertion knows of the rows that it adds: the neighbors that each had in the graph of its own segment, as ordinals of this
+/// builder. The layer 0 walk of such a row starts from them too, with a smaller beam: they lie near the row already.
+struct Warm {
+    /// the ordinal of the first row that has a list
+    from: usize,
+    off: Vec<usize>,
+    rows: Vec<u32>,
+}
+
 /// What a build returns: the arrays of a segment, rows in the order in which they were added.
 pub(crate) struct Built {
     pub(crate) ids: Vec<i64>,
@@ -283,6 +298,8 @@ struct Work {
     /// the rows of one list that a walk scores, and their distances (scored four at a time, accepted in list order; issue #722)
     pick: Vec<u32>,
     dd: Vec<f32>,
+    /// the old neighbors that the walk of a row starts from (`Warm`)
+    seeds: Vec<u32>,
 }
 
 impl Work {
@@ -302,6 +319,7 @@ impl Work {
             nb: Vec::new(),
             pick: Vec::new(),
             dd: Vec::new(),
+            seeds: Vec::new(),
         }
     }
 
@@ -385,6 +403,8 @@ pub(crate) struct GraphBuilder {
     /// the number of rows added, the counter of the level hash
     seq: u64,
     work: Work,
+    /// the old neighbors of the rows that a merge adds (`set_warm`); `None` for every other build
+    warm: Option<Warm>,
     /// per row, whether it is deleted (`GraphIndex.delete`: a deleted row still leads the walks, and is no hit, until `finish` repairs the lists)
     dead: Vec<bool>,
     n_dead: usize,
@@ -569,6 +589,7 @@ impl GraphBuilder {
             entry: Mutex::new(None),
             seq: 0,
             work: Work::new(),
+            warm: None,
             dead: Vec::new(),
             n_dead: 0,
             removed: false,
@@ -931,6 +952,10 @@ impl GraphBuilder {
     /// The symmetric SQ8 distance of a row given by its codes and `(base, delta, norm)` and the sum of its codes to row `x`. A value is
     /// `base + delta * code`, so the dot of two rows is `dim * b1 * b2 + b1 * d2 * sum(c2) + b2 * d1 * sum(c1) + d1 * d2 * (c1 . c2)`; the
     /// last factor is the exact int8 dot, the rest is a few operations in `f64`.
+    ///
+    /// Under cosine the build takes the decoded rows as they are, while a search divides by their length (`sq8mean::unit_scale`, issue
+    /// #752): doing so here too changed the recall of a 100,000-row graph by about 0.001 on one data set and not on another, so graphs are
+    /// built as before.
     fn sym(
         &self,
         codes: &[i8],
@@ -940,8 +965,50 @@ impl GraphBuilder {
         x: u32,
     ) -> f32 {
         counted(1);
-        let xi = x as usize;
-        let dot = f64::from((self.qk.dot_i8)(codes, self.row_codes(x)));
+        let dot = (self.qk.dot_i8)(codes, self.row_codes(x));
+        self.sym_of_dot(dot, (base, delta, norm), csum, shift, x as usize)
+    }
+
+    /// `sym` for four rows, from one pass of the four-row kernel
+    fn sym4(
+        &self,
+        codes: &[i8],
+        of: (f32, f32, f32),
+        csum: i32,
+        shift: f64,
+        rows: [u32; 4],
+    ) -> [f32; 4] {
+        counted(4);
+        let dots = (self.qk.dot_i8_4)(codes, rows.map(|r| self.row_codes(r)));
+        std::array::from_fn(|i| self.sym_of_dot(dots[i], of, csum, shift, rows[i] as usize))
+    }
+
+    /// `dist_nodes(a, row)` for four rows under `Sq8Sym`
+    fn sym4_of_row(&self, a: u32, rows: [u32; 4]) -> [f32; 4] {
+        let ai = a as usize;
+        let of = (self.qbase[ai], self.qdelta[ai], self.qnorm[ai]);
+        self.sym4(self.row_codes(a), of, self.qsum[ai], self.shift_of(a), rows)
+    }
+
+    /// Asks for the codes of the rows before the first of them is scored, so that their loads overlap (a hint, it changes no value)
+    fn prefetch_codes(&self, rows: &[u32]) {
+        for &x in rows {
+            let codes = self.row_codes(x);
+            crate::prefetch::range(codes, 0, codes.len());
+        }
+    }
+
+    /// the rest of `sym`, from the int8 dot of the two rows
+    #[inline(always)]
+    fn sym_of_dot(
+        &self,
+        dot: i32,
+        (base, delta, norm): (f32, f32, f32),
+        csum: i32,
+        shift: f64,
+        xi: usize,
+    ) -> f32 {
+        let dot = f64::from(dot);
         let (b2, d2) = (f64::from(self.qbase[xi]), f64::from(self.qdelta[xi]));
         let (b1, d1) = (f64::from(base), f64::from(delta));
         let dv = self.dim as f64 * b1 * b2
@@ -986,30 +1053,46 @@ impl GraphBuilder {
         out
     }
 
-    /// `dist_probe(q, x)` for every row of `rows`, in order, into `out` (cleared first): the fp32 and the SQ8 precisions score four rows at a
+    /// `dist_probe(q, x)` for every row of `rows`, in order, into `out` (cleared first): every precision but `Fp16` scores four rows at a
     /// time, with the bits of the one-row form, so what the caller does with them in order is what it did with one call per row
     fn dist_probe_rows(&self, q: &Probe, rows: &[u32], out: &mut Vec<f32>) {
         out.clear();
-        // the other precisions have no four-row form here: every row goes one by one
-        let grouped = matches!(self.precision, BuildPrecision::Fp32 | BuildPrecision::Sq8);
+        // `Fp16` has no four-row form here: every row goes one by one
+        let grouped = self.precision != BuildPrecision::Fp16;
+        if self.precision == BuildPrecision::Sq8Sym {
+            self.prefetch_codes(rows);
+        }
         let (quads, rest): (&[[u32; 4]], &[u32]) = if grouped {
             rows.as_chunks::<4>()
         } else {
             (&[], rows)
         };
         for &g in quads {
-            if self.precision == BuildPrecision::Fp32 {
-                out.extend(self.dist4(&q.f, g));
-            } else {
-                out.extend(self.dist_decoded4(&q.f, q.sumq, q.qq, q.shift, g));
+            match self.precision {
+                BuildPrecision::Fp32 => out.extend(self.dist4(&q.f, g)),
+                BuildPrecision::Sq8Sym => {
+                    let of = (q.base, q.delta, q.norm);
+                    out.extend(self.sym4(&q.codes, of, q.csum, q.shift, g));
+                }
+                _ => out.extend(self.dist_decoded4(&q.f, q.sumq, q.qq, q.shift, g)),
             }
         }
         out.extend(rest.iter().map(|&x| self.dist_probe(q, x)));
     }
 
-    /// `dist_from(p, row)` for every row of `rows`, in order, into `out` (cleared first); the fp32 precision scores four rows at a time
+    /// `dist_from(p, row)` for every row of `rows`, in order, into `out` (cleared first); the fp32 and `Sq8Sym` precisions score four rows
+    /// at a time
     fn dist_from_rows(&self, p: &NodeProbe, rows: &[u32], out: &mut Vec<f32>) {
         out.clear();
+        if self.precision == BuildPrecision::Sq8Sym {
+            self.prefetch_codes(rows);
+            let (quads, rest) = rows.as_chunks::<4>();
+            for &g in quads {
+                out.extend(self.sym4_of_row(p.a, g));
+            }
+            out.extend(rest.iter().map(|&x| self.dist_from(p, x)));
+            return;
+        }
         if self.precision != BuildPrecision::Fp32 {
             out.extend(rows.iter().map(|&x| self.dist_from(p, x)));
             return;
@@ -1439,6 +1522,33 @@ impl GraphBuilder {
         )
     }
 
+    /// The old neighbors of the rows that the next `add_many` adds: the list of its i-th row is `rows[off[i]..off[i + 1]]`, as ordinals that
+    /// the builder will have (the first added row gets the ordinal that the builder has rows now). A row not yet in the graph is skipped.
+    pub(crate) fn set_warm(&mut self, off: Vec<usize>, rows: Vec<u32>) {
+        self.warm = Some(Warm {
+            from: self.ids.len(),
+            off,
+            rows,
+        });
+    }
+
+    /// the old neighbors of row `o` that are in the graph, into `out`
+    fn seeds_of(&self, o: u32, out: &mut Vec<u32>) {
+        out.clear();
+        let Some(w) = &self.warm else {
+            return;
+        };
+        let Some(i) = (o as usize).checked_sub(w.from) else {
+            return;
+        };
+        let (Some(&a), Some(&b)) = (w.off.get(i), w.off.get(i + 1)) else {
+            return;
+        };
+        out.extend(w.rows[a..b].iter().copied().filter(|&x| {
+            x != o && !self.dead[x as usize] && self.live[x as usize].load(Ordering::Acquire)
+        }));
+    }
+
     /// the inserts of rows that `prepare_row` has registered, with up to `threads` threads
     fn insert_prepared(
         &mut self,
@@ -1557,7 +1667,17 @@ impl GraphBuilder {
             first_cand0 = Vec::new();
             for l in (0..=top).rev() {
                 let d0 = self.dist_probe(&q, cur);
-                self.beam(work, &q, cur, d0, self.p.ef_construction as usize, l);
+                let mut ef = self.p.ef_construction as usize;
+                let mut seeds = std::mem::take(&mut work.seeds);
+                seeds.clear();
+                if l == 0 {
+                    self.seeds_of(o, &mut seeds);
+                    if seeds.len() >= WARM_MIN {
+                        ef = ef * WARM_FIFTHS / 5;
+                    }
+                }
+                self.beam_from(work, &q, cur, d0, &seeds, ef, l);
+                work.seeds = seeds;
                 work.cn.clear();
                 work.cd.clear();
                 for i in 0..work.out_n.len() {
@@ -1694,6 +1814,21 @@ impl GraphBuilder {
 
     /// the beam search of one layer; the best `ef` rows, ascending, in `work.out_n` and `work.out_d`
     fn beam(&self, work: &mut Work, q: &Probe, entry: u32, entry_d: f32, ef: usize, layer: usize) {
+        self.beam_from(work, q, entry, entry_d, &[], ef, layer);
+    }
+
+    /// `beam` that starts from `seeds` (live rows that are in the graph) as well as from `entry`
+    #[allow(clippy::too_many_arguments)]
+    fn beam_from(
+        &self,
+        work: &mut Work,
+        q: &Probe,
+        entry: u32,
+        entry_d: f32,
+        seeds: &[u32],
+        ef: usize,
+        layer: usize,
+    ) {
         work.new_generation();
         work.cand.clear();
         work.res.clear();
@@ -1702,6 +1837,20 @@ impl GraphBuilder {
         let mut nb = std::mem::take(&mut work.nb);
         if !self.dead[entry as usize] {
             work.res.push(-entry_d, entry);
+        }
+        if !seeds.is_empty() {
+            let mut pick = std::mem::take(&mut work.pick);
+            pick.clear();
+            pick.extend(seeds.iter().copied().filter(|&x| work.visit(x)));
+            self.dist_probe_rows(q, &pick, &mut work.dd);
+            for (&x, &d) in pick.iter().zip(&work.dd) {
+                work.cand.push(d, x);
+                work.res.push(-d, x);
+                if work.res.len() > ef {
+                    work.res.pop();
+                }
+            }
+            work.pick = pick;
         }
         while let Some((cdist, cn)) = work.cand.top() {
             work.cand.pop();
@@ -1751,6 +1900,29 @@ impl GraphBuilder {
         }
     }
 
+    /// Gives `dist_from(p, row)` of the rows to `take`, in order, until it says no. Under `Sq8Sym` the rows after the first go four at a
+    /// time where four are left: a candidate that fails often fails on the first, and a group that is cut short has scored up to three
+    /// rows that nothing reads.
+    fn dists_while(&self, p: &NodeProbe, rows: &[u32], mut take: impl FnMut(f32) -> bool) {
+        let mut at = 0;
+        while at < rows.len() {
+            match rows[at..].first_chunk::<4>() {
+                Some(&g) if at > 0 && self.precision == BuildPrecision::Sq8Sym => {
+                    if !self.sym4_of_row(p.a, g).into_iter().all(&mut take) {
+                        return;
+                    }
+                    at += 4;
+                }
+                _ => {
+                    if !take(self.dist_from(p, rows[at])) {
+                        return;
+                    }
+                    at += 1;
+                }
+            }
+        }
+    }
+
     /// The neighbor heuristic with the alpha prune over the first `n` candidates of `work.cn` (ascending by distance `work.cd`); the chosen rows
     /// go to `work.sel`. Returns how many. With alpha above 1 two passes, as `occlude_list` of DiskANN: the first keeps what alpha 1 keeps, the
     /// second fills what is left with candidates that pass at alpha. `fill` tops up with the nearest that were not chosen.
@@ -1768,17 +1940,18 @@ impl GraphBuilder {
             let mut ok = true;
             let mut later = two;
             let from_c = self.node_probe(c);
-            for j in 0..m {
-                let d = self.dist_from(&from_c, work.sel[j]);
-                if (if d >= 0.0 { d * self.alpha } else { d }) <= work.cd[i] {
+            let limit = work.cd[i];
+            self.dists_while(&from_c, &work.sel[..m], |d| {
+                if (if d >= 0.0 { d * self.alpha } else { d }) <= limit {
                     ok = false;
                     later = false;
-                    break;
+                    return false;
                 }
-                if two && d <= work.cd[i] {
+                if two && d <= limit {
                     ok = false;
                 }
-            }
+                true
+            });
             if ok {
                 work.sel.push(c);
                 m += 1;
@@ -1795,13 +1968,13 @@ impl GraphBuilder {
                 let c = work.cn[i];
                 let mut ok = true;
                 let from_c = self.node_probe(c);
-                for j in first..m {
-                    let d = self.dist_from(&from_c, work.sel[j]);
-                    if (if d >= 0.0 { d * self.alpha } else { d }) <= work.cd[i] {
-                        ok = false;
-                        break;
-                    }
-                }
+                let limit = work.cd[i];
+                self.dists_while(&from_c, &work.sel[first..m], |d| {
+                    // written as `<=` and negated, so that a NaN keeps the candidate, as before
+                    let occluded = (if d >= 0.0 { d * self.alpha } else { d }) <= limit;
+                    ok = !occluded;
+                    ok
+                });
                 if ok {
                     work.sel.push(c);
                     m += 1;
@@ -2685,6 +2858,48 @@ mod tests {
             }
         }
     }
+
+    /// `Sq8Sym` graphs with the two-pass rule, odd dimensions, and deleted rows. The hashes were printed by the code that scored one pair at
+    /// a time (463bc22b), so the four-row kernel must give its graph, byte for byte, on every CPU.
+    #[test]
+    fn the_sq8_sym_build_is_the_build_of_one_pair_at_a_time() {
+        let mut got = Vec::new();
+        for (dim, alpha) in [(37usize, 1.0f32), (101, 1.2)] {
+            for metric in [Metric::L2, Metric::Cosine, Metric::Dot] {
+                let mut p = GraphParams::defaults();
+                p.sq8 = true;
+                p.alpha = alpha;
+                p.build_precision = Some(BuildPrecision::Sq8Sym);
+                let row = |i: u64| -> Vec<f32> {
+                    (0..dim as u64)
+                        .map(|d| vec_of(i * 131 + d / 8)[(d % 8) as usize])
+                        .collect()
+                };
+                let mut b =
+                    GraphBuilder::new(dim, metric, Kernel::of(SumOrder::Scalar), &p).unwrap();
+                for i in 0..600u64 {
+                    b.add(i as i64, &row(i)).unwrap();
+                }
+                for o in (0..600).step_by(7) {
+                    b.tombstone(o);
+                }
+                for i in 600..900u64 {
+                    b.add(i as i64, &row(i)).unwrap();
+                }
+                got.push(graph_hash(&b.finish()));
+            }
+        }
+        assert_eq!(got, SYM_HASHES, "the Sq8Sym build changed");
+    }
+
+    const SYM_HASHES: [u64; 6] = [
+        6298351108655688021,
+        13323381826418451156,
+        9337818923606993308,
+        11124940541167361830,
+        7692768902722790217,
+        217688299831808748,
+    ];
 
     /// the SQ8 precisions need the codes
     #[test]

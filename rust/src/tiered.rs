@@ -149,6 +149,10 @@ type RowRef<'a> = (i64, u64, &'a [f32]);
 /// the vector of a row of a build, in stored form
 trait RowVector {
     fn vector(&self) -> Cow<'_, [f32]>;
+    /// the segment and row that the row comes from, when it comes from one
+    fn source(&self) -> Option<(&Segment, usize)> {
+        None
+    }
 }
 
 impl RowVector for &[f32] {
@@ -166,6 +170,46 @@ impl RowVector for SegmentRow<'_> {
     fn vector(&self) -> Cow<'_, [f32]> {
         self.0.row_vector(self.1)
     }
+    fn source(&self) -> Option<(&Segment, usize)> {
+        Some((self.0, self.1))
+    }
+}
+
+/// The layer 0 neighbors that each row of `others` has in its own segment, as ordinals of a builder that holds `first` rows and takes `others`
+/// next (`GraphBuilder::set_warm`): the neighbors that are not among `others` (hidden rows) are left out.
+fn old_neighbors<V: RowVector>(others: &[(i64, u64, V)], first: usize) -> (Vec<usize>, Vec<u32>) {
+    // per source segment, the ordinal of each of its rows that is among `others`
+    let mut at: Vec<(*const Segment, Vec<u32>)> = Vec::new();
+    for (i, other) in others.iter().enumerate() {
+        let Some((seg, row)) = other.2.source() else {
+            continue;
+        };
+        let key = std::ptr::from_ref(seg);
+        let j = at.iter().position(|a| a.0 == key).unwrap_or_else(|| {
+            at.push((key, vec![u32::MAX; seg.info().n]));
+            at.len() - 1
+        });
+        at[j].1[row] = (first + i) as u32;
+    }
+    let mut off = Vec::with_capacity(others.len() + 1);
+    let mut rows = Vec::new();
+    off.push(0);
+    for other in others {
+        if let Some((seg, row)) = other.2.source()
+            && let Some((_, map)) = at.iter().find(|a| a.0 == std::ptr::from_ref(seg))
+            && let Some(list) = seg
+                .edges0
+                .get(seg.off0[row] as usize..seg.off0[row + 1] as usize)
+        {
+            rows.extend(
+                list.iter()
+                    .filter_map(|&v| map.get(v as usize).copied())
+                    .filter(|&v| v != u32::MAX),
+            );
+        }
+        off.push(rows.len());
+    }
+    (off, rows)
 }
 
 /// the kind of a build, for the budget
@@ -721,6 +765,7 @@ impl TieredIndex {
                 tail: writer.tail.snapshot(),
                 frozen: crate::tail::TailRef::empty(),
                 live,
+                seg_live: crate::view::seg_live(&writer.segs),
                 dim,
                 metric,
                 kernel: Kernel::of(order),
@@ -1069,6 +1114,7 @@ impl TieredIndex {
                 .as_ref()
                 .map_or_else(crate::tail::TailRef::empty, TailWriter::snapshot),
             live: w.live,
+            seg_live: crate::view::seg_live(&w.segs),
             dim: self.dim,
             metric: self.metric,
             kernel: self.kernel,
@@ -1564,6 +1610,8 @@ impl TieredIndex {
             by_row.push(ver as i64);
         }
         drop(added);
+        let (off, old) = old_neighbors(others, base.rows());
+        b.set_warm(off, old);
         b.add_many(
             others.len(),
             &|i| (others[i].0, others[i].2.vector()),

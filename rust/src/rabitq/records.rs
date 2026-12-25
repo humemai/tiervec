@@ -1,19 +1,23 @@
 //! The 1-bit records of a sealed segment that holds SQ8 codes alone (`graph.sq8Only`, issue #803): per row the RaBitQ 1-bit code of its
-//! decoded 8-bit row and three factors, side by side, so that the walk of layer 0 reads one place per row and scores four rows at a time.
+//! decoded 8-bit row, three factors, and the popcount of the code, side by side, so that the walk of layer 0 reads one place per row and scores
+//! four rows at a time.
 //! They are derived from the segment's codes, live in memory only, and are in no file and no fingerprint.
 //!
 //! The estimate and its bound are those of `RabitqCodes::estimate`, about one centroid for all rows of the segment. The rows are the decoded
 //! codes, so the bound is about the distance that the walk computes on the 8-bit codes, not about the vector that was added.
+//! Under cosine that distance takes the row at length 1 (`sq8mean::unit_scale`) and the records do not: the two differ by about one part
+//! in ten thousand, about a hundredth of the bound.
 //!
-//! A record is `code_bytes` of code and then three f32: the term that does not depend on the code (`nr^2` for L2, `<r, c>` else),
-//! `nr / kappa`, and `nr * err`. The popcount of the code, which the estimator needs, is counted by the kernel.
+//! A record is `code_bytes` of code and then four words of 4 bytes: three f32 (the term that does not depend on the code, `nr^2` for L2 and
+//! `<r, c>` else; `nr / kappa`; `nr * err`) and the popcount of the code as a u32, which the estimator needs. Storing it makes a record 4
+//! bytes longer and saves a fifth of the kernel's counting: a walk took about 4% less CPU time (tiervec#752, 1M rows of 768 dimensions).
 
 use super::{Rabitq, RabitqQuery, add_to, average};
 use crate::rows::Rows;
 use crate::segment::{Metric, RABITQ_SEED, Sq8};
 
-/// bytes of the factors behind the code of a record
-const FACTORS: usize = 12;
+/// bytes of the factors and the popcount behind the code of a record
+const FACTORS: usize = 16;
 
 /// The quantizer of a segment's records and the records, one a row, in chunks that a merge by insertion shares (`rows.rs`).
 pub(crate) struct OneBit {
@@ -132,8 +136,9 @@ impl OneBit {
     }
 
     #[inline(always)]
-    fn finish(&self, q: &RabitqQuery, rec: &[u8], ipu: u32, sumu: u32) -> (f32, f32) {
+    fn finish(&self, q: &RabitqQuery, rec: &[u8], ipu: u32) -> (f32, f32) {
         let f: &[[u8; 4]] = rec[self.rq.code_bytes()..].as_chunks::<4>().0;
+        let sumu = u32::from_le_bytes(f[3]);
         let (add, scale, err) = (
             f32::from_le_bytes(f[0]),
             f32::from_le_bytes(f[1]),
@@ -153,8 +158,8 @@ impl OneBit {
     /// The estimate of the walk's distance (smaller is nearer) to one row, and its error bound.
     pub(crate) fn estimate(&self, q: &RabitqQuery, row: usize) -> (f32, f32) {
         let rec = self.rows.row(row);
-        let [(ipu, sumu)] = self.sums([&rec[..self.rq.code_bytes()]], &q.q);
-        self.finish(q, rec, ipu, sumu)
+        let [ipu] = self.sums([&rec[..self.rq.code_bytes()]], &q.q);
+        self.finish(q, rec, ipu)
     }
 
     /// `estimate` of four rows, with the same bits
@@ -162,12 +167,12 @@ impl OneBit {
         let rec = rows.map(|r| self.rows.row(r as usize));
         let cb = self.rq.code_bytes();
         let sums = self.sums(rec.map(|r| &r[..cb]), &q.q);
-        std::array::from_fn(|i| self.finish(q, rec[i], sums[i].0, sums[i].1))
+        std::array::from_fn(|i| self.finish(q, rec[i], sums[i]))
     }
 
-    /// `(sum of popcount(code & plane k) << k, popcount(code))` of each code
+    /// `sum of popcount(code & plane k) << k` of each code
     #[inline(always)]
-    fn sums<const N: usize>(&self, codes: [&[u8]; N], planes: &[u8]) -> [(u32, u32); N] {
+    fn sums<const N: usize>(&self, codes: [&[u8]; N], planes: &[u8]) -> [u32; N] {
         #[cfg(target_arch = "x86_64")]
         if self.wide {
             let cb = self.rq.code_bytes();
@@ -175,16 +180,7 @@ impl OneBit {
             // SAFETY: `wide` says an AVX form of `forms`, which is handed out on a CPU with AVX2 only, and the lengths are checked
             return unsafe { sums_avx2(codes, planes) };
         }
-        codes.map(|c| {
-            (
-                (self.rq.form.dot1)(c, planes),
-                c.as_chunks::<8>()
-                    .0
-                    .iter()
-                    .map(|&w| u64::from_le_bytes(w).count_ones())
-                    .sum(),
-            )
-        })
+        codes.map(|c| (self.rq.form.dot1)(c, planes))
     }
 }
 
@@ -198,11 +194,13 @@ impl Rabitq {
         };
         let (bytes, factors) = out.split_at_mut(code.len());
         bytes.copy_from_slice(code);
+        let ones: u32 = code.iter().map(|b| b.count_ones()).sum();
+        let words = [add, f.nr * f.inv_kappa, f.nr * f.err].map(f32::to_le_bytes);
         for (to, x) in factors
             .chunks_exact_mut(4)
-            .zip([add, f.nr * f.inv_kappa, f.nr * f.err])
+            .zip(words.into_iter().chain([ones.to_le_bytes()]))
         {
-            to.copy_from_slice(&x.to_le_bytes());
+            to.copy_from_slice(&x);
         }
     }
 }
@@ -213,10 +211,10 @@ impl Rabitq {
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,popcnt")]
 #[allow(unused_unsafe)]
-unsafe fn sums_avx2<const N: usize>(codes: [&[u8]; N], planes: &[u8]) -> [(u32, u32); N] {
+unsafe fn sums_avx2<const N: usize>(codes: [&[u8]; N], planes: &[u8]) -> [u32; N] {
     use std::arch::x86_64::*;
     let n = codes[0].len();
-    let mut out = [(0u32, 0u32); N];
+    let mut out = [0u32; N];
     let mut at = 0;
     // SAFETY: every load reads 32 bytes below `n` of a code or of a plane (the planes hold `4 * n` bytes), as the caller checked
     unsafe {
@@ -232,7 +230,6 @@ unsafe fn sums_avx2<const N: usize>(codes: [&[u8]; N], planes: &[u8]) -> [(u32, 
             _mm256_add_epi8(_mm256_shuffle_epi8(lut, lo), _mm256_shuffle_epi8(lut, hi))
         };
         let mut dot = [zero; N];
-        let mut ones = [zero; N];
         while at + 32 <= n {
             let p: [__m256i; 4] =
                 std::array::from_fn(|k| _mm256_loadu_si256(planes.as_ptr().add(k * n + at).cast()));
@@ -243,15 +240,13 @@ unsafe fn sums_avx2<const N: usize>(codes: [&[u8]; N], planes: &[u8]) -> [(u32, 
                     w = _mm256_add_epi8(_mm256_add_epi8(w, w), count(_mm256_and_si256(c, p[k])));
                 }
                 dot[i] = _mm256_add_epi64(dot[i], _mm256_sad_epu8(w, zero));
-                ones[i] = _mm256_add_epi64(ones[i], _mm256_sad_epu8(count(c), zero));
             }
             at += 32;
         }
         for i in 0..N {
-            for (v, o) in [(dot[i], &mut out[i].0), (ones[i], &mut out[i].1)] {
-                let s = _mm_add_epi64(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
-                *o = (_mm_cvtsi128_si64(s) + _mm_extract_epi64(s, 1)) as u32;
-            }
+            let v = dot[i];
+            let s = _mm_add_epi64(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
+            out[i] = (_mm_cvtsi128_si64(s) + _mm_extract_epi64(s, 1)) as u32;
         }
     }
     while at < n {
@@ -259,9 +254,8 @@ unsafe fn sums_avx2<const N: usize>(codes: [&[u8]; N], planes: &[u8]) -> [(u32, 
             |s: &[u8], a: usize| u64::from_le_bytes(s[a..a + 8].try_into().expect("8 bytes"));
         for i in 0..N {
             let c = word(codes[i], at);
-            out[i].1 += c.count_ones();
             for k in 0..4 {
-                out[i].0 += (c & word(planes, k * n + at)).count_ones() << k;
+                out[i] += (c & word(planes, k * n + at)).count_ones() << k;
             }
         }
         at += 8;

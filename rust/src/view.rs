@@ -184,6 +184,11 @@ impl SealedPart {
     }
 }
 
+/// The visible rows of each segment, for a view that is made now: under the write lock, where no mark changes meanwhile.
+pub(crate) fn seg_live(segs: &[Arc<SealedPart>]) -> Box<[usize]> {
+    segs.iter().map(|p| p.rows() - p.dead()).collect()
+}
+
 /// What a search reads: an immutable value, shared by `Arc`. `TieredIndex::view` returns the current one; a search on it answers as of its
 /// version, however much is written afterwards.
 pub struct View {
@@ -195,6 +200,8 @@ pub struct View {
     pub(crate) frozen: TailRef,
     /// the live ids at this version
     pub(crate) live: usize,
+    /// the rows of each segment of `segs` that are visible at this version, counted when the view was made
+    pub(crate) seg_live: Box<[usize]>,
     pub(crate) dim: usize,
     pub(crate) metric: Metric,
     pub(crate) kernel: Kernel,
@@ -261,6 +268,12 @@ impl View {
         self.segs.iter().map(|p| &p.segment).collect()
     }
 
+    /// the rows of `part`, a segment of this view, that are visible at its version
+    fn live_in(&self, part: &Arc<SealedPart>) -> usize {
+        let at = self.segs.iter().position(|p| Arc::ptr_eq(p, part));
+        at.map_or(0, |i| self.seg_live[i])
+    }
+
     /// the live rows of the tail at this version
     pub fn tail_rows(&self) -> usize {
         self.tail.rows() + self.frozen.rows()
@@ -312,6 +325,7 @@ impl View {
                 filter: params.filter,
                 at: self.at,
                 context: params.context,
+                integer: params.integer_tail,
             };
             // the active tail, then the frozen one: the rows that a seal holds are older than those of the active tail, and a row that was
             // replaced in either is retired in it at the version of the write
@@ -351,6 +365,7 @@ impl View {
             .map(|s| Source {
                 segment: &s.segment,
                 hidden: s.hidden_at(self.at),
+                live: self.live_in(s),
                 ef: if size_sum > 0 {
                     k.max((ef as u64 * s.segment.info().n as u64).div_ceil(size_sum) as usize)
                 } else {

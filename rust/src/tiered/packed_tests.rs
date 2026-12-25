@@ -383,6 +383,7 @@ fn a_merge_gives_the_segment_of_an_fp32_held_build_in_both_modes() {
                     };
                     let bits = big.hidden_bits();
                     b.delete_rows(&bits);
+                    warm_start(&mut b, big.rows(), &parts[1]);
                     rows = visible(&parts[1]);
                 } else {
                     rows = parts.iter().flat_map(|p| visible(p)).collect();
@@ -398,6 +399,22 @@ fn a_merge_gives_the_segment_of_an_fp32_held_build_in_both_modes() {
             }
         }
     }
+}
+
+/// what `build_inserted` does before it adds the rows of `small` (its visible ones, in version order) to a copy of a graph of `first` rows
+fn warm_start(b: &mut GraphBuilder, first: usize, small: &SealedPart) {
+    let bits = small.hidden_bits();
+    let versions = small.segment.versions.as_ref().expect("versions");
+    let mut rows: Vec<(i64, u64, super::SegmentRow<'_>)> = (0..small.rows())
+        .filter(|&r| bits[r >> 6] >> (r & 63) & 1 == 0)
+        .map(|r| {
+            let row = super::SegmentRow(&small.segment, r);
+            (small.segment.ids[r], versions[r] as u64, row)
+        })
+        .collect();
+    rows.sort_by_key(|r| r.1);
+    let (off, old) = super::old_neighbors(&rows, first);
+    b.set_warm(off, old);
 }
 
 /// every live id is found by its own vector, and no deleted one is returned
@@ -746,6 +763,7 @@ fn codes_only_builds_give_the_graph_of_an_sq8sym_build_that_holds_the_fp32_rows(
                         .unwrap();
                     let bits = big.hidden_bits();
                     b.delete_rows(&bits);
+                    warm_start(&mut b, big.rows(), &parts[1]);
                     visible(&parts[1])
                 } else {
                     // a rebuild of decoded codes keeps the mean of the input with the most visible rows

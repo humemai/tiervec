@@ -541,11 +541,11 @@ case "$KIND_OF_OUT" in
         }
         for x in "${labels[@]}"; do
             if [ "$x" = pick ]; then # a RaBitQ row that outgrew its reserve runs again with a larger one before the pick, as in the real chain
-                while IFS=$'\t' read -r name lib params; do
-                    [ "$lib" = rabitq ] || continue
-                    p="$(uv run --no-project python -I -B "$HERE/pick.py" room "$d/kit/results/$name-write" "$params")" || fail "rehearsal: cannot read $name-write"
+                while IFS= read -r name; do
+                    [[ "$name" == rabitq-* ]] || continue
+                    p="$(uv run --no-project python -I -B "$HERE/pick.py" room "$d/kit/results/$name-write" "${SETTING[${name%-t1}]}")" || fail "rehearsal: cannot read $name-write"
                     [ -z "$p" ] || step "$name-room-write"
-                done < "$d/kit/settings.tsv"
+                done < "$d/kit/second.tsv"
             fi
             step "$x"
             # there is no pick-1m here, so of a library with two build efforts only round 1 of the 1m write test can run: said right after the pick
@@ -768,6 +768,7 @@ case "$KIND_OF_OUT" in
         [ -x "$D" ] || refuse "run OUT=build first"
         picked_is_current || refuse "run OUT=pick first"
         t="$WORK/tmp/truth-smoke.bin"; p="$WORK/tmp/aging-pool-smoke.bin"; ta="$WORK/tmp/truth-smoke-aging.bin"
+        rm -f "$t" "$p" "$ta" # their names do not say what they were made with: made again each time
         gen "$POOL_DEV" "$QUERIES_SOURCE" "$SMOKE_N" "$SMOKE_OPS" write "$TUNE_SEED" "$t" "${DEV_RANGES[@]}" || fail truth
         aging_pool "$POOL_DEV" "$SMOKE_N" "$SMOKE_AGING_OPS" "$TUNE_SEED" "$SMOKE_SETTLE_OPS" "$p" || fail "aging pool"
         gen "$p" "$QUERIES_SOURCE" "$SMOKE_N" "$SMOKE_AGING_OPS" aging "$TUNE_SEED" "$ta" --settle-ops "$SMOKE_SETTLE_OPS" "${DEV_RANGES[@]}" || fail "truth of the aging stream"

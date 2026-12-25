@@ -288,11 +288,24 @@ def run_env(env):
 def neighbourhood(cells, names):
     """Whether the runs of a table had the same resources, and what each one ran into."""
     runs = {label: v for n in names if n in cells for label, v in cells[n]["env"].items()}
-    kinds = sorted({v[0] for v in runs.values()})
-    if len(kinds) == 1 and "not recorded" not in kinds:
-        print(f"Equal resources: **yes**, all {len(runs)} runs had {kinds[0]}.\n")
+    # two differences are by the rules and are said apart: rabitq claims more memory (the driver keeps every row for it), and a setting picked with 1
+    # thread runs with 1. Everything else, and the memory of all the others, must be one and the same
+    memory = re.compile(r", memory\.max [^,]*, memory_gb [^,]*, expect_gb [^,]*")
+    kinds, claims = set(), {}
+    for n in names:
+        for v in cells.get(n, {}).get("env", {}).values():
+            said = memory.search(v[0])
+            claims.setdefault("rabitq" if n == "rabitq" else "every other", set()).add(said.group(0).lstrip(", ") if said else "")
+            kinds.add(re.sub(r", threads \d+", "", memory.sub("", v[0])))
+    threads = {n: sorted({m for v in cells[n]["env"].values() for m in re.findall(r", threads (\d+)", v[0])}) for n in names if n in cells}
+    one = [n for n, t in threads.items() if t == ["1"]]
+    mixed = len({x for n, t in threads.items() if n not in one for x in t}) > 1 or any(len(t) > 1 for t in threads.values())
+    if len(kinds) == 1 and "not recorded" not in kinds and not mixed and all(len(c) == 1 for c in claims.values()):
+        said = "; ".join(f"{who}: {next(iter(c))}" for who, c in sorted(claims.items()) if next(iter(c)))
+        print(f"Equal resources: **yes**, all {len(runs)} runs had {next(iter(kinds))}. Memory by the rules: {said or 'not recorded'}."
+              + (f" With 1 thread, as picked: {', '.join(one)}." if one else "") + "\n")
     else:
-        print("Equal resources: **NO**: " + " / ".join(kinds) + "\n")
+        print("Equal resources: **NO**: " + " / ".join(sorted({v[0] for v in runs.values()})) + "\n")
     print("| run | times held back by the 2-core limit | seconds held back, whole run | seconds held back in the stream | other programs, mean cores |\n|---|---|---|---|---|")
     for label, (_, times, secs, others, in_the_stream) in runs.items():
         shown = ["not measured" if x is None else f"{x:.{d}f}" for x, d in ((times, 0), (secs, 1), (in_the_stream, 1), (others, 2))]
@@ -340,7 +353,7 @@ def read(kit, names):
         cell["env"][d.name] = (*cell["env"][d.name][:4], stream_throttled(r))
         # the driver says how long the save after the load took on stderr only, which the run's console.txt holds
         console = (d / "console.txt").read_text(errors="replace") if (d / "console.txt").is_file() else ""
-        said = re.findall(r"^saved after the load: \d+ bytes on disk in ([0-9.]+)s$", console, re.M)
+        said = re.findall(r"^saved after the load: \d+ bytes in ([0-9.]+)s$", console, re.M)
         r["save_s"] = float(said[-1]) if said else None
         if r.get("result_version") != RESULT_VERSION:
             sys.exit(f"summary: {d.name} on {host}: result_version {r.get('result_version')}, the kit reads {RESULT_VERSION} only")

@@ -61,7 +61,7 @@ def say(cases, env=None):
                     (d / "LINE").write_text(line + "\n")
                     (d / "HOST").write_text("made-up\n")
                     (d / "env.txt").write_text("resources: made up\n")
-                    (d / "console.txt").write_text("error: boom in the last step\nCLEAN FAIL x: no result row\n" if failed and one == "program failed" else "" if failed or not one["size_after_load"] else "saved after the load: 5000000 bytes on disk in 1.5s\n")
+                    (d / "console.txt").write_text("error: boom in the last step\nCLEAN FAIL x: no result row\n" if failed and one == "program failed" else "" if failed or not one["size_after_load"] else "saved after the load: 5000000 bytes in 1.5s\n")
                     (d / "result.jsonl").write_text("" if failed else json.dumps(one) + "\n")
         (kit / "names.tsv").write_text("".join(names))
         (kit / "chosen.tsv").write_text("")
@@ -472,6 +472,27 @@ def test_a_run_without_a_result_line_shows_as_failed_with_its_reason():
     out = say({("faiss", "100k"): {"write": [row(), row(), "program failed"], "aging": row()}})
     assert "- faiss-100k-write-p-r3: FAILED, program failed (it said: error: boom in the last step)" in out
     assert "faiss: a run crashed" in part(out, "### Places in the database test from 100k")
+
+
+def test_equal_resources_allows_what_the_rules_say():
+    line = "resources: cpu 2, core type p, cpu.max 200000 100000, memory.max {m}, memory_gb {g}, expect_gb 2.5, threads {t}, WORK w on device 1\n"
+    cell = lambda g, t=2: {"env": {f"r{g}{t}": (line.format(m=g, g=g, t=t).split(": ", 1)[1].strip(), 0, 0.0, 0.0, 0.0)}}  # noqa: E731
+    import contextlib
+    import io
+
+    def said(cells):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            summary.neighbourhood(cells, list(cells))
+        return out.getvalue()
+
+    assert "Equal resources: **yes**" in said({"faiss": cell(6), "vsag": cell(6, 1), "rabitq": cell(7)})
+    assert "Equal resources: **NO**" in said({"faiss": cell(6), "vsag": cell(12), "rabitq": cell(7)})
+
+
+def test_the_save_line_is_the_drivers():
+    said = re.search(r'"(saved after the load: \{\} bytes[^"]*)"', (HERE.parents[1] / "src" / "driver.rs").read_text()).group(1)
+    assert said == "saved after the load: {} bytes in {save_s:.1}s", said
 
 
 def test_memory_kill():

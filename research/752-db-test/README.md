@@ -1,0 +1,106 @@
+# The database test: vector index libraries inside SQLite (tiervec#752)
+
+The bake-off compares libraries alone. This test puts them into SQLite, because the engine to pick is the one that makes the best vector database, beside tables, graph, and text in one file. It reuses the bake-off's adapters ([`bakeoff.h`](../752-core-bakeoff/include/bakeoff.h)), its streams, exact answers, filtered workload, pacing, and scorer ([`stream-common`](../stream-common)). Nothing here is timed on a laptop.
+
+## Database
+
+The rows are the truth: `items(id, owner, v)` holds fp32 vectors, `docs(id, stamp)` stands for the other data. Every add, update, and delete is one durable transaction. The same settings for every engine:
+
+`journal_mode=WAL`, `synchronous=NORMAL` (`FULL` as a second case at 100K), `page_size=4096` with 8 reserved bytes and the `cksumvfs` page checksum, `cache_size=-32768` on the writer, `mmap_size=0`, `wal_autocheckpoint=1000`, `journal_size_limit=64 MiB`, `foreign_keys=ON`, `busy_timeout=5000` (a writer that times out tries again; the wait counts), one writer, readers for searches.
+
+A `kill -9` loses no committed transaction with either `NORMAL` or `FULL`. Only `FULL` keeps every commit through a power cut.
+
+## Data
+
+Main runs take rows from 5,000,000 of the 10M prefix on. Queries 3000 to 3999 are scored (1,000 at each checkpoint) and 500 to 1499 choose the effort; the stream's own searches read the others. The harness reads the scored queries first and the effort queries last in its query file (`--scored`, `--tune-queries`), and the kit writes that file and the write pool with `dbtest slice`. Development runs stay in the first 1,000,000 rows. `gen` writes `key.json` beside the exact answers (sizes, seed, mix, settle, metric, query ranges, a mark of the pool and query files), and `run` refuses answers whose key differs.
+
+## Three ways to connect an engine (`--mode`)
+
+| mode | what it is |
+|---|---|
+| `common` | The same code for every library. Index in memory. Triggers name each changed row in `ix_log` in the row's transaction. The index is changed after the commit, so a rolled back transaction never reaches it. A save every `--save-every` changed rows (default a tenth of n) and at a clean close: written to a temporary directory, synced, renamed to `save-<last log entry>`, then the log is cut. Open: newest save whose checksums match, loaded from a private copy (a library may write into what it loads; the copy is part of the open time), then replay. No usable save, or a library without one (DiskANN3): build from the table, and the result says so. A save is never newer than the table: before one is published, a commit with `synchronous=FULL` makes every change it holds durable, and at open a save beyond the log's last entry is not used. Working copies that a killed process left behind are removed at open. |
+| `own` | The engine's native storage in the file. Only tiervec's SQLite adapter (codes and graph in tables, its own triggers, maintenance on a second thread). Another native store is one more module behind the `Engine` trait. |
+| `vec1` | The reference: what HumemDB ships today, `vec1` with a flat index (exact); its trained index (`{"index":"ivf"}`) can be run by hand. Not a candidate and not tuned. |
+
+## What one `run` measures
+
+| step | figures |
+|---|---|
+| First build of the index while the write mix goes on | time, longest and p99 write wait, memory, changes that wait |
+| Build with nothing else going on | time, memory |
+| Effort | the least of the engine's grid with recall 0.97 on tuning queries (the bake-off's rule) |
+| Paced stream (`write` or `aging`) with ten checkpoints, then the work still owed, a save, and a WAL checkpoint | search, add, update, and delete p50, p99, and slowest from the time the operation was due, lowest recall, deleted rows returned, memory, CPU, bytes written |
+| At rest after the stream | resident memory after the allocator gives back what it can |
+| Filtered search at the first and last checkpoint | top 10 among the rows of one owner (about 1%, 10%, and 50% of rows), recall against the exact answer over the allowed live rows, p50 and p99 |
+| Size | every file in the database's directory |
+| Rebuild while searches and writes go on | time, memory, search p50 and write waits, recall after |
+| Rollback, mixed transaction, visibility | a rolled back change leaves no trace; after each commit a new row is found at once and a deleted one is not |
+| Open in a new process, after a clean close and after `kill -9` | time to the first correct search, source, memory, committed rows missing, deleted rows returned, recall |
+
+## How things are counted
+
+The same for every engine, one process per engine in its own control group.
+
+| what | how |
+|---|---|
+| Three rows of memory | the whole process, SQLite's own part (page cache included), and the engine and the rest (the difference), at rest and at the peak of the writes |
+| Memory | resident anonymous + mapped files + shared memory of the whole process. The peak of each phase is the kernel's (`VmHWM`), so a short one is not missed; the three parts and SQLite's own (`sqlite3_memory_used`, page cache included) are sampled every 5 ms. `memory.peak` of the group, which also counts the file cache, is beside it. `held_vector_bytes` is the float vectors the caller must keep for the engine |
+| Benchmark's own share | resident memory before the engine opens, taken out in the table; the rest of it (stream maps, answers) shows in the baseline |
+| Baseline (`--mode none`) | the same table and vectors with no vector index: the table shows each total and, in brackets, what the index adds |
+| CPU | user and system time of the group for the phase, every thread, with the owed work waited for; the checks' own time (main thread) and the memory sampler's are taken out |
+| Disk | database, WAL, and every index file after a checkpoint, and the folder's largest size during a phase (sampled every 200 ms), both in allocated blocks; all bytes written in the phase (`/proc/self/io`). The pool is read with `pread` and never mapped |
+| Time | a write until its `COMMIT` has returned and the index has the change; a search until the caller has the ids of live rows |
+| Versions | every line carries a hash of the harness's sources and of the adapter; `summary.py` refuses mixed versions or groups |
+| Cross-check | `crosscheck.py` reads `/proc` and the group from a separate process and compares peaks, CPU, and bytes with the line |
+
+Heat: in a kit, a timed run whose processor package was throttled by heat for more than 1% of its measured time is not counted and runs again, the same for every engine; the summary shows the throttled seconds of every counted run.
+
+Limits as in the clean kit: recall at least 0.95, search p99 at most 100 ms, no operation of 1 s or more. Sizes later: 100K, 1M, 10M, on 2 cores with the library test's memory limit. Memory is that of the whole process, because the other data needs room too.
+
+## Filtered search
+
+| filter | how | engines |
+|---|---|---|
+| `post` | search wider (twice the rows that hold 10 allowed ones on average), then SQL keeps the allowed ids. Any condition. Filters after the search. | all |
+| `tag` | the engine's own filter inside its search, over the owner it was given at write time. Only a condition known when the row is written. | libraries with `bk_search_filtered` (tiervec, FAISS, DiskANN3: inside the graph walk), tiervec's own way (inside the walk), `vec1` (its meta column) |
+| `set` | SQL lists the allowed ids, the walk takes that list. Any condition. | tiervec's own way only: the C interface has no call for an id list |
+
+## Where the comparison could be unfair
+
+- The engines are tiervec (both ways, and its own way both with sealed segments and with one graph that grows), FAISS, Qdrant's segment, DiskANN3 with no save (built again at every open, and the line says so), our DiskANN3 provider with save and load (redo log off), and `vec1`. `faiss-list` and `diskann3-list` are the FAISS adapter and our DiskANN3 provider behind an exact float32 list of the newest 500 rows ([newest-list](../752-core-bakeoff/adapters/newest-list/README.md)), as tiervec's tail: a write goes to the list and maintenance moves it into the library. RaBitQ-Library and VSAG are not in the kit. Each engine's params and threads are one line of [`engines.tsv`](engines.tsv); the lines there are first choices, not the library test's pick.
+
+- The `own` way exists for tiervec only, and was developed in this repository. It was built for this database, the common way is a small generic layer.
+- `tiervec-own` and `tiervec-own-grow` run with a tail limit of 500 and a build effort of 140; `tiervec-common` runs the default tail limit and build effort (2000 and 200).
+- The table's "search beside a writer": the common way shows the library's own claim (`search_beside_write`; without it a search waits for the writer's lock; this harness runs one call at a time); tiervec's own way and `vec1` are tried, with a search on a second connection while a write transaction is open. "update in place" is what the harness does on an update of a vector: the library's own update, or a delete and an add.
+- tiervec had more tuning than the libraries (see the clean kit). Each engine runs one setting here.
+- Common way: an engine that sets its size in advance is told the rows it is built from plus 40% for the write mix (the table grows while a rebuild goes on) and plus 15% for the aging stream (`--headroom`); the library driver tells it 1.05 times the peak.
+- Common way: a save blocks writes and searches (the interface allows nothing beside `bk_save`), so a library with a slow or large save pays in the slowest operation. One save interval for all.
+- Common way: a build first writes all vectors from the table to a file and reads that through a mapping, so its bytes written include the file and its peak includes the pages in use. The own way reads the table in parts.
+- Common way: the index is private to the writer's process, so a second connection sees the rows but cannot search them through it. The own way and `vec1` are checked from a second handle too.
+- Common way: the interface does not save owner tags, so after a load only `post` works.
+- Common way: a search does not see the changes of the transaction that is still open, and another process cannot see the index at all. The own way has neither limit.
+- The own way is run with 8-bit codes only, as in the library test. It could rank candidates again from the table; no library in the common way does that.
+- RaBitQ's index keeps pointers to its caller's vectors and does not save them: after a reopen it serves and takes writes, but it cannot clean up deleted rows until it is built again from the table.
+- Filtered answers are scored on 100 queries, not 1,000.
+- The `post` filter is told the share of allowed rows. A real database would have to estimate it.
+- `vec1` keeps its own second copy of every vector, and its build holds the write lock.
+
+## Not measured
+
+Power cuts (only process kills; a save newer than the table is tested by renaming one). A cold page cache (the open times are with the file cache warm). Several writing processes, and searches from several threads at once. The first build and the rebuild use one write mix at the stream's rate (200 operations a second for the write mix, 300 for aging), not the full stream; at most a twentieth of the table (1,000 rows at least) of the rows it adds are live at once: from there on a new add is a delete instead, the same for every engine, and the result line says `added_rows_held`. The filtered test uses one condition (an owner column) and no filtered search after a rebuild. No filtered search in the `aging` stream. Kill moments are random, not placed at each step of a save.
+
+## Run
+
+```
+bash run_check.sh                          # adapter, fmt, clippy, tests with kill -9
+bash kit.sh build                          # harness and the adapters
+POOL=P QUERIES=Q bash kit.sh parity OUT    # recall against the library driver at 20,000 rows, same effort (MIX=aging: the aging stream)
+POOL=P QUERIES=Q bash kit.sh run OUT       # baseline and every engine of engines.sh, 100,000 rows; table in OUT/table.md (settings: engines.tsv)
+dbtest run --mode vec1 ...                 # the vec1 reference
+```
+
+`P` and `Q` are big-ann style files (`u32 n, u32 d`, then `f32`); `Q` holds 5,000 queries. For the aging stream, make its pool first (`dbtest aging-pool --pool P --out A --n N --ops O --seed S`), then give `--pool A --mix aging` to `gen` and `run`. `vendor/` holds `vec1` and `cksumvfs` as HumemDB ships them ([`vendor/PIN`](vendor/PIN)).
+
+The queries must come from the same embedding set as the pool: with a pool of another set every engine falls short of the recall it has in the library test, and nothing else looks wrong.
+
+The kits for a benchmark host are [`kits/db-test-752-100k`](kits/db-test-752-100k) and [`kits/db-test-752-1m`](kits/db-test-752-1m).

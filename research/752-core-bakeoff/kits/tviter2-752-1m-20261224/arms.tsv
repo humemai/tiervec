@@ -1,0 +1,29 @@
+# name<TAB>commit<TAB>params[<TAB>arm it is compared with; else base]. Not in SHA256SUMS: append lines.
+base	eed77cb7d50fe618e730a7cda97e863846f6b327	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT"}
+main	5d0514ebe711ee0992a8f5c680a18ccb34eb5e09	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT"}
+loop	cc272d72381637bf00aa4594aacef5389664283e	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT"}	main
+tail500	eed77cb7d50fe618e730a7cda97e863846f6b327	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500}
+tail1000	eed77cb7d50fe618e730a7cda97e863846f6b327	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":1000}
+onegraph	eed77cb7d50fe618e730a7cda97e863846f6b327	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","maxSegments":1,"tailLimit":5000}
+beam	b56d1132aaf269452092f343643e3ccf519d41b8	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT"}
+beam500	b56d1132aaf269452092f343643e3ccf519d41b8	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500}	tail500
+m32	eed77cb7d50fe618e730a7cda97e863846f6b327	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","graph.M":32}
+beamint500	df9bb0ab656d3a665863130eeb8f918ff9be8c35	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500}	beam500
+beamint500r5	df9bb0ab656d3a665863130eeb8f918ff9be8c35	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500,"mergeTriggerRatio":0.05}	beamint500
+beamprop500	385ce502a6e40a5d962d3e7d79b41db037761079	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500}	beamint500
+pop500	105021e84bfa53059180924c086c9d71ba98234d	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500}	beamprop500
+efc100	385ce502a6e40a5d962d3e7d79b41db037761079	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500,"graph.efConstruction":100}	beamprop500
+efc140	385ce502a6e40a5d962d3e7d79b41db037761079	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500,"graph.efConstruction":140}	beamprop500
+norm500	463bc22bad11759abff944cdb7574fac84c77bc4	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500}	pop500
+norm140	463bc22bad11759abff944cdb7574fac84c77bc4	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500,"graph.efConstruction":140}	efc140
+norm100	463bc22bad11759abff944cdb7574fac84c77bc4	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500,"graph.efConstruction":100}	efc100
+norm120	463bc22bad11759abff944cdb7574fac84c77bc4	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500,"graph.efConstruction":120}	norm140
+norm120a11	463bc22bad11759abff944cdb7574fac84c77bc4	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500,"graph.efConstruction":120,"graph.alpha":1.1}	norm120
+warm140	1b20479798aff2f7c704bed2f225464ad84911ef	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500,"graph.efConstruction":140}	norm140
+warm100	1b20479798aff2f7c704bed2f225464ad84911ef	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500,"graph.efConstruction":100}	norm100
+warm70	1b20479798aff2f7c704bed2f225464ad84911ef	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500,"graph.efConstruction":70}	warm100
+grow200	d64267183ee39173978ff84b7f9c20c08b123316	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"GROW","tailLimit":500,"deadFraction":0.1}	pop500
+grow140	d64267183ee39173978ff84b7f9c20c08b123316	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"GROW","tailLimit":500,"deadFraction":0.1,"graph.efConstruction":140}	efc140
+grow100	d64267183ee39173978ff84b7f9c20c08b123316	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"GROW","tailLimit":500,"deadFraction":0.1,"graph.efConstruction":100}	efc100
+next140	284257f94bc4e5fab61afd7e09952301a833745f	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500,"graph.efConstruction":140}	warm140
+next100	284257f94bc4e5fab61afd7e09952301a833745f	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500,"graph.efConstruction":100}	warm100

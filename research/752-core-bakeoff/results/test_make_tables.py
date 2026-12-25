@@ -18,8 +18,13 @@ def test_stored_form_comes_from_params_and_adapter_defaults():
     assert m.stored_form("tiervec", {}) == "32-bit floats only"
     assert m.stored_form("faiss", {"index": "hnswsq"}) == "8-bit codes, 32-bit recheck"
     assert m.stored_form("faiss", {"index": "hnswsq", "rerank_k": 0}) == "8-bit codes only"
+    assert m.stored_form("faiss", {"index": "hnswrabitq", "nb_bits": 8, "rerank_k": 0}) == "8-bit codes only"
+    assert m.stored_form("vsag", {"base": "rabitq8"}) == "8-bit codes only"
     assert m.stored_form("diskann3", {"repr": "scalar", "bits": 8}) == "8-bit codes, 16-bit recheck"
     assert m.stored_form("qdrant", {}) == "8-bit codes, 32-bit recheck"
+    assert m.stored_form("qdrant", {"quantization": "tq8only", "rescore": False}) == "8-bit codes only"
+    assert m.stored_form("qdrant", {"quantization": "tq8only"}) == "8-bit codes only"
+    assert m.stored_form("qdrant", {"quantization": "tq1tq8", "oversampling": "beam"}) == "1-bit codes, 8-bit recheck"
     assert m.stored_form("lucene", {"format": "sq", "encoding": "UNSIGNED_BYTE"}) == "8-bit codes, 32-bit recheck"
     assert m.stored_form("scann", {"reorder": "int8"}) == "4-bit codes, 8-bit recheck"
 

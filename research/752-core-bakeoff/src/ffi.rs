@@ -42,6 +42,12 @@ pub struct Fns {
     pub close: unsafe extern "C" fn(Handle) -> c_int,
 }
 
+/// Reads rows `first .. first + count` for `bk_build_from`.
+pub type RowsFn = unsafe extern "C" fn(*mut std::ffi::c_void, u64, u64) -> *const f32;
+/// `bk_build_from` (bakeoff.h, optional).
+pub type BuildFrom =
+    unsafe extern "C" fn(Handle, u64, *const u64, RowsFn, *mut std::ffi::c_void, u64) -> c_int;
+
 /// The optional entry points of a filtered search (bakeoff.h): all three or none.
 pub struct Tagged {
     pub build: unsafe extern "C" fn(Handle, u64, *const u64, *const f32, *const u32) -> c_int,
@@ -83,6 +89,12 @@ pub struct Caps {
     pub add_before_build: bool,
     /// bk_search may run beside one write and beside another search (optional in the capabilities, default false)
     pub search_beside_write: bool,
+    /// the library works on threads of its own outside the calls (optional in the capabilities, default false)
+    pub background_work: bool,
+    /// bk_search works on threads of the library's own (optional in the capabilities, default false)
+    pub search_threads_own: bool,
+    /// a `bk_maintain` call that finds nothing to do still costs what cannot be told from maintenance
+    pub poll_is_maintenance: bool,
     pub effort_auto: bool,
     pub effort_grid: Vec<f64>,
 }
@@ -149,6 +161,9 @@ impl Caps {
             borrows_vectors: b("borrows_vectors")?,
             add_before_build: v["add_before_build"].as_bool().unwrap_or(true),
             search_beside_write: v["search_beside_write"].as_bool().unwrap_or(false),
+            background_work: v["background_work"].as_bool().unwrap_or(false),
+            search_threads_own: v["search_threads_own"].as_bool().unwrap_or(false),
+            poll_is_maintenance: v["poll_is_maintenance"].as_bool().unwrap_or(false),
             effort_auto: b("effort_auto")?,
             effort_grid: grid,
             raw: v,
@@ -160,6 +175,7 @@ pub struct Adapter {
     pub path: String,
     pub f: Fns,
     pub tagged: Option<Tagged>,
+    pub build_from: Option<BuildFrom>,
     pub caps: Caps,
 }
 
@@ -214,9 +230,11 @@ impl Adapter {
                 ));
             }
         };
+        let build_from = get(lib, "bk_build_from").ok();
         Ok(Arc::new(Adapter {
             path: path.to_string(),
             f,
+            build_from,
             tagged,
             caps,
         }))
@@ -325,6 +343,25 @@ impl Index {
     fn rc(&self, rc: c_int) -> BkRes<()> {
         self.a.check(self.h, rc)
     }
+    /// `bk_build_from`: `rows` is called with `ctx` for at most `block` rows at a time.
+    ///
+    /// # Safety
+    /// `rows(ctx, first, count)` returns `count` rows of this index's dimension that stay until its next call, or null.
+    pub unsafe fn build_from(
+        &self,
+        ids: &[u64],
+        rows: RowsFn,
+        ctx: *mut std::ffi::c_void,
+        block: u64,
+    ) -> BkRes<()> {
+        let f = self
+            .a
+            .build_from
+            .expect("the caller checked that the adapter has bk_build_from");
+        // SAFETY: the caller's promise about `rows`; the ids live for the call
+        self.rc(unsafe { f(self.h, ids.len() as u64, ids.as_ptr(), rows, ctx, block) })
+    }
+
     pub fn build(&self, ids: &[u64], vectors: &[f32]) -> BkRes<()> {
         assert_eq!(vectors.len(), ids.len() * self.dim);
         // SAFETY: the slices are valid for the call (and, for a borrowing adapter, for the life of the handle: the caller's promise)

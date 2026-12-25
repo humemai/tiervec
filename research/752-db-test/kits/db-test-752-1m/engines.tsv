@@ -1,0 +1,12 @@
+# name	params	threads (first choices, not the library test's pick: replace before a timed run)
+none	{}	2
+tiervec-own	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500,"graph.efConstruction":140}	2
+tiervec-own-grow	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"GROW","tailLimit":500,"deadFraction":0.1,"graph.efConstruction":140}	2
+tiervec-common	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT"}	2
+faiss	{"index":"hnswsq","M":16,"rerank_k":0,"ef_construction":200}	2
+qdrant	{"m":16,"quantization":"tq8only","rescore":false}	2
+diskann3	{"repr":"scalar","bits":8,"rerank":"none","R":28,"max_degree":32,"L_build":100,"alpha":1.2,"scalar_std":2.0}	2
+diskann3-store	{"repr":"scalar","bits":8,"rerank":"none","R":28,"max_degree":32,"L_build":100,"alpha":1.2,"scalar_std":2.0}	2
+faiss-list	{"index":"hnswsq","M":16,"rerank_k":0,"ef_construction":200,"list_limit":500}	2
+diskann3-list	{"repr":"scalar","bits":8,"rerank":"none","R":28,"max_degree":32,"L_build":100,"alpha":1.2,"scalar_std":2.0,"list_limit":500}	2
+vec1	{"index":"flat"}	2

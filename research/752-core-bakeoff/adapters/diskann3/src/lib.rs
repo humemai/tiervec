@@ -16,7 +16,7 @@
 //! - The public API of `diskann-inmem` has no consolidation sweep: the dangling edges that two-hop delete leaves are not removed by anything that
 //!   the adapter can call (`diskann::graph::algorithms::consolidate` needs the crate-private accessors). `bk_maintain` therefore only reclaims
 //!   slots, and may run beside searches and writes (the library says: "called with some regularity on a non-critical thread", index/mod.rs).
-//! - Representations through `params` (all `repr` values train on the first `train_rows` rows given to `bk_build`, so they need a build first):
+//! - Representations through `params` (all `repr` values train on `train_rows` rows spread over the rows of `bk_build`, so they need a build first):
 //!   `full` (float32, no training, `add_before_build` works), `scalar` (`bits` 1, 2, 4, 8; mean and standard deviations from the data),
 //!   `spherical` (`bits` 1, 2, 4; a random Hadamard rotation, no data-dependent codebook), `product` (`pq_chunks` x 8 bits, k-means).
 //!   `rerank` is `f16` (a float16 copy in RAM, used to rank the candidates of a search) or `none`.
@@ -25,6 +25,8 @@
 //! - Persistence: the library has none for this provider, so `persist` is false.
 #![allow(non_camel_case_types, clippy::missing_safety_doc)]
 
+#[path = "../../rust-shim/cpu.rs"]
+mod cpu;
 use diskann::graph::search::Knn;
 use diskann::graph::search::filtered::{AdaptiveL, InlineFilterSearch};
 use diskann::graph::search_output_buffer::IdDistance;
@@ -67,7 +69,8 @@ trait Core: Send + Sync {
     fn insert(&self, v: &[f32], id: u64) -> Result<(), String>;
     fn delete(&self, id: u64) -> Result<(), String>;
     fn search(&self, q: &[f32], knn: Knn, ids: &mut [u64], d: &mut [f32]) -> Result<usize, String>;
-    fn reclaim(&self) -> usize;
+    /// None: the epoch could not move.
+    fn reclaim(&self) -> Option<usize>;
     /// The library's own filtered search: `Read::filtered` with a predicate over the ids, then `inline_filtered`, with the adaptive beam at
     /// the values of the library's integration benchmarks (100 samples, at most 16 times L).
     fn search_filtered(
@@ -119,8 +122,8 @@ macro_rules! impl_core {
                     .map_err(|e| e.to_string())?;
                 Ok(out.current_len())
             }
-            fn reclaim(&self) -> usize {
-                self.try_reclaim().unwrap_or(0)
+            fn reclaim(&self) -> Option<usize> {
+                self.try_reclaim()
             }
         }
     };
@@ -181,7 +184,7 @@ fn parse_params(text: &str) -> R<Params> {
         max_degree: num(o, "max_degree")?.map(|x| x as usize),
         l_build: num(o, "L_build")?.map_or(100, |x| x as usize),
         alpha: num(o, "alpha")?.map_or(1.2, |x| x as f32),
-        train_rows: num(o, "train_rows")?.map_or(100_000, |x| x as usize),
+        train_rows: num(o, "train_rows")?.map_or(25_000, |x| x as usize),
         capacity: num(o, "capacity")?
             .or(num(o, "capacity_hint")?)
             .map(|x| x as usize),
@@ -214,7 +217,33 @@ pub struct bk_index {
     /// for the filtered search
     tags: RwLock<Tags>,
     reclaimed: AtomicUsize,
+    removed: AtomicUsize,
+    /// for `dead_rows`: removes known to be free because the epoch then moved `RECLAIM_ROUNDS` times with nothing left to reclaim
+    settled: AtomicUsize,
+    /// those rounds so far, and `removed` as it was when they began
+    quiet: Mutex<(usize, usize)>,
+    /// adds that found no free slot and waited for retired ones
+    slot_waits: AtomicUsize,
     params_text: String,
+}
+
+/// How long an add waits for retired slots before it says that the index is full: longer than any search holds its guard.
+const SLOT_WAIT: std::time::Duration = std::time::Duration::from_millis(200);
+/// The library's `Registry::RECLAIM_DEPTH`: a retired slot is free after that many moves of the epoch.
+const RECLAIM_ROUNDS: usize = 3;
+/// The library's error when `insert` finds no free slot (it leaves nothing behind then).
+const NO_SLOT: &str = "could not allocate a new slot";
+
+/// glibc keeps freed memory resident; the build frees its workers' scratch and the training sample.
+fn trim_heap() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        // SAFETY: glibc's own call, no pointers
+        unsafe { malloc_trim(0) };
+    }
 }
 
 thread_local! {
@@ -451,6 +480,7 @@ pub extern "C" fn bk_capabilities() -> *const c_char {
     static CAPS: OnceLock<CString> = OnceLock::new();
     CAPS.get_or_init(|| {
         let v = serde_json::json!({
+            "cpu_features": cpu::cpu_features(),
             "name": "diskann3", "version": "0.64.0+main", "commit": COMMIT, "license": "MIT", "language": "rust",
             "metrics": ["l2", "cosine"], "code_widths": [32, 16, 8, 4, 2, 1],
             "code_note": "params repr=full (float32 graph, vectors float32 in RAM), scalar (bits 1,2,4,8), spherical (bits 1,2,4; rotation, no data-dependent codebook), product (pq_chunks x 8 bits, trained k-means); rerank=f16 keeps a float16 copy in RAM that ranks the candidates, none ranks by code distance; scalar, spherical and product train on the rows of bk_build and answer a bk_add before it with BK_E_STATE (add_before_build is true for the default repr full)",
@@ -507,6 +537,10 @@ pub unsafe extern "C" fn bk_open(
             live: Mutex::new(HashSet::new()),
             tags: RwLock::new(Tags::default()),
             reclaimed: AtomicUsize::new(0),
+            removed: AtomicUsize::new(0),
+            settled: AtomicUsize::new(0),
+            quiet: Mutex::new((0, 0)),
+            slot_waits: AtomicUsize::new(0),
             params_text: text,
         });
         // SAFETY: out is writable
@@ -536,6 +570,8 @@ pub unsafe extern "C" fn bk_load(
 fn ensure_capacity(ix: &bk_index, rows: usize) -> usize {
     let c = ix.capacity.load(Ordering::Relaxed);
     if c > 0 {
+        // a build larger than the capacity asked for: the library is made for the rows, and that is what is full
+        ix.capacity.store(c.max(rows), Ordering::Relaxed);
         return c.max(rows);
     }
     // no hint: room for the rows and some growth
@@ -544,17 +580,54 @@ fn ensure_capacity(ix: &bk_index, rows: usize) -> usize {
     c
 }
 
+/// Where the rows of a build come from: all of them at one address (bk_build), or read a block at a time (bk_build_from).
+#[derive(Clone, Copy)]
+enum Src {
+    All(*const f32),
+    From(
+        unsafe extern "C" fn(*mut std::ffi::c_void, u64, u64) -> *const f32,
+        *mut std::ffi::c_void,
+        usize,
+    ),
+}
+impl Src {
+    /// The most rows of one `rows` call.
+    fn block(&self, n: usize) -> usize {
+        match self {
+            Src::All(_) => n,
+            Src::From(_, _, b) => (*b).clamp(1, n),
+        }
+    }
+    /// Rows `first .. first + count`, valid until the next call.
+    ///
+    /// # Safety
+    /// The caller's pointer or reader holds those rows (bakeoff.h), and no earlier slice is used after this call.
+    unsafe fn rows<'a>(&self, first: usize, count: usize, dim: usize) -> R<&'a [f32]> {
+        // SAFETY: the caller's promise
+        unsafe {
+            let p = match *self {
+                Src::All(p) => p.add(first * dim),
+                Src::From(f, ctx, _) => f(ctx, first as u64, count as u64),
+            };
+            if p.is_null() {
+                return Err((E_INTERNAL, "bk_build_from: the rows cannot be read".into()));
+            }
+            Ok(std::slice::from_raw_parts(p, count * dim))
+        }
+    }
+}
+
 /// `tags` is NULL or one tag per row (all 0).
 unsafe fn build_rows(
     h: *mut bk_index,
     n: u64,
     ids: *const u64,
-    vectors: *const f32,
+    src: Src,
     tags: *const u32,
 ) -> c_int {
     guard(h, || {
         let ix = handle(h)?;
-        if n > 0 && (ids.is_null() || vectors.is_null()) {
+        if n > 0 && (ids.is_null() || matches!(src, Src::All(p) if p.is_null())) {
             return arg("ids or vectors is NULL");
         }
         if ix.core.get().is_some() {
@@ -564,13 +637,8 @@ unsafe fn build_rows(
             return Ok(());
         }
         let n = n as usize;
-        // SAFETY: n ids and n*dim floats (header)
-        let (ids, vs) = unsafe {
-            (
-                std::slice::from_raw_parts(ids, n),
-                std::slice::from_raw_parts(vectors, n * ix.dim),
-            )
-        };
+        // SAFETY: n ids (header)
+        let ids = unsafe { std::slice::from_raw_parts(ids, n) };
         let mut seen = HashSet::with_capacity(n);
         for id in ids {
             if *id > i64::MAX as u64 {
@@ -580,44 +648,61 @@ unsafe fn build_rows(
                 return arg("duplicate id in bk_build");
             }
         }
-        if vs.iter().any(|x| !x.is_finite()) {
-            return arg("a vector has a non-finite component");
+        let (dim, block) = (ix.dim, src.block(n));
+        for at in (0..n).step_by(block) {
+            // SAFETY: rows of the build; the slice of the block before is done with
+            let vs = unsafe { src.rows(at, block.min(n - at), dim)? };
+            if vs.iter().any(|x| !x.is_finite()) {
+                return arg("a vector has a non-finite component");
+            }
+            // every row, not only the sampled ones: a zero row found by a worker would end as BK_E_INTERNAL
+            if ix.cosine && vs.chunks_exact(dim).any(|r| r.iter().all(|x| *x == 0.0)) {
+                return arg("a zero vector under cosine");
+            }
         }
-        let dim = ix.dim;
-        // training sample: the first train_rows rows (unit length for cosine)
-        let m = n.min(ix.params.train_rows);
+        // training sample: train_rows rows spread evenly over the build rows (all of them when there are no more), unit length for cosine.
+        // It is a copy of ours and counts in the peak memory of the load.
+        let m = n.min(ix.params.train_rows.max(1));
         let mut sample = Vec::with_capacity(m * dim);
         let mut buf = Vec::new();
-        for r in vs.chunks_exact(dim).take(m) {
-            sample.extend_from_slice(prepared(ix, r, &mut buf)?);
+        for k in 0..m {
+            let i = (k as u128 * n as u128 / m as u128) as usize;
+            // SAFETY: one row, copied before the next call
+            let v = unsafe { src.rows(i, 1, dim)? };
+            sample.extend_from_slice(prepared(ix, v, &mut buf)?);
         }
         let core = make_core(ix, &sample, ensure_capacity(ix, n))?;
         drop(sample);
         // the adds: `threads` workers, each its own `Write` for a short run of rows (the library is built for concurrent inserts)
-        let next = AtomicUsize::new(0);
         let failed: Mutex<Option<String>> = Mutex::new(None);
-        std::thread::scope(|s| {
-            for _ in 0..ix.threads.min(n).max(1) {
-                s.spawn(|| {
-                    let mut buf = Vec::new();
-                    loop {
-                        let i = next.fetch_add(1, Ordering::Relaxed);
-                        if i >= n || failed.lock().map(|f| f.is_some()).unwrap_or(true) {
-                            return;
-                        }
-                        let r = prepared(ix, &vs[i * dim..(i + 1) * dim], &mut buf)
-                            .map_err(|e| e.1)
-                            .and_then(|v| core.insert(v, ids[i]));
-                        if let Err(e) = r {
-                            if let Ok(mut f) = failed.lock() {
-                                f.get_or_insert(e);
+        for at in (0..n).step_by(block) {
+            let count = block.min(n - at);
+            // SAFETY: the workers of the part before have ended
+            let vs = unsafe { src.rows(at, count, dim)? };
+            let next = AtomicUsize::new(0);
+            std::thread::scope(|s| {
+                for _ in 0..ix.threads.min(count).max(1) {
+                    s.spawn(|| {
+                        let mut buf = Vec::new();
+                        loop {
+                            let i = next.fetch_add(1, Ordering::Relaxed);
+                            if i >= count || failed.lock().map(|f| f.is_some()).unwrap_or(true) {
+                                return;
                             }
-                            return;
+                            let r = prepared(ix, &vs[i * dim..(i + 1) * dim], &mut buf)
+                                .map_err(|e| e.1)
+                                .and_then(|v| core.insert(v, ids[at + i]));
+                            if let Err(e) = r {
+                                if let Ok(mut f) = failed.lock() {
+                                    f.get_or_insert(e);
+                                }
+                                return;
+                            }
                         }
-                    }
-                });
-            }
-        });
+                    });
+                }
+            });
+        }
         if let Some(e) = failed.into_inner().ok().flatten() {
             return Err((E_INTERNAL, format!("build: {e}")));
         }
@@ -635,6 +720,7 @@ unsafe fn build_rows(
             };
             t.add(*id, tag);
         }
+        trim_heap();
         Ok(())
     })
 }
@@ -647,7 +733,7 @@ pub unsafe extern "C" fn bk_build(
     vectors: *const f32,
 ) -> c_int {
     // SAFETY: the pointers follow the header
-    unsafe { build_rows(h, n, ids, vectors, std::ptr::null()) }
+    unsafe { build_rows(h, n, ids, Src::All(vectors), std::ptr::null()) }
 }
 
 unsafe fn add_row(h: *mut bk_index, id: u64, vector: *const f32, tag: u32) -> c_int {
@@ -675,16 +761,40 @@ unsafe fn add_row(h: *mut bk_index, id: u64, vector: *const f32, tag: u32) -> c_
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .add(id, tag);
-        core.insert(v, id).map_err(|e| {
+        let mut inserted = core.insert(v, id);
+        // Fewer live rows than slots and still no room: removed rows hold slots until the library's epoch has moved on (bk_maintain does that,
+        // and so does this). A refused insert leaves nothing behind, so it is tried again.
+        let cap = ix.capacity.load(Ordering::Relaxed);
+        let no_slot = |r: &Result<(), String>| matches!(r, Err(e) if e.contains(NO_SLOT));
+        if no_slot(&inserted) && live.len() < cap {
+            ix.slot_waits.fetch_add(1, Ordering::Relaxed);
+            let t = std::time::Instant::now();
+            loop {
+                for _ in 0..RECLAIM_ROUNDS {
+                    ix.reclaimed
+                        .fetch_add(core.reclaim().unwrap_or(0), Ordering::Relaxed);
+                }
+                inserted = core.insert(v, id);
+                if !no_slot(&inserted) || t.elapsed() >= SLOT_WAIT {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        inserted.map_err(|e| {
             ix.tags
                 .write()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(id);
             // the library's message when its slots are used up
-            if live.len() >= ix.capacity.load(Ordering::Relaxed)
-                || e.to_lowercase().contains("capacity")
-            {
-                (E_FULL, format!("insert: {e}"))
+            if live.len() >= cap || e.contains(NO_SLOT) {
+                (
+                    E_FULL,
+                    format!(
+                        "insert: the index is full ({} live rows, capacity {cap}): {e}",
+                        live.len()
+                    ),
+                )
             } else {
                 (E_INTERNAL, format!("insert: {e}"))
             }
@@ -701,6 +811,30 @@ pub unsafe extern "C" fn bk_add(h: *mut bk_index, id: u64, vector: *const f32) -
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn bk_build_from(
+    h: *mut bk_index,
+    n: u64,
+    ids: *const u64,
+    rows: Option<unsafe extern "C" fn(*mut std::ffi::c_void, u64, u64) -> *const f32>,
+    ctx: *mut std::ffi::c_void,
+    block: u64,
+) -> c_int {
+    let Some(rows) = rows else {
+        return fail(h, E_ARG, "rows is NULL");
+    };
+    // SAFETY: the pointers follow the header
+    unsafe {
+        build_rows(
+            h,
+            n,
+            ids,
+            Src::From(rows, ctx, block as usize),
+            std::ptr::null(),
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn bk_build_tagged(
     h: *mut bk_index,
     n: u64,
@@ -712,7 +846,7 @@ pub unsafe extern "C" fn bk_build_tagged(
         return fail(h, E_ARG, "tags is NULL");
     }
     // SAFETY: the pointers follow the header
-    unsafe { build_rows(h, n, ids, vectors, tags) }
+    unsafe { build_rows(h, n, ids, Src::All(vectors), tags) }
 }
 
 #[unsafe(no_mangle)]
@@ -755,6 +889,7 @@ pub unsafe extern "C" fn bk_remove(h: *mut bk_index, id: u64) -> c_int {
             .unwrap_or_else(|e| e.into_inner())
             .remove(id);
         live.remove(&id);
+        ix.removed.fetch_add(1, Ordering::Relaxed);
         Ok(())
     })
 }
@@ -876,7 +1011,37 @@ pub unsafe extern "C" fn bk_maintain(
         // SAFETY: writable
         unsafe { *did_work = 0 };
         if let Some(core) = ix.core.get() {
-            let n = core.reclaim();
+            let before = ix.removed.load(Ordering::Relaxed);
+            let moved = core.reclaim();
+            let n = moved.unwrap_or(0);
+            let mut quiet = ix.quiet.lock().unwrap_or_else(|e| e.into_inner());
+            match moved {
+                Some(0) => {
+                    if quiet.0 == 0 {
+                        quiet.1 = before;
+                    }
+                    quiet.0 += 1;
+                    if quiet.0 >= RECLAIM_ROUNDS {
+                        ix.settled.fetch_max(quiet.1, Ordering::Relaxed);
+                        quiet.0 = 0;
+                    }
+                }
+                Some(_) => quiet.0 = 0,
+                None => {}
+            }
+            // removed rows not yet known to be free, and the epoch moved: that is work too, so that a drain goes on until they are (at most
+            // `RECLAIM_ROUNDS` quiet calls, then `settled` has caught up)
+            let pending = moved.is_some()
+                && ix.removed.load(Ordering::Relaxed)
+                    > ix.reclaimed
+                        .load(Ordering::Relaxed)
+                        .saturating_add(n)
+                        .max(ix.settled.load(Ordering::Relaxed));
+            drop(quiet);
+            if pending {
+                // SAFETY: writable
+                unsafe { *did_work = 1 };
+            }
             if n > 0 {
                 ix.reclaimed.fetch_add(n, Ordering::Relaxed);
                 // SAFETY: writable
@@ -898,10 +1063,22 @@ pub unsafe extern "C" fn bk_stats(
         let ix = handle(h)?;
         let live = ix.live.lock().unwrap_or_else(|e| e.into_inner()).len();
         let p = &ix.params;
+        // retired slots that are not yet free: an upper bound until the epoch has moved with nothing left, because an add that drains the
+        // library's queue itself is not counted by us.
+        let dead = ix
+            .removed
+            .load(Ordering::Relaxed)
+            .saturating_sub(
+                ix.reclaimed
+                    .load(Ordering::Relaxed)
+                    .max(ix.settled.load(Ordering::Relaxed)),
+            )
+            .min(ix.capacity.load(Ordering::Relaxed).saturating_sub(live));
         let v = serde_json::json!({
+            "dead_rows": dead, "slot_waits": ix.slot_waits.load(Ordering::Relaxed),
             "live": live, "capacity": ix.capacity.load(Ordering::Relaxed), "reclaimed_slots": ix.reclaimed.load(Ordering::Relaxed),
             "repr": p.repr, "bits": p.bits, "rerank_f16": p.rerank_f16, "R": p.degree, "max_degree": p.max_degree,
-            "L_build": p.l_build, "alpha": p.alpha, "build_threads": ix.threads, "params": ix.params_text, "commit": COMMIT,
+            "L_build": p.l_build, "alpha": p.alpha, "build_threads": ix.threads, "params": ix.params_text, "train_rows": p.train_rows, "commit": COMMIT,
             "search_threads": 1,
         })
         .to_string();
@@ -1067,6 +1244,88 @@ mod tests {
             assert_eq!(bk_close(h), 0);
         }
     }
+    /// capacity = the rows of the build plus `margin`: the streams' remove and add, one thread, with and without bk_maintain beside it.
+    fn churn_at(margin: usize, maintain: bool) {
+        use super::*;
+        let (dim, n) = (32usize, 3000usize);
+        let data: Vec<f32> = (0..(4 * n) * dim)
+            .map(|i| ((i as u64).wrapping_mul(2654435761) % 1009) as f32 - 504.0)
+            .collect();
+        let ids: Vec<u64> = (1..=n as u64).collect();
+        let text = CString::new(format!(
+            r#"{{"repr":"scalar","bits":8,"rerank":"none","capacity":{}}}"#,
+            n + margin
+        ))
+        .unwrap();
+        let mut h: *mut bk_index = std::ptr::null_mut();
+        unsafe {
+            assert_eq!(bk_open(dim as u32, 0, text.as_ptr(), 2, &mut h), 0);
+            assert_eq!(bk_build(h, n as u64, ids.as_ptr(), data.as_ptr()), 0);
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            let addr = h as usize;
+            std::thread::scope(|s| {
+                // also when an assertion fails: the scope waits for the maintenance loop
+                struct Stop<'a>(&'a std::sync::atomic::AtomicBool);
+                impl Drop for Stop<'_> {
+                    fn drop(&mut self) {
+                        self.0.store(true, Ordering::Relaxed);
+                    }
+                }
+                let _stop = Stop(&stop);
+                if maintain {
+                    s.spawn(|| {
+                        let mut did = 0u32;
+                        while !stop.load(Ordering::Relaxed) {
+                            bk_maintain(addr as *mut bk_index, 1000, &mut did);
+                        }
+                    });
+                }
+                for i in 0..3 * n {
+                    assert_eq!(bk_remove(h, i as u64 + 1), 0);
+                    let v = data.as_ptr().add((n + i) * dim);
+                    assert_eq!(
+                        bk_add(h, (n + i) as u64 + 1, v),
+                        0,
+                        "row {i}, margin {margin}"
+                    );
+                }
+            });
+            // the drain, as the driver calls it: after it no removed row is left
+            let mut did = 1u32;
+            for _ in 0..1000 {
+                if did == 0 {
+                    break;
+                }
+                assert_eq!(bk_maintain(h, 1000, &mut did), 0);
+            }
+            assert_eq!(did, 0, "the drain does not end, margin {margin}");
+            let ix = handle(h).unwrap();
+            assert!(
+                ix.removed.load(Ordering::Relaxed)
+                    <= ix
+                        .reclaimed
+                        .load(Ordering::Relaxed)
+                        .max(ix.settled.load(Ordering::Relaxed)),
+                "removed rows left after the drain, margin {margin}"
+            );
+            // full: margin more rows fit, the next one is refused with BK_E_FULL, and a remove makes room again
+            let v = data.as_ptr();
+            for i in 0..margin {
+                assert_eq!(bk_add(h, 100_000 + i as u64, v.add(i * dim)), 0);
+            }
+            assert_eq!(bk_add(h, 200_000, v), E_FULL);
+            assert_eq!(bk_remove(h, 3 * n as u64 + 1), 0);
+            assert_eq!(bk_add(h, 200_000, v), 0);
+            assert_eq!(bk_close(h), 0);
+        }
+    }
+    #[test]
+    fn full_index_waits_for_retired_slots_and_refuses_beyond() {
+        for maintain in [false, true] {
+            churn_at(0, maintain);
+            churn_at(16, maintain);
+        }
+    }
     #[test]
     fn every_representation_works() {
         for cosine in [false, true] {
@@ -1077,6 +1336,8 @@ mod tests {
                 r#"{"repr":"spherical","bits":4,"capacity":3000}"#,
                 r#"{"repr":"spherical","bits":1,"capacity":3000}"#,
                 r#"{"repr":"product","pq_chunks":8,"capacity":3000}"#,
+                // fewer training rows than rows: the spread sample
+                r#"{"repr":"scalar","bits":8,"train_rows":500,"capacity":3000}"#,
             ] {
                 run_repr(p, cosine);
             }

@@ -1,0 +1,71 @@
+//! Compiles vec1 and cksumvfs (vendor/PIN) against the sqlite3.h of the SQLite that rusqlite bundles.
+fn main() {
+    // one version for every engine of a table: a hash of the harness's sources, carried by each result line
+    println!("cargo:rerun-if-changed=src");
+    let mut files: Vec<_> = std::fs::read_dir("src")
+        .expect("src")
+        .map(|e| e.expect("src").path())
+        .collect();
+    files.extend(["build.rs", "Cargo.lock"].map(Into::into));
+    // and everything compiled in from outside src/: the engine, the stream and scorer, the loader and /proc readings, vec1
+    let outside = [
+        "../../rust/src",
+        "../../rust/Cargo.toml",
+        "Cargo.toml",
+        "../stream-common/src",
+        "../752-core-bakeoff/src/ffi.rs",
+        "../752-core-bakeoff/src/memstat.rs",
+        "../752-core-bakeoff/include/bakeoff.h",
+        "vendor",
+    ];
+    for p in outside.iter().chain(&["Cargo.lock"]) {
+        println!("cargo:rerun-if-changed={p}");
+    }
+    let mut todo: Vec<std::path::PathBuf> = outside.map(Into::into).to_vec();
+    while let Some(p) = todo.pop() {
+        if p.is_dir() {
+            todo.extend(
+                std::fs::read_dir(&p)
+                    .expect("sources")
+                    .map(|e| e.expect("sources").path()),
+            );
+        } else {
+            files.push(p);
+        }
+    }
+    files.sort();
+    let hash = files
+        .iter()
+        .flat_map(|f| std::fs::read(f).unwrap_or_default())
+        .fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+        });
+    println!("cargo:rustc-env=DBTEST_VERSION={hash:016x}");
+    println!("cargo:rerun-if-changed=vendor");
+    let include =
+        std::env::var("DEP_SQLITE3_INCLUDE").expect("libsqlite3-sys with a bundled SQLite");
+    let x86 = std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64");
+    let mut vec1 = cc::Build::new();
+    vec1.file("vendor/vec1.c")
+        .include(&include)
+        .define("VEC1_STATIC", None)
+        .define("NDEBUG", None)
+        .warnings(false);
+    if x86 {
+        // the value that means AVX2 in vec1.c; the entry point is then sqlite3Vec1InitAVX2
+        vec1.define("VEC1SIMD", Some("949193913"))
+            .flag("-mavx2")
+            .flag("-mfma");
+        println!("cargo:rustc-cfg=vec1_avx2");
+    } else {
+        vec1.define("sqlite3_extension_init", Some("dbtest_vec1_init"));
+    }
+    vec1.compile("dbtest_vec1");
+    cc::Build::new()
+        .file("vendor/cksumvfs.c")
+        .include(&include)
+        .define("SQLITE_CKSUMVFS_STATIC", None)
+        .warnings(false)
+        .compile("dbtest_cksumvfs");
+    println!("cargo:rustc-check-cfg=cfg(vec1_avx2)");
+}

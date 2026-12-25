@@ -5,7 +5,7 @@
 //! (André et al., VLDB 2015), as in FAISS and RaBitQ-Library. The code is written for this file; nothing is copied.
 //!
 //! `ivf_proto truth --data DIR`: `DIR/base.bin` (two u32, then fp32 rows, counted by the length of the file); `--queries FILE` the same
-//! form. Writes `DIR/ivf_gt.bin` (no header): for the tune queries, then the report queries, 10 ids each.
+//! form. Writes `DIR/ivf_gt.bin` (row count, dimension, a sum of the queries, then the ids): for the tune queries, then the report queries, 10 ids each.
 //! `ivf_proto run --data DIR --graph INDEX --queries FILE --nlists a,b [--spill 1|2]`.
 #![allow(clippy::needless_range_loop, clippy::chunks_exact_to_as_chunks)]
 
@@ -131,11 +131,22 @@ mod x {
         TUNE.chain(REPORT).collect()
     }
 
+    /// row count, dimension, and a sum over the queries: what a truth file was made for
+    fn stamp(n: usize, d: usize, q: &[f32]) -> [u32; 3] {
+        let sum = q.iter().fold(0u32, |a, x| a.rotate_left(5) ^ x.to_bits());
+        [n as u32, d as u32, sum]
+    }
+
     pub fn truth() {
         let data = arg("--data", "");
         let (base, d) = load(&format!("{data}/base.bin"), 0, None);
         let (q, qd) = load(&arg("--queries", ""), 0, None);
         assert_eq!(qd, d, "the queries and the rows differ in dimension");
+        assert!(
+            q.len() / d >= REPORT.end,
+            "--queries: {} rows are needed",
+            REPORT.end
+        );
         let qs = queries();
         let n = base.len() / d;
         // blocks of rows outside, so that a block is read from memory once for all queries of a thread
@@ -167,7 +178,11 @@ mod x {
                 .map(|t| t.into_iter().map(|x| x.1).collect())
                 .collect()
         };
-        let bytes: Vec<u8> = res.iter().flatten().flat_map(|x| x.to_le_bytes()).collect();
+        let bytes: Vec<u8> = stamp(n, d, &q)
+            .iter()
+            .chain(res.iter().flatten())
+            .flat_map(|x| x.to_le_bytes())
+            .collect();
         std::fs::write(format!("{data}/ivf_gt.bin"), bytes).unwrap();
         println!("truth: {n} rows, {} queries", qs.len());
     }
@@ -668,12 +683,12 @@ mod x {
         let encode_s = process_s() - at;
         let mut sizes: Vec<usize> = lists.iter().map(|l| l.rows.len()).collect();
         sizes.sort_unstable();
-        let entries: usize = sizes.iter().sum();
+        let entries: usize = sizes.iter().map(|x| x.next_multiple_of(32)).sum();
         // per entry: a row number, the 1-bit code, two floats; per row: the 8-bit code, a length, an id
         let bytes = entries as f64 * (4.0 + d as f64 / 8.0 + 8.0) / n as f64
             + d as f64
             + 8.0
-            + nlist as f64 * (8 * d + d / 8 + 16) as f64 / n as f64;
+            + nlist as f64 * (4 * d + d / 8 + 16) as f64 / n as f64;
         println!(
             "build nlist {nlist} spill {spill}: train_cpu_s {train_s:.1} assign_encode_cpu_s {encode_s:.1} bytes_per_row {bytes:.0} list p50 {} p99 {} max {}",
             sizes[nlist / 2],
@@ -739,8 +754,8 @@ mod x {
             b.top.reset(keep);
             let t1 = thread_us();
             let cut = (1.0 + b.near[0].0) * (1.0 + eps);
-            for &(dist, l) in &b.near {
-                if 1.0 + dist > cut {
+            for (at, &(dist, l)) in b.near.iter().enumerate() {
+                if at > 0 && 1.0 + dist > cut {
                     break;
                 }
                 // |q - c|²: |q| = 1 and dist = |c|² - 2 <q, c>
@@ -813,6 +828,11 @@ mod x {
     pub fn run() {
         let data = arg("--data", "");
         let (queries, d) = load(&arg("--queries", ""), 0, None);
+        assert!(
+            queries.len() / d >= REPORT.end,
+            "--queries: {} rows are needed",
+            REPORT.end
+        );
         let gt: Vec<u32> = std::fs::read(format!("{data}/ivf_gt.bin"))
             .unwrap()
             .as_chunks::<4>()
@@ -825,11 +845,20 @@ mod x {
         let report: Vec<usize> = REPORT.collect();
         let query = |i: usize| &queries[i * d..][..d];
         let hits = |at: usize, got: &mut dyn Iterator<Item = u32>| {
-            let want = &gt[at * K..][..K];
+            let want = &gt[3 + at * K..][..K];
             got.filter(|i| want.contains(i)).count()
         };
 
         let t = TieredIndex::open(arg("--graph", ""), graph_config()).unwrap();
+        assert!(
+            t.segment_count() == 1 && t.pending_tail() == 0 && t.segments_sq8().iter().all(|&x| x),
+            "--graph: one codes-only segment without a tail is needed"
+        );
+        assert!(
+            t.metric() == tiervec::Metric::Cosine,
+            "--graph: cosine is needed"
+        );
+        // makes the 1-bit records
         while t.maintain_step().unwrap().is_some() {}
         let n;
         let mut ivfs = Vec::new();
@@ -842,14 +871,22 @@ mod x {
                 n,
                 "the graph does not hold the rows of base.bin"
             );
+            assert_eq!(
+                gt[..3],
+                stamp(n, d, &queries),
+                "ivf_gt.bin is of other rows or queries: run truth"
+            );
             println!(
                 "rows {n} dim {d}; graph: segments {}, bytes_held per row {:.0}",
                 t.segment_count(),
                 t.bytes_held() as f64 / n as f64
             );
             let spill: usize = arg("--spill", "1").parse().unwrap();
+            assert!(spill == 1 || spill == 2, "--spill is 1 or 2");
             for nl in arg("--nlists", "512").split(',') {
-                ivfs.push(build_ivf(&base, d, nl.parse().unwrap(), spill));
+                let nl: usize = nl.parse().unwrap();
+                assert!(nl > 0 && nl <= n, "--nlists: 1 to {n}");
+                ivfs.push(build_ivf(&base, d, nl, spill));
             }
         }
         let mut buf = Buf::new(n);
@@ -877,7 +914,7 @@ mod x {
             for eps in [1e9f32, 0.5, 0.35, 0.25, 0.18] {
                 for keep in [40usize, 80, 160, 320, 640] {
                     let mut done = [false; 2];
-                    let mut nprobe = 8usize;
+                    let mut nprobe = 8.min(ivfs[v].nlist);
                     let mut last = 0.0;
                     while nprobe <= ivfs[v].nlist && !done[1] {
                         let a = Arm {
@@ -905,7 +942,10 @@ mod x {
                             break;
                         }
                         last = r;
-                        nprobe = (nprobe + 1).max(nprobe * 5 / 4);
+                        if nprobe == ivfs[v].nlist {
+                            break;
+                        }
+                        nprobe = (nprobe + 1).max(nprobe * 5 / 4).min(ivfs[v].nlist);
                     }
                 }
             }
@@ -960,6 +1000,7 @@ mod x {
 
         // timing: rounds alternate between the graph and the cluster index, block by block
         let rounds: usize = arg("--rounds", "6").parse().unwrap();
+        assert!(rounds > 0, "--rounds: at least 1");
         for (g, arms) in chosen.iter().enumerate() {
             for &a in arms {
                 buf.stage = [0.0; 3];

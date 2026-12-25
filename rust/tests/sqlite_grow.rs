@@ -542,6 +542,120 @@ fn tables_left_behind_by_another_index_are_not_read() {
     );
 }
 
+/// an authorizer that reads the manifest fingerprint as NULL
+#[cfg(feature = "sqlite-bundled")]
+fn mask_fingerprint(c: &mut Connection) {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    c.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Read {
+            table_name: "x_tv_manifest",
+            column_name: "fingerprint",
+        } => Authorization::Ignore,
+        _ => Authorization::Allow,
+    }))
+    .unwrap();
+}
+
+/// A connection that cannot read the fingerprint cannot tell the deltas of this index from tables that a dropped one left behind, so it
+/// says so where such tables exist, and reads them as nothing where none do.
+#[cfg(feature = "sqlite-bundled")]
+#[test]
+fn a_masked_fingerprint_never_takes_left_tables_for_deltas() {
+    let mut w = World::filled("masked-left", true, MergeMode::Grow, 500);
+    for id in 500..560 {
+        w.put(id, id as u64);
+    }
+    assert!(w.ix.seal(&w.conn).unwrap());
+    // a version that does not know the two tables drops the index, and it is made anew under the same name
+    let tables: Vec<String> = w
+        .conn
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'x_tv_%' AND name NOT IN ('x_tv_base', 'x_tv_delta')")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    for t in tables {
+        w.conn
+            .execute_batch(&format!("DROP TABLE \"{t}\""))
+            .unwrap();
+    }
+    let triggers: Vec<String> = w
+        .conn
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'x_tv_%'")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    for t in triggers {
+        w.conn
+            .execute_batch(&format!("DROP TRIGGER \"{t}\""))
+            .unwrap();
+    }
+    w.conn
+        .execute_batch("DROP TABLE h; CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)")
+        .unwrap();
+    w.live.clear();
+    w.ix = SqliteIndex::create_over(
+        &w.conn,
+        "x",
+        "h",
+        "v",
+        DIM,
+        Metric::Cosine,
+        config(MergeMode::Grow),
+    )
+    .unwrap();
+    for id in 0..300 {
+        w.put(id, 10_000 + id as u64);
+    }
+    assert!(w.ix.seal(&w.conn).unwrap());
+    assert_eq!(
+        w.scalar("SELECT count(*) FROM sqlite_master WHERE name = 'x_tv_base'"),
+        1
+    );
+    w.check(&w.conn, &w.ix);
+    let mut c = w.db.open();
+    let ix = SqliteIndex::open(&c, "x", config(MergeMode::Grow)).unwrap();
+    mask_fingerprint(&mut c);
+    let found = ix.search(
+        &c,
+        &vector(10_007),
+        &SearchParams::new(5, 400),
+        &mut Scratch::new(),
+    );
+    match found {
+        Ok(hits) => assert_eq!(hits[0].id, 7, "a wrong answer"),
+        Err(e) => assert!(e.to_string().contains("fingerprint"), "{e}"),
+    }
+}
+
+/// Where no graph has grown, a search needs no fingerprint, and a growth on a connection that cannot read it says what it needs.
+#[cfg(feature = "sqlite-bundled")]
+#[test]
+fn a_masked_fingerprint_searches_and_refuses_the_first_growth_by_name() {
+    let mut w = World::filled("masked-first", true, MergeMode::Grow, 400);
+    for id in 400..420 {
+        w.put(id, id as u64);
+    }
+    let mut c = w.db.open();
+    let ix = SqliteIndex::open(&c, "x", config(MergeMode::Grow)).unwrap();
+    mask_fingerprint(&mut c);
+    let hits = ix
+        .search(
+            &c,
+            &vector(7),
+            &SearchParams::new(5, 400),
+            &mut Scratch::new(),
+        )
+        .unwrap();
+    assert_eq!(hits[0].id, 7);
+    let e = ix.seal(&c).unwrap_err().to_string();
+    assert!(e.contains("fingerprint` is hidden"), "{e}");
+    w.check(&w.conn, &w.ix);
+}
+
 #[test]
 fn a_tail_larger_than_the_segment_is_built_and_not_grown() {
     let mut w = World::filled("backlog", true, MergeMode::Grow, 100);

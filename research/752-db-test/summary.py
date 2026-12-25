@@ -257,8 +257,8 @@ def main(paths):
     for e in {r["engine"] for r in rows}:
         if len({(r["params"], r.get("adapter_hash"), r["threads"], json.dumps(r.get("tiervec"))) for r in rows if r["engine"] == e}) != 1:
             sys.exit(f"refused: the runs of {e} differ in params, adapter build, or tiervec commit")
-    for e, commit in sorted({(r["engine"], r["tiervec"]["commit"]) for r in rows if r["engine"].startswith("tiervec") and "tiervec" in r}):
-        print(f"{e}: tiervec {commit}")
+    for e, commit, params in sorted({(r["engine"], r["tiervec"]["commit"], r["params"]) for r in rows if r["engine"].startswith("tiervec") and "tiervec" in r}):
+        print(f"{e}: tiervec {commit}, {params}")
     # what an index adds is counted against the median of all baseline runs
     baselines = [r for r in rows if r["mode"] == "none"]
     base = None

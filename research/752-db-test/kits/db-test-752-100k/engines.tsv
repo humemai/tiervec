@@ -4,8 +4,8 @@ tiervec-own-grow	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"GROW","tail
 tiervec-common-grow	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"GROW","tailLimit":500,"deadFraction":0.1,"graph.efConstruction":140}	2
 tiervec-own-segtwo	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500,"graph.efConstruction":140}	2
 tiervec-common-segtwo	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500,"graph.efConstruction":140}	2
-tiervec-own-vamana	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"GROW","tailLimit":500,"deadFraction":0.1,"graph.efConstruction":64,"graph.M":20,"graph.flat":true,"graph.prunedDegree":32,"graph.alpha":1.2}	2
-tiervec-common-vamana	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"GROW","tailLimit":500,"deadFraction":0.1,"graph.efConstruction":64,"graph.M":20,"graph.flat":true,"graph.prunedDegree":32,"graph.alpha":1.2}	2
+tiervec-own-vamana	@vamana	2
+tiervec-common-vamana	@vamana	2
 faiss	{"index":"hnswsq","M":16,"rerank_k":0,"ef_construction":60,"rebuild_dead_frac":0.3}	2
 qdrant	{"m":16,"quantization":"tq8only","rescore":false,"indexing_threshold_kb":2500}	1
 diskann3	{"repr":"scalar","bits":8,"rerank":"none","R":28,"max_degree":32,"L_build":40,"alpha":1.2,"scalar_std":3.0}	2

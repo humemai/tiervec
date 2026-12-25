@@ -13,6 +13,7 @@ The picks were measured with the adapters of one commit (picks/adapters.tsv name
 
 import hashlib
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -41,9 +42,6 @@ PICKS = {
     "tiervec-own-segtwo": ("versions.tsv", "segtwo", 2),
     "tiervec-common-segtwo": ("versions.tsv", "segtwo", 2),
     "tiervec-common-grow": ("versions.tsv", "onegraph", 2),
-    # the Vamana form (VAMANA_SHA of a kit), not of the library test: vamana.tsv says where its setting comes from
-    "tiervec-own-vamana": ("vamana.tsv", "v64r32", 2),
-    "tiervec-common-vamana": ("vamana.tsv", "v64r32", 2),
     "faiss": ("settings.tsv", "faiss-s12", 2),
     "qdrant": ("settings.tsv", "qdrant-s8", 1),
     "diskann3": ("settings.tsv", "diskann3-s12", 2),
@@ -54,6 +52,9 @@ PICKS = {
 # not of the library test: the baseline without an index, and the reference
 OTHERS = {"none": ("{}", 2), "vec1": ('{"index":"flat"}', 2)}
 ORDER = ["none", "tiervec-own-grow", "tiervec-common-grow", "tiervec-own-segtwo", "tiervec-common-segtwo", "tiervec-own-vamana", "tiervec-common-vamana", "faiss", "qdrant", "diskann3", "diskann3-store", "faiss-list", "diskann3-list", "vec1"]
+# the Vamana form (VAMANA_SHA of a kit), not of the library test: engines.tsv says "@vamana", the row of picks/vamana.tsv that VAMANA_SETTING
+# (config.env) names
+VAMANA = ("tiervec-own-vamana", "tiervec-common-vamana")
 # rows of the exact list in front of the -list engines
 LIST_LIMIT = 500
 HEADER = "# name\tparams\tthreads (the library test's picks: written and checked by picks.py, never typed)\n"
@@ -70,6 +71,8 @@ def rows(name):
 
 
 def expected(engine):
+    if engine in VAMANA:
+        return "@vamana", 2
     if engine in OTHERS:
         return OTHERS[engine]
     file, row, threads = PICKS[engine]
@@ -88,6 +91,9 @@ def write(path):
 
 def differences(path):
     seen, bad = [], []
+    setting = os.environ.get("VAMANA_SETTING") or "v64a11"
+    if setting not in rows("vamana.tsv"):
+        bad.append(f"VAMANA_SETTING={setting}: not one of {', '.join(rows('vamana.tsv'))}")
     for line in pathlib.Path(path).read_text().splitlines():
         if not line or line.startswith("#"):
             continue
@@ -96,7 +102,12 @@ def differences(path):
         if engine not in ORDER:
             bad.append(f"{engine}: no pick for this name")
             continue
-        got, (want, want_threads) = json.loads(params), expected(engine)
+        want, want_threads = expected(engine)
+        if engine in VAMANA:
+            if params != want or int(threads) != want_threads:
+                bad.append(f"{engine}: not {want} with {want_threads} threads")
+            continue
+        got = json.loads(params)
         if engine.endswith("-list") and got.pop("list_limit", None) != LIST_LIMIT:
             bad.append(f"{engine}: list_limit is not {LIST_LIMIT}")
         if got != json.loads(want):

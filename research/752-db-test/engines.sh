@@ -17,6 +17,10 @@ engine_args() {
   line="$(awk -F '\t' -v n="$1" '$1 == n' "$file")"
   [ -n "$line" ] || { echo "no line for $1 in $file" >&2; return 2; }
   IFS=$'\t' read -r _ params threads <<< "$line"
+  if [ "$params" = @vamana ]; then
+    params="$(awk -F '\t' -v n="${VAMANA_SETTING:-v64a11}" '$1 == n { print $3 }' "$(dirname "${BASH_SOURCE[0]}")/picks/vamana.tsv")"
+    [ -n "$params" ] || { echo "VAMANA_SETTING=${VAMANA_SETTING:-} is not a row of picks/vamana.tsv" >&2; return 2; }
+  fi
   case $1 in
     none) ARGS=(--mode none) ;;
     # tiervec's own way, and through the common way, one line each in engines.tsv

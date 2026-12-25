@@ -656,7 +656,7 @@ impl Engine for Common {
     fn close(&mut self) -> Res<Value> {
         self.settle()?;
         self.save()?;
-        self.maint = None;
+        // the maintenance thread goes on: the engine stays usable, and `Drop` stops it
         Ok(
             json!({"saves": self.saves.iter().map(|s| json!({"s": s.0, "bytes": s.1})).collect::<Vec<_>>()}),
         )

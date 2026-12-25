@@ -17,8 +17,8 @@ use crate::graph::{self, Scratch, SearchParams};
 use crate::rows::Rows;
 use crate::segment::{Metric, Segment, Sq8};
 use crate::sq8mean::quantize_about;
-use crate::writer::Edges0;
 use crate::sync::{Arc, Cell};
+use crate::writer::Edges0;
 
 /// A row to add: its id, its version and its vector in the stored form (normalized under cosine).
 pub(crate) type Added<'a> = (i64, u64, &'a [f32]);
@@ -541,11 +541,12 @@ impl Segment {
         for &r in &reused {
             hidden[r as usize >> 6] &= !(1 << (r & 63));
         }
+        // No list leads to a taken row from here on. Its own list stays until its turn: the upper lists of others still lead to it, and a walk
+        // that ends on it has to get on from it, or it finds that row alone and scans every row
         if !reused.is_empty() {
             let mut gone = vec![0u64; end.div_ceil(64)];
             for &r in &reused {
                 gone[r as usize >> 6] |= 1 << (r & 63);
-                out.set_links0(r, &[]);
             }
             out.unlink(&gone);
         }
@@ -585,19 +586,6 @@ impl Segment {
                 }
                 up.extend(chosen.into_iter().map(|x| (x, l)));
             }
-            // the links that rows of this growth made to a taken row stay
-            let back = out.links0(row as usize).to_vec();
-            // a taken row has no layer 0 list while the upper lists of others still lead to it: the walk would end on it, find it alone, and
-            // scan every row. So its links of layer 1 lead on from it until its own list is chosen
-            if (row as usize) < n && lv >= 1 {
-                let mut seed = back.clone();
-                for &x in out.upper(row, 1) {
-                    if seed.len() < 2 * m && !seed.contains(&x) {
-                        seed.push(x);
-                    }
-                }
-                out.set_links0(row, &seed);
-            }
             // layer 0: the walk of a search, which sees the rows that are linked
             out.info.n = linked;
             let hits = graph::search(
@@ -619,6 +607,9 @@ impl Segment {
             let from = cache.get(&out, row);
             let near = ranked(&out, &mut cache, &from, &found);
             let chosen = select(&out, &mut cache, &near, m, false);
+            // the links that rows of this growth made to a taken row stay, the ones it had before do not
+            let mut back = out.links0(row as usize).to_vec();
+            back.retain(|&y| done[y as usize >> 6] >> (y & 63) & 1 != 0);
             out.set_links0(row, &chosen);
             for y in back {
                 out.add_link(&mut cache, row, 0, y);

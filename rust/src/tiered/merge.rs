@@ -337,7 +337,7 @@ impl TieredIndex {
                 .sum();
             // MergeMode.INSERT: the graph of the base, the largest segment that the merge takes, is copied and the rows of the others are
             // inserted, when `Reuse` allows it. The tier counts no churn, so it sets no limit on it. A merge of one segment builds anew: with
-            // `merge_now` a host gets a graph that is made from all rows
+            // `merge_now` a host gets a graph that is made from all rows (under `Grow` only when the tier holds one segment)
             let base = largest_of(&shapes, idx.iter().copied());
             let mut insert = idx.iter().position(|&i| i == base).filter(|&at| {
                 let reuse = Reuse {
@@ -348,7 +348,7 @@ impl TieredIndex {
                     same_graph: same_graph(&picked[at].segment, &w.cfg.graph),
                     base_churn: 0,
                 };
-                // under `Grow` the graph is copied also for one segment, whatever its hidden share: that is its compaction
+                // under `Grow` a merge that is due copies the graph also of one segment, whatever its hidden share: that is its compaction
                 if w.cfg.grows() {
                     (!force || idx.len() > 1) && reuse.churn(1.0, f64::INFINITY).is_some()
                 } else {

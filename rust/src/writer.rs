@@ -320,9 +320,11 @@ pub(crate) fn emit<E>(p: &Parts<'_>, sink: impl FnMut(&[u8]) -> Result<(), E>) -
     img.section(L0_OFF, REQUIRED, 4, n64 + 1, |o| {
         o.le(p.off0, u32::to_le_bytes)
     });
-    img.section(L0_EDGES, REQUIRED, 4, edges_of(p) as u64, |o| match p.edges0 {
-        Edges0::Array(edges) => o.le(edges, u32::to_le_bytes),
-        Edges0::Rows(seg) => o.le_rows((0..n).map(|r| seg.links0(r)), u32::to_le_bytes),
+    img.section(L0_EDGES, REQUIRED, 4, edges_of(p) as u64, |o| {
+        match p.edges0 {
+            Edges0::Array(edges) => o.le(edges, u32::to_le_bytes),
+            Edges0::Rows(seg) => o.le_rows((0..n).map(|r| seg.links0(r)), u32::to_le_bytes),
+        }
     });
     img.section(UP_IDX, REQUIRED, 4, n64, |o| {
         o.le(p.up_idx, i32::to_le_bytes)

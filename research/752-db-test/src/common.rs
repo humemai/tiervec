@@ -14,7 +14,7 @@ use std::io::Read;
 use std::io::{BufWriter, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -47,6 +47,22 @@ impl Maint {
         let guard = self.gate.lock().unwrap();
         self.wanted.store(false, Relaxed);
         guard
+    }
+    /// The gate if the thread is between two steps, else `None` without a wait: the writer must not wait for a step, which may be long (an
+    /// adapter need not keep the time budget). The request stays up, so the thread starts no further step and a later call gets the gate.
+    fn try_hold(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
+        self.wanted.store(true, Relaxed);
+        let guard = match self.gate.try_lock() {
+            Ok(g) => g,
+            Err(TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(TryLockError::WouldBlock) => return None,
+        };
+        self.wanted.store(false, Relaxed);
+        Some(guard)
+    }
+    /// Takes back a request that `try_hold` left up.
+    fn resume(&self) {
+        self.wanted.store(false, Relaxed);
     }
     fn start(idx: Arc<Index>) -> Maint {
         let (stop, gate) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(())));
@@ -119,6 +135,8 @@ pub struct Common {
     /// the last log entry when the build in flight started
     build_from: i64,
     saves: Vec<(f64, u64)>,
+    /// writes after which a save was due and was put off because maintenance was in the middle of a step
+    deferred: u64,
 }
 
 fn metric(m: &str) -> Res<i32> {
@@ -418,6 +436,7 @@ impl Common {
             since_save: 0,
             build_from: 0,
             saves: Vec::new(),
+            deferred: 0,
         };
         if fresh {
             return Ok((e, Opened::default()));
@@ -501,16 +520,32 @@ impl Common {
         Ok(())
     }
 
-    fn save(&mut self) -> Res<()> {
+    /// `wait`: wait for the maintenance step in flight (a clean close). Without it (the writer's path) a save that meets one is put off to a
+    /// later write.
+    fn save(&mut self, wait: bool) -> Res<()> {
         let t = Instant::now();
         let upto = self.max_seq()?;
-        self.since_save = 0;
         let Some(live) = &self.live else {
+            self.since_save = 0;
             return Ok(());
         };
         if !self.adapter.caps.persist {
+            self.since_save = 0;
             return self.trim(upto);
         }
+        // the interface allows nothing beside bk_save, bk_maintain included
+        let gate = match &self.maint {
+            Some(m) if wait => Some(m.hold()),
+            Some(m) => match m.try_hold() {
+                Some(g) => Some(g),
+                None => {
+                    self.deferred += 1;
+                    return Ok(());
+                }
+            },
+            None => None,
+        };
+        self.since_save = 0;
         let dir = saves_dir(&self.cfg);
         let done = dir.join(format!("save-{upto}"));
         // written again even when a save of this position exists: that one may be the damaged one this open rebuilt around
@@ -519,10 +554,8 @@ impl Common {
             let _ = fs::remove_dir_all(&tmp);
             fs::create_dir_all(&tmp)?;
             let data = tmp.join("data");
-            {
-                let _g = self.maint.as_ref().map(Maint::hold);
-                live.idx.save(data.to_str().ok_or("path")?)?;
-            }
+            live.idx.save(data.to_str().ok_or("path")?)?;
+            drop(gate);
             let mut sums = String::new();
             for (rel, p) in files(&data)? {
                 sync_path(&p)?;
@@ -630,7 +663,7 @@ impl Engine for Common {
             && self.building.is_none()
             && self.catching.is_none()
         {
-            self.save()?;
+            self.save(false)?;
         }
         Ok(())
     }
@@ -676,6 +709,10 @@ impl Engine for Common {
     fn start_build(&mut self) -> Res<()> {
         let (a, cfg) = (self.adapter.clone(), self.cfg.clone());
         self.build_from = self.max_seq()?;
+        // no save while a build is in flight: a save that was put off must not hold the old index's maintenance back until then
+        if let Some(m) = &self.maint {
+            m.resume();
+        }
         self.building = Some(std::thread::spawn(move || {
             build(a, cfg).map_err(|e| e.to_string())
         }));
@@ -731,7 +768,7 @@ impl Engine for Common {
 
     fn close(&mut self) -> Res<Value> {
         self.settle()?;
-        self.save()?;
+        self.save(true)?;
         // the maintenance thread goes on: the engine stays usable, and `Drop` stops it
         Ok(
             json!({"saves": self.saves.iter().map(|s| json!({"s": s.0, "bytes": s.1})).collect::<Vec<_>>()}),
@@ -749,7 +786,7 @@ impl Engine for Common {
         };
         let max = self.saves.iter().map(|s| s.0).fold(0.0, f64::max);
         Ok(
-            json!({"held_vector_bytes": self.live.as_ref().map_or(0, |l| if self.adapter.caps.borrows_vectors { l.base.as_ref().map_or(0, |m| m.len() as u64) + l.held.iter().map(|v| v.capacity() as u64 * 4).sum::<u64>() } else { 0 }), "adapter": self.adapter.caps.raw, "adapter_stats": adapter, "log_rows": logged, "saves": self.saves.len(),
+            json!({"held_vector_bytes": self.live.as_ref().map_or(0, |l| if self.adapter.caps.borrows_vectors { l.base.as_ref().map_or(0, |m| m.len() as u64) + l.held.iter().map(|v| v.capacity() as u64 * 4).sum::<u64>() } else { 0 }), "adapter": self.adapter.caps.raw, "adapter_stats": adapter, "log_rows": logged, "saves": self.saves.len(), "saves_deferred": self.deferred,
                   "save_max_s": max, "save_total_s": self.saves.iter().map(|s| s.0).sum::<f64>()}),
         )
     }

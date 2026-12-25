@@ -259,7 +259,7 @@ impl Search<'_> {
             } else {
                 usize::MAX
             };
-            let mut from = 0;
+            let mut from = 0usize;
             loop {
                 let to = pick.len().min(from.saturating_add(part.max(1)));
                 need.clear();

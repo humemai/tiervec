@@ -733,7 +733,7 @@ impl TailRef {
                 offered += 1;
                 if waiting.len() == 4 {
                     if kept.is_none() && poll.tail_ahead() {
-                        chunk.prefetch_rows(off + 1..lim.min(off + 5), self.dim);
+                        chunk.prefetch_rows(off + 1..lim.min(off + 5), scan.dim);
                     }
                     match kept.as_deref_mut() {
                         Some(kept) => scan.offer_coded(

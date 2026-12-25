@@ -79,7 +79,9 @@ order)
     list=()
     for r in 1 2 3; do
         for mix in $MIXES; do
-            for e in $RUN_ENGINES; do list+=("$e-$mix-${CORE:-p}-r$r"); done
+            # every round starts one engine further, so that no engine has the same neighbours each time
+            read -ra engines <<< "$RUN_ENGINES"
+            for ((j = 0; j < ${#engines[@]}; j++)); do list+=("${engines[(j + r - 1) % ${#engines[@]}]}-$mix-${CORE:-p}-r$r"); done
         done
     done
     {

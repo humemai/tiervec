@@ -335,7 +335,7 @@ Recommendations only.
 | Package names | Free today. Nothing is ready to publish, so leave them |
 | GPU | Stays a non-goal |
 
-**The sizes are an assumption.** A few hundred to a few thousand vectors for one user's memory is not a measurement. The sources found for it are benchmark data sets that their authors built or edited (Mem0's evaluation, LoCoMo, LongMemEval), and no figure from a real deployment was found ([#263](https://github.com/humemai/tiervec/issues/263)). The choice of the flat part as the first port rests on it.
+**Note added 2026-12-25: the size of a small memory is an assumption.** A few hundred to a few thousand vectors for one user's memory is not a measurement. The sources found for it are benchmark data sets that their authors built or edited (Mem0's evaluation, LoCoMo, LongMemEval), and no figure from a real deployment was found ([#263](https://github.com/humemai/tiervec/issues/263)). The recommendation above to port the flat part first, since replaced (see the top of this page), rested on it.
 
 Open decisions:
 

@@ -445,7 +445,7 @@ The table above times the form of #105, which takes every step with `slice`. [#2
 
 ## Many small collections
 
-**The sizes are an assumption.** A few hundred to a few thousand vectors for one user's memory is not a measurement. The sources found for it are benchmark data sets that their authors built or edited (Mem0's evaluation, LoCoMo, LongMemEval), and no figure from a real deployment was found ([#263](https://github.com/humemai/tiervec/issues/263)). The layout advice below rests on it.
+**The size of a small memory is an assumption.** A few hundred to a few thousand vectors for one user's memory is not a measurement. The sources found for it are benchmark data sets that their authors built or edited (Mem0's evaluation, LoCoMo, LongMemEval), and no figure from a real deployment was found ([#263](https://github.com/humemai/tiervec/issues/263)). The layout advice below rests on it.
 
 **Lay out many small collections as one `TieredIndex` per collection on one `HostEnv`.** The study of [#165](https://github.com/humemai/tiervec/issues/165) compared that with one shared `TieredIndex` that holds every row and is searched with a `SizedIdFilter` for one collection. Its [rules](https://github.com/humemai/tiervec/issues/165#issuecomment-7256944338) were posted before the first timed run and named the three cells marked "decides". The files and the scripts are in [`results/165`](https://github.com/humemai/tiervec/tree/main/results/165).
 

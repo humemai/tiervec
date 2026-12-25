@@ -84,7 +84,7 @@ The database test of #752 (`research/752-db-test`, its `common` way, a copy of 2
 
 ## The index alone, and what is checked
 
-`bakeoff conformance` passes 18 of 18 (L2 and cosine). `cargo test` in this folder: searches beside one writer never see a removed id, a loaded index answers like the saved one and goes on like it, the redo log brings back the writes after a save, a damaged file is an error.
+`bakeoff conformance` passes 18 of 18 (L2 and cosine). `cargo test` in this folder: searches beside one writer never see a removed id, a loaded index answers like the saved one and goes on like it, the redo log brings back the writes after a save, a full index takes a row again after a delete, a log from a larger capacity replays, a damaged file is an error.
 
 [`roundtrip.py`](roundtrip.py) at 100,000 rows and 20,000 changed rows, on the loaded laptop: all 1,000 queries answered the same before the save and after a load in a new process, and one flipped bit in the file is an error.
 

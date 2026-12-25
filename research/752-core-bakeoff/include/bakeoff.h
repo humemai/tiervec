@@ -13,8 +13,8 @@
  *     process may hold any number of them, also of different metrics and dimensions, and use each from its own thread. No global
  *     mutable state that the calls of one handle can reach from another.
  *   - Memory passed IN (queries, vectors, ids, path, JSON) belongs to the caller and is valid for the duration of the call only, with one
- *     exception: when the capabilities say "borrows_vectors": true, the vectors passed to bk_build and bk_add live in a memory-mapped file
- *     that the driver keeps mapped and unchanged until bk_close, so the adapter may keep the pointers instead of copying (a "vector in the
+ *     exception: when the capabilities say "borrows_vectors": true, the vectors passed to bk_build and bk_add live in a block of the driver's
+ *     memory that it keeps in place and unchanged until bk_close, so the adapter may keep the pointers instead of copying (a "vector in the
  *     file" index). An adapter that does not say so must copy what it keeps.
  *   - Memory passed OUT (out_ids, out_distances, the stats buffer) belongs to the caller; the adapter writes at most the capacity it was given.
  *   - Strings returned by the adapter (bk_capabilities, bk_last_error) belong to the adapter and are valid until the next call on the same

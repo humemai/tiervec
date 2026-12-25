@@ -2,7 +2,6 @@
 //! `gen` writes for it: a header that says all of this, then the exact answers. `run` and `beside` build the same header from their own
 //! arguments and refuse a file whose header differs, so that answers of another stream, pool, or query range cannot be scored against.
 use crate::Args;
-use crate::driver::Pool;
 use bakeoff_stream::Res;
 use bakeoff_stream::aging::{Aging, AgingSpec};
 use bakeoff_stream::data::{Bin, K, Op, Workload, check_ops, dot, exact, read_queries};
@@ -304,10 +303,10 @@ pub fn header(
 /// Rows of the pool that `exact_blocks` normalizes at a time.
 const BLOCK: usize = 1000;
 
-/// `bakeoff_stream::data::exact` without a copy of the live rows: they are read from the mapped pool a block at a time into one buffer. The
+/// `bakeoff_stream::data::exact` without a copy of the live rows: they are read from the pool file a block at a time into one buffer. The
 /// same arithmetic, and every query meets the rows in the same order (ascending ids), so the ids are the same, ties included.
 pub fn exact_blocks(
-    pool: &Pool,
+    pool: &Bin,
     qs: &[Vec<f32>],
     live: &HashMap<u32, usize>,
     l2: bool,
@@ -337,9 +336,9 @@ pub fn exact_blocks(
         sq.clear();
         for id in block {
             let v = pool.row(live[id]);
-            let inv = inverse_length(v);
+            let inv = inverse_length(&v);
             flat.extend(v.iter().map(|x| x * inv));
-            sq.push(dot(v, v));
+            sq.push(dot(&v, &v));
         }
         for (q, top) in unit.iter().zip(&mut tops) {
             for (j, row) in flat.chunks_exact(d).enumerate() {
@@ -371,8 +370,11 @@ pub fn tune_path(truth: &str) -> String {
 }
 
 /// What that file has to have been made from: the initial rows (ids 1 to n over the pool rows from `first_row` on) and the tuning queries.
-pub fn tune_key(pool: &str, r: &Ranges, n: usize, metric: &str) -> Res<Value> {
+pub fn tune_key(pool: &str, queries: &str, r: &Ranges, n: usize, metric: &str) -> Res<Value> {
+    let rows = [r.first_row, r.first_row + n / 2, r.first_row + n.max(1) - 1];
     Ok(json!({
+        "pool_mark": fingerprint(pool, &rows)?,
+        "queries_mark": fingerprint(queries, &[r.first_tune, r.first_tune + r.tune - 1])?,
         "version": TUNE_VERSION, "pool": std::fs::canonicalize(pool)?.to_string_lossy(), "pool_bytes": std::fs::metadata(pool)?.len(),
         "dim": Bin::open(pool)?.d, "first_row": r.first_row, "n": n, "metric": metric,
         "first_tune_query": r.first_tune, "tune_queries": r.tune, "k": K,
@@ -444,12 +446,13 @@ pub fn write_tune_of(
     let t = std::time::Instant::now();
     let (_, tune) = r.queries(&read_queries(queries, QUERY_ROWS)?);
     let live: HashMap<u32, usize> = (0..n).map(|i| (i as u32 + 1, i)).collect();
-    let mapped = Pool::open_from(pool, r.first_row)?;
-    if n > mapped.rows {
+    let bin = Bin::open_from(pool, r.first_row)?;
+    if r.first_row + n > pool_rows_in_file(pool, bin.d)? {
         return Err(format!("{pool}: fewer than {n} rows from row {}", r.first_row).into());
     }
-    let answers = exact_blocks(&mapped, &tune, &live, metric == "l2");
-    write_tune(&tune_path(truth), &tune_key(pool, r, n, metric)?, &answers)?;
+    let answers = exact_blocks(&bin, &tune, &live, metric == "l2");
+    let key = tune_key(pool, queries, r, n, metric)?;
+    write_tune(&tune_path(truth), &key, &answers)?;
     eprintln!("tuning queries: exact in {:.1}s", t.elapsed().as_secs_f64());
     Ok(())
 }
@@ -773,7 +776,7 @@ mod tune_tests {
             .map(|i| (((i * 1009) % rows) as u32 + 1, i))
             .collect();
         let qs: Vec<Vec<f32>> = base[..40].to_vec();
-        let pool = Pool::open(&path).unwrap();
+        let pool = Bin::open(&path).unwrap();
         for l2 in [false, true] {
             let want = exact(&Bin::open(&path).unwrap(), &qs, &live, l2);
             assert_eq!(exact_blocks(&pool, &qs, &live, l2), want, "l2 {l2}");

@@ -87,6 +87,8 @@ pub struct Caps {
     pub background_work: bool,
     /// bk_search works on threads of the library's own (optional in the capabilities, default false)
     pub search_threads_own: bool,
+    /// a `bk_maintain` call that finds nothing to do still costs what cannot be told from maintenance
+    pub poll_is_maintenance: bool,
     pub effort_auto: bool,
     pub effort_grid: Vec<f64>,
 }
@@ -155,6 +157,7 @@ impl Caps {
             search_beside_write: v["search_beside_write"].as_bool().unwrap_or(false),
             background_work: v["background_work"].as_bool().unwrap_or(false),
             search_threads_own: v["search_threads_own"].as_bool().unwrap_or(false),
+            poll_is_maintenance: v["poll_is_maintenance"].as_bool().unwrap_or(false),
             effort_auto: b("effort_auto")?,
             effort_grid: grid,
             raw: v,

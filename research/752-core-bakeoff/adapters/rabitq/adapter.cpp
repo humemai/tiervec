@@ -15,7 +15,7 @@
 // does once `rebuild_dead_frac` (default 0.1, the rule of the FAISS HNSW adapter) of the stored rows are marked: on the maintenance thread,
 // with the threads of the build, beside the searches and writes, which the old graph keeps serving. The writes made meanwhile are replayed into
 // the new graph before the swap, the last few (kReplayStep) under the lock, or all that is left after kMaxRounds. The library keeps no raw
-// vector to rebuild from, so the adapter keeps the pointers of the vectors in the driver's mapped file (`borrows_vectors`), as an application
+// vector to rebuild from, so the adapter keeps the pointers of the vectors in the driver's block of rows (`borrows_vectors`), as an application
 // would read them back from its own store; bk_stats reports the size of the vectors the caller has to keep for that as "borrowed_bytes".
 // After bk_load the pointers are gone, so a loaded index is not rebuilt while a loaded row is live.
 //

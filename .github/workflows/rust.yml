@@ -245,6 +245,8 @@ jobs:
           SLOW_FILES: sqlite_seal_publish sqlite_stop sqlite_marks sqlite_default_effort
         run: |
           set -euo pipefail
+          # a renamed file would move to "other files" without a word
+          for name in $SLOW_FILES; do test -f "tests/$name.rs" || { echo "SLOW_FILES: no tests/$name.rs"; exit 1; }; done
           tests=()
           for file in tests/sqlite*.rs; do
             name="$(basename "$file" .rs)"

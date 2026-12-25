@@ -472,7 +472,7 @@ def test_claims_add_what_the_driver_holds():
     function = re.search(r"^claim_gb\(\) \{.*?^\}$", text, re.M | re.S).group(0)
     script = f"set -a; . {HERE}/config.env; set +a\n{function}\nclaim_gb faiss 100k write; claim_gb rabitq 100k aging; claim_gb tiervec 1m write; claim_gb rabitq 1m aginglong"
     out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True).stdout.split("\n")
-    assert out[:4] == ["6 2.5", "7 4.5", "15 5", "25 16"], out
+    assert out[:4] == ["6 1.5", "7 3.5", "15 5", "25 16"], out
 
 
 def test_a_run_without_a_result_line_shows_as_failed_with_its_reason():

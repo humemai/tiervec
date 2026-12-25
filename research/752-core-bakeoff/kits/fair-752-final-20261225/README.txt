@@ -76,7 +76,7 @@ At each checkpoint the driver waits for the maintenance call that is running to 
 Equal resources. Within a table every candidate has the same claim: 2 cpu, the same core type, the same memory_gb and expect_gb, the same 2 threads for build and maintenance, and the same disk (WORK). A timed run refuses a claim with another memory_gb or expect_gb, or a control group whose memory limit differs. env.txt records them; summary says for each table whether all runs had equal resources, and shows for each run how often and how long the 2-core limit held it back (the whole run, and the stream alone: the driver reads the control group's cpu.stat before and after it) and the mean load of the other programs. The driver reads the pool with pread and never maps it; the kit checks at the start and at the end of each main run that the rows the run reads are in the page cache, and summary flags a run whose rows left it.
 MEMORY OF A CLAIM. The driver keeps pool rows in its own memory, and that counts against the claim: the initial rows while the library builds (n x 4 x 768 bytes: 0.3 GiB at 100k, 2.9 GiB at 1m), and for a library that borrows vectors (rabitq) every row of the stream to the end of the run (100k write 0.5 GiB, 100k aging 1.6, 1m write 4.8, 1m aging 7.7, the long run 12.6). A claim is the test's figure plus that, rounded up (config.env BLOCK_ and KEPT_); for rabitq its expect_gb grows too. The kit refuses another claim. memory_gb / expect_gb:
                         every library but rabitq     rabitq
-  100k write, aging     6 / 2.5                      write 6 / 3.5, aging 7 / 4.5
+  100k write, aging     6 / 1.5                      write 6 / 2.5, aging 7 / 3.5
   1m write              15 / 5                       17 / 10
   1m aging              15 / 3                       20 / 11
   1m aging, long        15 / 3                       25 / 16
@@ -99,10 +99,10 @@ Labels, in order (on each host: build, data, the truth files of its blocks, warm
   build-import (mini)              2 cpu, 4 GB, instead of build
   data                             2 cpu, 4 GB (expect 2), about 10 min; reads about 29 GB, writes nothing
   truth-dev (EX63)                 4 cpu, 5 GB (expect 2), under 5 min
-  <name>-write (EX63)              one for each line of second.tsv: 2 cpu of the library's core type, 6 GB (expect 2.5; rabitq 6 / 3.5), about 12 min
+  <name>-write (EX63)              one for each line of second.tsv: 2 cpu of the library's core type, 6 GB (expect 1.5; rabitq 6 / 2.5), about 12 min
   <setting>-store-write (EX63)     a DiskANN3 setting on diskann3-store: the same claim
   truth-dev-aging (EX63)           the exact answers of the settings' aging stream: 4 cpu, 8 GB (expect 5), about 10 min
-  <setting>-aging-<p|e>-r1..r3     an aging run of a setting on development rows: 2 cpu of the named core type, 6 GB (expect 2.5; rabitq 7 / 4.5), about 50 min
+  <setting>-aging-<p|e>-r1..r3     an aging run of a setting on development rows: 2 cpu of the named core type, 6 GB (expect 1.5; rabitq 7 / 3.5), about 50 min
   pick (EX63)                      1 cpu, 1 GB; first fill tiervec-aging.tsv and tiervec-1m.tsv
   truth-100k, truth-aging-100k     4 cpu, 8 GB (expect 5), under 30 min together
   truth-1m                         4 cpu, 16 GB (expect 8), about 1 h
@@ -113,8 +113,8 @@ Labels, in order (on each host: build, data, the truth files of its blocks, warm
   pick-1m (EX63)                   1 cpu, 1 GB, after round 1 of the 1m write test
   order                            1 cpu, 1 GB
   rehearsal (EX63)                 2 cpu, performance cores, 24 GB (expect 10), after build; some hours (not measured). Below
-  <name>-100k-write-<c>-r1..r3     2 cpu, 6 GB (expect 2.5; rabitq 6 / 3.5), about 15 min
-  <name>-100k-aging-<c>-r1..r3     2 cpu, 6 GB (expect 2.5; rabitq 7 / 4.5), about 1 h
+  <name>-100k-write-<c>-r1..r3     2 cpu, 6 GB (expect 1.5; rabitq 6 / 2.5), about 15 min
+  <name>-100k-aging-<c>-r1..r3     2 cpu, 6 GB (expect 1.5; rabitq 7 / 3.5), about 1 h
   <name>-1m-write-<c>-r1..r3       2 cpu, 15 GB (expect 5; rabitq 17 / 10), about 1.8 h
   <name>-1m-aging-<c>-r1..r3       2 cpu, 15 GB (expect 3; rabitq 20 / 11), about 4.75 h
   <name>-1m-aginglong-<c>-r1       2 cpu, 15 GB (expect 3; rabitq 25 / 16), about 8.5 h; only when summary names it, then summary again

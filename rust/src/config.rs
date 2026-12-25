@@ -228,6 +228,9 @@ pub struct Config {
     /// `false` never does. It changes no file format and is not part of the fingerprint; the effort that a segment file keeps is measured on the
     /// walk that the segment has, so that number can differ
     pub one_bit_walk: bool,
+    /// under `MergeMode::Grow` with `graph.flat`: a growth repairs the links around the rows that were deleted and gives their slots to new
+    /// ids (`repairDeletes`, off by default)
+    pub repair_deletes: bool,
 }
 
 /// the beam of a segment that walks on SQ8 codes when a search names none
@@ -268,6 +271,7 @@ impl Config {
             max_segment_rows: 0,
             compact_ef_search: DEFAULT_COMPACT_EF_SEARCH,
             one_bit_walk: true,
+            repair_deletes: false,
         }
     }
 
@@ -287,6 +291,10 @@ impl Config {
                 "prunedDegree is {pruned}, it must be at most 2 * M ({})",
                 m.saturating_mul(2)
             )));
+        }
+        // the upper layers would lead to the old place of a slot that a new id takes
+        if self.repair_deletes && !self.graph.flat {
+            return Err(Error::Argument("repairDeletes needs graph.flat".into()));
         }
         self.graph.check_sq8_only().map_err(Error::Argument)?;
         self.graph.check_sq8_centered().map_err(Error::Argument)?;
@@ -350,6 +358,7 @@ impl Config {
         put("maxSegments", self.max_segments.to_string());
         put("mergeFan", self.merge_fan.to_string());
         put("deadFraction", java_double(self.dead_fraction));
+        put("repairDeletes", self.repair_deletes.to_string());
         put("mergeRatePerSec", self.merge_rate_per_sec.to_string());
         put("hardTailFactor", self.hard_tail_factor.to_string());
         put(
@@ -615,6 +624,7 @@ fn read<K: AsRef<str>, V: AsRef<str>>(
         max_segments: whole(&m, "maxSegments", 1, int)? as u32,
         merge_fan: whole(&m, "mergeFan", 2, int)? as u32,
         dead_fraction: number(&m, "deadFraction")?,
+        repair_deletes: flag(&m, "repairDeletes")?,
         merge_rate_per_sec: whole(&m, "mergeRatePerSec", i32::MIN as i64, int)? as i32,
         hard_tail_factor: whole(&m, "hardTailFactor", 2, int)? as u32,
         tail_quant,
@@ -867,7 +877,7 @@ mod tests {
             "the order of Java, not a sorted one"
         );
         let m: BTreeMap<&str, String> = ordered.into_iter().collect();
-        assert_eq!(m.len(), 30, "the 18 components, the graph as 13 keys");
+        assert_eq!(m.len(), 31, "the 19 components, the graph as 13 keys");
         assert_eq!(m["graph.M"], "16");
         assert_eq!(m["deadFraction"], "0.3");
         assert_eq!(m["graph.alpha"], "1.0");

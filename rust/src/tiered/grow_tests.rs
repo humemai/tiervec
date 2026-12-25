@@ -573,7 +573,9 @@ fn a_delta_replays_its_growth_and_refuses_a_cut_or_changed_one() {
         .collect();
     let added: Vec<crate::grow::Added<'_>> =
         rows.iter().map(|(id, v)| (*id, 9, v.as_slice())).collect();
-    let (grown, taken) = base.grow(&added, &dead, 64, None, 0, &|_| Ok(())).unwrap();
+    let (grown, taken) = base
+        .grow(&added, &dead, 64, None, 0, false, &|_| Ok(()))
+        .unwrap();
     let delta = encode(base, &grown, &taken).unwrap();
     let again = apply(base, &delta).unwrap();
     assert!(
@@ -588,7 +590,9 @@ fn a_delta_replays_its_growth_and_refuses_a_cut_or_changed_one() {
         .iter()
         .map(|(id, v)| (*id, 10, v.as_slice()))
         .collect();
-    let (second, taken) = grown.grow(&added, &[], 64, None, 0, &|_| Ok(())).unwrap();
+    let (second, taken) = grown
+        .grow(&added, &[], 64, None, 0, false, &|_| Ok(()))
+        .unwrap();
     let next = encode(&grown, &second, &taken).unwrap();
     assert!(image(&apply(&again, &next).unwrap()) == image(&second));
     // cut, changed, and of another segment
@@ -683,4 +687,214 @@ fn a_flat_graph_with_pruned_lists_grows() {
     }
     let r = recall(&s.t, &s.live, 96);
     assert!(r > 0.95, "recall {r}");
+}
+
+fn repairing() -> Config {
+    let mut cfg = config();
+    cfg.graph.flat = true;
+    cfg.repair_deletes = true;
+    cfg
+}
+
+/// deletes the `k` oldest live ids, adds `k` new ones, seals and merges when due; true when a merge ran
+fn replace_round(s: &mut Stream, k: usize) -> bool {
+    let old: Vec<i64> = s.live.keys().copied().take(k).collect();
+    for id in old {
+        s.delete(id);
+    }
+    s.adds(k as i64);
+    assert!(s.t.seal_now().unwrap());
+    s.t.merge_if_due().unwrap()
+}
+
+/// no list leads to a row that a growth has seen deleted
+fn no_link_to_a_deleted_row(t: &TieredIndex) {
+    let w = lock(&t.write);
+    let p = &w.segs[0];
+    let segment = &p.segment;
+    let gone =
+        |r: usize| !p.has_visible(segment.ids[r]) || segment.row_of(segment.ids[r]) != Some(r);
+    for r in 0..p.rows() {
+        for &x in segment.links0(r) {
+            assert!(!gone(x as usize), "{r} links to the deleted {x}");
+        }
+    }
+}
+
+/// `repairDeletes`: deleted rows lose every link, their slots go to new ids, so the graph stays near the size of the live rows with no merge,
+/// no deleted id comes back, and the rows are found
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn repaired_slots_go_to_new_ids() {
+    let mut s = Stream::new(repairing(), 3000);
+    for round in 0..30 {
+        assert!(!replace_round(&mut s, 100), "round {round}: a merge ran");
+        no_link_to_a_deleted_row(&s.t);
+        let rows = lock(&s.t.write).segs[0].rows();
+        assert!(rows <= 3000 + 3000 / 50 + 200, "round {round}: {rows}");
+    }
+    let mut scratch = Scratch::new();
+    let params = SearchParams::new(10, 200).compact_ef(200);
+    // the vectors of the first ids, which are deleted and whose slots others hold now
+    for id in 0..300i64 {
+        let hits =
+            s.t.search(&vector(id as u64), &params, &mut scratch)
+                .unwrap();
+        assert!(hits.iter().all(|h| s.live.contains_key(&h.id)), "id {id}");
+    }
+    assert_eq!(s.t.len(), s.live.len());
+    let r = recall(&s.t, &s.live, 96);
+    assert!(r > 0.95, "recall {r}");
+}
+
+/// a view that is held across growths that repair and reuse slots answers as it did
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_held_view_answers_the_same_across_repairs() {
+    let mut s = Stream::new(repairing(), 3000);
+    let params = SearchParams::new(10, 200).compact_ef(200);
+    let mut scratch = Scratch::new();
+    let queries: Vec<Vec<f32>> = (0..20).map(|q| vector(2_000_000 + q)).collect();
+    let mut kept = Vec::new();
+    for round in 0..12 {
+        if round % 4 == 1 {
+            // taken between the deletes and the growth that repairs them
+            for id in s.live.keys().copied().take(20).collect::<Vec<_>>() {
+                s.delete(id);
+            }
+        }
+        let view = s.t.view().unwrap();
+        let hits: Vec<_> = queries
+            .iter()
+            .map(|q| view.search(q, &params, &mut scratch).unwrap())
+            .collect();
+        kept.push((view, hits));
+        replace_round(&mut s, 100);
+        for (at, (view, hits)) in kept.iter().enumerate() {
+            for (q, was) in queries.iter().zip(hits) {
+                let now = view.search(q, &params, &mut scratch).unwrap();
+                assert_eq!(&now, was, "round {round}: the view of round {at} changed");
+            }
+        }
+    }
+}
+
+/// an id that was deleted, whose slot another id took, and that is added again is found with its new vector, once
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_deleted_id_comes_back_after_its_slot_was_reused() {
+    let mut s = Stream::new(repairing(), 3000);
+    for _ in 0..8 {
+        replace_round(&mut s, 100);
+    }
+    for id in 0..50 {
+        s.put(id);
+    }
+    assert!(s.t.seal_now().unwrap());
+    let mut scratch = Scratch::new();
+    let params = SearchParams::new(10, 200).compact_ef(200);
+    for id in 0..50i64 {
+        let hits = s.t.search(&s.live[&id], &params, &mut scratch).unwrap();
+        assert_eq!(hits.iter().filter(|h| h.id == id).count(), 1, "id {id}");
+    }
+    assert_eq!(s.t.len(), s.live.len());
+}
+
+/// the free slots are read from the segment, so a saved and reopened tier goes on giving them out
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs and writes files")]
+fn free_slots_survive_a_save_and_reopen() {
+    let dir = std::env::temp_dir().join(format!("tiervec-repair-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut s = Stream::new(repairing(), 3000);
+    for _ in 0..8 {
+        replace_round(&mut s, 100);
+    }
+    s.t.checkpoint(&dir).unwrap();
+    s.t.close();
+    s.t = TieredIndex::open_with(&dir, repairing(), SumOrder::Scalar).unwrap();
+    for _ in 0..8 {
+        replace_round(&mut s, 100);
+        no_link_to_a_deleted_row(&s.t);
+    }
+    let rows = lock(&s.t.write).segs[0].rows();
+    assert!(rows <= 3000 + 3000 / 50 + 200, "{rows}");
+    assert_eq!(s.t.len(), s.live.len());
+    let r = recall(&s.t, &s.live, 96);
+    assert!(r > 0.95, "recall {r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// deletes alone start no growth, so nothing is repaired and the merge of the dead fraction runs as it does without the key; so does a burst
+/// of deletes that reaches the fraction before the next growth
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn deletes_alone_and_bursts_still_compact() {
+    let mut s = Stream::new(repairing(), 3000);
+    let mut merged = 0;
+    for _ in 0..10 {
+        for id in s.live.keys().copied().take(100).collect::<Vec<_>>() {
+            s.delete(id);
+        }
+        assert!(!s.t.seal_now().unwrap(), "nothing to seal");
+        merged += usize::from(s.t.merge_if_due().unwrap());
+    }
+    assert!(
+        merged > 0,
+        "deletes alone are compacted by the dead fraction"
+    );
+    assert_eq!(s.t.len(), s.live.len());
+    // a burst at the fraction: the merge runs before any growth could repair
+    let burst = s.live.len() / 5 + 1;
+    for id in s.live.keys().copied().take(burst).collect::<Vec<_>>() {
+        s.delete(id);
+    }
+    assert!(s.t.merge_if_due().unwrap());
+    for _ in 0..4 {
+        replace_round(&mut s, 100);
+        no_link_to_a_deleted_row(&s.t);
+    }
+    let r = recall(&s.t, &s.live, 96);
+    assert!(r > 0.95, "recall {r}");
+}
+
+/// a delta of a growth in which new ids took the slots of deleted rows replays to the same segment, ids and order by id included
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_delta_with_reused_slots_replays_its_growth() {
+    use crate::grow::delta::{apply, encode};
+    let s = Stream::new(repairing(), 3000);
+    let base = Arc::clone(&lock(&s.t.write).segs[0]);
+    let mut dead = vec![0u64; base.rows().div_ceil(64)];
+    for r in 0..200 {
+        dead[r >> 6] |= 1 << (r & 63);
+    }
+    let vectors: Vec<Vec<f32>> = (0..100).map(|i| vector(9_000_000 + i)).collect();
+    let grow = |seg: &crate::segment::Segment, first: i64, dead: &[u64]| {
+        let added: Vec<crate::grow::Added<'_>> = vectors
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (first + i as i64, first as u64 + i as u64, v.as_slice()))
+            .collect();
+        seg.grow(&added, dead, 64, None, 0, true, &|_| Ok(()))
+            .unwrap()
+    };
+    // the first growth repairs, the second gives free slots away
+    let (one, taken_one) = grow(&base.segment, 10_000, &dead);
+    let (two, taken_two) = grow(&one, 20_000, &dead);
+    assert!(!taken_two.is_empty(), "no slot was given away");
+    let a = encode(&base.segment, &one, &taken_one).unwrap();
+    let b = encode(&one, &two, &taken_two).unwrap();
+    let back = apply(&apply(&base.segment, &a).unwrap(), &b).unwrap();
+    let n = two.info().n;
+    assert_eq!(back.info().n, n);
+    for r in 0..n {
+        assert_eq!(back.ids[r], two.ids[r], "row {r}");
+        assert_eq!(back.links0(r), two.links0(r), "row {r}");
+        assert_eq!(back.row_of(two.ids[r]), two.row_of(two.ids[r]), "row {r}");
+    }
+    for &r in &taken_two {
+        assert_eq!(back.row_of(base.segment.ids[r as usize]), None, "row {r}");
+    }
+    s.t.close();
 }

@@ -129,3 +129,8 @@ required-features = ["sqlite-bundled"]
 [[example]]
 name = "vamana_count"
 required-features = ["dist-count", "walk-count"]
+
+# research (tiervec#752): one graph over a long stream of replaced rows
+[[example]]
+name = "vamana_age"
+required-features = ["dist-count", "walk-count"]

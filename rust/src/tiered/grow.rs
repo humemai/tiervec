@@ -63,6 +63,33 @@ impl TieredIndex {
         })
     }
 
+    /// Research only: the visible rows that no walk over layer 0 from the entry reaches, summed over the segments (a flat graph).
+    #[cfg(feature = "dist-count")]
+    #[doc(hidden)]
+    pub fn unreachable_rows(&self) -> usize {
+        let w = lock(&self.write);
+        w.segs
+            .iter()
+            .map(|p| {
+                let seg = &p.segment;
+                let hidden = p.hidden_bits();
+                let mut seen = vec![false; p.rows()];
+                let mut todo = vec![seg.info.entry_row];
+                seen[seg.info.entry_row] = true;
+                while let Some(r) = todo.pop() {
+                    for &x in seg.links0(r) {
+                        if !std::mem::replace(&mut seen[x as usize], true) {
+                            todo.push(x as usize);
+                        }
+                    }
+                }
+                (0..p.rows())
+                    .filter(|&r| !seen[r] && hidden[r >> 6] >> (r & 63) & 1 == 0)
+                    .count()
+            })
+            .sum()
+    }
+
     /// The seal by growth, under the work lock. False when this seal cannot grow a graph, and then nothing was done.
     pub(super) fn seal_grown<V: RowVector>(
         &self,
@@ -104,6 +131,7 @@ impl TieredIndex {
             ef,
             held.as_deref(),
             cfg.graph.pruned() as usize,
+            cfg.repair_deletes,
             &|linked| self.batch_done(started, linked, rate),
         )?;
         grown_effort(

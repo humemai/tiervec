@@ -441,6 +441,20 @@ pub mod distances {
         LOCAL.with(|l| l.0.set(l.0.get() + n));
     }
 
+    /// What growths changed: rows with a new vector, changed lists, links kept and new links.
+    static GROWN: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+    pub(crate) fn add_grown(counts: [u64; 4]) {
+        for (to, n) in GROWN.iter().zip(counts) {
+            to.fetch_add(n, Ordering::Relaxed);
+        }
+    }
+
+    /// the changes of the growths since the last call
+    pub fn take_grown() -> [u64; 4] {
+        std::array::from_fn(|i| GROWN[i].swap(0, Ordering::Relaxed))
+    }
+
     /// The count of the threads that have ended and of the calling thread.
     pub fn total() -> u64 {
         TOTAL.load(Ordering::Relaxed) + LOCAL.with(|l| l.0.get())

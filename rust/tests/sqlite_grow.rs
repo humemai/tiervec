@@ -1044,3 +1044,46 @@ fn a_flat_graph_grows_is_read_anew_and_keeps_its_link_rule() {
         w.check(&reader, &third);
     }
 }
+
+/// `repairDeletes`: new ids take the rows of deleted ones. The deltas say so, a handle that is open and one that opens anew read it, the
+/// graph stays near the size of the live rows, and the marks of the ids that lost their rows go.
+#[test]
+fn new_ids_take_the_rows_of_deleted_ones() {
+    for hosted in [true, false] {
+        let mut cfg = flat(12);
+        cfg.repair_deletes = true;
+        let mut w = World::with("repair", hosted, cfg.clone());
+        for id in 0..600 {
+            w.put(id, id as u64);
+        }
+        assert!(w.ix.seal(&w.conn).unwrap());
+        let reader = w.db.open();
+        let second = SqliteIndex::open(&reader, "x", cfg.clone()).unwrap();
+        w.check(&reader, &second);
+        for round in 0..40 {
+            for _ in 0..50 {
+                let old = *w.live.keys().next().unwrap();
+                w.remove(old);
+            }
+            for _ in 0..50 {
+                w.x += 1;
+                let id = 600 + w.x as i64;
+                w.put(id, w.x);
+            }
+            w.ix.maintain(&w.conn).unwrap();
+            if round % 5 == 0 {
+                w.check(&w.conn, &w.ix);
+                w.check(&reader, &second);
+            }
+        }
+        let third = SqliteIndex::open(&reader, "x", cfg).unwrap();
+        w.check(&reader, &third);
+        let rows = w.scalar("SELECT sum(n) FROM x_tv_seg");
+        assert!(rows < 850, "{rows} rows for 600 live ones");
+        // hosted: a delete leaves a mark of every segment, which only a merge takes away
+        if !hosted {
+            let marks = w.scalar("SELECT count(*) FROM x_tv_del");
+            assert!(marks < 250, "{marks} marks");
+        }
+    }
+}

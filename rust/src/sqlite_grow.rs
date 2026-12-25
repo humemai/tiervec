@@ -50,6 +50,8 @@ pub(super) struct Growth {
     pub(super) seg: i64,
     pub(super) uid: i64,
     pub(super) delta: Vec<u8>,
+    /// the ids whose rows the growth gave to other ids (`repairDeletes`): their marks go with the publish
+    pub(super) gone: Vec<i64>,
 }
 
 /// A loaded segment of the cache.
@@ -382,6 +384,7 @@ impl SqliteIndex {
                 ef,
                 None,
                 self.cfg.graph.pruned() as usize,
+                self.cfg.repair_deletes,
                 &|_| {
                     during_build();
                     self.build_tick()
@@ -403,7 +406,18 @@ impl SqliteIndex {
             e => e.into(),
         })?;
         let delta = delta::encode(&segment, &grown, &taken)?;
-        Ok((Arc::new(grown), Growth { seg, uid, delta }))
+        let gone = delta::moved(&segment, &grown, &taken)
+            .map(|r| segment.ids[r])
+            .collect();
+        Ok((
+            Arc::new(grown),
+            Growth {
+                seg,
+                uid,
+                delta,
+                gone,
+            },
+        ))
     }
 
     /// In the publish of a growth: whether the segment is still the one that the plan grew.
@@ -489,6 +503,10 @@ impl SqliteIndex {
             self.t_del
         ))?;
         for &(id, _) in rows {
+            unmark.execute([seg, id])?;
+        }
+        // the segment no longer holds these ids, so their marks would stay until a merge
+        for &id in &growth.gone {
             unmark.execute([seg, id])?;
         }
         Ok(Some(uid))

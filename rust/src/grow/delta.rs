@@ -14,6 +14,8 @@ use crate::crc32c::crc32c;
 use crate::error::Error;
 
 const MAGIC: u32 = 0x3144_5654;
+/// a delta in which rows changed their id (`repairDeletes`): a reader that does not know it refuses it
+const MAGIC_MOVED: u32 = 0x3244_5654;
 /// the byte of a link that was not in the list before, or was at a place that one byte cannot name; its row follows
 const NEW: u8 = u8::MAX;
 
@@ -89,6 +91,18 @@ impl<'a> Cursor<'a> {
     }
 }
 
+/// the rows of `taken` that hold another id than in `base`
+pub(crate) fn moved<'a>(
+    base: &'a Segment,
+    new: &'a Segment,
+    taken: &'a [u32],
+) -> impl Iterator<Item = usize> + 'a {
+    taken
+        .iter()
+        .map(|&r| r as usize)
+        .filter(|&r| base.ids[r] != new.ids[r])
+}
+
 /// The delta from `base` to `new`, which `base.grow` made and which took the rows `taken` back.
 pub(crate) fn encode(base: &Segment, new: &Segment, taken: &[u32]) -> Result<Vec<u8>, Error> {
     let (n, end) = (base.info.n, new.info.n);
@@ -96,7 +110,11 @@ pub(crate) fn encode(base: &Segment, new: &Segment, taken: &[u32]) -> Result<Vec
         return Err(bad("a delta is made of a segment with codes and versions"));
     };
     let mut out = Vec::new();
-    put_u32(&mut out, MAGIC as usize);
+    let magic = match moved(base, new, taken).next() {
+        Some(_) => MAGIC_MOVED,
+        None => MAGIC,
+    };
+    put_u32(&mut out, magic as usize);
     put_u64(&mut out, n as u64);
     put_u64(&mut out, end as u64);
     put_u32(&mut out, new.info.dim);
@@ -186,6 +204,8 @@ pub(crate) struct Replay {
     out: Segment,
     /// the rows of the segment that it started from: the others are not in the order by id until `finish`
     from: usize,
+    /// the rows below `from` that changed their id
+    moved: Vec<u32>,
 }
 
 impl Replay {
@@ -197,11 +217,14 @@ impl Replay {
         Ok(Replay {
             out: base.copy_to_grow()?,
             from: base.info.n,
+            moved: Vec::new(),
         })
     }
 
     pub(crate) fn finish(mut self) -> Segment {
-        self.out.index_new_rows(self.from);
+        self.moved.sort_unstable();
+        self.moved.dedup();
+        self.out.index_new_rows(self.from, &self.moved);
         self.out
     }
 
@@ -215,7 +238,8 @@ impl Replay {
             ));
         }
         let mut c = Cursor(body);
-        if c.u32()? != MAGIC as usize {
+        let magic = c.u32()?;
+        if magic != MAGIC as usize && magic != MAGIC_MOVED as usize {
             return Err(bad("this is not a delta"));
         }
         let (n, end) = (c.u64()? as usize, c.u64()? as usize);
@@ -246,7 +270,12 @@ impl Replay {
             if r >= n {
                 fresh[r - n] = true;
             } else if out.ids[r] != id {
-                return Err(bad(format!("row {r} is taken by another id")));
+                if magic != MAGIC_MOVED as usize {
+                    return Err(bad(format!("row {r} is taken by another id")));
+                }
+                if r < self.from {
+                    self.moved.push(r as u32);
+                }
             }
             out.ids[r] = id;
             if let Some(v) = &mut out.versions {

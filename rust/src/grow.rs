@@ -24,6 +24,52 @@ use crate::sq8mean::{MeanSum, quantize_about};
 use crate::sync::{Arc, Cell};
 use crate::writer::Edges0;
 
+/// under `repairDeletes`: the free slots that stay unused, one row in this many, so that the rows of a growth can go into the chunks that have
+/// the most free slots and few chunks of codes are copied
+const FREE_RESERVE: usize = 50;
+
+/// Research only (tiervec#752): how a repair picks, read once from the environment.
+pub(crate) struct RepairKnobs {
+    /// replacements that an in-neighbor takes for each deleted row in its list (`TIERVEC_REPAIR_IN`, 3 as DiskANN3)
+    pub(crate) per_in: usize,
+    /// the rows that get a link to each out-neighbor of a deleted row (`TIERVEC_REPAIR_OUT`, 3 as DiskANN3)
+    pub(crate) per_out: usize,
+    /// `near` (the nearest), `rule` (the neighbor rule over the candidates, one for each lost link) or `full` (the neighbor rule over the
+    /// kept links and the candidates) (`TIERVEC_REPAIR_PICK`)
+    pub(crate) pick: u8,
+    /// the links of a deleted row, nearest first, that an in-neighbor chooses from (`TIERVEC_REPAIR_SCAN`, all)
+    pub(crate) scan: usize,
+    /// only a list that the delete leaves with fewer links than this takes replacements (`TIERVEC_REPAIR_MIN`, every list)
+    pub(crate) min: usize,
+}
+
+pub(crate) const PICK_NEAR: u8 = 0;
+pub(crate) const PICK_RULE: u8 = 1;
+pub(crate) const PICK_FULL: u8 = 2;
+
+pub(crate) fn repair_knobs() -> &'static RepairKnobs {
+    static KNOBS: std::sync::OnceLock<RepairKnobs> = std::sync::OnceLock::new();
+    KNOBS.get_or_init(|| {
+        let n = |k: &str, d: usize| {
+            std::env::var(k)
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(d)
+        };
+        RepairKnobs {
+            scan: n("TIERVEC_REPAIR_SCAN", usize::MAX),
+            min: n("TIERVEC_REPAIR_MIN", usize::MAX),
+            per_in: n("TIERVEC_REPAIR_IN", 3),
+            per_out: n("TIERVEC_REPAIR_OUT", 3),
+            pick: match std::env::var("TIERVEC_REPAIR_PICK").as_deref() {
+                Ok("rule") => PICK_RULE,
+                Ok("full") => PICK_FULL,
+                _ => PICK_NEAR,
+            },
+        }
+    })
+}
+
 /// A row to add: its id, its version and its vector in the stored form (normalized under cosine).
 pub(crate) type Added<'a> = (i64, u64, &'a [f32]);
 
@@ -353,6 +399,111 @@ impl Segment {
         }
     }
 
+    /// The free slots that a growth may give to `want` new ids: hidden rows that an earlier growth has repaired (they have no links) and that
+    /// no id of this growth owns. Beyond the reserve only, from the chunks with the most of them first.
+    fn free_slots(&self, dead: &dyn Fn(usize) -> bool, claimed: &[u64], want: usize) -> Vec<u32> {
+        let free: Vec<u32> = (0..self.info.n)
+            .filter(|&r| {
+                dead(r) && claimed[r >> 6] >> (r & 63) & 1 == 0 && self.links0(r).is_empty()
+            })
+            .map(|r| r as u32)
+            .collect();
+        let take = want.min(free.len().saturating_sub(self.info.n / FREE_RESERVE));
+        if take == 0 {
+            return Vec::new();
+        }
+        let mut chunks: Vec<&[u32]> = free
+            .chunk_by(|&a, &b| a as usize / GROW_CHUNK_ROWS == b as usize / GROW_CHUNK_ROWS)
+            .collect();
+        chunks.sort_by_key(|c| Reverse(c.len()));
+        let mut out: Vec<u32> = chunks.into_iter().flatten().take(take).copied().collect();
+        // popped from the end: the densest chunk first
+        out.reverse();
+        out
+    }
+
+    /// Repairs the links around the rows of `gone` (deleted, or about to hold a new vector), after the in-place delete of DiskANN3
+    /// (arXiv 2502.13826): a row that links to a deleted row drops it and takes near rows of the deleted row's live neighbours; each of
+    /// those neighbours gets links from the others nearest to it; the deleted row keeps no link. One pass over the lists finds every row
+    /// that links to one, so none is left.
+    fn repair_gone(&mut self, cache: &mut Decoded, gone: &[u64], pruned: usize) {
+        let knobs = repair_knobs();
+        let is = |x: u32| gone[x as usize >> 6] >> (x & 63) & 1 != 0;
+        let n = self.info.n as u32;
+        let max = 2 * self.info.m as usize;
+        let outs: HashMap<u32, Vec<u32>> = (0..n)
+            .filter(|&d| is(d))
+            .map(|d| {
+                let live = self.links0(d as usize).iter().copied();
+                (d, live.filter(|&x| !is(x)).collect())
+            })
+            .collect();
+        for a in 0..n {
+            if is(a) || !self.links0(a as usize).iter().any(|&x| is(x)) {
+                continue;
+            }
+            cache.trim();
+            let old = self.links0(a as usize).to_vec();
+            let mut list: Vec<u32> = old.iter().copied().filter(|&x| !is(x)).collect();
+            let from = cache.get(self, a);
+            let lost: Vec<u32> = old.iter().copied().filter(|&x| is(x)).collect();
+            if list.len() >= knobs.min {
+                // it keeps enough links
+            } else if knobs.pick == PICK_NEAR {
+                for d in &lost {
+                    let other: Vec<u32> = outs[d]
+                        .iter()
+                        .copied()
+                        .filter(|&x| x != a && !list.contains(&x))
+                        .take(knobs.scan)
+                        .collect();
+                    let near = ranked(self, cache, &from, &other);
+                    list.extend(near.iter().take(knobs.per_in).map(|x| x.1));
+                }
+            } else {
+                let mut other: Vec<u32> =
+                    lost.iter().flat_map(|d| outs[d].iter().copied()).collect();
+                other.sort_unstable();
+                other.dedup();
+                let mut near = ranked(self, cache, &from, &other);
+                near.retain(|&(_, x)| x != a && !list.contains(&x));
+                let want = (knobs.per_in * lost.len()).min(max.saturating_sub(list.len()));
+                match knobs.pick {
+                    PICK_RULE => list.extend(select(self, cache, &near, want, false)),
+                    PICK_FULL => list.extend(near.iter().map(|x| x.1)),
+                    _ => list.extend(near.iter().take(want).map(|x| x.1)),
+                }
+            }
+            let cap = match (knobs.pick, pruned) {
+                (PICK_FULL, p) if p > 0 => p.min(max),
+                _ => max,
+            };
+            if list.len() > cap {
+                let near = ranked(self, cache, &from, &list);
+                list = match pruned {
+                    0 => select(self, cache, &near, max, true),
+                    r => select(self, cache, &near, r.min(max), false),
+                };
+            }
+            self.set_links0(a, &list);
+        }
+        for d in (0..n).filter(|&d| is(d)) {
+            let near_of = &outs[&d];
+            for &o in near_of.iter().filter(|_| knobs.per_out > 0) {
+                cache.trim();
+                let from = cache.get(self, o);
+                let other: Vec<u32> = near_of.iter().copied().filter(|&x| x != o).collect();
+                let near = ranked(self, cache, &from, &other);
+                for &(_, b) in near.iter().take(knobs.per_out) {
+                    self.add_link(cache, b, 0, o, pruned);
+                }
+            }
+        }
+        for d in (0..n).filter(|&d| is(d)) {
+            self.set_links0(d, &[]);
+        }
+    }
+
     /// This segment with room for `end` rows, as a growth and the replay of one (`delta.rs`) start: layer 0 in slots, the codes and the slots
     /// in chunks that are shared until they are written, the new rows zero but for their levels, and `by_id` of the old rows only
     /// (`index_new_rows` follows, once the new rows have their ids).
@@ -453,10 +604,20 @@ impl Segment {
         }
     }
 
-    /// merges the rows from `n` on into the order by id
-    fn index_new_rows(&mut self, n: usize) {
+    /// merges the rows from `n` on into the order by id, and the rows below `n` of `moved`, which have another id now
+    fn index_new_rows(&mut self, n: usize, moved: &[u32]) {
+        if !moved.is_empty() {
+            let mut out = vec![0u64; n.div_ceil(64)];
+            for &r in moved {
+                out[r as usize >> 6] |= 1 << (r & 63);
+            }
+            self.by_id
+                .retain(|&r| out[r as usize >> 6] >> (r & 63) & 1 == 0);
+        }
         let ids = &self.ids;
-        let mut new: Vec<u32> = (n as u32..self.info.n as u32).collect();
+        let mut new: Vec<u32> = (n as u32..self.info.n as u32)
+            .chain(moved.iter().copied())
+            .collect();
         new.sort_unstable_by_key(|&r| ids[r as usize]);
         let mut by_id = Vec::with_capacity(self.info.n);
         let mut from = 0;
@@ -616,6 +777,7 @@ impl Segment {
         ef: usize,
         records: Option<&crate::rabitq::records::OneBit>,
         pruned: usize,
+        repair: bool,
         tick: &dyn Fn(u64) -> Result<(), Error>,
     ) -> Result<(Segment, Vec<u32>), Error> {
         let Some(q) = self.sq8.as_ref().filter(|_| takes(self)) else {
@@ -631,20 +793,44 @@ impl Segment {
         let mut reused = Vec::new();
         let mut end = n;
         let mut seen = std::collections::HashSet::with_capacity(added.len());
+        // the row that each id still has here, hidden
+        let mut held = Vec::with_capacity(added.len());
+        let mut claimed = vec![0u64; n.div_ceil(64)];
         for &(id, _, v) in added {
             // any value is taken, as a build takes it: a seal that fails on one row would leave the frozen tail for good
             if v.len() != self.info.dim {
                 return Err(Error::Argument(format!("row {id}: wrong dimension")));
             }
-            let held = self.row_of(id);
-            if !seen.insert(id) || held.is_some_and(|r| !is_dead(r)) {
+            let row = self.row_of(id);
+            if !seen.insert(id) || row.is_some_and(|r| !is_dead(r)) {
                 // ordinary writes hide the older copy of an id
                 return Err(Error::corrupt(
                     "VERS",
                     format!("id {id} is visible in two inputs"),
                 ));
             }
-            match held {
+            if let Some(r) = row {
+                claimed[r >> 6] |= 1 << (r & 63);
+            }
+            held.push(row);
+        }
+        // the slots of deleted rows that new ids take
+        let repair = repair && self.info.flat;
+        let mut free = if repair {
+            let new_ids = held.iter().filter(|r| r.is_none()).count();
+            self.free_slots(&is_dead, &claimed, new_ids)
+        } else {
+            Vec::new()
+        };
+        // the free slots that are given out
+        let mut given = Vec::with_capacity(free.len());
+        for row in held {
+            let row = row.or_else(|| {
+                let r = free.pop()?;
+                given.push(r);
+                Some(r as usize)
+            });
+            match row {
                 Some(r) => {
                     reused.push(r as u32);
                     at.push(r as u32);
@@ -668,7 +854,7 @@ impl Segment {
             out.info.ver_min = out.info.ver_min.min(ver as i64);
             out.info.ver_max = out.info.ver_max.max(ver as i64);
         }
-        out.index_new_rows(n);
+        out.index_new_rows(n, &given);
         // the records of the base, with those of the rows that are written: the walks below then take them, as a search does
         if let (Some(records), Some(q)) = (records, &out.sq8) {
             let mut changed = reused.clone();
@@ -686,17 +872,30 @@ impl Segment {
         }
         // No list leads to a taken row from here on. Its own list stays until its turn: the upper lists of others still lead to it, and a walk
         // that ends on it has to get on from it, or it finds that row alone and scans every row
-        if !reused.is_empty() {
-            let mut gone = vec![0u64; end.div_ceil(64)];
+        let mut cache = Decoded(HashMap::new());
+        // the rows that lose every link to them: the taken ones, and under `repairDeletes` every deleted row that still has links
+        let mut gone = vec![0u64; end.div_ceil(64)];
+        for &r in &reused {
+            gone[r as usize >> 6] |= 1 << (r & 63);
+        }
+        if repair {
+            for r in (0..n).filter(|&r| is_dead(r) && !out.links0(r).is_empty()) {
+                gone[r >> 6] |= 1 << (r & 63);
+            }
+        }
+        if gone.iter().any(|&w| w != 0) {
             // the links of the entry of a flat graph, before this growth takes any away
             let before = match out.info.flat {
                 true => out.links0(out.info.entry_row).to_vec(),
                 false => Vec::new(),
             };
-            for &r in &reused {
-                gone[r as usize >> 6] |= 1 << (r & 63);
+            if repair {
+                out.repair_gone(&mut cache, &gone, pruned);
+                // the walks below read the new vectors of the taken rows
+                cache.0.clear();
+            } else {
+                out.unlink(&gone);
             }
-            out.unlink(&gone);
             if out.info.flat {
                 let taken = |r: usize| gone[r >> 6] >> (r & 63) & 1 != 0;
                 out.info.entry_row = out
@@ -704,7 +903,6 @@ impl Segment {
                     .unwrap_or(at[0] as usize);
             }
         }
-        let mut cache = Decoded(HashMap::new());
         let mut scratch = Scratch::new();
         scratch.reserve(end);
         let params = SearchParams::new(ef, ef).compact_ef(ef);
@@ -849,6 +1047,21 @@ impl Segment {
         }
         out.link_orphans(&mut cache, &hidden, &mut scratch, &params);
         tick(added.len() as u64)?;
+        #[cfg(feature = "dist-count")]
+        {
+            let mut counts = [added.len() as u64, 0, 0, 0];
+            for r in 0..end {
+                let was: &[u32] = if r < n { self.links0(r) } else { &[] };
+                let now = out.links0(r);
+                if was != now {
+                    let kept = now.iter().filter(|x| was.contains(x)).count();
+                    counts[1] += 1;
+                    counts[2] += kept as u64;
+                    counts[3] += (now.len() - kept) as u64;
+                }
+            }
+            crate::build::distances::add_grown(counts);
+        }
         // the length of the file, which sizes a permit: nothing reads it as the length of a file that exists
         out.info.file_length =
             self.info.file_length + (end - n) as u64 * self.info.file_length / n.max(1) as u64;

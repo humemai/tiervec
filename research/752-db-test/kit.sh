@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The kit: `kit.sh build` compiles the harness and the tiervec and FAISS adapters; `kit.sh run OUT` runs the baseline, tiervec both ways,
+# The kit: `kit.sh build` compiles the harness and the adapters; `kit.sh run OUT` runs the baseline, tiervec both ways,
 # and FAISS, each in its own control group, and writes the table to OUT/table.md.
 # `kit.sh build` needs FAISS_ROOT for FAISS (default under ~/build-scratch). `kit.sh parity OUT` (after build) checks recall against the library driver at 20,000 rows. `run` is long: it belongs on a quiet host, not in a build slot.
 # Environment: POOL and QUERIES (big-ann style fp32 files; POOL needs at least N rows plus the stream's adds), N (100000), OPS (20000),
@@ -22,7 +22,14 @@ build() {
   bash "$faiss/fetch.sh"
   bash "$faiss/build-deps.sh"
   make -C "$faiss"
+  list "" "$CARGO_TARGET_DIR/adapter/release/libbk_diskann3_store.so" libbk_diskann3_list.so
+  list filtered,by-source "$faiss/build/libbk_faiss.so" libbk_faiss_list.so
   (cd "$here" && cargo build --release --locked)
+}
+# list FEATURES INNER NAME: newest-list with the functions that the inner adapter has, copied to its own name beside the file that names INNER
+list() {
+  (cd "$adapters/newest-list" && cargo build --release --locked --target-dir "$CARGO_TARGET_DIR/adapter" --features "$1")
+  bash "$adapters/newest-list/wrap.sh" "$CARGO_TARGET_DIR/adapter/release/libbk_newest_list.so" "$2" "$CARGO_TARGET_DIR/adapter/release/list/$3"
 }
 run() {
   local out n="${N:-100000}" bin="$CARGO_TARGET_DIR/release/dbtest"

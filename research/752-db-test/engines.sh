@@ -2,7 +2,7 @@
 # The engines of the database test and how each is connected; sourced by kit.sh and the kit's run_ab.sh. `engine_args NAME` sets ARGS.
 # Each engine's params and threads are one line of engines.tsv (name, params, threads; tabs): fill it from the library test's pick.
 # ENGINES_FILE names another file. Needs: adapters (the folder of the bake-off's adapters) and CARGO_TARGET_DIR.
-ENGINES_ALL="none tiervec-own tiervec-common faiss qdrant diskann3 diskann3-store vec1"
+ENGINES_ALL="none tiervec-own tiervec-common faiss qdrant diskann3 diskann3-store faiss-list diskann3-list vec1"
 engine_args() {
   local rust="$CARGO_TARGET_DIR/adapter/release" file="${ENGINES_FILE:-$engines_dir/engines.tsv}" line params threads so
   line="$(awk -F '\t' -v n="$1" '$1 == n' "$file")"
@@ -17,6 +17,9 @@ engine_args() {
     diskann3) so="$rust/libbk_diskann3.so" ;;
     # its redo log is off unless the params say otherwise: saves go through the common way
     diskann3-store) so="$rust/libbk_diskann3_store.so" ;;
+    # an exact list of the newest rows in front of the adapter (newest-list); kit.sh build makes these copies, each naming the one inside
+    faiss-list) so="$rust/list/libbk_faiss_list.so" ;;
+    diskann3-list) so="$rust/list/libbk_diskann3_list.so" ;;
     vec1) ARGS=(--mode vec1) ;;
     *) echo "unknown engine $1" >&2; return 2 ;;
   esac

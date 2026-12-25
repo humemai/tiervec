@@ -67,7 +67,7 @@ Limits as in the clean kit: recall at least 0.95, search p99 at most 100 ms, no 
 
 ## Where the comparison could be unfair
 
-- The engines are tiervec (both ways), FAISS, Qdrant's segment, DiskANN3 with no save (built again at every open, and the line says so), our DiskANN3 provider with save and load (redo log off), and `vec1`. RaBitQ-Library and VSAG are not in the kit. Each engine's params and threads are one line of [`engines.tsv`](engines.tsv); the lines there are first choices, not the library test's pick.
+- The engines are tiervec (both ways), FAISS, Qdrant's segment, DiskANN3 with no save (built again at every open, and the line says so), our DiskANN3 provider with save and load (redo log off), and `vec1`. `faiss-list` and `diskann3-list` are the FAISS adapter and our DiskANN3 provider behind an exact float32 list of the newest 500 rows ([newest-list](../752-core-bakeoff/adapters/newest-list/README.md)), as tiervec's tail: a write goes to the list and maintenance moves it into the library. RaBitQ-Library and VSAG are not in the kit. Each engine's params and threads are one line of [`engines.tsv`](engines.tsv); the lines there are first choices, not the library test's pick.
 
 - The `own` way exists for tiervec only, and was developed in this repository. It was built for this database, the common way is a small generic layer.
 - tiervec had more tuning than the libraries (see the clean kit). Each engine runs one setting here.

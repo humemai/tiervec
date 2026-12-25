@@ -1,0 +1,36 @@
+[package]
+name = "bk-newest-list"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.98"
+license = "Apache-2.0"
+publish = false
+description = "An exact float32 list of the newest rows in front of another adapter of the core bake-off (humemai/tiervec#752)"
+
+# its own workspace: not a member of rust/
+[workspace]
+
+[lib]
+name = "bk_newest_list"
+crate-type = ["cdylib"]
+
+# Exported symbols cannot depend on the library inside, so the optional functions of include/bakeoff.h are features: build with those
+# that the inner adapter has (wrap.sh checks that the two agree).
+[features]
+filtered = []
+by-source = []
+# for the tests only: the params key `list_test_panic` makes a search or a move panic
+test-panic = []
+
+[dependencies]
+crc32fast = "1.5.0"
+parking_lot = "0.12"
+serde_json = "1.0.149"
+
+[profile.release]
+debug = "line-tables-only"
+
+# the tests load the built libraries (test.sh); ffi.rs of the driver is their loader too
+[[test]]
+name = "list"
+path = "tests/list.rs"

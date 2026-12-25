@@ -7,7 +7,7 @@ use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 /// The most layer 0 slots of a row in the array: the lists of a graph with `M` above 64 rarely fill their slots, and what is longer goes to
 /// `Rest::over`.
-const MOST_SLOTS: usize = 130;
+pub(crate) const MOST_SLOTS: usize = 130;
 
 /// What one row's lock guards: its part of the layer 0 array, and its other lists.
 pub(crate) struct Node {
@@ -105,6 +105,24 @@ impl Links {
             .iter()
             .map(|a| a.load(Ordering::Relaxed))
             .chain(over.iter().copied())
+    }
+
+    /// the layer 0 list of a row as one slice, copied to `short`, or to `long` when it is longer than that; `node` is the row's, locked
+    pub(crate) fn zero_slice<'a>(
+        &self,
+        row: u32,
+        node: &Node,
+        short: &'a mut [u32; MOST_SLOTS],
+        long: &'a mut Vec<u32>,
+    ) -> &'a [u32] {
+        if node.len as usize > MOST_SLOTS {
+            long.extend(self.zero(row, node));
+            return long;
+        }
+        for (to, v) in short.iter_mut().zip(self.zero(row, node)) {
+            *to = v;
+        }
+        &short[..node.len as usize]
     }
 
     /// appends the list of a row at one layer to `out` (nothing above the layers of the row)

@@ -11,7 +11,7 @@ use crate::config::{BuildPrecision, GraphParams};
 use crate::error::Error;
 use crate::graph::Heap;
 use crate::kernel::Kernel;
-use crate::links::{Links, Node};
+use crate::links::{Links, MOST_SLOTS, Node};
 use crate::mapped::{HalfWords, Vectors};
 use crate::quantkernel::QuantKernel;
 use crate::rows::{CHUNK_ROWS, Rows};
@@ -1638,13 +1638,17 @@ impl GraphBuilder {
     /// replaces a list of row `x`, which the caller holds the lock of; layer 0 keeps the in-degree counts (`GraphIndex.setList`)
     fn set_list(&self, x: u32, node: &mut Node, layer: usize, new: &[u32]) {
         if layer == 0 {
-            for v in self.links.zero(x, node) {
+            // a copy, because the compiler cannot compare several atomics at once
+            let mut old = [0u32; MOST_SLOTS];
+            let mut long = Vec::new();
+            let old = self.links.zero_slice(x, node, &mut old, &mut long);
+            for &v in old {
                 if !contains(new, v) {
                     self.indeg[v as usize].fetch_sub(1, Ordering::Relaxed);
                 }
             }
             for &v in new {
-                if !self.links.zero(x, node).any(|old| old == v) {
+                if !contains(old, v) {
                     self.indeg[v as usize].fetch_add(1, Ordering::Relaxed);
                 }
             }

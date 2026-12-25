@@ -47,6 +47,8 @@ pub(crate) struct RepairKnobs {
     pub(crate) scan: usize,
     /// only a list that the delete leaves with fewer links than this takes replacements (`TIERVEC_REPAIR_MIN`, every list)
     pub(crate) min: usize,
+    /// after a growth every live row is reached from the entry (`TIERVEC_REACH`, on; 0 leaves only the rows with no link to them linked)
+    pub(crate) reach: bool,
 }
 
 pub(crate) const PICK_NEAR: u8 = 0;
@@ -65,6 +67,7 @@ pub(crate) fn repair_knobs() -> &'static RepairKnobs {
         RepairKnobs {
             scan: n("TIERVEC_REPAIR_SCAN", 8),
             min: n("TIERVEC_REPAIR_MIN", usize::MAX),
+            reach: n("TIERVEC_REACH", 1) != 0,
             per_in: n("TIERVEC_REPAIR_IN", 1),
             per_out: n("TIERVEC_REPAIR_OUT", 0),
             heal: n("TIERVEC_HEAL", 0) != 0,
@@ -820,6 +823,84 @@ impl Segment {
         }
     }
 
+    /// Gives every live row that no walk over layer 0 from the entry reaches a link from a near row that one does reach. A delete can cut
+    /// the only way into a group of rows that still link to each other, so `link_orphans`, which sees only rows with no link to them,
+    /// does not find them. One pass over the lists, and one search for each group that was cut off.
+    fn link_unreachable(
+        &mut self,
+        cache: &mut Decoded,
+        hidden: &[u64],
+        scratch: &mut Scratch,
+        params: &SearchParams<'_>,
+    ) {
+        let n = self.info.n;
+        let max = 2 * self.info.m as usize;
+        let is_hidden = |r: usize| hidden[r >> 6] >> (r & 63) & 1 != 0;
+        let mut indeg = vec![0u32; n];
+        for r in 0..n {
+            for &x in self.links0(r) {
+                indeg[x as usize] += 1;
+            }
+        }
+        let mut seen = vec![false; n];
+        let mut todo = Vec::new();
+        let reach = |of: &Segment, from: usize, seen: &mut [bool], todo: &mut Vec<usize>| {
+            if !std::mem::replace(&mut seen[from], true) {
+                todo.push(from);
+            }
+            while let Some(r) = todo.pop() {
+                for &x in of.links0(r) {
+                    if !std::mem::replace(&mut seen[x as usize], true) {
+                        todo.push(x as usize);
+                    }
+                }
+            }
+        };
+        reach(self, self.info.entry_row, &mut seen, &mut todo);
+        for row in 0..n {
+            if seen[row] || is_hidden(row) {
+                continue;
+            }
+            cache.trim();
+            let from = cache.get(self, row as u32);
+            let hits = graph::search(
+                self,
+                &from,
+                params,
+                params.k,
+                Some(graph::Hidden::Bits(hidden)),
+                scratch,
+            );
+            // nearest first: a list with room, else one that can give up a link whose target keeps another
+            let near: Vec<usize> = hits
+                .iter()
+                .filter_map(|h| self.row_of(h.id))
+                .filter(|&x| x != row && seen[x])
+                .collect();
+            let Some(&first) = near.first() else { continue };
+            let roomy = near.iter().take(8).find(|&&x| self.links0(x).len() < max);
+            let x = *roomy.unwrap_or(&first);
+            let mut list = self.links0(x).to_vec();
+            if list.len() < max {
+                list.push(row as u32);
+            } else {
+                let at = cache.get(self, x as u32);
+                let farthest = ranked(self, cache, &at, &list)
+                    .into_iter()
+                    .rev()
+                    .find(|&(_, y)| indeg[y as usize] > 1);
+                let Some(j) = farthest.and_then(|(_, y)| list.iter().position(|&l| l == y)) else {
+                    continue;
+                };
+                indeg[list[j] as usize] -= 1;
+                list[j] = row as u32;
+            }
+            self.set_links0(x as u32, &list);
+            indeg[row] += 1;
+            reach(self, row, &mut seen, &mut todo);
+        }
+    }
+
     /// A segment with the rows of this one and `added`, in the order of their versions. `dead` marks, one bit a row, the rows that are
     /// hidden: no new link goes to one, and an id of `added` that this segment holds (in a hidden row) takes that row. Gives the segment
     /// and the rows that were taken so. `tick` is told the rows linked so far every 32 rows and ends the growth with its error; it paces a
@@ -1102,6 +1183,9 @@ impl Segment {
             out.pick_entry(&mut cache, &hidden);
         }
         out.link_orphans(&mut cache, &hidden, &mut scratch, &params);
+        if repair && repair_knobs().reach {
+            out.link_unreachable(&mut cache, &hidden, &mut scratch, &params);
+        }
         tick(added.len() as u64)?;
         #[cfg(feature = "dist-count")]
         {

@@ -222,7 +222,7 @@ The run fails (exit code 1) when:
 ## Rules for a run that is meant to be read
 
 1. Pin the process to cores of one kind and run nothing else beside it. Write down the cores: the file records `cpusAllowedList`. A laptop on battery, with a turbo that varies, or with its low-power cores, is a directional measurement.
-2. Use a JDK that CI tests (Temurin 21 or 25), name it in the file (`JDK`), and keep the Vector API module on, unless the run is the scalar one on purpose (`-Dai.humem.tiervec.scalar=true`).
+2. Use JDK 21 or 25, name the build in the file (`JDK`), and keep the Vector API module on, unless the run is the scalar one on purpose (`-Dai.humem.tiervec.scalar=true`).
 3. A claim needs the runs that [ROADMAP.md](ROADMAP.md#how-to-read-measurements) asks for, each in a fresh JVM, and a bound that was written down before the first run. One run is a description.
 4. Commit the file with its commit SHA inside, in `results/`, and say in the table row of the README what it covers.
 5. Do not compare files from different machines or different JDK builds as if only the library changed.

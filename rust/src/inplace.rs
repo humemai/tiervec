@@ -141,9 +141,19 @@ impl InplaceIndex {
             sum.add(&v);
         }
         let mean = sum.mean();
-        let start = match mean.is_empty() {
-            true => vec![0.0; dim],
-            false => mean.clone(),
+        let far = |v: &[f32]| -> f32 { v.iter().zip(&mean).map(|(a, b)| (a - b) * (a - b)).sum() };
+        let start = match set.start_at_mean {
+            true => mean.clone(),
+            false => sample
+                .iter()
+                .map(|v| crate::build::graph_form(metric, v))
+                .min_by(|a, b| far(a).total_cmp(&far(b)))
+                .unwrap_or_default(),
+        };
+        let start = if start.is_empty() {
+            vec![0.0; dim]
+        } else {
+            start
         };
         let centered = metric == Metric::Cosine;
         let graph = Graph::new(dim, metric, set, if centered { mean } else { Vec::new() });
@@ -300,14 +310,8 @@ impl InplaceIndex {
         unsafe { g.store.write(&table, slot, code, f, id, version) };
         let inside = g.store.enter();
         let q = g.query(v);
-        let chosen = g.choose(&table, &inside, slot, &q, s);
-        table.set_links(slot, &chosen);
-        if !publish(&table, slot) {
+        if !g.link(&table, &inside, slot, &q, s, || publish(&table, slot)) {
             g.store.give_back(slot);
-            return;
-        }
-        for &x in &chosen {
-            g.relink(&table, x, None, &[slot], &mut s.counts);
         }
     }
 

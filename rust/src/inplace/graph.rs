@@ -14,7 +14,7 @@ use crate::quantkernel::QuantKernel;
 use crate::segment::Metric;
 use crate::sq8mean::{quantize_about, unit_scale};
 
-/// The start of every walk: the mean of the first rows, coded as a row. It is never deleted and never an answer.
+/// The start of every walk: a copy of the row of the sample that is nearest to its mean. It is never deleted and never an answer.
 pub(crate) const START: u32 = 0;
 /// what a writer sees: the rows of now
 pub(crate) const NOW: u64 = LIVE - 1;
@@ -34,6 +34,10 @@ pub struct GraphSettings {
     pub repair_out: usize,
     /// the rows that led to it are looked for among its neighbors, and with this also among their neighbors
     pub repair_two_hops: bool,
+    /// research: the walks start at the mean itself and not at the row nearest to it
+    pub start_at_mean: bool,
+    /// a row that no list names any more gets a link at once
+    pub rescue: bool,
 }
 
 impl Default for GraphSettings {
@@ -46,6 +50,8 @@ impl Default for GraphSettings {
             repair_in: 3,
             repair_out: 3,
             repair_two_hops: true,
+            start_at_mean: false,
+            rescue: true,
         }
     }
 }
@@ -60,9 +66,14 @@ pub struct Counts {
     /// links met that lead to a slot without a row
     pub dead_links: u64,
     pub prunes: u64,
+    /// link lists written, and the links in them
+    pub lists: u64,
+    pub links: u64,
     /// rows that led to a deleted row and were found
     pub found_in: u64,
     pub repairs: u64,
+    /// rows that no list named and that got a link
+    pub rescued: u64,
 }
 
 /// What one thread keeps between walks.
@@ -74,6 +85,8 @@ pub struct Scratch {
     list: Vec<u32>,
     pick: Vec<u32>,
     expanded: Vec<(f32, u32)>,
+    /// rows that lost the last list that named them
+    lost: Vec<u32>,
     pub counts: Counts,
 }
 
@@ -396,11 +409,21 @@ impl Graph {
 
     /// Changes the list of `x`: without `gone`, and with `new` appended. A list that would pass `cap` is pruned to `degree`, and then it also
     /// loses its links to slots without a row.
-    pub(crate) fn relink(&self, t: &Table, x: u32, gone: Option<u32>, new: &[u32], n: &mut Counts) {
+    pub(crate) fn relink(
+        &self,
+        t: &Table,
+        x: u32,
+        gone: Option<u32>,
+        new: &[u32],
+        s: &mut Scratch,
+    ) {
+        let n = &mut s.counts;
         let mut list = Vec::with_capacity(self.set.cap + new.len());
+        let mut old = Vec::new();
         loop {
             let head = t.links(x, &mut list);
             let before = list.len();
+            old.clone_from(&list);
             list.retain(|&y| Some(y) != gone);
             let mut changed = list.len() != before;
             for &y in new {
@@ -421,6 +444,19 @@ impl Graph {
                 list = self.select(t, &near, self.set.degree, n);
             }
             if t.change_links(x, head, &list) {
+                n.lists += 1;
+                n.links += list.len() as u64;
+                for &y in list.iter().filter(|y| !old.contains(y)) {
+                    if (y as usize) < t.slots() {
+                        t.name(y);
+                    }
+                }
+                for &y in old.iter().filter(|y| !list.contains(y)) {
+                    // a slot past this table was added by another thread, which counts it
+                    if (y as usize) < t.slots() && t.unname(y) {
+                        s.lost.push(y);
+                    }
+                }
                 return;
             }
         }
@@ -479,7 +515,85 @@ impl Graph {
         of.dedup();
         for a in of {
             let new: Vec<u32> = add.iter().filter(|x| x.0 == a).map(|x| x.1).collect();
-            self.relink(t, a, Some(slot), &new, &mut s.counts);
+            self.relink(t, a, Some(slot), &new, s);
+        }
+        // the list of the deleted row counts no more; its slot gets a new one with the next row
+        t.links(slot, &mut out);
+        for &y in &out {
+            if (y as usize) < t.slots() && t.unname(y) {
+                s.lost.push(y);
+            }
+        }
+        self.rescue(t, s);
+    }
+
+    /// Links the new row at `slot`, which `publish` makes readable (`false`: the row is gone by now, and nothing links to it).
+    pub(crate) fn link(
+        &self,
+        t: &Table,
+        inside: &Guard<'_>,
+        slot: u32,
+        q: &Query,
+        s: &mut Scratch,
+        publish: impl FnOnce() -> bool,
+    ) -> bool {
+        let chosen = self.choose(t, inside, slot, q, s);
+        t.set_links(slot, &chosen);
+        if !publish() {
+            return false;
+        }
+        chosen.iter().for_each(|&x| t.name(x));
+        for &x in &chosen {
+            self.relink(t, x, None, &[slot], s);
+        }
+        if t.named(slot) == 0 {
+            s.lost.push(slot);
+        }
+        self.rescue(t, s);
+        true
+    }
+
+    /// Gives every row of `s.lost` that is still there, and that no list names, a link from the nearest of its own neighbors. A full list
+    /// gives up its farthest link whose target keeps another (`link_orphans` of a growth, without its pass over all rows).
+    fn rescue(&self, t: &Table, s: &mut Scratch) {
+        let lost = std::mem::take(&mut s.lost);
+        if !self.set.rescue {
+            return;
+        }
+        let mut list = Vec::new();
+        for y in lost {
+            if y == START || t.named(y) > 0 || !t.readable(y, NOW) {
+                continue;
+            }
+            t.links(y, &mut list);
+            let own = self.ranked(t, y, &list, &mut s.counts);
+            for p in own.iter().map(|x| x.1).chain([START]) {
+                let head = t.links(p, &mut list);
+                let mut dropped = None;
+                if list.len() < self.set.cap {
+                    list.push(y);
+                } else {
+                    let near = self.ranked(t, p, &list, &mut s.counts);
+                    let far = near.iter().rev().find(|x| t.named(x.1) > 1);
+                    let Some(&(_, z)) = far else { continue };
+                    let at = list
+                        .iter()
+                        .position(|&l| l == z)
+                        .expect("ranked keeps rows of the list");
+                    list[at] = y;
+                    dropped = Some(z);
+                }
+                // a list that another writer changed meanwhile: the next neighbor
+                if t.change_links(p, head, &list) {
+                    t.name(y);
+                    if let Some(z) = dropped {
+                        t.unname(z);
+                    }
+                    s.counts.rescued += 1;
+                    s.counts.lists += 1;
+                    break;
+                }
+            }
         }
     }
 }
@@ -492,7 +606,10 @@ impl Counts {
         self.pair += o.pair;
         self.dead_links += o.dead_links;
         self.prunes += o.prunes;
+        self.lists += o.lists;
+        self.links += o.links;
         self.found_in += o.found_in;
         self.repairs += o.repairs;
+        self.rescued += o.rescued;
     }
 }

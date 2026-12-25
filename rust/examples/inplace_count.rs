@@ -204,6 +204,8 @@ impl Arm {
             repair_in: num("--rin", base.repair_in),
             repair_out: num("--rout", base.repair_out),
             repair_two_hops: !has("--onehop"),
+            start_at_mean: has("--mean"),
+            rescue: !has("--no-rescue"),
             degree: num("--degree", base.degree),
             ef_build: num("--efc", base.ef_build),
             alpha: arg("--alpha", &base.alpha.to_string()).parse().unwrap(),
@@ -480,18 +482,23 @@ fn main() {
     if let Arm::Inplace(t, _) = &arm {
         let (c, r) = t.take_counts();
         println!(
-            "WORK batch per written row: walk {:.1} pair {:.1} prunes {:.2} dead links met {:.2}",
+            "WORK batch per written row: walk {:.1} pair {:.1} prunes {:.2} dead links met {:.2} lists {:.2} of {:.1} links, rescued {:.3}",
             c.walk as f64 / written,
             c.pair as f64 / written,
             c.prunes as f64 / written,
-            c.dead_links as f64 / written
+            c.dead_links as f64 / written,
+            c.lists as f64 / written,
+            c.links as f64 / c.lists.max(1) as f64,
+            c.rescued as f64 / written
         );
         let k = r.repairs.max(1) as f64;
         println!(
-            "WORK repair of {k}: pair {:.1} prunes {:.2} led to it {:.2}",
+            "WORK repair of {k}: pair {:.1} prunes {:.2} led to it {:.2} lists {:.2} rescued {:.3}",
             r.pair as f64 / k,
             r.prunes as f64 / k,
-            r.found_in as f64 / k
+            r.found_in as f64 / k,
+            r.lists as f64 / k,
+            r.rescued as f64 / k
         );
     }
     let want = truth(&pool, &queries, &live, &format!("{key}-end.txt"));

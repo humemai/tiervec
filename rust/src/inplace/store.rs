@@ -43,10 +43,12 @@ unsafe impl Sync for Line {}
 // SAFETY: bytes
 unsafe impl Send for Line {}
 
-/// What a distance reads beside the code, and the stamp that says whether it may: half a cache line.
+/// What a distance reads beside the code, the count of the lists that name the slot, and the stamp that says whether it may be read: half a
+/// cache line.
 #[repr(align(32))]
 struct Meta {
     factors: [AtomicU32; 5],
+    named: AtomicU32,
     died: AtomicU64,
 }
 
@@ -137,6 +139,26 @@ impl Table {
             shift: f(3),
             sum: f(4),
         }
+    }
+
+    /// How many lists of live rows name the slot. Kept beside the lists and not under one lock with them, so it can be off by a few beside
+    /// other writers; it decides only which rows get a link more.
+    pub(crate) fn named(&self, slot: u32) -> u32 {
+        let (b, i) = self.at(slot);
+        b.meta[i].named.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn name(&self, slot: u32) {
+        let (b, i) = self.at(slot);
+        b.meta[i].named.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// true when no list is left
+    #[allow(deprecated)] // loom has no `try_update`
+    pub(crate) fn unname(&self, slot: u32) -> bool {
+        let (b, i) = self.at(slot);
+        let n = &b.meta[i].named;
+        n.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |x| x.checked_sub(1)) == Ok(1)
     }
 
     pub(crate) fn id(&self, slot: u32) -> i64 {
@@ -295,6 +317,7 @@ impl Store {
             meta: (0..BLOCK)
                 .map(|_| Meta {
                     factors: std::array::from_fn(|_| AtomicU32::new(0)),
+                    named: AtomicU32::new(0),
                     died: AtomicU64::new(FREE),
                 })
                 .collect(),

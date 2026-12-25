@@ -1,0 +1,3 @@
+libs/<name>.so are built from the bake-off adapters at b80b9ce3 (this branch): dann = our store for DiskANN3, danndisk = Microsoft's diskann-inmem, qdrant.
+The forms flat and layers are of tiervec, which is no longer measured here.
+results/: DiskANN3 and Qdrant only, every cell passed. The two -hard cells ran on a laptop, the others on the bench hosts; all are counts, none is a time.

@@ -39,6 +39,7 @@
 #include <usearch/index_dense.hpp>
 
 #include "../../include/bakeoff.h"
+#include "../common/cpu.h"
 
 #ifndef USEARCH_COMMIT
 #define USEARCH_COMMIT "unknown"
@@ -274,7 +275,7 @@ const char* bk_capabilities(void) {
          "\"native_update\":false,\"native_delete\":true,"
          "\"delete_note\":\"remove puts the slot on the free list and marks the node; searches skip it, it stays in the graph; the next add takes the oldest free slot and re-links it (stale incoming edges stay: a TODO in usearch's update); compact reorders slots and keeps freed nodes, isolate is a full scan that only helps between a remove and the add that reuses the slot, so neither is used; memory is never returned\","
          "\"filters\":true,\"maintain\":false,\"maintain_concurrent\":false,\"persist\":true,"
-         "\"effort_name\":\"expansion_search (beam width)\",\"effort_grid\":[16,24,32,48,64,96,128,192,256,384,512,768,1024,1536,2048],\"effort_auto\":false,\"abi\":1}";
+         "\"effort_name\":\"expansion_search (beam width)\",\"effort_grid\":[16,24,32,48,64,96,128,192,256,384,512,768,1024,1536,2048],\"effort_auto\":false,\"abi\":1," BK_CPU_FEATURES_JSON "}";
 }
 
 int bk_open(uint32_t dim, int metric, const char* params_json, uint32_t threads, bk_index** out) {

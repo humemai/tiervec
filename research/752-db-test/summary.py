@@ -29,7 +29,7 @@ def recall_limit(rows):
         if r["mode"] not in NOT_COMPARED:
             by_engine.setdefault(r["engine"], []).append(r)
     shares = [data_share(v) for v in by_engine.values()]
-    return RECALL_LIMIT if not shares or None in shares else RECALL_LIMIT - min(shares)
+    return RECALL_LIMIT if not shares or None in shares else round(RECALL_LIMIT - min(shares), 6)  # a recall at the limit passes, whatever the floats do
 
 
 def meets(r, limit):

@@ -32,6 +32,17 @@ class RecallLimit(unittest.TestCase):
     def test_an_engine_without_a_rebuild_leaves_the_limit(self):
         self.assertEqual(summary.recall_limit(self.ROWS + [run("x", 0.97, 0.9, None)]), 0.95)
 
+    def test_a_recall_at_the_limit_passes(self):
+        limit = summary.recall_limit([run("a", 0.9601, 0.95, 0.9481)])
+        self.assertEqual(limit, 0.938)
+        ok = {"sched_p99_us": 100_000, "sched_max_us": 1_000_000}
+        r = {"mode": "common", "recall_min": 0.938, "checkpoints": [{"recall": 0.9601}, {"recall": 0.938}],
+             "stream": {"aborted": False, "search": ok, "add": ok, "update": ok, "delete": ok}}
+        self.assertEqual(summary.recall_rows(r, limit)["meets limits, adjusted recall limit"], "yes")
+        self.assertFalse(summary.meets({**r, "recall_min": 0.9379}, limit))
+        for bad in ({"aborted": True}, {"search": {**ok, "sched_p99_us": 100_001}}, {"add": {**ok, "sched_max_us": 1_000_001}}):
+            self.assertFalse(summary.meets({**r, "stream": {**r["stream"], **bad}}, limit))
+
 
 if __name__ == "__main__":
     unittest.main()

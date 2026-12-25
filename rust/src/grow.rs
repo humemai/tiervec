@@ -580,7 +580,8 @@ impl Segment {
                 let back = out.upper(row, l).to_vec();
                 out.set_upper(row, l, &chosen);
                 for y in back {
-                    if done[y as usize >> 6] >> (y & 63) & 1 != 0 {
+                    if done[y as usize >> 6] >> (y & 63) & 1 != 0 && out.upper(y, l).contains(&row)
+                    {
                         out.add_link(&mut cache, row, l, y);
                     }
                 }
@@ -588,7 +589,10 @@ impl Segment {
             }
             // the links that rows of this growth made to a taken row stay, the ones it had before do not
             let mut back = out.links0(row as usize).to_vec();
-            back.retain(|&y| done[y as usize >> 6] >> (y & 63) & 1 != 0);
+            // only a row whose list of now has this one: an old link to a row that was taken again is not one
+            back.retain(|&y| {
+                done[y as usize >> 6] >> (y & 63) & 1 != 0 && out.links0(y as usize).contains(&row)
+            });
             // a walk can end on a taken row, to which upper lists still lead. It gets on from there by the row's links of layer 1, which are
             // chosen for its new vector, also when the rows of its old list were all taken too
             if (row as usize) < n && lv >= 1 {

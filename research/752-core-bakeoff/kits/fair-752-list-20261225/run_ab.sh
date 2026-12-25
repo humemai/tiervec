@@ -871,11 +871,16 @@ for line in open(sys.argv[1]):
         # summary.py calls resources unequal when the work folder's path differs. These runs have their own folder: its path reads as the main one
         # in this view only. The device number beside it stays, so another disk still shows
         for x in "$HERE"/results/*list-*-r[1-5]; do
-            [ -d "$x" ] || continue
+            [ -f "$x/LINE" ] || continue # a refused label leaves a folder with a console.txt only
             mkdir "$v/results/${x##*/}"; ln -s "$x"/* "$v/results/${x##*/}/"
             [ ! -f "$x/env.txt" ] || { rm "${v:?}/results/${x##*/}/env.txt"; sed "s|WORK $WORK on device|WORK $MAIN_WORK on device|" "$x/env.txt" > "$v/results/${x##*/}/env.txt"; }
         done
         [ ! -d "$MAIN_KIT/peers" ] || ln -s "$MAIN_KIT/peers" "$v/peers"
+        ran=() # only the wrapped names that have a run: an optional one that was not queued is not asked for
+        for s in $LIST_NAMES; do ! compgen -G "$HERE/results/$s-100k-*/LINE" > /dev/null || ran+=("$s"); done
+        [ "${#ran[@]}" -gt 0 ] || refuse "no run of a wrapped library here yet"
+        mapfile -t NAMES < <(printf '%s
+' "${NAMES[@]}" | grep -v 'list$'); NAMES+=("${ran[@]}")
         for size in $SIZES; do
             size_vars "$size"; long="$LONG_OPS"
             for s in "${NAMES[@]}"; do
@@ -887,7 +892,7 @@ for line in open(sys.argv[1]):
         for l in "${!CHOSEN[@]}"; do printf '%s\t%s\n' "$l" "${CHOSEN[$l]}"; done > "$R/chosen.tsv"
         uv run --no-project python -I -B "$MAIN_KIT/summary.py" "$v" "$R/names.tsv" "$DRIVER_SHA" "$ADAPTERS_SHA" "$R/chosen.tsv" > "$R/table.md.tmp" &&
             mv "$R/table.md.tmp" "$R/table.md" || fail summary
-        { printf '**With the wrapper** (our newest-list code, commit `%s`, list_limit %s, in front of the same library bytes): %s. **Plain** (the main kit'\''s runs): every other column.\n' "$WRAPPER_SHA" "$LIST_LIMIT" "${LIST_NAMES// /, }"
+        { printf '**With the wrapper** (our newest-list code, commit `%s`, list_limit %s, in front of the same library bytes): %s. **Plain** (the main kit'\''s runs): every other column.\n' "$WRAPPER_SHA" "$LIST_LIMIT" "$(IFS=,; echo "${ran[*]}")"
           printf 'The keep, drop, and order sections at the end were computed with the wrapped columns among the candidates: they are not the main kit'\''s decision, which its own summary holds.\n\n'; cat "$R/table.md"; } > "$R/table.md.tmp" && mv "$R/table.md.tmp" "$R/table.md"
         { printf '\nBuilt for, and chosen at run time (this host):\n\n```\n'; sed "s|$WORK/||g" "$HERE/results/build/cpu.txt"; printf '```\n'; } >> "$R/table.md"
         cat "$R/table.md" ;;

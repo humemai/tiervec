@@ -14,7 +14,7 @@ Where things come from
   against src/ffi.rs, the header, and adapters/rust-shim of DRIVER_SHA. Truth files, aging pools, pool rows, queries, the picked settings, and summary.py, warm.py,
   and heat.py are the main kit's, read in place. This kit writes to its own results/ and to /bulk/tk/fair-752-list-work only; a main run records
   that the files it read did not change. The main kit's folder must be beside this one (else KIT_MAIN_KIT), with results/build-pack, data,
-  and pick.
+  and pick. Set no KIT_ variable for a counted run: summary marks a run made with one as not to be compared, KIT_MAIN_KIT too.
   Every size, row range, limit, driver argument, and claim of a run comes from the main kit's config.env, which config.env here reads.
 
 Labels and claims (core_type: performance or efficiency; EX63)
@@ -35,7 +35,7 @@ Order: build, smoke, then keep-100k (or warm-100k) beside the runs: a run refuse
 with vsaglist), then summary. The main kit ran its 100k write runs 5 side by side and its aging runs 10 side by side: queue these the same way
 (write runs 5 at a time, aging runs 10 at a time), or their timings had less beside them than the main kit's.
 
-summary writes results/summary/table.md: the main kit's columns and these, computed by the main kit's summary.py from a folder of links. In that folder the path of this kit's work folder reads as the main one in env.txt
+summary writes results/summary/table.md: the main kit's columns and those of the wrapped libraries that have a run, computed by the main kit's summary.py from a folder of links. In that folder the path of this kit's work folder reads as the main one in env.txt
 (the device number stays), so that summary.py does not call the same disk unequal resources. Its keep, drop, and order sections count the wrapped
 columns as candidates: the main kit's decision is in its own summary.
 

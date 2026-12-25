@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Runs one `dbtest run` and reads /proc and the control group from this separate process, then compares with the result line.
 
-usage (inside its own scope): crosscheck.py OUT.jsonl dbtest run ... --out OUT.jsonl
+usage: crosscheck.py OUT.jsonl MEMORY_MAX dbtest run ... --out OUT.jsonl
+
+The run gets a control group of its own; this sampler and its interpreter stay outside it.
 """
 
 import json
@@ -24,16 +26,20 @@ def field(text, key):
 
 
 def main():
-    out, cmd = sys.argv[1], sys.argv[2:]
-    group = "/sys/fs/cgroup" + read("/proc/self/cgroup").strip().split("::")[1]
-    cpu0 = field(read(group + "/cpu.stat"), "usage_usec ")
-    child = subprocess.Popen(cmd, stdout=subprocess.DEVNULL)
+    out, limit, cmd = sys.argv[1], sys.argv[2], sys.argv[3:]
+    scope = ["systemd-run", "--user", "--scope", "-q", "-p", f"MemoryMax={limit}", "-p", "MemorySwapMax=0"]
+    child = subprocess.Popen(scope + cmd, stdout=subprocess.DEVNULL)  # --scope execs: child.pid is the run
+    own, group, cpu = read("/proc/self/cgroup"), "", 0.0
     samples, written = [], 0
     while child.poll() is None:
         samples.append((time.time(), field(read(f"/proc/{child.pid}/status"), "VmRSS:") / 1024))
         written = max(written, field(read(f"/proc/{child.pid}/io"), "write_bytes:"))
+        theirs = read(f"/proc/{child.pid}/cgroup")
+        if theirs and theirs != own:
+            group = "/sys/fs/cgroup" + theirs.strip().split("::")[1]
+        if group:
+            cpu = max(cpu, field(read(group + "/cpu.stat"), "usage_usec ") / 1e6)
         time.sleep(0.02)
-    cpu = (field(read(group + "/cpu.stat"), "usage_usec ") - cpu0) / 1e6
     with open(out) as f:
         line = json.loads(f.read().splitlines()[-1])
     names = ("first_build_under_writes", "build", "stream", "rebuild_under_load")

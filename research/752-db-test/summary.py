@@ -20,8 +20,8 @@ def row(r, base):
         "rest MB": rss(r["rest"]) - own,
         "build peak MB": b["rss_peak_mb"] - own,
         "writes peak MB": ph["rss_peak_mb"] - own,
-        "rebuild peak MB": rb.get("rss_peak_mb", own) - own,
-        "reopen peak MB": reopen.get("rss_peak_mb"),
+        "rebuild peak MB": rb["rss_peak_mb"] - own if rb else "n/a",
+        "reopen peak MB, whole process": reopen.get("rss_peak_mb"),
         "cgroup peak MB": ph["cgroup_peak_mb"],
         "CPU user+sys s": ph["cpu_user_s"] + ph["cpu_system_s"] - ph["cpu_checks_s"],
         "disk MB": r["size"]["disk_total_bytes"] / 1e6,
@@ -38,6 +38,13 @@ def row(r, base):
     out["recall min"] = "n/a" if none else f"{r['recall_min']:.3f}"
     vis = r.get("visibility") or {}
     out["visibility misses"] = "n/a" if none else sum(sum(v.values()) for k, v in vis.items() if isinstance(v, dict))
+    checks = r.get("checks") or {}
+    opens = [o for o in [r.get("open_after_close"), *(r.get("kill") or [])] if o]
+    lost = sum(o["committed_rows_wrong"] + o["rows_not_committed"] if "rows_not_committed" in o else o["committed_rows_wrong"] for o in opens)
+    out["stopped early"] = f"YES at {s['ops_done']}" if s["aborted"] else "no"
+    out["meets limits"] = "n/a" if none else ("yes" if r["meets_limits"] else "NO")
+    out["rollback, mixed txn"] = "n/a" if none else ("ok" if checks and all(checks.values()) else "FAILED")
+    out["opens: rows wrong or deleted returned"] = "n/a" if none else lost + sum(o["deleted_returned"] for o in opens)
     return {k: (f"{v:.0f}" if isinstance(v, float) else v) for k, v in out.items()}
 
 

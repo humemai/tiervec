@@ -7,6 +7,30 @@ fn main() {
         .map(|e| e.expect("src").path())
         .collect();
     files.extend(["build.rs", "Cargo.lock"].map(Into::into));
+    // and everything compiled in from outside src/: the engine, the stream and scorer, the loader and /proc readings, vec1
+    let outside = [
+        "../../rust/src",
+        "../stream-common/src",
+        "../752-core-bakeoff/src/ffi.rs",
+        "../752-core-bakeoff/src/memstat.rs",
+        "../752-core-bakeoff/include/bakeoff.h",
+        "vendor",
+    ];
+    for p in outside.iter().chain(&["Cargo.lock"]) {
+        println!("cargo:rerun-if-changed={p}");
+    }
+    let mut todo: Vec<std::path::PathBuf> = outside.map(Into::into).to_vec();
+    while let Some(p) = todo.pop() {
+        if p.is_dir() {
+            todo.extend(
+                std::fs::read_dir(&p)
+                    .expect("sources")
+                    .map(|e| e.expect("sources").path()),
+            );
+        } else {
+            files.push(p);
+        }
+    }
     files.sort();
     let hash = files
         .iter()

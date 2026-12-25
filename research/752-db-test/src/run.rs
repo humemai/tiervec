@@ -118,6 +118,8 @@ fn build_under_load(
     live: &[(u32, usize)],
     (rate, spare): (f64, usize),
     searches: Option<Searches>,
+    // the own way counts the whole unsealed table as waiting, so its figure is left out
+    own: bool,
 ) -> Res<Value> {
     let phase = Meter::start();
     let (mut writes, mut found) = (Vec::new(), Vec::new());
@@ -189,7 +191,7 @@ fn build_under_load(
     e.settle()?;
     Ok(
         json!({"build_s": build_s, "writes": lat_json(&mut writes), "searches": lat_json(&mut found), "rows_added": added,
-              "waiting_max": pending_max, "phase": phase.end(0.0)}),
+              "waiting_max": (!own).then_some(pending_max), "phase": phase.end(0.0)}),
     )
 }
 
@@ -312,6 +314,10 @@ fn checks(
             })?,
         )
     };
+    e.write(&[Change::Doc {
+        id: a,
+        stamp: Some(0),
+    }])?;
     let before = stamp(&reader()?, a)?;
     e.write_rolled_back(&[
         Change::Add {
@@ -476,7 +482,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         load_table(&cfg, &data, &initial, &tags)?;
         let (mut e, _) = engine::open(&mode, &cfg, true)?;
         line["first_build_under_writes"] =
-            build_under_load(&mut *e, &data, &initial, (rate, spare), None)?;
+            build_under_load(&mut *e, &data, &initial, (rate, spare), None, mode == "own")?;
     }
     // ---- the quiet build of the database the stream runs on
     let t = Instant::now();
@@ -536,6 +542,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let (mut next, mut done, mut aborted, mut checks_cpu) = (0usize, 0usize, false, 0f64);
     // the burst of the aging stream (the bake-off's rule): not paced, not in the latency record, reported by itself
     let burst = if aging { Some(aging_spec(a)?) } else { None };
+    let mut burst_checks = Duration::ZERO;
     let (mut burst_t0, mut burst_us, mut burst_s, mut skipped) =
         (None::<Instant>, Vec::new(), 0f64, 0usize);
     let mut pace = Pacer::start(rate);
@@ -589,6 +596,8 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             burst_us.push(us);
             if burst.is_some_and(|s| !s.in_burst(i + 1)) {
                 let took = burst_t0.take().map_or(Duration::ZERO, |t| t.elapsed());
+                // the checkpoints inside the burst have been taken out already
+                let took = took.saturating_sub(std::mem::take(&mut burst_checks));
                 burst_s = took.as_secs_f64();
                 pace.untimed(took);
             }
@@ -617,6 +626,9 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         }
         checks_cpu += meter::thread_cpu_s() - c0;
         pace.untimed(u.elapsed());
+        if in_burst && burst.is_some_and(|s| s.in_burst(i + 1)) {
+            burst_checks += u.elapsed();
+        }
     }
     let stream_s = pace.elapsed().saturating_sub(pace.shift()).as_secs_f64();
     let check0 = meter::thread_cpu_s();
@@ -674,6 +686,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             &live,
             (rate, spare),
             Some(Searches { qs: &qs, effort }),
+            mode == "own",
         )?;
         r["recall_after"] = ck(&mut *e, ck_ops.len())?.0["recall"].clone();
         line["rebuild_under_load"] = r;

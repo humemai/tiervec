@@ -58,6 +58,17 @@ impl Maint {
         }
     }
 }
+impl Maint {
+    /// The thread ends before it is told to only when `bk_maintain` failed: that fails the run.
+    fn check(&mut self) -> Res<()> {
+        if self.h.as_ref().is_some_and(JoinHandle::is_finished)
+            && let Some(h) = self.h.take()
+        {
+            h.join().map_err(|_| "bk_maintain panicked")??;
+        }
+        Ok(())
+    }
+}
 impl Drop for Maint {
     fn drop(&mut self) {
         self.stop.store(true, Relaxed);
@@ -438,7 +449,8 @@ impl Common {
         }
         let dir = saves_dir(&self.cfg);
         let done = dir.join(format!("save-{upto}"));
-        if !done.exists() {
+        // written again even when a save of this position exists: that one may be the damaged one this open rebuilt around
+        {
             let tmp = dir.join("tmp");
             let _ = fs::remove_dir_all(&tmp);
             fs::create_dir_all(&tmp)?;
@@ -457,6 +469,9 @@ impl Common {
             fs::write(tmp.join("sum"), sums)?;
             sync_path(&tmp.join("sum"))?;
             sync_path(&tmp)?;
+            if done.exists() {
+                fs::remove_dir_all(&done)?;
+            }
             fs::rename(&tmp, &done)?;
             sync_path(&dir)?;
         }
@@ -484,6 +499,9 @@ impl Engine for Common {
 
     fn write(&mut self, changes: &[Change]) -> Res<()> {
         db::transaction(&self.w, changes)?;
+        if let Some(m) = &mut self.maint {
+            m.check()?;
+        }
         let a = self.adapter.clone();
         let borrows = a.caps.borrows_vectors;
         // the index shows a transaction only after its commit, so a rolled back one never reaches it
@@ -601,6 +619,9 @@ impl Engine for Common {
     }
 
     fn settle(&mut self) -> Res<()> {
+        if let Some(m) = &mut self.maint {
+            m.check()?;
+        }
         while !self.build_step()? {
             std::thread::sleep(Duration::from_millis(5));
         }

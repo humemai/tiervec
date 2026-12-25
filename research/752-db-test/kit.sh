@@ -10,7 +10,9 @@ faiss="$here/../752-core-bakeoff/adapters/faiss"
 tiervec="$CARGO_TARGET_DIR/adapter/release/libbk_tiervec.so"
 build() {
   cargo build --release --locked --manifest-path "$here/../752-core-bakeoff/adapters/tiervec/Cargo.toml" --target-dir "$CARGO_TARGET_DIR/adapter"
-  bash "$faiss/fetch.sh" && bash "$faiss/build-deps.sh" && make -C "$faiss"
+  bash "$faiss/fetch.sh"
+  bash "$faiss/build-deps.sh"
+  make -C "$faiss"
   (cd "$here" && cargo build --release --locked)
 }
 run() {
@@ -30,7 +32,7 @@ run() {
     esac
     rm -f "$out/$e.jsonl"
     echo "## $e"
-    systemd-run --user --scope -q -p MemoryMax="${MEM:-6G}" -p MemorySwapMax=0 uv run --no-project python "$here/crosscheck.py" "$out/$e.jsonl" \
+    uv run --no-project python "$here/crosscheck.py" "$out/$e.jsonl" "${MEM:-6G}" \
       "$bin" run "${common[@]}" --sync "${SYNC:-normal}" --engine "$e" --dir "$out/db" --out "$out/$e.jsonl" "${args[@]}" 2>&1 | tee "$out/$e.log" | tail -9 || failed=1
     rm -rf "$out/db"
     [ -s "$out/$e.jsonl" ] && lines+=("$out/$e.jsonl")

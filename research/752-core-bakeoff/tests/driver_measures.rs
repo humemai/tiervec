@@ -377,8 +377,8 @@ fn short_peaks_idle_polls_and_no_files() {
     );
     let load = &r["mem"]["library_peak_load"];
     assert!(f(&load["total_kib"]) >= 50.0 * 1024.0, "{load}");
-    for (phase, ok) in r["mem"]["hwm_ge_sampled"].as_object().unwrap() {
-        assert_eq!(ok, true, "{phase}: {}", r["mem"]);
+    for (phase, over) in r["mem"]["sampled_over_hwm_kib"].as_object().unwrap() {
+        assert!(f(over) <= 8192.0, "{phase}: {}", r["mem"]);
     }
     let c = &r["cpu"];
     assert_eq!(c["idle_polls_taken_out"], true, "{c}");

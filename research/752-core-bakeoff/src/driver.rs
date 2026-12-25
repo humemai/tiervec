@@ -661,7 +661,9 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     memstat::trim_heap();
     // the driver's own peak up to here: what the job holds at least before any library
     let driver_peak = status("VmHWM:");
-    memstat::reset_hwm();
+    // the phases' peaks are the kernel's mark since a reset: without the reset they would be the process's lifetime peak
+    fs::write("/proc/self/clear_refs", "5")
+        .map_err(|e| format!("cannot reset VmHWM (/proc/self/clear_refs): {e}"))?;
     let base = memstat::now();
     // the baseline after the load: the block is gone (a borrowing adapter's stays)
     let base_after_load = if caps.borrows_vectors {
@@ -1011,7 +1013,11 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     // read right before the drain starts its own reading: maintenance that runs beside bk_stats is counted, the driver's own call is not
     let stream_cpu = cpu_s() - cpu0;
     let sampler_cpu = (sampler.cpu_s() - sampler0 - sampler_in_blocks).max(0.0);
-    let polls_taken_out = caps.maintain && caps.maintain_concurrent && !caps.poll_is_maintenance;
+    // a call that did not end has CPU that would pass for idle polling: the polls then stay in (`maintain.drain.wait_before_ended`)
+    let polls_taken_out = caps.maintain
+        && caps.maintain_concurrent
+        && !caps.poll_is_maintenance
+        && before_drain_ended;
     let poll_cpu =
         ((maint.thread_cpu_s() - maint0) - (maint.work_thread_cpu_s() - work0) - polls_in_blocks)
             .max(0.0);
@@ -1104,11 +1110,16 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     // anonymous and file-backed peaks split it
     let library = |p: memstat::Peak, base: Now| {
         json!({"anon_kib": p.anon.saturating_sub(base.anon_kib), "file_kib": p.file.saturating_sub(base.file_kib),
-            "total_kib": p.hwm.saturating_sub(base.total_kib), "sampled_total_kib": p.sampled.saturating_sub(base.total_kib)})
+            "total_kib": p.hwm.max(p.sampled).saturating_sub(base.total_kib), "sampled_total_kib": p.sampled.saturating_sub(base.total_kib)})
     };
-    let raw = |p: memstat::Peak| json!({"anon_kib": p.anon, "file_kib": p.file, "total_kib": p.hwm, "sampled_total_kib": p.sampled});
+    let raw = |p: memstat::Peak| json!({"anon_kib": p.anon, "file_kib": p.file, "total_kib": p.hwm.max(p.sampled), "sampled_total_kib": p.sampled});
     let peaks = [peak_load, peak_save, peak_tune, peak_stream, peak_end];
     let hwm_ge_sampled: Vec<bool> = peaks.iter().map(|p| p.hwm >= p.sampled).collect();
+    // the kernel's counters are approximate (per CPU), so a sample can be a little above the mark: the total is then the sample
+    let over: Vec<u64> = peaks
+        .iter()
+        .map(|p| p.sampled.saturating_sub(p.hwm))
+        .collect();
     let save_and_tune = peak_save.max(peak_tune);
     // vectors that a borrowing adapter does not keep itself: the application has to keep them in memory and on disk
     let kept = |rows: usize| {
@@ -1160,8 +1171,9 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             "library_peak_load": library(peak_load, base), "library_peak_save": library(peak_save, base_after_load),
             "library_peak_tune": library(peak_tune, base_after_load), "library_peak_save_and_tune": library(save_and_tune, base_after_load),
             "library_peak_stream": library(peak_stream, base_after_load), "library_peak_end": library(peak_end, base_after_load),
+            "sampled_over_hwm_kib": {"load": over[0], "save": over[1], "tune": over[2], "stream": over[3], "end": over[4]},
             "hwm_ge_sampled": {"load": hwm_ge_sampled[0], "save": hwm_ge_sampled[1], "tune": hwm_ge_sampled[2], "stream": hwm_ge_sampled[3], "end": hwm_ge_sampled[4]},
-            "library_end_anon_kib": end.anon_kib.saturating_sub(base.anon_kib), "library_end_anon_trimmed_kib": end_trimmed.anon_kib.saturating_sub(base.anon_kib),
+            "library_end_anon_kib": end.anon_kib.saturating_sub(base_after_load.anon_kib), "library_end_anon_trimmed_kib": end_trimmed.anon_kib.saturating_sub(base_after_load.anon_kib),
             "driver_load_block_kib": if caps.borrows_vectors { 0 } else { block_kib },
             "driver_kept_rows_kib": if caps.borrows_vectors { block_kib } else { 0 },
             "library_end": library_end, "library_end_trimmed": library_end_trimmed,

@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # The Vamana sibling of fair-752-final-20261225 (humemai/tiervec#752): a copy of its run_ab.sh that reads that kit and its work folder, and runs its
-# DiskANN3 (the same bytes) and a new form of tiervec (README.txt). The Worker starts it as `bash ./run_ab.sh` with OUT=<label>:
-#   build              copies the driver and DiskANN3's adapter from the main work folder, checks them, builds tiervec-vamana, conformance, cpu check (untimed)
+# DiskANN3, its one-graph tiervec, and its Qdrant (the same bytes) beside a new form of tiervec, with the cores held in light sleep during every timed
+# run (README.txt). The Worker starts it as `bash ./run_ab.sh` with OUT=<label>:
+#   build              copies the driver and the three adapters from the main work folder, checks them, builds tiervec-vamana, conformance, cpu check (untimed)
 #   warm-<size>, keep-<size>   as in the main kit (untimed); size 100k or 1m
-#   smoke              both names on the main kit's small write and aging streams (untimed)
-#   <name>-<size>-write-p-r1..r5, <name>-<size>-aging-e-r1..r5     a main run (timed), as the main kit runs it; name diskann3 or tiervec-vamana
+#   smoke              every name on the main kit's small write and aging streams (untimed)
+#   <name>-<size>-write-p-r1..r5, <name>-<size>-aging-e-r1..r5     a main run (timed); name diskann3, tiervec, or tiervec-vamana, and at 1m qdrant
 #   <name>-1m-aginglong-e-r1    the long aging run, only for a name that summary says needs it (the main kit's safety rule)
-#   summary            the main kit's tables with these runs beside its own (untimed)
+#   summary            a table of this kit's runs only (untimed)
 # Code below that no label of this kit reaches is left as it is, so that the difference to the main kit stays small.
 # shellcheck disable=SC2154 # names with a lower-case part (MEM_rehearsal, REHEARSAL_N_100k, ...) come from config.env
 set -euo pipefail
@@ -24,7 +25,7 @@ unset CARGO_TARGET_DIR
 R="$HERE/results/$OUT"; mkdir -p "$R"
 refuse() { echo "CLEAN FAIL $1" | tee -a "$R/console.txt" >&2; exit "${2:-4}"; }
 fail() { refuse "$1" "${2:-3}"; }
-[[ "$OUT" =~ ^(build|smoke|summary|(warm|keep)-(100k|1m)|(diskann3|tiervec-vamana)-((100k|1m)-(write-p|aging-e)-r[1-5]|1m-aginglong-e-r1))$ ]] || refuse "unknown label $OUT" 2
+[[ "$OUT" =~ ^(build|smoke|summary|(warm|keep)-(100k|1m)|(diskann3|tiervec|tiervec-vamana)-(100k|1m)-(write-p|aging-e)-r[1-5]|qdrant-1m-(write-p|aging-e)-r[1-5]|(diskann3|tiervec|tiervec-vamana|qdrant)-1m-aginglong-e-r1)$ ]] || refuse "unknown label $OUT" 2
 [ "$(realpath -m "$WORK")" != "$(realpath -m "$MAIN_WORK")" ] || refuse "WORK is the main kit's work folder" 2
 cd "$MAIN_KIT" # versions.tsv, settings.tsv, second.tsv, and the version-test figures are the main kit's, read only
 PICKS="$MAIN_KIT/results"
@@ -176,7 +177,7 @@ else
     for l in $LIBRARIES; do NAMES+=("$l"); done
 fi
 # tiervec-vamana: one commit and one set of params (config.env), built as the main kit builds a version of versions.tsv
-[ -n "${PARAMS[diskann3]:-}" ] && [ "${KIND[diskann3]:-}" = library ] && [ -n "${PARAMS[tiervec]:-}" ] || refuse "the main kit's results/pick is not current" 2
+[ -n "${PARAMS[diskann3]:-}" ] && [ "${KIND[diskann3]:-}" = library ] && [ -n "${PARAMS[tiervec]:-}" ] && [ "${KIND[qdrant]:-}" = library ] || refuse "the main kit's results/pick is not current" 2
 PARAMS[tiervec-vamana]="$VAMANA_PARAMS"; KIND[tiervec-vamana]=version; COMMIT[tiervec-vamana]="$VAMANA_SHA"
 LINE[tiervec-vamana]="tiervec-vamana $VAMANA_SHA $VAMANA_PARAMS driver $DRIVER_SHA"
 NAMES+=(tiervec-vamana)
@@ -309,6 +310,19 @@ claim() { # cpu core(p|e) memory_gb expect_gb : within a table every claim is th
     stray="$(grep -vxFf <(cpu_list "$(cat "$type_file")") <(cpu_list "$allowed") || true)"
     [ -z "$stray" ] || refuse "the claim has cpus of another core type than $2: $allowed" 5
 }
+# Light core sleep, for every timed run: the kernel keeps the limit only while the file is open (fd 3 of this shell, to the end of the run). 10 us is
+# MMDBBench's value. KIT_LATENCY_FILE (a plain file for a laptop trial) makes the run not counted
+DMA="${KIT_LATENCY_FILE:-/dev/cpu_dma_latency}"
+limit_us() { local v; v="$(od -An -t d4 -N4 "$DMA" 2> /dev/null | tr -d ' ')" || v=""; echo "${v:-unreadable}"; }
+light() { [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -le 10 ]; } # value
+cstates() { # when : the idle-state counters of two cpus of the claim
+    local c d
+    for c in $(echo "$allowed" | awk -F, '{for(i=1;i<=NF;i++){n=split($i,a,"-"); for(c=a[1];c<=a[n];c++) print c}}' | sed -n '1,2p'); do
+        for d in /sys/devices/system/cpu/cpu"$c"/cpuidle/state*; do
+            [ ! -r "$d/usage" ] || echo "cstate $1: cpu$c $(cat "$d/name") usage $(cat "$d/usage") time $(cat "$d/time")"
+        done
+    done
+}
 timed() { # line name params threads seed mix n ops pool queries truth : a counted run with the load beside it
     local line="$1" s="$2" rc=0 a b mon; shift
     [ ! -f "$R/RAN" ] || [ "$(cat "$R/LINE")" != "$line" ] || refuse "$OUT has a counted run already"
@@ -317,29 +331,35 @@ timed() { # line name params threads seed mix n ops pool queries truth : a count
     local heat_file="${KIT_HEAT_FILE:-/sys/devices/system/cpu/cpu0/thermal_throttle/package_throttle_total_time_ms}"
     heat() { local v; v="$(cat "$heat_file" 2> /dev/null)" && [[ "$v" =~ ^[0-9]+$ ]] && printf '%s\t%s\n' "$(date +%s.%N)" "$v"; }
     heat > /dev/null || refuse "cannot read the heat counter $heat_file" 4
+    { exec 3> "$DMA"; } 2> /dev/null || refuse "cannot open $DMA to hold the cores in light sleep" 4
+    printf '\x0a\x00\x00\x00' >&3 || refuse "cannot write the light-sleep limit to $DMA" 4
+    local held_at_start; held_at_start="$(limit_us)"
+    light "$held_at_start" || refuse "the light-sleep limit is $held_at_start us, not 10 or less" 4
     if [ -f "$R/RAN" ]; then # made with other pins or another line: kept, beside the results that are read
         local old; old="$HERE/results/old/$OUT-$(sha256sum < "$R/LINE" | cut -c1-8)"; mkdir -p "$old"
-        local f; for f in result.jsonl env.txt load.tsv LINE HOST RAN; do [ ! -f "$R/$f" ] || mv "$R/$f" "$old/$f"; done
+        local f; for f in result.jsonl env.txt load.tsv limit.tsv LINE HOST RAN; do [ ! -f "$R/$f" ] || mv "$R/$f" "$old/$f"; done
         cp "$R/console.txt" "$old/console.txt" 2> /dev/null || true
     fi
     [ ! -f "$R/env.txt" ] || cat "$R/env.txt" >> "$R/attempts.log"
     { date -Is; hostname; echo "label $OUT driver $DRIVER_SHA adapters $ADAPTERS_SHA quota ${HUMEM_HOST_CPU:-none} cpus $allowed"; echo "line $line"
       echo "resources: cpu ${HUMEM_HOST_CPU:-none}, core type $CORE, cpu.max $(cat "$cg/cpu.max" 2> /dev/null || echo unknown), memory.max $(cat "$cg/memory.max" 2> /dev/null || echo unknown), memory_gb ${HUMEM_HOST_MEMORY_GB:-none}, expect_gb ${HUMEM_HOST_EXPECT_GB:-none}, threads $3, WORK $WORK on device $(stat -c %d "$WORK")"
       echo "KIT overrides: $(env | grep '^KIT_' | sort | tr '\n' ' ')"; cat /proc/loadavg
-      grep -E 'MemTotal|MemAvailable' /proc/meminfo; sha256sum "$D" "$(so_of "$s")"; in_work "$(so_of "$s")" | xargs -r sha256sum; } > "$R/env.txt"
+      grep -E 'MemTotal|MemAvailable' /proc/meminfo; sha256sum "$D" "$(so_of "$s")"; in_work "$(so_of "$s")" | xargs -r sha256sum
+      echo "light sleep: limit at start $held_at_start us ($DMA)"; cstates before; } > "$R/env.txt"
     echo "$line" > "$R/LINE"; echo "$HOST_LABEL" > "$R/HOST"; : > "$R/result.jsonl"
-    watch_load > "$R/load.tsv" 9>&- & mon=$!
+    watch_load > "$R/load.tsv" 3>&- 9>&- & mon=$!
     local said; said=$(stat -c %s "$R/console.txt" 2> /dev/null || echo 0) # this attempt's output starts here
     held() { echo "quota $1: $(grep -E '^(nr_periods|nr_throttled|throttled_usec) ' "$cg/cpu.stat" 2> /dev/null | tr '\n' ' ')" >> "$R/env.txt"; }
     held "before the run"; a="$(snap)"
     heat > "$R/heat.tsv"
-    (while sleep 5; do heat || :; done) >> "$R/heat.tsv" 9>&- & local warm_watch=$!
+    : > "$R/limit.tsv"
+    (while sleep 5; do heat || :; printf '%s\t%s\n' "$(date +%s)" "$(limit_us)" >> "$R/limit.tsv"; done) >> "$R/heat.tsv" 3>&- 9>&- & local warm_watch=$!
     events() { awk -v k="$1" '$1==k{n=$2} END{print n+0}' "$cg/memory.events" 2> /dev/null || echo 0; }
     local oom kills; oom="$(events oom)"; kills="$(events oom_kill)"
     # after an out-of-memory kill the service manager stops the whole job (SIGTERM): caught, so that the run is still recorded. A trapped signal is
     # not ignored by the programs started here, and a stop from outside still ends them
     trap : TERM
-    LABEL="$OUT" run_one "$@" "$R/result.jsonl" --cpus "$allowed" "${EXTRA[@]}" 9>&- || rc=$?
+    LABEL="$OUT" run_one "$@" "$R/result.jsonl" --cpus "$allowed" "${EXTRA[@]}" 3>&- 9>&- || rc=$?
     trap '' TERM # from here to the verdict, what is started ignores the stop too: a late one must not empty a reading
     b="$(snap)"; held "after the run"; kill "$mon" 2> /dev/null || true; wait "$mon" 2> /dev/null || true
     kill "$warm_watch" 2> /dev/null || true; wait "$warm_watch" 2> /dev/null || true
@@ -354,6 +374,13 @@ timed() { # line name params threads seed mix n ops pool queries truth : a count
     # before any RAN is written: a run beside a change of what it reads is not counted, whatever it did
     [ "$(main_state)" = "$READS" ] || fail "$s: a file that the run reads changed during it: not counted, run it again" 4
     echo "the pool, truth, and query files did not change during the run" >> "$R/env.txt"
+    # before any RAN is written: a run during which the cores could ever sleep deeply is not counted
+    local held_at_end highest
+    held_at_end="$(limit_us)"; printf '%s\t%s\n' "$(date +%s)" "$held_at_end" >> "$R/limit.tsv"
+    highest="$(cut -f2 "$R/limit.tsv" | sort -n | tail -n 1)"
+    { echo "light sleep: limit at end $held_at_end us, highest of $(wc -l < "$R/limit.tsv") readings $highest us"; cstates after; } >> "$R/env.txt"
+    awk -F'\t' '$2 !~ /^[0-9]+$/ || $2 > 10 {bad = 1} END {exit bad}' "$R/limit.tsv" || fail "$s: the light-sleep limit was above 10 us or unreadable during the run: not counted, run it again" 4
+    [ -z "${KIT_LATENCY_FILE:-}" ] || fail "$s: made with KIT_LATENCY_FILE: not counted" 4
     # the run's own limit reached (oom) and a process killed for it (oom_kill): the library's own failure. A kill because the host ran out of memory
     # raises oom_kill alone, and is a kill from outside
     if [ "$(events oom)" -gt "$oom" ] && [ "$(events oom_kill)" -gt "$kills" ]; then echo "killed by the memory limit" > "$R/RAN"; fail "$s: killed by the memory limit (exit $rc): its own failure, counted"; fi
@@ -455,14 +482,14 @@ case "$KIND_OF_OUT" in
             echo "$1  $2" >> "$R/copied.sha256"
         }
         while read -r sum f; do copy "$sum" "$f"; done < <(grep -E '(/KEY|/check-cpu\.sh)$' "$WORK/main-programs.sha256")
-        inner="$(adapter_so "$DISKANN3")"
-        for to in "$D" "$inner"; do
-            f="${to#"$WORK"/}"
-            sum="$(awk -v f="$MAIN_WORK/$f" '$2 == f {print $1; exit}' "$MAIN_KIT/results/diskann3-100k-write-p-r1/env.txt")"
-            [ -n "$sum" ] || refuse "the main kit's run diskann3-100k-write-p-r1 records no checksum of $f" 2
+        inner="$(adapter_so "$DISKANN3")"; one="$(tiervec_so "${COMMIT[tiervec]}")"; qd="$(adapter_so qdrant)"
+        for x in "diskann3-100k $D" "diskann3-100k $inner" "tiervec-100k $one" "qdrant-1m $qd"; do # main run, file
+            run="${x%% *}-write-p-r1"; f="${x#* }"; f="${f#"$WORK"/}"
+            sum="$(awk -v f="$MAIN_WORK/$f" '$2 == f {print $1; exit}' "$MAIN_KIT/results/$run/env.txt")"
+            [ -n "$sum" ] || refuse "the main kit's run $run records no checksum of $f" 2
             copy "$sum" "$f"
         done
-        [ "$(wc -l < "$R/copied.sha256")" = 4 ] || fail "not all of the four files were copied"
+        [ "$(wc -l < "$R/copied.sha256")" = 6 ] || fail "not all of the six files were copied"
         tee -a "$R/console.txt" < "$R/copied.sha256"
         chmod +x "$D"
         # tiervec-vamana: rust/ of its commit beside the adapter and header of DRIVER_SHA, built as the main kit builds a version
@@ -474,9 +501,9 @@ case "$KIND_OF_OUT" in
         (cd "$v/$a/adapters/tiervec" && TIERVEC_COMMIT="$VAMANA_SHA" cargo build --release --locked) >> "$R/build.log" 2>&1 || { tail -n 30 "$R/build.log"; fail "build of tiervec-vamana ($VAMANA_SHA)"; }
         conform "$so" tiervec-vamana-default '{}'
         conform "$so" tiervec-vamana "$VAMANA_PARAMS"
-        bash "$ADAPTERS/src/$a/adapters/check-cpu.sh" "$D" "$inner" "$so" > "$R/cpu.txt.tmp" 2>&1 || { cat "$R/cpu.txt.tmp"; fail "a candidate is not built at the common CPU level"; }
+        bash "$ADAPTERS/src/$a/adapters/check-cpu.sh" "$D" "$inner" "$one" "$qd" "$so" > "$R/cpu.txt.tmp" 2>&1 || { cat "$R/cpu.txt.tmp"; fail "a candidate is not built at the common CPU level"; }
         mv "$R/cpu.txt.tmp" "$R/cpu.txt"; cat "$R/cpu.txt"
-        sha256sum "$D" "$inner" "$so" | tee -a "$R/console.txt"
+        sha256sum "$D" "$inner" "$one" "$qd" "$so" | tee -a "$R/console.txt"
         rm -f "${TREE:?}/IMPORTING" ;;
     rehearsal)
         [ -x "$D" ] && [ -s "$HERE/results/build/cpu.txt" ] || refuse "run OUT=build first"
@@ -753,7 +780,7 @@ case "$KIND_OF_OUT" in
     smoke)
         [ -x "$D" ] || refuse "run OUT=build first"
         picked_is_current || refuse "run OUT=pick first"
-        NAMES=(diskann3 tiervec-vamana)
+        NAMES=(diskann3 tiervec tiervec-vamana qdrant)
         t="$WORK/tmp/truth-smoke.bin"; p="$WORK/tmp/aging-pool-smoke.bin"; ta="$WORK/tmp/truth-smoke-aging.bin"
         rm -f "$t" "$p" "$ta" # their names do not say what they were made with: made again each time
         gen "$POOL_DEV" "$QUERIES_SOURCE" "$SMOKE_N" "$SMOKE_OPS" write "$TUNE_SEED" "$t" "${DEV_RANGES[@]}" || fail truth
@@ -849,46 +876,38 @@ for line in open(sys.argv[1]):
     summary)
         [ -s "$HERE/results/build/cpu.txt" ] || refuse "run OUT=build first: no record of the CPU level"
         picked_is_current || refuse "run OUT=pick first (or copy results/pick of $PICK_HOST here)"
-        # the main kit's runs of diskann3 and tiervec and this kit's runs in one folder of links, so that the main kit's summary.py reads both; nothing is
-        # written there. This kit's diskann3 is the column diskann3-new, so that the two waves are never in one median
-        v="$R/view"; rm -rf "${v:?}"; mkdir -p "$v/results"
-        for x in "$PICKS"/pick "$PICKS"/{diskann3,tiervec}-{100k,1m}-{write-p,aging-e,aginglong-e}-r[1-5]; do [ ! -e "$x" ] || ln -s "$x" "$v/results/${x##*/}"; done
-        # summary.py calls resources unequal when the work folder's path differs. These runs have their own folder: its path reads as the main one
-        # in this view only. The device number beside it stays, so another disk still shows
-        declare -A has=()
-        for x in "$HERE"/results/{diskann3,tiervec-vamana}-{100k,1m}-{write-p,aging-e,aginglong-e}-r[1-5]; do
-            [ -f "$x/LINE" ] || continue # a refused label leaves a folder with a console.txt only
-            n="${x##*/}"; column=tiervec-vamana
-            [[ "$n" != diskann3-* ]] || { column=diskann3-new; n="diskann3-new-${n#diskann3-}"; }
-            size=100k; [[ "$n" != *-1m-* ]] || size=1m
-            has[$column-$size]=1
-            mkdir "$v/results/$n"; ln -s "$x"/* "$v/results/$n/"
-            [ ! -f "$x/env.txt" ] || { rm "${v:?}/results/$n/env.txt"; sed "s|WORK $WORK on device|WORK $MAIN_WORK on device|" "$x/env.txt" > "$v/results/$n/env.txt"; }
-        done
-        [ ! -d "$MAIN_KIT/peers" ] || ln -s "$MAIN_KIT/peers" "$v/peers"
-        [ "${#has[@]}" -gt 0 ] || refuse "no run of this kit here yet"
+        # this kit's runs only: the main kit's runs were made without the light-sleep hold and are never beside these, in no median and no ratio
+        compgen -G "$HERE/results/*-r[1-5]/LINE" > /dev/null || refuse "no run of this kit here yet"
         for size in $SIZES; do
-            for column in diskann3 diskann3-new tiervec tiervec-vamana; do
-                [[ "$column" = diskann3 || "$column" = tiervec || -n "${has[$column-$size]:-}" ]] || continue
-                printf '%s\t%s\t%s\n' "$column" "$size" "${LINE[${column%-new}]} $(sizes "$size")"
-                [ "$size" != 1m ] || printf '%s\t1mlong\t%s\n' "$column" "${LINE[${column%-new}]} $(sizes 1m aginglong)"
+            for name in diskann3 tiervec tiervec-vamana qdrant; do
+                [[ "$name" != qdrant || "$size" = 1m ]] || continue
+                printf '%s\t%s\t%s\n' "$name" "$size" "${LINE[$name]} $(sizes "$size")"
+                [ "$size" != 1m ] || printf '%s\t1mlong\t%s\n' "$name" "${LINE[$name]} $(sizes 1m aginglong)"
             done
         done > "$R/names.tsv"
         : > "$R/chosen.tsv" # no pair of build efforts among these names
-        uv run --no-project python -I -B "$MAIN_KIT/summary.py" "$v" "$R/names.tsv" "$DRIVER_SHA" "$ADAPTERS_SHA" "$R/chosen.tsv" > "$R/table.md.tmp" &&
+        uv run --no-project python -I -B "$MAIN_KIT/summary.py" "$HERE" "$R/names.tsv" "$DRIVER_SHA" "$ADAPTERS_SHA" "$R/chosen.tsv" > "$R/table.md.tmp" &&
             mv "$R/table.md.tmp" "$R/table.md" || fail summary
-        { printf '**Two waves, never in one median.** `diskann3` and `tiervec`: the main kit'\''s runs. `diskann3-new` and `tiervec-vamana` (tiervec commit `%s`): this kit'\''s runs.\n\n' "$VAMANA_SHA"
-          printf '| column | size | test | runs started | first | last |\n|---|---|---|---|---|---|\n'
-          for size in $SIZES; do
-              for column in diskann3 tiervec diskann3-new tiervec-vamana; do
-                  for test in write-p aging-e aginglong-e; do
-                      starts="$(for x in "$v/results/$column-$size-$test"-r[1-5]/env.txt; do [ ! -f "$x" ] || head -n 1 "$x"; done | sort)"
-                      [ -z "$starts" ] || printf '| %s | %s | %s | %s | %s | %s |\n' "$column" "$size" "${test%-*}" "$(wc -l <<< "$starts")" "$(head -n 1 <<< "$starts")" "$(tail -n 1 <<< "$starts")"
-                  done
-              done
-          done
-          printf '\nThe keep, drop, and order sections at the end were computed with these four columns as the only candidates: they are not the main kit'\''s decision, which its own summary holds. So are the "dropped at 100k" marks on the 1m tables and their repeat advice.\n\n'
-          cat "$R/table.md"; } > "$R/table.md.tmp" && mv "$R/table.md.tmp" "$R/table.md"
+        { printf '**This kit'\''s runs only** (tiervec-vamana: tiervec commit `%s`), all with the cores held in light sleep. The main kit'\''s runs had no hold: never compare a figure here with one there. The rules below are applied among these names alone.\n\n' "$VAMANA_SHA"
+          printf '## Wake-up delay of each counted run\n\nAdd p50 from the schedule less add p50 of the work itself. A run far above its neighbours was not in light sleep.\n\n'
+          uv run --no-project python -I -B -c '
+import json
+import re
+import sys
+from pathlib import Path
+
+print("| run | wake-up delay (us) | limit at start (us) | highest reading (us) |\n|---|---|---|---|")
+for d in sorted(Path(sys.argv[1]).glob("*-r[1-5]")):
+    if not (d / "RAN").is_file() or (d / "RAN").read_text().strip() != "result":
+        continue
+    add = json.loads((d / "result.jsonl").read_text())["add"]
+    env = (d / "env.txt").read_text()
+    start = re.search(r"limit at start (\d+) us", env)
+    high = re.search(r"readings (\d+) us", env)
+    wake = add["sched_p50_us"] - add["work_p50_us"]
+    print(f"| {d.name} | {wake} | {start[1] if start else None} | {high[1] if high else None} |")
+' "$HERE/results" || exit 1
+          printf '\n'; cat "$R/table.md"; } > "$R/table.md.tmp" && mv "$R/table.md.tmp" "$R/table.md"
         { printf '\nBuilt for, and chosen at run time (this host):\n\n```\n'; sed "s|$WORK/||g" "$HERE/results/build/cpu.txt"; printf '```\n'; } >> "$R/table.md"
         cat "$R/table.md" ;;
     *)
@@ -920,8 +939,8 @@ for line in open(sys.argv[1]):
         warmth check "$span" >> "$R/console.txt" 2>&1 || refuse "the pool rows of this run are not in memory ($(tail -n 1 "$R/console.txt")): run OUT=warm-$size"
         main_state() { stat -c '%n %s %y %z' "$p" "$t" "$t.tune" "$QUERIES_SOURCE"; } # what the run reads of the main kit
         READS="$(main_state)"
-        # DiskANN3's line is the one that the main kit's run of the same test records
-        [ "$s" != diskann3 ] || [ "$mix" = aginglong ] || [ "$(cat "$MAIN_KIT/results/$s-$size-$mix-$core-r1/LINE" 2> /dev/null)" = "${LINE[$s]} $(sizes "$size" "$mix")" ] || refuse "the line differs from that of the main kit's run $s-$size-$mix-$core-r1" 2
+        # the settings of the main kit's names stay as they are: the line is the one that its write run records
+        [ "$s" = tiervec-vamana ] || [[ "$(cat "$MAIN_KIT/results/$s-$size-write-p-r1/LINE" 2> /dev/null)" == "${LINE[$s]} size "* ]] || refuse "the line differs from that of the main kit's run $s-$size-write-p-r1" 2
         timed "${LINE[$s]} $(sizes "$size" "$mix")" "$s" "${PARAMS[$s]}" "${THREADS_OF[$s]:-$THREADS}" "$SEED" "${mix%long}" "$N" "$ops" "$p" "$QUERIES_SOURCE" "$t" ;;
 esac
 echo "CLEAN PASS $OUT" | tee -a "$R/console.txt"

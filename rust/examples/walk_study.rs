@@ -251,7 +251,7 @@ fn ab() {
         // `--a-wide N` and `--b wideN`: the rows a step of each side
         let a = t.default_params(10).compact_ef(ef.parse().unwrap());
         let a = a.expand(arg("--a-wide", "2").parse().unwrap());
-        let b = match arg("--b", "same").as_str() {
+        let b = match arg("--b", "tailfloat").as_str() {
             "wide2" => a.expand(2),
             "wide3" => a.expand(3),
             "wide4" => a.expand(4),

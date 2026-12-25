@@ -90,7 +90,18 @@ fn beside_counts_what_a_broken_adapter_returns_and_loses() {
     vectors(Path::new(&pool), 2500, 1);
     vectors(Path::new(&queries), 5000, 2);
     let stream = [
-        "--n", "600", "--ops", "2000", "--mix", "write", "--metric", "l2",
+        "--n",
+        "600",
+        "--ops",
+        "2000",
+        "--mix",
+        "write",
+        "--metric",
+        "l2",
+        "--tune-queries",
+        "10",
+        "--scored-queries",
+        "100",
     ];
     let out = bakeoff(
         &[
@@ -135,8 +146,6 @@ fn beside_counts_what_a_broken_adapter_returns_and_loses() {
                     &params,
                     "--rate",
                     "2000",
-                    "--tune-queries",
-                    "10",
                     "--effort",
                     "1",
                 ],

@@ -28,6 +28,53 @@ pub fn now() -> Now {
     }
 }
 
+/// Gives what glibc's allocator holds after frees back to the kernel, so that the next reading is what is in use. It changes the state for
+/// what follows, so it is called only before the first reading and before the final one. A library with its own allocator is not reached.
+pub fn trim_heap() {
+    #[cfg(target_env = "gnu")]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        // SAFETY: no pointers; glibc allows the call from any thread at any time
+        unsafe { malloc_trim(0) };
+    }
+}
+
+/// The CPU clock of one thread, readable from any thread.
+#[derive(Clone, Copy)]
+pub struct ThreadClock(i32);
+#[repr(C)]
+struct Ts {
+    s: i64,
+    n: i64,
+}
+unsafe extern "C" {
+    fn clock_gettime(c: i32, t: *mut Ts) -> i32;
+    fn pthread_self() -> usize;
+    fn pthread_getcpuclockid(thread: usize, clock: *mut i32) -> i32;
+}
+/// CLOCK_THREAD_CPUTIME_ID
+const THIS_THREAD: i32 = 3;
+impl ThreadClock {
+    /// The clock of the calling thread; it may be read while that thread lives.
+    pub fn of_this_thread() -> ThreadClock {
+        let mut c = THIS_THREAD;
+        // SAFETY: the calling thread, and room for one clock id
+        if unsafe { pthread_getcpuclockid(pthread_self(), &mut c) } != 0 {
+            c = THIS_THREAD;
+        }
+        ThreadClock(c)
+    }
+    /// CPU seconds of the thread so far.
+    pub fn s(&self) -> f64 {
+        let mut t = Ts { s: 0, n: 0 };
+        // SAFETY: t is a valid timespec
+        unsafe { clock_gettime(self.0, &mut t) };
+        t.s as f64 + t.n as f64 * 1e-9
+    }
+}
+
 /// Resident kB of the mappings that lie inside `[start, end)` (the pool file), from /proc/self/smaps.
 pub fn mapping_rss_kib(start: usize, end: usize) -> u64 {
     let s = fs::read_to_string("/proc/self/smaps").unwrap_or_default();
@@ -217,6 +264,22 @@ mod tests {
             anon >= 60 << 10,
             "anon peak {anon} kB should include the 64 MiB vector {}",
             v[5]
+        );
+    }
+    #[cfg(target_env = "gnu")]
+    #[test]
+    fn trimming_returns_freed_memory() {
+        // small blocks come from the heap, not from mappings of their own; the last one stays, so the top of the heap cannot shrink
+        let mut v: Vec<Vec<u8>> = (0..200_000).map(|_| vec![1u8; 1024]).collect();
+        let last = v.pop().unwrap();
+        drop(v);
+        let before = now().anon_kib;
+        trim_heap();
+        let after = now().anon_kib;
+        assert!(
+            after + (100 << 10) < before,
+            "{before} kB before, {after} kB after the trim, {}",
+            last[0]
         );
     }
     #[test]

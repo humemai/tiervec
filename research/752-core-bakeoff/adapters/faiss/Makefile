@@ -4,7 +4,9 @@ FAISS_ROOT ?= $(HOME)/build-scratch/bakeoff-third/faiss-adapter
 INST := $(FAISS_ROOT)/install
 include PIN
 CXX ?= g++
-CXXFLAGS ?= -O3 -mavx2 -mfma -std=c++20 -fPIC -fopenmp -Wall -Wextra -Wno-unused-parameter -DFAISS_TAG='"$(FAISS_TAG)"' -DFAISS_COMMIT='"$(FAISS_COMMIT)"'
+# the same level for every candidate (humemai/tiervec#752); ARM keeps the default
+MARCH := $(if $(filter x86_64,$(shell uname -m)),-march=x86-64-v3)
+CXXFLAGS ?= -O3 $(MARCH) -std=c++20 -fPIC -fopenmp -Wall -Wextra -Wno-unused-parameter -DFAISS_TAG='"$(FAISS_TAG)"' -DFAISS_COMMIT='"$(FAISS_COMMIT)"'
 
 all: build/libbk_faiss.so
 
@@ -12,9 +14,11 @@ all: build/libbk_faiss.so
 check-pin:
 	@test -f $(INST)/faiss/lib/libfaiss_avx2.a || test -f $(INST)/faiss/lib64/libfaiss_avx2.a || { echo "run fetch.sh and build-deps.sh first (FAISS_ROOT=$(FAISS_ROOT))" >&2; exit 1; }
 	@test "$$(git -C $(FAISS_ROOT)/faiss rev-parse HEAD)" = "$(FAISS_COMMIT)" || { echo "FAISS_ROOT/faiss is not at the pinned commit" >&2; exit 1; }
+	@test -z '$(MARCH)' || grep -qx 'CMAKE_CXX_FLAGS:[A-Z]*=$(MARCH)' $(FAISS_ROOT)/build/CMakeCache.txt || { echo '$(FAISS_ROOT) was not built with $(MARCH): run build-deps.sh' >&2; exit 1; }
 
-build/libbk_faiss.so: adapter.cpp ../common/tags.h ../../include/bakeoff.h PIN check-pin
+build/libbk_faiss.so: adapter.cpp Makefile ../common/cpu.h ../common/tags.h ../../include/bakeoff.h PIN check-pin
 	mkdir -p build
+	@echo 'flags faiss adapter: $(CXX) $(filter -O% -m% -std=%,$(CXXFLAGS))'
 	$(CXX) $(CXXFLAGS) -I$(INST)/faiss/include -shared -o $@ adapter.cpp \
 	  $$(ls $(INST)/faiss/lib*/libfaiss_avx2.a | head -1) -L$(INST)/openblas/lib -lopenblas -Wl,-rpath,$(INST)/openblas/lib -pthread
 

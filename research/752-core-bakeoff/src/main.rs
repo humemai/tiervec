@@ -94,6 +94,17 @@ fn gen_cmd(a: &Args) -> Res<()> {
             &a.req("out"),
         );
     }
+    // `--tune-only 1`: only the file of the tuning answers, beside a truth file that is there already and was made with these arguments
+    if a.num("tune-only", Some(0u8)) != 0 {
+        let s = truth::Stream::from_args(a, &mix)?;
+        let r = truth::Ranges::from_args(a)?;
+        let out = a.req("out");
+        truth::read(
+            &out,
+            &truth::header(&s, &s.shape(), &r, &pool, &queries, name)?,
+        )?;
+        return truth::write_tune_of(s.n, &r, &pool, &queries, name, &out);
+    }
     truth::write(
         &truth::Stream::from_args(a, &mix)?,
         &truth::Ranges::from_args(a)?,

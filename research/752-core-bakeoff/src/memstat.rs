@@ -1,11 +1,11 @@
 //! What the process holds, read from /proc: resident memory split into anonymous (the heap of the adapter and the driver) and file-backed
-//! (the mapped pool and mapped index files), the peak of each in two phases (load, stream), and the share of the shared pool mapping.
+//! (an adapter's mapped index files and code), the peak of each by phase.
 //! Nothing is subtracted: the driver reports its own share beside the totals.
 use serde_json::{Value, json};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -79,31 +79,29 @@ impl ThreadClock {
     }
 }
 
-/// Resident kB of the mappings that lie inside `[start, end)` (the pool file), from /proc/self/smaps.
-pub fn mapping_rss_kib(start: usize, end: usize) -> u64 {
-    let s = fs::read_to_string("/proc/self/smaps").unwrap_or_default();
-    let (mut inside, mut sum) = (false, 0u64);
-    for l in s.lines() {
-        let first = l.split_whitespace().next().unwrap_or("");
-        if let Some((a, b)) = first.split_once('-')
-            && let (Ok(a), Ok(b)) = (usize::from_str_radix(a, 16), usize::from_str_radix(b, 16))
-            && l.contains(' ')
-        {
-            inside = a >= start && a < end && b > a; // the last page of the mapping reaches past `end`
-        } else if inside && l.starts_with("Rss:") {
-            sum += l
-                .split_whitespace()
-                .nth(1)
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(0u64);
-        }
-    }
-    sum
-}
-
 /// Resets the kernel's peak (VmHWM) of this process, so that a phase starts from what it holds now.
 pub fn reset_hwm() {
     let _ = fs::write("/proc/self/clear_refs", "5");
+}
+
+/// One phase's peaks, kB: anonymous, file-backed and total as sampled, and the kernel's high-water mark of the total.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Peak {
+    pub anon: u64,
+    pub file: u64,
+    pub sampled: u64,
+    pub hwm: u64,
+}
+impl Peak {
+    /// The peaks of two phases as one.
+    pub fn max(self, o: Peak) -> Peak {
+        Peak {
+            anon: self.anon.max(o.anon),
+            file: self.file.max(o.file),
+            sampled: self.sampled.max(o.sampled),
+            hwm: self.hwm.max(o.hwm),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -112,39 +110,106 @@ struct Peaks {
     file: AtomicU64,
     total: AtomicU64,
 }
-/// A thread that reads the process every 20 ms and keeps the largest anonymous, file-backed and total resident size of each of three phases.
+/// The phases of a run: open and load, the save after it, the effort sweep and first checkpoint, the stream with its drain, and the end
+/// (its readings and the last save).
+pub const PHASES: usize = 5;
+/// The live folder is measured every this many samples (200 ms).
+const LIVE_EVERY: u32 = 10;
+
+/// The peak resident size (VmHWM) since the last `reset_hwm`, kB. The kernel keeps it, so no peak is too short for it.
+pub fn hwm_kib() -> u64 {
+    fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines().find_map(|l| {
+                l.strip_prefix("VmHWM:")?
+                    .split_whitespace()
+                    .next()?
+                    .parse()
+                    .ok()
+            })
+        })
+        .unwrap_or(0)
+}
+
+/// A thread that reads the process every 20 ms and keeps the largest anonymous, file-backed and total resident size of each phase. The peaks
+/// that count are the kernel's (`hwm_kib`); these split them and give the curve.
 pub struct Sampler {
     stop: Arc<AtomicBool>,
     phase: Arc<AtomicUsize>,
-    peaks: Arc<[Peaks; 3]>,
+    peaks: Arc<[Peaks; PHASES]>,
+    clock: Arc<OnceLock<ThreadClock>>,
+    live_peak: Arc<AtomicU64>,
     h: Option<JoinHandle<()>>,
 }
 impl Sampler {
-    pub fn start() -> Sampler {
+    /// `live`: the folder of the adapter's own files, measured beside the memory.
+    pub fn start(live: Option<std::path::PathBuf>) -> Sampler {
         let stop = Arc::new(AtomicBool::new(false));
         let phase = Arc::new(AtomicUsize::new(0));
-        let peaks: Arc<[Peaks; 3]> = Arc::new(Default::default());
+        let peaks: Arc<[Peaks; PHASES]> = Arc::new(Default::default());
+        let clock = Arc::new(OnceLock::new());
+        let live_peak = Arc::new(AtomicU64::new(0));
         let (s, ph, pk) = (stop.clone(), phase.clone(), peaks.clone());
+        let (ck, lp) = (clock.clone(), live_peak.clone());
         let h = std::thread::spawn(move || {
+            let _ = ck.set(ThreadClock::of_this_thread());
+            let mut i = 0u32;
             while !s.load(Relaxed) {
+                let at = ph.load(Relaxed).min(PHASES - 1);
                 let n = now();
-                let p = &pk[ph.load(Relaxed).min(2)];
-                p.anon.fetch_max(n.anon_kib, Relaxed);
-                p.file.fetch_max(n.file_kib, Relaxed);
-                p.total.fetch_max(n.total_kib, Relaxed);
+                // a reading that a phase change overtook belongs to neither
+                if ph.load(Relaxed).min(PHASES - 1) == at {
+                    let p = &pk[at];
+                    p.anon.fetch_max(n.anon_kib, Relaxed);
+                    p.file.fetch_max(n.file_kib, Relaxed);
+                    p.total.fetch_max(n.total_kib, Relaxed);
+                }
+                if let Some(d) = live.as_deref().filter(|_| i.is_multiple_of(LIVE_EVERY)) {
+                    lp.fetch_max(size_under(d).allocated, Relaxed);
+                }
+                i = i.wrapping_add(1);
                 std::thread::sleep(Duration::from_millis(20));
             }
         });
+        while clock.get().is_none() {
+            std::thread::yield_now();
+        }
         Sampler {
             stop,
             phase,
             peaks,
+            clock,
+            live_peak,
             h: Some(h),
         }
     }
-    /// 0 = load, 1 = save of the loaded index and effort sweep, 2 = stream
+    /// CPU seconds of the sampler's thread so far: the driver's, not the library's.
+    pub fn cpu_s(&self) -> f64 {
+        self.clock.get().map_or(0.0, ThreadClock::s)
+    }
+    /// The largest size of the live folder that a sample saw, bytes in blocks.
+    pub fn live_peak(&self) -> u64 {
+        self.live_peak.load(Relaxed)
+    }
+    /// 0 = open and load, 1 = save, 2 = effort sweep and first checkpoint, 3 = stream and drain, 4 = end
     pub fn set_phase(&self, p: usize) {
         self.phase.store(p, Relaxed);
+    }
+    /// Ends phase `p`: its sampled peaks and the kernel's, then the kernel's is reset and phase `p + 1` begins. `before_reset` runs between
+    /// the reading and the reset (memory of the driver's that goes back there is in this phase and not in the next).
+    pub fn close(&self, p: usize, before_reset: impl FnOnce()) -> Peak {
+        let (anon, file, total) = self.peak(p);
+        let hwm = hwm_kib();
+        before_reset();
+        reset_hwm();
+        self.set_phase(p + 1);
+        Peak {
+            anon,
+            file,
+            sampled: total,
+            hwm,
+        }
     }
     /// (peak anon, peak file, peak total) of a phase, kB, with a reading taken now.
     pub fn peak(&self, phase: usize) -> (u64, u64, u64) {
@@ -216,15 +281,20 @@ impl DiskIo {
 pub fn major_faults() -> Option<u64> {
     let s = fs::read_to_string("/proc/self/stat").ok()?;
     // the fields after the command name, which may hold spaces: the state is field 3, majflt field 12
-    s.rsplit_once(')')?.1.split_whitespace().nth(9)?.parse().ok()
+    s.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(9)?
+        .parse()
+        .ok()
 }
 
 /// The process's control group (version 2) as the kernel counts it, or null. It holds every process of the group, not only this one.
 pub fn cgroup() -> Value {
-    let Some(rel) = fs::read_to_string("/proc/self/cgroup")
-        .ok()
-        .and_then(|s| s.lines().find_map(|l| l.strip_prefix("0::").map(str::to_string)))
-    else {
+    let Some(rel) = fs::read_to_string("/proc/self/cgroup").ok().and_then(|s| {
+        s.lines()
+            .find_map(|l| l.strip_prefix("0::").map(str::to_string))
+    }) else {
         return Value::Null;
     };
     let dir = format!("/sys/fs/cgroup{}", rel.trim_end_matches('/'));
@@ -235,7 +305,9 @@ pub fn cgroup() -> Value {
                 s.lines()
                     .filter_map(|l| l.split_once(' '))
                     .filter(|(k, _)| keys.is_none_or(|w| w.contains(k)))
-                    .filter_map(|(k, v)| Some((k.to_string(), json!(v.trim().parse::<u64>().ok()?))))
+                    .filter_map(|(k, v)| {
+                        Some((k.to_string(), json!(v.trim().parse::<u64>().ok()?)))
+                    })
                     .collect(),
             )
         })
@@ -314,7 +386,7 @@ mod tests {
     fn reads_this_process() {
         let n = now();
         assert!(n.total_kib > 0 && n.anon_kib > 0);
-        let s = Sampler::start();
+        let s = Sampler::start(None);
         let v = vec![1u8; 64 << 20];
         std::thread::sleep(Duration::from_millis(80));
         let (anon, _, _) = s.peak(0);
@@ -359,7 +431,10 @@ mod tests {
         let d = std::env::temp_dir().join(format!("bk-size-{}", std::process::id()));
         fs::create_dir_all(d.join("sub")).unwrap();
         // a sparse file: 64 MiB long, nothing written
-        fs::File::create(d.join("sparse")).unwrap().set_len(64 << 20).unwrap();
+        fs::File::create(d.join("sparse"))
+            .unwrap()
+            .set_len(64 << 20)
+            .unwrap();
         fs::write(d.join("sub/dense"), vec![1u8; 1 << 20]).unwrap();
         let s = size_under(&d);
         fs::remove_dir_all(&d).unwrap();
@@ -370,24 +445,5 @@ mod tests {
     fn cpu_list_parses_and_rejects() {
         assert!(pin_cpus("x").is_err());
         assert!(pin_cpus("5-2").is_err());
-    }
-}
-
-#[cfg(test)]
-mod map_tests {
-    use super::*;
-    #[test]
-    fn mapped_file_pages_are_counted_with_a_length_that_is_not_a_page_multiple() {
-        let path = std::env::temp_dir().join(format!("bk-memstat-{}", std::process::id()));
-        std::fs::write(&path, vec![7u8; 5 * 4096 + 100]).unwrap();
-        let f = std::fs::File::open(&path).unwrap();
-        // SAFETY: a private file of this test, not changed while mapped
-        let m = unsafe { memmap2::Mmap::map(&f) }.unwrap();
-        let s: u64 = m.iter().map(|b| *b as u64).sum(); // touch every page
-        assert!(s > 0);
-        let start = m.as_ptr() as usize;
-        let kib = mapping_rss_kib(start, start + m.len());
-        std::fs::remove_file(&path).unwrap();
-        assert!(kib >= 20, "{kib} kB resident of a 5-page mapping");
     }
 }

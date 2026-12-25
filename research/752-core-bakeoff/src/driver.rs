@@ -9,7 +9,7 @@ use crate::memstat::{self, DiskIo, Now, Sampler, ThreadClock};
 use crate::truth::{self, Ranges};
 use bakeoff_stream::Res;
 use bakeoff_stream::aging::{Aging, AgingSpec, slope};
-use bakeoff_stream::data::{Bin, K, Op, Workload, exact, read_queries};
+use bakeoff_stream::data::{Bin, K, Op, Workload, read_queries};
 use bakeoff_stream::pace::Pacer;
 use bakeoff_stream::proc::{cpu_s, status};
 use bakeoff_stream::score::{
@@ -74,19 +74,6 @@ impl Pool {
         pool.rows -= first;
         Ok(pool)
     }
-    /// Reads rows `0..n` into the page cache and maps them, so that they are resident before the adapter opens and its own file pages can be
-    /// told from the pool's. False when the kernel cannot.
-    pub fn populate(&self, n: usize) -> bool {
-        let len = 8 + (self.base + n.min(self.rows)) * self.d * 4;
-        let from = if self.base == 0 {
-            0
-        } else {
-            8 + self.base * self.d * 4
-        };
-        self.map
-            .advise_range(memmap2::Advice::PopulateRead, from, len - from)
-            .is_ok()
-    }
     pub fn row(&self, i: usize) -> &[f32] {
         assert!(i < self.rows, "pool row {i} of {}", self.rows);
         let off = 8 + (self.base + i) * self.d * 4;
@@ -101,10 +88,6 @@ impl Pool {
         let b = &self.map[off..off + n * self.d * 4];
         // SAFETY: as in `row`
         unsafe { std::slice::from_raw_parts(b.as_ptr() as *const f32, n * self.d) }
-    }
-    pub fn span(&self) -> (usize, usize) {
-        let s = self.map.as_ptr() as usize;
-        (s, s + self.map.len())
     }
 }
 
@@ -153,6 +136,69 @@ fn violations(ids: &[u64], live: &std::collections::HashMap<u32, usize>) -> u64 
     let ok = scored_ids(ids);
     let bad_live = ok.iter().filter(|id| !live.contains_key(id)).count();
     (ids.len() - ok.len() + bad_live) as u64
+}
+
+/// The pool rows as `run` holds them: not mapped, so that no page of the pool is ever in the process's figures or leaves them. A block of
+/// anonymous memory holds the rows that a pointer must stay valid for (the initial rows of the build, or every row of the stream for an
+/// adapter that borrows vectors); the others are read with `pread` when they are needed.
+struct Rows {
+    file: fs::File,
+    d: usize,
+    first: usize,
+    block: Option<memmap2::MmapMut>,
+}
+impl Rows {
+    /// Reads rows `0..held` from row `first` of the pool file into the block.
+    fn open(path: &str, first: usize, d: usize, held: usize) -> Res<Rows> {
+        let file = fs::File::open(path)?;
+        let mut block = memmap2::MmapMut::map_anon((held * d * 4).max(1))?;
+        std::os::unix::fs::FileExt::read_exact_at(
+            &file,
+            &mut block[..held * d * 4],
+            8 + (first * d * 4) as u64,
+        )?;
+        Ok(Rows {
+            file,
+            d,
+            first,
+            block: Some(block),
+        })
+    }
+    /// The rows of the block (none after `release`).
+    fn block(&self) -> &[f32] {
+        // an empty byte slice is not aligned for f32, so a released block is an empty f32 slice
+        let Some(b) = self.block.as_deref() else {
+            return &[];
+        };
+        // SAFETY: a page-aligned mapping, and every bit pattern is an f32; the file is little-endian, as the machine
+        unsafe { std::slice::from_raw_parts(b.as_ptr().cast(), b.len() / 4) }
+    }
+    fn block_kib(&self) -> u64 {
+        self.block
+            .as_ref()
+            .map_or(0, |b| (b.len() as u64).div_ceil(4096) * 4)
+    }
+    /// Gives the block back to the system.
+    fn release(&mut self) {
+        self.block = None;
+    }
+    /// Row `i`: the one in the block, at an address that stays, or one read into `buf`.
+    fn get<'a>(&'a self, i: usize, buf: &'a mut Vec<f32>) -> &'a [f32] {
+        if let Some(r) = self.block().get(i * self.d..(i + 1) * self.d) {
+            return r;
+        }
+        buf.resize(self.d, 0.0);
+        // SAFETY: the bytes of an f32 slice, every bit pattern valid
+        let bytes =
+            unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), self.d * 4) };
+        std::os::unix::fs::FileExt::read_exact_at(
+            &self.file,
+            bytes,
+            8 + ((self.first + i) * self.d * 4) as u64,
+        )
+        .expect("read a pool row");
+        buf
+    }
 }
 
 /// The thread that runs `bk_maintain` beside the stream. It is stopped and joined on every way out of `run_cmd` (also on an error or an abort),
@@ -250,7 +296,7 @@ fn fresh_control(
     adapter: &Arc<Adapter>,
     params: &str,
     (dim, metric, threads): (u32, i32, u32),
-    pool: &Pool,
+    pool: &Rows,
     live: &HashMap<u32, usize>,
     (qs, truth, effort): (&[Vec<f32>], &[Vec<u32>], f64),
     aged: &Index,
@@ -259,10 +305,11 @@ fn fresh_control(
     rows.sort();
     let ids: Vec<u64> = rows.iter().map(|r| r.0 as u64).collect();
     // an adapter that borrows vectors may keep pointers: these must outlive the fresh index, and they do (dropped after it)
-    let flat: Vec<f32> = rows
-        .iter()
-        .flat_map(|r| pool.row(r.1).iter().copied())
-        .collect();
+    let mut flat = Vec::<f32>::with_capacity(rows.len() * pool.d);
+    let mut buf = Vec::new();
+    for r in &rows {
+        flat.extend_from_slice(pool.get(r.1, &mut buf));
+    }
     let fresh = adapter.open(dim, metric, params, threads)?;
     let t0 = Instant::now();
     fresh.build(&ids, &flat)?;
@@ -416,16 +463,13 @@ pub(crate) fn tune_effort(
 }
 
 /// What the process holds above what the driver held before the adapter was opened, now: anonymous memory, mapped pages of its own files, and
-/// shared memory. The pool's pages are the driver's: what is resident of its mapping is taken out, at both readings.
-fn library_now(pool: &Pool, (base, pool_at_base): (Now, u64)) -> Value {
+/// shared memory.
+fn library_now(base: Now) -> Value {
     let m = memstat::now();
-    let (s, e) = pool.span();
-    let mapped = (m.file_kib + m.shmem_kib)
-        .saturating_sub(memstat::mapping_rss_kib(s, e))
-        .saturating_sub((base.file_kib + base.shmem_kib).saturating_sub(pool_at_base));
     let anon = m.anon_kib.saturating_sub(base.anon_kib);
-    let shmem = m.shmem_kib.saturating_sub(base.shmem_kib).min(mapped);
-    json!({"anon_kib": anon, "file_kib": mapped - shmem, "shmem_kib": shmem, "total_kib": anon + mapped})
+    let file = m.file_kib.saturating_sub(base.file_kib);
+    let shmem = m.shmem_kib.saturating_sub(base.shmem_kib);
+    json!({"anon_kib": anon, "file_kib": file, "shmem_kib": shmem, "total_kib": anon + file + shmem})
 }
 
 /// Search time at equal recall on the index as it is now: the effort that `search_effort` finds for `target` on the tuning queries against
@@ -547,12 +591,8 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         metric_name,
     )?;
     let truth = truth::read(&truth_path, &head)?;
-    let pool = Pool::open_from(&a.req("pool"), ranges.first_row)?;
     let bin = Bin::open_from(&a.req("pool"), ranges.first_row)?;
-    let dim = pool.d;
-    // `--populate 0` leaves the rows to be read when the stream first needs them (for the test of that read; the memory figures then hold
-    // the pool's pages)
-    let pool_populated = a.num("populate", Some(1u8)) != 0 && pool.populate(shape.rows);
+    let dim = bin.d;
     let (qs, mut w, ck_ops): (_, Stream, Vec<(usize, &str)>) = {
         let qs = read_queries(&a.req("queries"), 5000)?;
         match stream.aging() {
@@ -585,7 +625,14 @@ pub fn run_cmd(a: &Args) -> Res<()> {
 
     // the tuning queries are separate from the scored ones; the effort is chosen on them, the same way for every adapter, and they are
     // never scored
-    let tune_truth = exact(&bin, &tune, w.map(), metric == 0);
+    // `gen` leaves them beside the truth file; without that file they are computed here, a block of rows at a time
+    let tune_file = truth::read_tune(
+        &truth::tune_path(&truth_path),
+        &truth::tune_key(&a.req("pool"), &a.req("queries"), &ranges, n, metric_name)?,
+    )?;
+    let tune_truth_from_file = tune_file.is_some();
+    let tune_truth =
+        tune_file.unwrap_or_else(|| truth::exact_blocks(&bin, &tune, w.map(), metric == 0));
 
     let work = Path::new(&a.req("work")).to_path_buf();
     fs::create_dir_all(&work)?;
@@ -602,19 +649,38 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     }
     let mut calls: [Calls; 4] = [shape.searches, shape.adds, shape.updates, shape.deletes]
         .map(|m| Calls::with_room(resident(m, 1)));
-    let pool_resident = |pool: &Pool| {
-        let (s, e) = pool.span();
-        memstat::mapping_rss_kib(s, e)
-    };
-    let pool_resident_before = pool_resident(&pool);
+    // the block of pool rows, constant and the driver's: every row of the stream for an adapter that keeps pointers, else the initial rows,
+    // given back after the load
+    let held = if caps.borrows_vectors { shape.rows } else { n };
+    let mut pool = Rows::open(&a.req("pool"), ranges.first_row, dim, held)?;
+    let block_kib = pool.block_kib();
+    // the adapter's files are made under TMPDIR: a folder of this run's own, so that they can be measured
+    let live = work.join(format!("{label}-{mix}-{n}-r{rep}.live"));
+    let _ = fs::remove_dir_all(&live);
+    fs::create_dir_all(&live)?;
+    // SAFETY: no other thread of the driver runs yet, and the adapter has not been opened
+    unsafe { std::env::set_var("TMPDIR", &live) };
     // what the driver's own setup freed goes back first, so that the adapter does not fill it unseen
     memstat::trim_heap();
-    memstat::reset_hwm();
+    // the driver's own peak up to here: what the job holds at least before any library
+    let driver_peak = status("VmHWM:");
+    // the phases' peaks are the kernel's mark since a reset: without the reset they would be the process's lifetime peak
+    fs::write("/proc/self/clear_refs", "5")
+        .map_err(|e| format!("cannot reset VmHWM (/proc/self/clear_refs): {e}"))?;
     let base = memstat::now();
-    let at_base = (base, pool_resident_before);
+    // the baseline after the load: the block is gone (a borrowing adapter's stays)
+    let base_after_load = if caps.borrows_vectors {
+        base
+    } else {
+        Now {
+            anon_kib: base.anon_kib.saturating_sub(block_kib),
+            total_kib: base.total_kib.saturating_sub(block_kib),
+            ..base
+        }
+    };
     let majflt0 = memstat::major_faults();
     // started after the trim and the base reading, so that no peak holds what the driver had already freed
-    let sampler = Sampler::start();
+    let sampler = Sampler::start(Some(live.clone()));
     let cpus_allowed = fs::read_to_string("/proc/self/status")
         .ok()
         .and_then(|s| {
@@ -630,19 +696,30 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     // disk writes are read around each phase. The driver itself writes no file inside a window: what it prints is printed after the
     // reading, and the saved index that it removes is removed between two readings (its cancelled bytes are counted apart).
     let io0 = DiskIo::read();
+    let t_open = Instant::now();
     let idx = Arc::new(adapter.open(dim as u32, metric, &pj.to_string(), threads)?);
+    let (load_cpu0, load_sampler0) = (cpu_s(), sampler.cpu_s());
+    let open_s = t_open.elapsed().as_secs_f64();
     let t0 = Instant::now();
-    idx.build(&ids0, pool.rows_from(0, n))?;
+    idx.build(&ids0, &pool.block()[..n * dim])?;
     let load_wall_s = t0.elapsed().as_secs_f64();
-    let (b_anon, b_file, b_total) = sampler.peak(0);
-    let hwm_load = status("VmHWM:");
     let stats_load = as_json(&idx.stats()?);
+    // an adapter with threads of its own may still be at the build: its writes are the load's, and the sweep and the first checkpoint are
+    // timed without it
+    let (wait0_s, wait0_ended) = Maint::wait_idle(&idx, max_quiet);
+    let load_cpu_s = (cpu_s() - load_cpu0 - (sampler.cpu_s() - load_sampler0)).max(0.0);
+    // read after the wait: what those threads hold at the end of the build is the load's peak too
+    let borrows = caps.borrows_vectors;
+    let peak_load = sampler.close(0, || {
+        if !borrows {
+            pool.release();
+        }
+    });
     let io_load = io_since(io0);
     // load_s ends when every row is searchable: an adapter's flush of its own to disk inside bk_build (`build_flush_ms`) is apart
     let load_flush_s = stats_load["build_flush_ms"].as_f64().map(|ms| ms / 1e3);
     let load_s = (load_wall_s - load_flush_s.unwrap_or(0.0)).max(0.0);
     let io1 = DiskIo::read();
-    sampler.set_phase(1); // the save of the loaded index and the effort sweep: their own phase, not the stream's
     let mut size_after_load = memstat::Size::default();
     let mut full_after_load = Value::Null;
     let (mut io_save, mut io_removed) = (None, Some(DiskIo::default()));
@@ -663,21 +740,19 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         io_removed = io_since(r);
         io2 = DiskIo::read();
         eprintln!(
-            "saved after the load: {} bytes on disk in {save_s:.1}s",
+            "saved after the load: {} bytes in {save_s:.1}s",
             size_after_load.allocated
         );
     }
 
-    // an adapter with threads of its own may still be at the build: the sweep and the first checkpoint are timed without it
-    let (wait0_s, wait0_ended) = Maint::wait_idle(&idx, max_quiet);
-
+    let peak_save = sampler.close(1, || {});
     // ---- the effort: the least of the grid whose recall@10 on the tuning queries reaches the target (never scored)
     let (effort, target_met, sweep) =
         tune_effort(&idx, &tune, &tune_truth, fixed_effort, target, &grid)?;
     // the first checkpoint, scored (not used for the choice)
     let (r0, mut lat0) = score(&idx, &scored, &truth[0], effort)?;
     let mut ckpt0 = json!({"ckpt": 0, "op": 0, "live": w.len(), "recall": r0, "idle_p50_us": pct(&mut lat0, 0.5), "idle_p99_us": pct(&mut lat0, 0.99),
-        "quiet_wait_s": wait0_s, "quiet_wait_ended": wait0_ended, "library": library_now(&pool, at_base)});
+        "quiet_wait_s": wait0_s, "quiet_wait_ended": wait0_ended, "library": library_now(base_after_load)});
     if aging {
         let m = memstat::now();
         ckpt0["label"] = json!("load");
@@ -687,6 +762,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     }
 
     let io_tune = io_since(io2);
+    let peak_tune = sampler.close(2, || {});
     let io_save_and_tune = match io2 {
         // no save: the window began at the end of the load and holds the tuning alone
         _ if io_save.is_none() => io_tune,
@@ -709,6 +785,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     // the driver's own reads and notes around each call: CPU of the calling thread, taken out too
     let (mut read_cpu, caller) = (0f64, callstats::Thread::this());
     let mut own = Vec::<f32>::with_capacity(dim);
+    let mut fetched = Vec::<f32>::with_capacity(dim);
     let mut ck: Vec<Value> = vec![ckpt0];
     let (mut next_ck, mut dels, mut burst_us, mut burst_s) =
         (0usize, 0usize, Vec::<u64>::new(), 0f64);
@@ -720,10 +797,16 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     }
     .burst_len();
     let (mut burst_t0, mut skipped) = (None::<Instant>, 0usize);
+    // the driver's own threads in the process's CPU: the sampler, and the maintenance thread's polls that find nothing to do
+    let (sampler0, maint0, work0) = (
+        sampler.cpu_s(),
+        maint.thread_cpu_s(),
+        maint.work_thread_cpu_s(),
+    );
+    let (mut sampler_in_blocks, mut polls_in_blocks) = (0f64, 0f64);
     let cpu0 = cpu_s();
     let mut pace = Pacer::start(rate);
     let (mut aborted, mut done) = (0usize, 0usize);
-    sampler.set_phase(2);
     let mut rss_max = status("VmRSS:");
     for i in 1..=ops {
         let op = w.next_op();
@@ -745,13 +828,13 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         // the vector the call is given is read before the timer starts: a page of the pool file that is not in memory is the driver's wait,
         // not the library's
         let r0 = driver_clock.s();
+        let (read_from, m0) = (Instant::now(), caller.mark());
         let (class, source) = match op {
             Op::Search(qi) => (0, Some(qs[asked[qi % asked.len()]].as_slice())),
-            Op::Add(_, pi) => (1, Some(pool.row(pi))),
-            Op::Update(_, pi) => (2, Some(pool.row(pi))),
+            Op::Add(_, pi) => (1, Some(pool.get(pi, &mut fetched))),
+            Op::Update(_, pi) => (2, Some(pool.get(pi, &mut fetched))),
             Op::Delete(_) => (3, None),
         };
-        let (read_from, m0) = (Instant::now(), caller.mark());
         // a query is in the driver's memory, so it is always copied
         let keeps = caps.borrows_vectors && class != 0;
         let v: &[f32] = source.map_or(&[], |s| callstats::ready(s, keeps, &mut own));
@@ -834,7 +917,10 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             // no maintenance call starts while a checkpoint is scored: the time it takes is not part of the stream
             maint.hold(checkpoint.is_some());
             // and the call that is running ends first. Waited for before the CPU reading: its work is the stream's, not the driver's
+            // the driver's wakeups while it waits are its own CPU, not the library's
+            let w0 = driver_clock.s();
             let waited = checkpoint.map(|_| maint.wait_quiet(max_quiet));
+            untimed_cpu += (driver_clock.s() - w0).max(0.0);
             // the process's CPU is the driver's only when no maintenance call runs and the library has no threads of its own at work. A library
             // that searches on threads of its own keeps them in the figure beside a running call: the process less the maintenance thread
             let quiet = !caps.background_work && maint.quiet();
@@ -849,10 +935,15 @@ pub fn run_cmd(a: &Args) -> Res<()> {
                 }
             };
             let c0 = block_cpu(&maint);
+            let (s0, m0) = (sampler.cpu_s(), maint.thread_cpu_s());
             // untimed: a row must be found right after its write, and again later (the vector queried is its own)
             let found = |id: u32, pi: usize| -> Res<(bool, bool)> {
                 let has = |e: f64| -> Res<bool> {
-                    Ok(idx.search(pool.row(pi), K, e)?.0.contains(&(id as u64)))
+                    let mut buf = Vec::new();
+                    Ok(idx
+                        .search(pool.get(pi, &mut buf), K, e)?
+                        .0
+                        .contains(&(id as u64)))
                 };
                 // a lost row, or one that the graph cannot reach at this effort? Search once more at the highest effort of the grid.
                 Ok(if has(effort)? {
@@ -893,7 +984,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
                     "idle_p50_us": pct(&mut lat, 0.5), "idle_p99_us": pct(&mut lat, 0.99),
                     "mem": {"rss_anon_kib": m.anon_kib, "rss_file_kib": m.file_kib},
                     "adapter_stats": as_json(&idx.stats()?),
-                    "library": library_now(&pool, at_base),
+                    "library": library_now(base_after_load),
                     "quiet_wait_s": waited.map(|x| x.0), "quiet_wait_ended": waited.map(|x| x.1),
                 });
                 if aging {
@@ -904,6 +995,13 @@ pub fn run_cmd(a: &Args) -> Res<()> {
                 rss_max = rss_max.max(status("VmRSS:"));
             }
             untimed_cpu += (block_cpu(&maint) - c0).max(0.0);
+            // what of the driver's threads the block's figure already holds
+            if quiet || split {
+                sampler_in_blocks += sampler.cpu_s() - s0;
+            }
+            if quiet {
+                polls_in_blocks += maint.thread_cpu_s() - m0;
+            }
             blocks_split += split as u64;
             blocks_by_thread += (!quiet && !split) as u64;
             maint.hold(false);
@@ -915,25 +1013,45 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let c0 = driver_clock.s();
     let dead_at_stream_end = as_json(&idx.stats()?)["dead_rows"].clone();
     untimed_cpu += (driver_clock.s() - c0).max(0.0);
+    // no new call starts, and one that is running ends first: what it has used so far would else count as idle polling
+    maint.hold(true);
+    let w0 = driver_clock.s();
+    let (before_drain_s, before_drain_ended) = maint.wait_quiet(max_drain);
+    untimed_cpu += (driver_clock.s() - w0).max(0.0);
     // read right before the drain starts its own reading: maintenance that runs beside bk_stats is counted, the driver's own call is not
     let stream_cpu = cpu_s() - cpu0;
+    let sampler_cpu = (sampler.cpu_s() - sampler0 - sampler_in_blocks).max(0.0);
+    // a call that did not end has CPU that would pass for idle polling: the polls then stay in (`maintain.drain.wait_before_ended`)
+    let polls_taken_out = caps.maintain
+        && caps.maintain_concurrent
+        && !caps.poll_is_maintenance
+        && before_drain_ended;
+    let poll_cpu =
+        ((maint.thread_cpu_s() - maint0) - (maint.work_thread_cpu_s() - work0) - polls_in_blocks)
+            .max(0.0);
+    let sampler1 = sampler.cpu_s();
     // the work that the adapter still owes counts too
     let maint_thread_cpu_s = maint.thread_cpu_s();
     let drain = maint.drain(max_drain);
     let per_1k = |s: f64| s / done.max(1) as f64 * 1000.0;
-    let cpu_per_1k = per_1k((stream_cpu - untimed_cpu - read_cpu).max(0.0) + drain.cpu_s);
+    let drain_sampler_cpu = sampler.cpu_s() - sampler1;
+    let driver_threads = sampler_cpu + if polls_taken_out { poll_cpu } else { 0.0 };
+    let cpu_per_1k = per_1k(
+        (stream_cpu - untimed_cpu - read_cpu - driver_threads).max(0.0)
+            + (drain.cpu_s - drain_sampler_cpu).max(0.0),
+    );
     let io_stream = io_since(io3);
     let maint_failed = maint.error();
-    let (r_anon, r_file, r_total) = sampler.peak(2);
-    let (t_anon, t_file, t_total) = sampler.peak(1);
+    let peak_stream = sampler.close(3, || {});
+    let live_end = memstat::size_under(&live).allocated;
     let end = memstat::now();
-    let library_end = library_now(&pool, at_base);
-    // the same reading once freed heap memory has gone back: only here, after the last timed call, so no library runs on a trimmed heap
+    let library_end = library_now(base_after_load);
+    // the same reading once freed heap memory has gone back: only here, after the last operation of the stream, so no library runs the stream
+    // on a trimmed heap. The searches of `equal_recall_end` come after it, for every library alike, each timed after an untimed pass
     memstat::trim_heap();
     let end_trimmed = memstat::now();
-    let library_end_trimmed = library_now(&pool, at_base);
+    let library_end_trimmed = library_now(base_after_load);
     let majflt1 = memstat::major_faults();
-    let pool_rss = pool_resident(&pool);
     let stats_end = as_json(&idx.stats()?);
     let mut size_end = memstat::Size::default();
     let mut full_end = Value::Null;
@@ -953,10 +1071,23 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         io_removed = io_removed.zip(io_since(r)).map(|(a, b)| a.plus(b));
     }
     let load2 = fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    let peak_end = sampler.close(4, || {});
+    let live_peak = sampler.live_peak().max(live_end);
+    let live_files = if live_peak == 0 {
+        json!({"end_bytes": null, "peak_bytes_sampled": null, "reason": "no file seen in the adapter's temporary folder: it keeps none, or keeps them elsewhere"})
+    } else {
+        json!({"end_bytes": live_end, "peak_bytes_sampled": live_peak, "sample_interval_ms": 200})
+    };
     // read before the search below, whose exact answers are the driver's memory and CPU
     let cgroup_end = memstat::cgroup();
-    let end_truth = exact(&bin, &tune, w.map(), metric == 0);
-    let equal_recall_end = equal_recall(&idx, &tune, &end_truth, effort, target, &grid)?;
+    let end_truth = truth::exact_blocks(&bin, &tune, w.map(), metric == 0);
+    // the save may have set the library's own threads going
+    let (end_wait_s, end_wait_ended) = Maint::wait_idle(&idx, max_quiet);
+    // a failure here is recorded: the run's other figures are not lost with it
+    let mut equal_recall_end = equal_recall(&idx, &tune, &end_truth, effort, target, &grid)
+        .unwrap_or_else(|e| json!({"error": e.to_string()}));
+    equal_recall_end["quiet_wait_s"] = json!(end_wait_s);
+    equal_recall_end["quiet_wait_ended"] = json!(end_wait_ended);
     let recall_min = ck
         .iter()
         .filter_map(|c| c["recall"].as_f64())
@@ -983,16 +1114,21 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             .unwrap_or(0),
     );
     let verdict = maint_failed.is_none() && meets_limits(recall_min, p99, slowest, aborted > 0);
-    // what the process holds above what the driver held before the adapter was opened (the pool rows were resident by then)
-    let library = |(anon, file, total): (u64, u64, u64)| {
-        let Now {
-            anon_kib: a,
-            file_kib: f,
-            total_kib: t,
-            ..
-        } = base;
-        json!({"anon_kib": anon.saturating_sub(a), "file_kib": file.saturating_sub(f), "total_kib": total.saturating_sub(t)})
+    // a phase's peaks above what the driver held before the adapter was opened: the total is the kernel's high-water mark, and the sampled
+    // anonymous and file-backed peaks split it
+    let library = |p: memstat::Peak, base: Now| {
+        json!({"anon_kib": p.anon.saturating_sub(base.anon_kib), "file_kib": p.file.saturating_sub(base.file_kib),
+            "total_kib": p.hwm.max(p.sampled).saturating_sub(base.total_kib), "sampled_total_kib": p.sampled.saturating_sub(base.total_kib)})
     };
+    let raw = |p: memstat::Peak| json!({"anon_kib": p.anon, "file_kib": p.file, "total_kib": p.hwm.max(p.sampled), "sampled_total_kib": p.sampled});
+    let peaks = [peak_load, peak_save, peak_tune, peak_stream, peak_end];
+    let hwm_ge_sampled: Vec<bool> = peaks.iter().map(|p| p.hwm >= p.sampled).collect();
+    // the kernel's counters are approximate (per CPU), so a sample can be a little above the mark: the total is then the sample
+    let over: Vec<u64> = peaks
+        .iter()
+        .map(|p| p.sampled.saturating_sub(p.hwm))
+        .collect();
+    let save_and_tune = peak_save.max(peak_tune);
     // vectors that a borrowing adapter does not keep itself: the application has to keep them in memory and on disk
     let kept = |rows: usize| {
         if caps.borrows_vectors {
@@ -1017,13 +1153,15 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         "dead_rows_at_stream_end": dead_at_stream_end, "dead_rows_after_drain": stats_end["dead_rows"],
         "arm": label, "kind": "core", "adapter": caps.raw, "vectors_borrowed": caps.borrows_vectors, "params": pj, "metric": metric_name,
         "aborted_at_op": aborted, "ops_done": done, "cpu_s_per_1000_ops": cpu_per_1k, "cpu_s_per_1000_ops_with_untimed_without_drain": per_1k(stream_cpu),
-        "cpu": {"stream_s": stream_cpu, "untimed_s": untimed_cpu, "driver_reads_s": read_cpu, "drain_s": drain.cpu_s, "untimed_blocks_measured_on_the_driver_thread_only": blocks_by_thread, "untimed_blocks_measured_as_process_less_maintenance_thread": blocks_split,
-            "note": "cpu_s_per_1000_ops = (stream_s - untimed_s - driver_reads_s + drain_s) / ops_done * 1000; a block beside maintenance, and every block of an adapter with background_work, counts the driver thread only, so search worker threads of the adapter stay in; an adapter with search_threads_own has the process less the maintenance thread taken out beside maintenance instead"},
+        "cpu": {"stream_s": stream_cpu, "untimed_s": untimed_cpu, "driver_reads_s": read_cpu, "drain_s": drain.cpu_s, "sampler_thread_s": sampler_cpu, "idle_polls_s": poll_cpu, "idle_polls_taken_out": polls_taken_out, "drain_sampler_thread_s": drain_sampler_cpu,
+            "untimed_blocks_measured_on_the_driver_thread_only": blocks_by_thread, "untimed_blocks_measured_as_process_less_maintenance_thread": blocks_split,
+            "note": "cpu_s_per_1000_ops = (stream_s - untimed_s - driver_reads_s - sampler_thread_s - idle_polls_s when taken out + drain_s - drain_sampler_thread_s) / ops_done * 1000; idle polls are the maintenance thread's CPU outside calls that did work (left in for an adapter that says poll_is_maintenance); a block beside maintenance, and every block of an adapter with background_work, counts the driver thread only, so search worker threads of the adapter stay in; an adapter with search_threads_own has the process less the maintenance thread taken out beside maintenance instead"},
         "result_version": RESULT_VERSION, "truth": head,
         "mix": mix, "rate": rate, "n": n, "ops": ops, "seed": seed, "rep": rep, "threads": threads,
         "setting": effort, "effort_rule": if fixed_effort.is_some() { "fixed" } else { "least effort with tune recall@10 >= target, else within 0.002 of the best, at least 0.95 when the best is" },
-        "target_met": target_met, "target": target, "tune_queries": ranges.tune,
+        "target_met": target_met, "target": target, "tune_queries": ranges.tune, "tune_truth_from_file": tune_truth_from_file,
         "effort_grid": grid, "effort_at_grid_top": at_grid_top(effort, &grid), "effort_tune_recall": tune_recall, "effort_bisect_step": EFFORT_STEP,
+        "open_s": open_s, "load_cpu_s": load_cpu_s, "live_files": live_files,
         "load_s": load_s, "load_wall_s": load_wall_s, "load_flush_s": load_flush_s, "live_end": w.len(),
         "size_after_load": size_after_load.allocated, "size_end": size_end.allocated,
         "size_after_load_apparent": size_after_load.apparent, "size_end_apparent": size_end.apparent,
@@ -1033,24 +1171,27 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         "late_probe_after_writes": late_after, "late_probe_checked": late_checked, "late_probe_not_found": late_notfound,
         "late_probe_not_found_but_found_at_top_effort": late_at_top, "late_probe_row_gone": late_gone, "late_probe_never_due": late.len(),
         "vectors_caller_must_keep_bytes_after_load": kept(n), "vectors_caller_must_keep_bytes_end": kept(w.len()),
-        "vmhwm_load_kib": hwm_load, "vmhwm_end_kib": status("VmHWM:"), "rss_max_stream_kib": rss_max,
+        "vmhwm_load_kib": peak_load.hwm.max(peak_load.sampled), "vmhwm_end_kib": peaks.iter().map(|p| p.hwm.max(p.sampled)).max(), "rss_max_stream_kib": rss_max,
         "rss_anon_end_kib": end.anon_kib, "rss_file_end_kib": end.file_kib, "rss_anon_end_trimmed_kib": end_trimmed.anon_kib,
         "mem": {
             "driver_before_open": {"rss_anon_kib": base.anon_kib, "rss_file_kib": base.file_kib, "rss_kib": base.total_kib},
-            "library_peak_load": library((b_anon, b_file, b_total)), "library_peak_save_and_tune": library((t_anon, t_file, t_total)),
-            "library_peak_stream": library((r_anon, r_file, r_total)),
-            "library_end_anon_kib": end.anon_kib.saturating_sub(base.anon_kib), "library_end_anon_trimmed_kib": end_trimmed.anon_kib.saturating_sub(base.anon_kib),
-            "pool_populated": pool_populated, "pool_resident_kib_before_open": pool_resident_before,
-            "pool_mapping_rss_kib": pool_rss, "pool_file_bytes": pool.map.len(),
+            "driver_peak_before_open_kib": driver_peak,
+            "library_peak_load": library(peak_load, base), "library_peak_save": library(peak_save, base_after_load),
+            "library_peak_tune": library(peak_tune, base_after_load), "library_peak_save_and_tune": library(save_and_tune, base_after_load),
+            "library_peak_stream": library(peak_stream, base_after_load), "library_peak_end": library(peak_end, base_after_load),
+            "sampled_over_hwm_kib": {"load": over[0], "save": over[1], "tune": over[2], "stream": over[3], "end": over[4]},
+            "hwm_ge_sampled": {"load": hwm_ge_sampled[0], "save": hwm_ge_sampled[1], "tune": hwm_ge_sampled[2], "stream": hwm_ge_sampled[3], "end": hwm_ge_sampled[4]},
+            "library_end_anon_kib": end.anon_kib.saturating_sub(base_after_load.anon_kib), "library_end_anon_trimmed_kib": end_trimmed.anon_kib.saturating_sub(base_after_load.anon_kib),
+            "driver_load_block_kib": if caps.borrows_vectors { 0 } else { block_kib },
+            "driver_kept_rows_kib": if caps.borrows_vectors { block_kib } else { 0 },
             "library_end": library_end, "library_end_trimmed": library_end_trimmed,
-            "peak_load": {"anon_kib": b_anon, "file_kib": b_file, "total_kib": b_total},
-            "peak_save_and_tune": {"anon_kib": t_anon, "file_kib": t_file, "total_kib": t_total},
-            "peak_stream": {"anon_kib": r_anon, "file_kib": r_file, "total_kib": r_total},
-            "note": "peak_* and rss_* subtract nothing; library_peak_* are the peaks less driver_before_open (the driver's queries, truth, stream state, and the pool rows, made resident first): anonymous memory and file pages of the adapter's own, total the largest sum at one time"
+            "peak_load": raw(peak_load), "peak_save": raw(peak_save), "peak_tune": raw(peak_tune),
+            "peak_save_and_tune": raw(save_and_tune), "peak_stream": raw(peak_stream), "peak_end": raw(peak_end),
+            "note": "peak_* and rss_* subtract nothing; library_peak_* are the peaks less driver_before_open (the driver's queries, truth, stream state, and its block of pool rows; after the load the block of a non-borrowing adapter is gone and leaves the baseline too). total_kib is VmHWM, reset at each phase start; anon_kib and file_kib are sampled every 20 ms. The pool file is not mapped"
         },
         "pool_pages": {
-            "used_bytes": shape.rows as u64 * dim as u64 * 4,
-            "resident_kib_start": pool_resident_before, "resident_kib_end": pool_rss,
+            "in_process_rss": false, "used_bytes": shape.rows as u64 * dim as u64 * 4,
+            "resident_kib_start": 0, "resident_kib_end": 0,
             "major_faults_run": majflt0.zip(majflt1).map(|(a, b)| b.saturating_sub(a)),
         },
         "cgroup_end": cgroup_end,
@@ -1064,7 +1205,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         "sweep": sweep, "checkpoints": ck, "adapter_stats_load": stats_load, "adapter_stats_end": stats_end,
         "maintain": {"mode": if caps.maintain_concurrent {"thread"} else if caps.maintain {"inline"} else {"none"}, "calls_with_work": maint.calls(), "busy_ms": maint.busy_ms(), "cpu_s": maint.cpu_s(), "longest_call_ms": maint.longest_call_ms(),
             "idle_polls": maint.idle_polls(), "idle_poll_cpu_s": maint.idle_cpu_s(), "thread_cpu_s": maint_thread_cpu_s,
-            "drain": {"wall_s": drain.wall_s, "cpu_s": drain.cpu_s, "calls_with_work": drain.calls_with_work, "complete": drain.complete},
+            "drain": {"wait_before_s": before_drain_s, "wait_before_ended": before_drain_ended, "wall_s": drain.wall_s, "cpu_s": drain.cpu_s, "calls_with_work": drain.calls_with_work, "complete": drain.complete},
             "full_cleanups": full("full_cleanups"), "full_cleanup_ms": full("full_cleanup_ms"), "full_cleanup_cpu_ms": full("full_cleanup_cpu_ms"),
             "error": maint_failed},
         "search_by_tenth": by_tenth, "search": sj, "add": aj, "update": uj, "delete": dj,
@@ -1117,7 +1258,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
                 "rss_anon_kib_last_checkpoint": last_ck_anon, "rss_anon_last_checkpoint_over_start": ratio(last_ck_anon, start_anon),
                 "rss_anon_kib_after_maintenance_stopped": end.anon_kib, "rss_anon_after_maintenance_stopped_over_start": ratio(end.anon_kib, start_anon),
                 "size_after_load": size_after_load.allocated, "size_end": size_end.allocated, "size_end_over_after_load": ratio(size_end.allocated, size_after_load.allocated),
-                "peak_load_total_kib": b_total, "peak_stream_total_kib": r_total,
+                "peak_load_total_kib": peak_load.hwm.max(peak_load.sampled), "peak_stream_total_kib": peak_stream.hwm.max(peak_stream.sampled),
                 "note": "the collection has the same number of rows at the start and at the end: memory or size that grows is age",
             },
         });
@@ -1147,9 +1288,9 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         "{label} n={n} rep={rep}: load {load_s:.1}s, stream {stream_s:.1}s, effort {effort}, recall min {recall_min:.3}, search p99 {:.1} ms, slowest {:.0} ms, peak {} MB (anon {} + file {}), meets limits: {}",
         p99 as f64 / 1000.0,
         slowest as f64 / 1000.0,
-        r_total / 1024,
-        r_anon / 1024,
-        r_file / 1024,
+        peak_stream.hwm.max(peak_stream.sampled) / 1024,
+        peak_stream.anon / 1024,
+        peak_stream.file / 1024,
         verdict
     );
     drop(sampler);

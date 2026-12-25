@@ -367,11 +367,50 @@ fn original_bytes(dir: &Path, in_storage: bool) -> u64 {
                 // not the codes, and not the flags of deleted rows
                 Ok(_) if name.contains("quantized") || name == "deleted" => 0,
                 Ok(m) if m.is_dir() => original_bytes(&e.path(), storage),
-                Ok(m) if in_storage => m.len(),
+                // in blocks, as the driver counts the size they are a part of
+                Ok(m) if in_storage => std::os::unix::fs::MetadataExt::blocks(&m) * 512,
                 _ => 0,
             }
         })
         .sum()
+}
+
+/// A file with its holes kept: `std::fs::copy` writes them out as zeros, and the size on disk is counted in blocks.
+fn copy_sparse(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    use std::os::fd::AsRawFd;
+    unsafe extern "C" {
+        fn lseek(fd: i32, offset: i64, whence: i32) -> i64;
+    }
+    const SEEK_DATA: i32 = 3;
+    const SEEK_HOLE: i32 = 4;
+    const ENXIO: i32 = 6;
+    let mut src = std::fs::File::open(from)?;
+    let mut dst = std::fs::File::create(to)?;
+    let len = src.metadata()?.len();
+    dst.set_len(len)?;
+    let mut at = 0i64;
+    while (at as u64) < len {
+        // SAFETY: an open file; no pointers
+        let data = unsafe { lseek(src.as_raw_fd(), at, SEEK_DATA) };
+        if data < 0 {
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() == Some(ENXIO) {
+                break; // a hole to the end
+            }
+            return Err(e);
+        }
+        // SAFETY: as above
+        let hole = unsafe { lseek(src.as_raw_fd(), data, SEEK_HOLE) };
+        if hole < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        src.seek(SeekFrom::Start(data as u64))?;
+        dst.seek(SeekFrom::Start(data as u64))?;
+        std::io::copy(&mut (&src).take((hole - data) as u64), &mut dst)?;
+        at = hole;
+    }
+    Ok(())
 }
 
 fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -382,7 +421,7 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
         if e.file_type()?.is_dir() {
             copy_tree(&e.path(), &target)?;
         } else {
-            std::fs::copy(e.path(), target)?;
+            copy_sparse(&e.path(), &target)?;
         }
     }
     Ok(())
@@ -652,7 +691,7 @@ impl Backend for Qdrant {
             // search takes (src/edge/edge_shard/update.rs), and the lock that stops writes during maintenance is kept outside the segment
             // holder "to allow read access to segments" (src/shard/segment_holder/locked.rs)
             "search_beside_write": true,
-            "filters": true, "add_before_build": true, "maintain": true, "maintain_concurrent": true, "persist": true,
+            "filters": true, "add_before_build": true, "maintain": true, "maintain_concurrent": true, "persist": true, "poll_is_maintenance": true,
             "effort_name": "hnsw_ef of every segment; with rescore of tq8 or sq8 the whole beam is rescored (oversampling = ef / k)",
             "effort_grid": [10, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768], "effort_auto": false, "abi": 1
         })

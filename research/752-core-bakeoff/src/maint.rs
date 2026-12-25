@@ -23,6 +23,8 @@ struct Shared {
     /// polls that had nothing to do, and the CPU of the calling thread in them
     idle_polls: AtomicU64,
     idle_ns: AtomicU64,
+    /// the calling thread's own CPU in calls that did work
+    work_own_ns: AtomicU64,
     busy_us: AtomicU64,
     cpu_us: AtomicU64,
     max_us: AtomicU64,
@@ -44,6 +46,8 @@ impl Shared {
                 self.calls.fetch_add(1, SeqCst);
                 self.busy_us.fetch_add(us, SeqCst);
                 self.cpu_us.fetch_add((cpu.max(0.0) * 1e6) as u64, SeqCst);
+                self.work_own_ns
+                    .fetch_add(((own.s() - c0).max(0.0) * 1e9) as u64, SeqCst);
                 self.max_us.fetch_max(us, SeqCst);
                 Some(true)
             }
@@ -174,6 +178,10 @@ impl Maint {
     }
     pub fn idle_cpu_s(&self) -> f64 {
         self.s.idle_ns.load(SeqCst) as f64 / 1e9
+    }
+    /// The CPU of the calling thread in the calls that did work, seconds.
+    pub fn work_thread_cpu_s(&self) -> f64 {
+        self.s.work_own_ns.load(SeqCst) as f64 / 1e9
     }
     /// CPU seconds of the maintenance thread so far (0 without one); readable while the thread lives, so before `drain`.
     pub fn thread_cpu_s(&self) -> f64 {

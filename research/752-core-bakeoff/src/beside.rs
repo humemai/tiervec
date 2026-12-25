@@ -476,7 +476,7 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
     let ids0: Vec<u64> = w.initial().iter().map(|(id, _)| *id as u64).collect();
     let tune_truth = exact(&bin, &tune, &w.map, metric == 0);
 
-    let sampler = Sampler::start();
+    let sampler = Sampler::start(None);
     memstat::reset_hwm();
     let load1 = fs::read_to_string("/proc/loadavg").unwrap_or_default();
     let idx = Arc::new(adapter.open(dim as u32, metric, &pj.to_string(), threads)?);

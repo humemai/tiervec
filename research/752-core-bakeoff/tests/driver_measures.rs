@@ -224,6 +224,16 @@ fn a_page_fault_of_the_pool_is_not_the_librarys_time() {
     ];
     bakeoff(&[&["gen"], &same[..], &["--out", &truth]].concat());
     drop_pages(&pool);
+    // the initial rows are read back in, as a sequential read of the file leaves them, so that the build does not read ahead into the rows
+    // that the stream adds
+    {
+        use std::io::Read;
+        let mut first = vec![0u8; 8 + 1000 * 768 * 4];
+        std::fs::File::open(&pool)
+            .unwrap()
+            .read_exact(&mut first)
+            .unwrap();
+    }
     bakeoff(
         &[
             &["run"],
@@ -241,22 +251,20 @@ fn a_page_fault_of_the_pool_is_not_the_librarys_time() {
                 "0",
                 "--effort",
                 "10",
-                "--populate",
-                "0",
             ],
         ]
         .concat(),
     );
     let r: Value = serde_json::from_str(std::fs::read_to_string(out).unwrap().trim()).unwrap();
-    let of = |k: &str| f(&r["add"]["driver_read"][k]) + f(&r["update"]["driver_read"][k]);
-    // a file system in memory keeps its pages whatever it is told: there is then no fault to see
-    let fs = Command::new("stat")
-        .args(["-f", "-c", "%T", &pool])
-        .output()
-        .unwrap();
-    if String::from_utf8_lossy(&fs.stdout).trim() != "tmpfs" {
-        assert!(of("major_faults") > 0.0, "{} {}", r["add"], r["update"]);
-    }
+    // the rows are read, not mapped: the pool's pages, dropped or reclaimed, are never in the process's memory
+    assert_eq!(
+        r["pool_pages"]["in_process_rss"], false,
+        "{}",
+        r["pool_pages"]
+    );
+    // 1,000 initial rows of 768 numbers, in a block of the driver's own that the build is given
+    assert_eq!(r["mem"]["driver_load_block_kib"], 1000 * 768 * 4 / 1024);
+    assert_eq!(r["mem"]["driver_kept_rows_kib"], 0);
     assert_eq!(r["add"]["call_major_faults"], 0, "{}", r["add"]);
     assert_eq!(r["update"]["call_major_faults"], 0, "{}", r["update"]);
     assert_eq!(f(&r["add"]["driver_read"]["n"]), f(&r["add"]["n"]));
@@ -333,15 +341,75 @@ fn the_flush_is_not_load_time_and_equal_recall_is_measured_at_the_end() {
     let e = &r["equal_recall_end"];
     assert_eq!(e["effort"], 57.0, "{e}");
     assert_eq!(e["used"]["effort"], 57.0);
-    assert!(f(&e["lo"]["effort"]) < 57.0 && f(&e["lo"]["recall"]) < 0.97, "{e}");
+    assert!(
+        f(&e["lo"]["effort"]) < 57.0 && f(&e["lo"]["recall"]) < 0.97,
+        "{e}"
+    );
     let (lo, hi, at) = (&e["lo"], &e["hi"], f(&e["p50_us_at_target"]));
     let (a, b) = (f(&lo["p50_us"]), f(&hi["p50_us"]));
     assert!(at >= a.min(b) - 1.0 && at <= a.max(b) + 1.0, "{e}");
     for k in ["library_end", "library_end_trimmed"] {
         assert!(r["mem"][k]["total_kib"].as_u64().is_some(), "{}", r["mem"]);
     }
-    assert!(r["checkpoints"][10]["library"]["anon_kib"].as_u64().is_some());
+    assert!(
+        r["checkpoints"][10]["library"]["anon_kib"]
+            .as_u64()
+            .is_some()
+    );
     assert!(r["pool_pages"]["major_faults_run"].as_u64().is_some());
     assert!(r["maintain"]["idle_polls"].as_u64().unwrap() > 0);
     assert!(r["disk_io"]["tune"]["write_bytes"].as_u64().is_some());
+    // `gen` left the tuning queries' answers beside the truth file
+    assert_eq!(r["tune_truth_from_file"], true);
+    assert!(r["mem"]["driver_peak_before_open_kib"].as_u64().is_some());
+    assert!(d.join("truth.bin.tune").is_file());
+}
+
+/// A peak that lasts 2 ms is in the figure, the driver's own threads are not in the CPU, and a library without files says so.
+#[test]
+fn short_peaks_idle_polls_and_no_files() {
+    let d = dir("measures-peaks");
+    let so = compile(&d, &[]);
+    let r = run(
+        &d,
+        &so,
+        r#"{"search_us":300,"spike_mib":50,"idle_poll_us":200}"#,
+    );
+    let load = &r["mem"]["library_peak_load"];
+    assert!(f(&load["total_kib"]) >= 50.0 * 1024.0, "{load}");
+    for (phase, over) in r["mem"]["sampled_over_hwm_kib"].as_object().unwrap() {
+        assert!(f(over) <= 8192.0, "{phase}: {}", r["mem"]);
+    }
+    let c = &r["cpu"];
+    assert_eq!(c["idle_polls_taken_out"], true, "{c}");
+    assert!(
+        f(&c["idle_polls_s"]) > 0.0 && f(&c["sampler_thread_s"]) > 0.0,
+        "{c}"
+    );
+    let cpu = f(&r["cpu_s_per_1000_ops"]) * f(&r["ops_done"]) / 1000.0;
+    let own = f(&c["stream_s"])
+        - f(&c["untimed_s"])
+        - f(&c["driver_reads_s"])
+        - f(&c["sampler_thread_s"])
+        - f(&c["idle_polls_s"])
+        + f(&c["drain_s"])
+        - f(&c["drain_sampler_thread_s"]);
+    assert!((cpu - own).abs() < 0.01, "{cpu} against {own}: {c}");
+    assert!(
+        r["live_files"]["peak_bytes_sampled"].is_null(),
+        "{}",
+        r["live_files"]
+    );
+    assert!(r["live_files"]["reason"].as_str().is_some());
+    assert!(f(&r["open_s"]) >= 0.0 && f(&r["load_cpu_s"]) >= 0.0);
+}
+
+#[test]
+fn the_librarys_live_files_are_counted() {
+    let d = dir("measures-live");
+    let so = compile(&d, &[]);
+    let r = run(&d, &so, r#"{"live_mib":8}"#);
+    let l = &r["live_files"];
+    assert!(f(&l["end_bytes"]) >= 8.0 * 1048576.0, "{l}");
+    assert!(f(&l["peak_bytes_sampled"]) >= f(&l["end_bytes"]), "{l}");
 }

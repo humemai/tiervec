@@ -17,6 +17,8 @@ Light sleep
   (limit.tsv): a run where it was ever above 10 us or unreadable gets no RAN and is run again. env.txt holds the limit at start and end and the C-state
   counters of two cpus of the claim before and after. KIT_LATENCY_FILE (a plain file, for a trial on a laptop) makes a run not counted. The smoke,
   build, and warm labels hold nothing.
+  The limit holds for the whole host, so no timed run of a kit without the hold may go on the host beside these: a run here refuses (exit 4) while a
+  timed run of the main kit is going. It looks at its start only, so start no main-kit timed run while runs of this kit are going.
   The main kit's runs were made without the hold. They are never put in one median or one ratio with these: summary shows this kit's runs only.
 
 Where things come from

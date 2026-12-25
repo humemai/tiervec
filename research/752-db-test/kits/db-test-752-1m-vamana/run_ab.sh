@@ -39,6 +39,20 @@ need() { [ -f "$1" ] || { say "missing $1: run the label $2 first"; exit 4; }; }
 THROTTLE="${KIT_THROTTLE_FILE:-/sys/devices/system/cpu/cpu0/thermal_throttle/package_throttle_total_time_ms}"
 need_throttle() { [ -r "$THROTTLE" ] || { say "MISSING $THROTTLE: heat throttling cannot be read on this host, so nothing here can be counted"; exit 4; }; }
 
+# A core in deep sleep takes 65 to 130 us to wake (EX63), and how deep it sleeps follows from what else the host runs: every timed run holds the
+# kernel to light sleep (at most 10 us to wake, MMDBBench's value). KIT_LATENCY_FILE (a stand-in file, or none) is for a machine without the right
+# to set it: such a run is never counted
+LATENCY="${KIT_LATENCY_FILE:-/dev/cpu_dma_latency}"
+latency() { [ "$LATENCY" = none ] && echo unset || od -An -t d4 -N4 "$LATENCY" | tr -d ' '; }
+# the sleep states of two CPUs of the job: cpu, state, name, times entered, microseconds in it
+cstates() {
+    local c s
+    for c in $(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status | awk -v RS=, -F- '{ for (i = $1 + 0; i <= ($2 == "" ? $1 : $2) + 0; i++) if (n++ < 2) print i }'); do
+        for s in /sys/devices/system/cpu/cpu"$c"/cpuidle/state*; do
+            [ ! -r "$s/name" ] || echo "cpu$c ${s##*/} $(cat "$s/name") $(cat "$s/usage") $(cat "$s/time")"
+        done
+    done
+}
 # engines.tsv holds the library test's picks: a difference stops the label
 picks() {
     local rc=0
@@ -227,7 +241,7 @@ summary)
             f=("$d"FAILED-*)
             [ ! -f "${f[0]}" ] || echo "failed and never counted: $(basename "$d")$in (${#f[@]} attempts)" | tee -a "$R/summary.md"
             x=("$d"result.refused-*)
-            [ ! -f "${x[0]}" ] || echo "late reads or no partner, never counted: $(basename "$d")$in (${#x[@]} attempts)" | tee -a "$R/summary.md"
+            [ ! -f "${x[0]}" ] || echo "refused (late reads, no partner, or no light sleep), never counted: $(basename "$d")$in (${#x[@]} attempts)" | tee -a "$R/summary.md"
             t=("$d"result.throttled-*)
             [ ! -f "${t[0]}" ] || echo "throttled by heat and never counted: $(basename "$d")$in (${#t[@]} attempts)" | tee -a "$R/summary.md"
             # stopped or killed before the kit could say why
@@ -276,27 +290,40 @@ PY
         [[ " ${ONCE:-} " != *" ${partner%-*-*-r*} "* ]] || { say "$partner runs alone (ONCE) and cannot be a partner"; exit 4; }
         pair=(--pair "$WORK/pair/$(printf '%s\n' "$OUT" "$partner" | sort | paste -sd+)" --me "$OUT" --partner "$partner")
     fi
+    # held for as long as this script has the file open
+    if [ "$LATENCY" != none ]; then
+        [ -r "$LATENCY" ] && [ -w "$LATENCY" ] || { say "cannot open $LATENCY: light sleep cannot be held on this host"; exit 4; }
+        exec 3> "$LATENCY"
+        printf '\x0a\x00\x00\x00' >&3
+        [ "$(latency)" -le 10 ] || { say "the wake-up limit is $(latency) us, not 10 or less"; exit 4; }
+    fi
+    { echo "cpu_dma_latency at start: $(latency)" && echo "cstates before:" && cstates; } >> "$R/env.txt"
+    rm -f "$R/latency.tsv"
     # the same rule for every engine: a run whose package was throttled by heat for more than 1% of its measured time is not counted
     (
         trap 'kill "${s:-}" 2> /dev/null; exit 0' TERM
+        n=0
         while :; do
+            [ $((n++ % 12)) != 0 ] || printf '%(%s)T %s\n' -1 "$(latency)" >> "$R/latency.tsv" # once a minute
             read -r ms < "$THROTTLE"
             printf '%(%s)T %s\n' -1 "$ms"
             sleep 5 &
             s=$!
             wait "$s"
         done
-    ) > "$R/throttle.tsv" &
+    ) 3>&- > "$R/throttle.tsv" &
     sampler=$!
     trap 'kill "$sampler" 2> /dev/null || true' EXIT
     read -r before < "$THROTTLE"
     start=$(date +%s.%N)
     load_start=$(cut -d' ' -f1 /proc/loadavg)
     rc=0
-    one "$engine" "$mix" "$R/result.jsonl" --kills "$kills" ${pair[@]+"${pair[@]}"} || rc=$?
+    one "$engine" "$mix" "$R/result.jsonl" --kills "$kills" ${pair[@]+"${pair[@]}"} 3>&- || rc=$?
     end=$(date +%s.%N)
     read -r after < "$THROTTLE"
     kill "$sampler" 2> /dev/null || true
+    printf '%(%s)T %s\n' -1 "$(latency)" >> "$R/latency.tsv"
+    { echo "cpu_dma_latency at end: $(latency)" && echo "cstates after:" && cstates; } >> "$R/env.txt"
     measured=$(awk -v a="$start" -v b="$end" 'BEGIN { printf "%.1f", b - a }')
     # the waits for the partner of a pair are not measured time, and throttling inside them is not the run's (the heat limit is a share)
     heat=$((after - before))
@@ -310,6 +337,11 @@ PY
     if awk -v ms="$heat" -v s="$measured" 'BEGIN { exit !(ms / 1000 > 0.01 * s) }'; then
         mv "$R/result.jsonl" "$R/result.throttled-${end%.*}.jsonl"
         say "NOT COUNTED: the package was throttled by heat for $heat ms of $measured s; run this label again"
+        exit 5
+    fi
+    if [ -n "${KIT_LATENCY_FILE:-}" ] || ! awk '$2 !~ /^-?[0-9]+$/ || $2 > 10 { bad = 1 } END { exit bad || !NR }' "$R/latency.tsv"; then
+        mv "$R/result.jsonl" "$R/result.refused-${end%.*}.jsonl"
+        say "NOT COUNTED: light sleep was not held for the whole run (latency.tsv, KIT_LATENCY_FILE); run this label again"
         exit 5
     fi
     why=0 reasons=

@@ -88,6 +88,9 @@ def row(r, base):
         x = s[k]
         out[f"{name} p50/p99/max ms"] = "/".join(f"{x[f'sched_{q}_us'] / 1000:.1f}" for q in ("p50", "p99", "max"))
     none = r["mode"] == "none"
+    # what an add waited for before its work: from the time it was due to its end, less the work (the p50 of each): the host waking up
+    add = s["add"]
+    out["add wake-up us"] = add["sched_p50_us"] - add["work_p50_us"] if "work_p50_us" in add else "n/a"
     out["search beside a writer"] = r.get("search_beside_writer", "n/a")
     out["update in place"] = r.get("update_in_place", "n/a")
     out["recall min"] = "n/a" if none else f"{r['recall_min']:.3f}"

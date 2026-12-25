@@ -14,9 +14,7 @@ use bakeoff_stream::pace::Pacer;
 use bakeoff_stream::proc::{cpu_s, status};
 pub use bakeoff_stream::score::EFFORT_STEP;
 use bakeoff_stream::score::search_effort;
-use bakeoff_stream::score::{
-    Lat, NEAR_BEST, RECALL_LIMIT, choose_effort, meets_limits, pct, recall,
-};
+use bakeoff_stream::score::{Lat, meets_limits, pct, recall};
 use memmap2::Mmap;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};

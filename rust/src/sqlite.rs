@@ -3363,9 +3363,15 @@ impl SqliteIndex {
         conn: &Connection,
         stop: &mut dyn FnMut() -> bool,
     ) -> Result<Option<Checked>> {
-        // a key that cannot be read is refused under the lock, by the call's own checks
-        if self.host.is_none() || !conn.is_autocommit() || self.require_host_key(conn).is_err() {
+        if self.host.is_none() || !conn.is_autocommit() {
             return Ok(None);
+        }
+        // a key that cannot be read is refused under the lock, by the call's own checks; an error of SQLite itself (an interrupt) ends the
+        // call here
+        match self.require_host_key(conn) {
+            Ok(()) => {}
+            Err(SqliteError::Sqlite(e)) => return Err(SqliteError::Sqlite(e)),
+            Err(_) => return Ok(None),
         }
         let ahead = reading(conn, || {
             self.check_instance(conn)?;
@@ -3440,6 +3446,17 @@ impl SqliteIndex {
             }
             Err(e) => return Err(e),
         };
+        // one lookup an id: when more ids were logged than there are marks (a bulk insert), reading the marks costs less
+        if logged.len() > 1000 {
+            let marks: i64 = conn.query_row(
+                &format!("SELECT count(*) FROM {} WHERE seg = 0", self.t_del),
+                [],
+                |r| r.get(0),
+            )?;
+            if logged.len() as i64 > marks {
+                return all();
+            }
+        }
         self.require_host_key(conn)?;
         gone.retain(|id| !logged.contains(id));
         let mut is_gone = conn.prepare(&format!(

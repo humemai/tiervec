@@ -1,5 +1,5 @@
 //! What the driver does around a timed call so that its own waits are not the library's, and what it notes about the call so that a stall
-//! can be explained. A row of the mapped pool that is not in memory costs a major page fault, milliseconds of it, when it is first read: the
+//! can be explained. A row of the pool that is not in the page cache costs a read from disk, milliseconds of it: the
 //! driver reads it before the timer starts and reports that read apart. About the call itself it notes how many took over 2 ms, the major
 //! faults of the calling thread, and the time that thread waited for a CPU.
 use bakeoff_stream::score::pct;

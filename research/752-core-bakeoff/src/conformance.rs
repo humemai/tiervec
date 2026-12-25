@@ -358,7 +358,7 @@ fn t_save_load(r: &Run) -> T {
         .map_err(|e| e.to_string())?;
     idx.save(p.to_str().unwrap())
         .map_err(|e| format!("bk_save: {e}"))?;
-    let bytes = crate::memstat::size_under(&p);
+    let bytes = crate::memstat::size_under(&p).apparent;
     if bytes == 0 {
         return Err("bk_save wrote nothing at the path".into());
     }

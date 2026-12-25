@@ -329,7 +329,7 @@ pub fn filtered_cmd(a: &Args) -> Res<()> {
     let tune_truth = exact_filtered(&bin, &tune, &w.map, &rows.tags, metric == 0);
 
     fs::create_dir_all(a.req("work"))?;
-    let sampler = Sampler::start();
+    let sampler = Sampler::start(None);
     memstat::reset_hwm();
     let idx = Arc::new(adapter.open(dim as u32, metric, &pj.to_string(), threads)?);
     let t0 = Instant::now();

@@ -124,6 +124,42 @@ pub trait Backend: Send + Sync + Sized {
     fn save(&self, path: &Path) -> R<()>;
 }
 
+pub type RowsFn = unsafe extern "C" fn(*mut std::ffi::c_void, u64, u64) -> *const f32;
+
+/// The rows of a `bk_build_from`, checked as `bk_build` checks them.
+#[allow(dead_code)]
+pub struct Source {
+    rows: RowsFn,
+    ctx: *mut std::ffi::c_void,
+    pub dim: usize,
+    cosine: bool,
+    pub block: usize,
+}
+#[allow(dead_code)]
+impl Source {
+    /// Rows `first .. first + count` (count at most `block`), valid until the next call.
+    pub fn rows(&mut self, first: usize, count: usize) -> R<&[f32]> {
+        // SAFETY: the caller's reader (bakeoff.h); the borrow of `self` ends the slice before the next call
+        let v = unsafe {
+            let p = (self.rows)(self.ctx, first as u64, count as u64);
+            if p.is_null() {
+                return arg("bk_build_from: the rows cannot be read");
+            }
+            std::slice::from_raw_parts(p, count * self.dim)
+        };
+        for r in v.chunks_exact(self.dim) {
+            check(r, self.cosine)?;
+        }
+        Ok(v)
+    }
+}
+
+/// The optional `bk_build_from` of include/bakeoff.h.
+#[allow(dead_code)]
+pub trait BySource: Backend {
+    fn build_from(&self, ids: &[u64], rows: &mut Source) -> R<()>;
+}
+
 /// The optional filtered search of include/bakeoff.h, for a library with a filter of its own.
 #[allow(dead_code)]
 pub trait Filtered: Backend {
@@ -376,6 +412,51 @@ pub unsafe fn build<B: Backend>(
     unsafe {
         build_with(h, n, ids, vectors, |ix, ids, vectors| {
             ix.build(ids, vectors)
+        })
+    }
+}
+
+#[allow(dead_code)]
+pub unsafe fn build_from<B: BySource>(
+    h: *mut Handle<B>,
+    n: u64,
+    ids: *const u64,
+    rows: Option<RowsFn>,
+    ctx: *mut std::ffi::c_void,
+    block: u64,
+) -> c_int {
+    // SAFETY: the pointers follow the header
+    unsafe {
+        with(h, |h| {
+            let mut live = lock(&h.live);
+            if h.used.load(Ordering::Relaxed) {
+                return Err((E_STATE, "bk_build on an index that has had rows".into()));
+            }
+            if n == 0 {
+                return Ok(());
+            }
+            let (false, Some(rows)) = (ids.is_null(), rows) else {
+                return arg("ids or rows is NULL");
+            };
+            let n = usize::try_from(n).map_err(|e| (E_ARG, format!("n: {e}")))?;
+            let ids = std::slice::from_raw_parts(ids, n);
+            let mut set = HashSet::with_capacity(n);
+            for id in ids {
+                if !set.insert(id_of(*id)?) {
+                    return Err((E_EXISTS, format!("id {id} twice")));
+                }
+            }
+            let mut source = Source {
+                rows,
+                ctx,
+                dim: h.dim,
+                cosine: h.cosine,
+                block: (block as usize).clamp(1, n),
+            };
+            h.ix.build_from(ids, &mut source)?;
+            *live = set;
+            h.used.store(true, Ordering::Relaxed);
+            Ok(())
         })
     }
 }
@@ -679,6 +760,14 @@ macro_rules! export_fn {
             // SAFETY: passed through
             unsafe { shim::$f($($a),*) }
         }
+    };
+}
+
+/// Defines `bk_build_from`, for one [`BySource`] adapter (after `export!`).
+#[macro_export]
+macro_rules! export_by_source {
+    () => {
+        $crate::export_fn!(bk_build_from, build_from, (h: *mut bk_index, n: u64, ids: *const u64, rows: Option<$crate::shim::RowsFn>, ctx: *mut std::ffi::c_void, block: u64));
     };
 }
 

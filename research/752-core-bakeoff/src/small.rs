@@ -459,18 +459,21 @@ fn one(cfg: &Cfg, a: &Args, pool: &File32, queries: &File32) -> Res<Value> {
         ix.build(&ids, &rows).map_err(|e| format!("build: {e}"))?;
         let build_ms = ms(t);
         let settle_ms = cfg.settle(&ix)?;
-        let search = search_eval(cfg, &ix, &tune, &scored)?;
+        let search = search_eval(cfg, &ix, &tune, &scored).unwrap_or_else(error);
         let stats = stats_of(&ix);
         let mut r =
             json!({"build_ms": build_ms, "settle_ms": settle_ms, "search": search, "stats": stats});
         if cfg.adapter.caps.persist {
             let t = Instant::now();
-            ix.save(path.to_str().ok_or("path")?)
-                .map_err(|e| format!("save: {e}"))?;
-            r["save_ms"] = json!(ms(t));
-            let s = memstat::size_under(&path);
-            r["disk_bytes"] = json!(s.allocated);
-            r["disk_apparent_bytes"] = json!(s.apparent);
+            match ix.save(path.to_str().ok_or("path")?) {
+                Ok(()) => {
+                    r["save_ms"] = json!(ms(t));
+                    let s = memstat::size_under(&path);
+                    r["disk_bytes"] = json!(s.allocated);
+                    r["disk_apparent_bytes"] = json!(s.apparent);
+                }
+                Err(e) => r["save"] = error(e),
+            }
         }
         Ok(r)
     };
@@ -664,48 +667,64 @@ fn open_many(cfg: &Cfg, a: &Args, pool: &File32, queries: &File32) -> Res<Value>
     }
 
     // one effort for all indexes, chosen on the tuning queries of the first ones
-    let mut chosen = (*cfg.grid.last().ok_or("empty grid")?, false);
-    for &e in &cfg.grid {
-        let (mut got, mut of) = (0, 0);
-        for (i, h) in ix.iter().enumerate().take(m.tuned) {
-            for (q, t) in tq[i].iter().zip(&tune[i]) {
-                got += hits(&h.search(q, K, e).map_err(|x| format!("search: {x}"))?.0, t);
-                of += t.len();
-            }
-        }
-        if got as f64 >= cfg.target * of as f64 {
-            chosen = (e, true);
-            break;
-        }
-    }
-    let effort = chosen.0;
-    out.insert("effort".into(), json!(effort));
-    out.insert("target_met".into(), json!(chosen.1));
-
-    // two passes going round over the indexes, one query of each at a time: the first pass has each index's first scored search
-    let (mut got, mut of) = (0, 0);
-    for pass in 0..2 {
-        lat.clear();
-        for j in 0..m.per {
-            for (i, h) in ix.iter().enumerate() {
-                let t = Instant::now();
-                let r = h
-                    .search(&sq[i][j], K, effort)
-                    .map_err(|x| format!("search: {x}"))?;
-                lat.push(ms(t));
-                if pass == 1 {
-                    got += hits(&r.0, &scored[i][j]);
-                    of += scored[i][j].len();
+    let mut searches = || -> Result<f64, String> {
+        let mut chosen = (*cfg.grid.last().ok_or("empty grid")?, false);
+        for &e in &cfg.grid {
+            let (mut got, mut of) = (0, 0);
+            for (i, h) in ix.iter().enumerate().take(m.tuned) {
+                for (q, t) in tq[i].iter().zip(&tune[i]) {
+                    got += hits(&h.search(q, K, e).map_err(|x| format!("search: {x}"))?.0, t);
+                    of += t.len();
                 }
             }
+            if got as f64 >= cfg.target * of as f64 {
+                chosen = (e, true);
+                break;
+            }
         }
-        out.insert(
-            ["search_first_pass", "search"][pass].into(),
-            times(&mut lat),
-        );
-    }
-    out.insert("recall".into(), json!(got as f64 / of.max(1) as f64));
-    out.insert("scored".into(), json!(of / K));
+        let effort = chosen.0;
+        out.insert("effort".into(), json!(effort));
+        out.insert("target_met".into(), json!(chosen.1));
+
+        // two passes going round over the indexes, one query of each at a time. The first figure is the first scored search of each index
+        // that the tuning did not search (of all of them when it searched every one); the second pass is the steady figure
+        let skip = if m.tuned < n { m.tuned } else { 0 };
+        let (mut got, mut of) = (0, 0);
+        for pass in 0..2 {
+            lat.clear();
+            for j in 0..m.per {
+                for (i, h) in ix.iter().enumerate() {
+                    let t = Instant::now();
+                    let r = h
+                        .search(&sq[i][j], K, effort)
+                        .map_err(|x| format!("search: {x}"))?;
+                    let took = ms(t);
+                    if pass == 1 {
+                        lat.push(took);
+                        got += hits(&r.0, &scored[i][j]);
+                        of += scored[i][j].len();
+                    } else if j == 0 && i >= skip {
+                        lat.push(took);
+                    }
+                }
+            }
+            out.insert(
+                ["search_first_pass", "search"][pass].into(),
+                times(&mut lat),
+            );
+        }
+        out.insert("recall".into(), json!(got as f64 / of.max(1) as f64));
+        out.insert("scored".into(), json!(of / K));
+        Ok(effort)
+    };
+    // the adds are still measured after a refused search, at the largest effort of the grid
+    let effort = match searches() {
+        Ok(e) => e,
+        Err(e) => {
+            out.insert("searching".into(), error(e));
+            *cfg.grid.last().ok_or("empty grid")?
+        }
+    };
     out.insert("after_search".into(), base.over(&work, n));
 
     let adds = || -> Result<Value, String> {

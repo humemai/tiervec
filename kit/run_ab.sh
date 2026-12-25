@@ -34,13 +34,14 @@ D="$BUILD/target/churn-bench/release/churn-bench"
 TRUTHS="$WORK/truth-${COMMIT:-local}"
 
 # --- the libraries: settings.tsv (KIT_SETTINGS names another file, for a trial; env.txt records it) ---
-declare -A ADAPTER=() PARAMS=() THREADS_OF=()
+declare -A ADAPTER=() PARAMS=() THREADS_OF=() SO_OF=()
 NAME='[a-z0-9]+(-[a-z0-9]+)*'
 LIBS=()
 while IFS=$'\t' read -r lib adapter params flags || [ -n "$lib" ]; do
     case "$lib" in '' | '#'*) continue ;; esac
     [[ "$lib" =~ ^$NAME$ && "$adapter" =~ ^$NAME$ && ( "$params" == TODO || "$params" == \{*\} ) ]] || refuse "settings: bad line of '$lib' (library, adapter, JSON; one tab between)" 2
     [ -z "${ADAPTER[$lib]:-}" ] || refuse "settings: $lib is there twice" 2
+    [[ ",${flags:-}," != *,so=* ]] || { t="${flags##*so=}"; SO_OF[$adapter]="${t%%,*}"; }
     LIBS+=("$lib"); ADAPTER[$lib]="$adapter"; PARAMS[$lib]="$params"; THREADS_OF[$lib]="$THREADS"; [[ ",${flags:-}," != *,threads=* ]] || { t="${flags##*threads=}"; THREADS_OF[$lib]="${t%%,*}"; }
 done < "${KIT_SETTINGS:-settings.tsv}"
 [ "${#LIBS[@]}" -ge 1 ] || refuse "settings: no library" 2
@@ -48,7 +49,7 @@ filled() { [ "${PARAMS[$1]}" != TODO ] || refuse "settings: $1 is not filled in"
 so_of() { # adapter folder
     case "$1" in
         fake) echo "$BUILD/fake/libbk_fake.so" ;;
-        *) if [ -f "$SRC/adapters/$1/Cargo.toml" ]; then echo "$BUILD/target/$1/release/libbk_${1//-/_}.so"; else echo "$SRC/adapters/$1/build/libbk_$1.so"; fi ;;
+        *) if [ -f "$SRC/adapters/$1/Cargo.toml" ]; then echo "$BUILD/target/$1/release/libbk_${1//-/_}.so"; else echo "$SRC/adapters/$1/build/${SO_OF[$1]:-libbk_$1.so}"; fi ;;
     esac
 }
 
@@ -167,6 +168,8 @@ case "$OUT" in
     build)
         exec 9> "$WORK/build.lock"; flock -n 9 || refuse "another build is going"
         export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" JOBS="${JOBS:-4}"
+        # the Java libraries are built with this JDK (KIT_JDK, else JAVA_HOME)
+        jdk="${KIT_JDK:-${JAVA_HOME:-}}"; [ -z "$jdk" ] || export JAVA_HOME="$jdk" JAVA_HOME_="$jdk" BK_JDK="$jdk" PATH="$jdk/bin:$PATH"
         if [ -z "${KIT_SRC:-}" ] && [ ! -d "$SRC" ]; then
             git clone -q "$REPO" "$BUILD/clone" 2>> "$R/console.txt" || [ -d "$BUILD/clone/.git" ] || refuse "cannot clone $REPO"
             git -C "$BUILD/clone" fetch -q origin "$COMMIT" || fail "commit $COMMIT is not in $REPO"
@@ -177,7 +180,9 @@ case "$OUT" in
         bad=(); built=()
         for l in "${LIBS[@]}"; do
             built+=("lib=$l:${ADAPTER[$l]}")
-            a="${ADAPTER[$l]}"; dir="$SRC/adapters/$a"; so="$(so_of "$a")"; params="${PARAMS[$l]}"; [ "$params" != TODO ] || params='{}'
+            a="${ADAPTER[$l]}"; dir="$SRC/adapters/$a"; so="$(so_of "$a")"
+            # the conformance check runs with the adapter's defaults, or with adapters/<adapter>/conformance.json
+            params='{}'; [ ! -f "$dir/conformance.json" ] || params="$(cat "$dir/conformance.json")"
             echo "== $l ($a)" >> "$R/build.log"
             if [ "$a" = fake ]; then
                 cc -O2 -fPIC -shared "$SRC/driver/tests/fake_adapter.c" -o "$so" -lm >> "$R/build.log" 2>&1
@@ -190,6 +195,7 @@ case "$OUT" in
                  [ ! -f "$dir/build-deps.sh" ] || bash "$dir/build-deps.sh"
                  make -C "$dir") >> "$R/build.log" 2>&1
             fi || { bad+=("$l"); echo "build of $l FAILED" | tee -a "$R/console.txt"; continue; }
+            [ "$a" != fake ] || continue # the test adapter takes 8 dimensions only; the driver's tests cover it
             "$D" conformance --adapter "$so" --work "$WORK/tmp" --params "$params" > "$R/conformance-$l.txt" 2>&1 || { bad+=("$l"); echo "conformance of $l FAILED" | tee -a "$R/console.txt"; }
         done
         uv run --no-project python -I -B "$HERE/machine.py" collect "$R/machine.json" "$SRC" "$WORK" "${built[@]}" >> "$R/console.txt" 2>&1 || fail "machine facts"

@@ -6,6 +6,7 @@
 //! twice as many rows as hold ten of the user's on average (40 at 50 percent, 20,000 at 0.1 percent; never more than there are), and keeps
 //! the user's. The result line says which of the two it was.
 use crate::Args;
+use crate::callstats;
 use crate::driver::{MaintThread, Pool, as_json, metric_code, scored_ids};
 use crate::ffi::{Adapter, Index};
 use crate::memstat::{self, Sampler};
@@ -268,7 +269,16 @@ pub fn filtered_cmd(a: &Args) -> Res<()> {
     if !pj.is_object() {
         return Err("--params is a JSON object".into());
     }
-    pj["capacity_hint"] = json!(n + ops);
+    let stream = crate::truth::Stream {
+        reuse_after: 0,
+        held: 0,
+        n,
+        ops,
+        seed,
+        mix: mix.clone(),
+        settle_ops: 0,
+    };
+    pj["capacity_hint"] = json!(crate::truth::capacity_hint(stream.peak_live()));
     let label = a.get("label").unwrap_or_else(|| caps.name.clone());
     let cpus_req = a.get("cpus");
     if let Some(c) = &cpus_req {
@@ -319,7 +329,7 @@ pub fn filtered_cmd(a: &Args) -> Res<()> {
     let tune_truth = exact_filtered(&bin, &tune, &w.map, &rows.tags, metric == 0);
 
     fs::create_dir_all(a.req("work"))?;
-    let sampler = Sampler::start();
+    let sampler = Sampler::start(None);
     memstat::reset_hwm();
     let idx = Arc::new(adapter.open(dim as u32, metric, &pj.to_string(), threads)?);
     let t0 = Instant::now();
@@ -416,6 +426,10 @@ pub fn filtered_cmd(a: &Args) -> Res<()> {
     for i in 1..=ops {
         let op = w.next_op();
         pace.wait_for(i);
+        // the row is read in before the timer: a page of the pool file that is not in memory is not the library's wait
+        if let Op::Add(_, pi) | Op::Update(_, pi) = op {
+            callstats::touch(pool.row(pi));
+        }
         let t = Instant::now();
         let mut probe = None;
         let mut found = None;

@@ -18,8 +18,13 @@ def test_stored_form_comes_from_params_and_adapter_defaults():
     assert m.stored_form("tiervec", {}) == "32-bit floats only"
     assert m.stored_form("faiss", {"index": "hnswsq"}) == "8-bit codes, 32-bit recheck"
     assert m.stored_form("faiss", {"index": "hnswsq", "rerank_k": 0}) == "8-bit codes only"
+    assert m.stored_form("faiss", {"index": "hnswrabitq", "nb_bits": 8, "rerank_k": 0}) == "8-bit codes only"
+    assert m.stored_form("vsag", {"base": "rabitq8"}) == "8-bit codes only"
     assert m.stored_form("diskann3", {"repr": "scalar", "bits": 8}) == "8-bit codes, 16-bit recheck"
     assert m.stored_form("qdrant", {}) == "8-bit codes, 32-bit recheck"
+    assert m.stored_form("qdrant", {"quantization": "tq8only", "rescore": False}) == "8-bit codes only"
+    assert m.stored_form("qdrant", {"quantization": "tq8only"}) == "8-bit codes only"
+    assert m.stored_form("qdrant", {"quantization": "tq1tq8", "oversampling": "beam"}) == "1-bit codes, 8-bit recheck"
     assert m.stored_form("lucene", {"format": "sq", "encoding": "UNSIGNED_BYTE"}) == "8-bit codes, 32-bit recheck"
     assert m.stored_form("scann", {"reorder": "int8"}) == "4-bit codes, 8-bit recheck"
 
@@ -78,7 +83,7 @@ def test_every_row_has_a_cell_for_every_column():
 
 def test_no_table_mixes_stored_forms_or_cores():
     text = m.render(m.load())
-    forms = {(r["test"], m.stored_form(r["adapter"], r["params"]), r["cores"]) for r in m.load()}
+    forms = {(r["test"], m.size(r), m.stored_form(r["adapter"], r["params"]), r["cores"]) for r in m.load()}
     assert text.count("| Library | Run and settings |") == len(forms)
 
 
@@ -126,6 +131,19 @@ def test_a_run_of_another_size_gets_its_own_section():
     main, rest = text.split("## Write mix at 100,000 vectors")
     assert main.count("\n| ") == rest.count("\n| ") and "## Write mix at 1,000,000 vectors" in main
     assert "They do not compare the libraries." in rest and "They do not compare the libraries." not in main
+
+
+def test_the_tuning_runs_have_their_own_section_with_the_picked_settings():
+    runs = [r for r in m.load() if r["kit"].startswith(m.TUNE_KITS)]
+    text = m.render(runs)
+    assert "## Tuning at 100,000 vectors" in text and "They do not compare the libraries." in text
+    for name in ("tiervec-s4", "faiss-s1", "diskann3-s5", "rabitq-s6"):
+        assert f"`{name}` (eligible)" in text
+    for name in ("vsag-s6", "qdrant-s4"):
+        assert f"`{name}` (no setting is eligible" in text
+    # a run without a result line, one that hung, does not stop the page
+    hung = json.loads(json.dumps(runs[0])) | {"run": "tiervec-s7-write", "result": None, "stop_reason": "it hung", "n": 100_000}
+    assert "`tiervec-s4` (eligible)" in m.render(runs + [hung])
 
 
 def test_a_stopped_run_of_another_size_stays_out_of_the_main_table():

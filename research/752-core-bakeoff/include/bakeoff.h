@@ -13,8 +13,8 @@
  *     process may hold any number of them, also of different metrics and dimensions, and use each from its own thread. No global
  *     mutable state that the calls of one handle can reach from another.
  *   - Memory passed IN (queries, vectors, ids, path, JSON) belongs to the caller and is valid for the duration of the call only, with one
- *     exception: when the capabilities say "borrows_vectors": true, the vectors passed to bk_build and bk_add live in a memory-mapped file
- *     that the driver keeps mapped and unchanged until bk_close, so the adapter may keep the pointers instead of copying (a "vector in the
+ *     exception: when the capabilities say "borrows_vectors": true, the vectors passed to bk_build and bk_add live in a block of the driver's
+ *     memory that it keeps in place and unchanged until bk_close, so the adapter may keep the pointers instead of copying (a "vector in the
  *     file" index). An adapter that does not say so must copy what it keeps.
  *   - Memory passed OUT (out_ids, out_distances, the stats buffer) belongs to the caller; the adapter writes at most the capacity it was given.
  *   - Strings returned by the adapter (bk_capabilities, bk_last_error) belong to the adapter and are valid until the next call on the same
@@ -159,6 +159,16 @@ uint32_t bk_abi_version(void);
  *   "add_before_build" bool    optional, default true: false for a library that must train on data first (IVF, PQ); bk_add on an index that never
  *                              had a bk_build is then BK_E_STATE (a search of such an index is still BK_OK with 0 rows). The driver always builds first.
  *   "search_beside_write" bool optional, default false: see "Threads"
+ *   "background_work" bool     optional, default false: the library works on threads of its own outside the calls (Lucene's merge scheduler).
+ *                              `run` then takes only its own thread's CPU out of its untimed work, and after the last operation waits
+ *                              until the process is idle.
+ *   "search_threads_own" bool  optional, default false: bk_search does its work on threads of the library's own, not only the calling one. Beside a
+ *                              running bk_maintain `run` then takes the CPU of the process less the maintenance thread out of its untimed
+ *                              searches, not its own thread's CPU. Only for a library whose bk_maintain does all its work on the calling thread.
+ *   "poll_is_maintenance" bool optional, default false: a bk_maintain call with nothing to do cannot be told from the library's own maintenance.
+ *                              `run` then leaves the CPU of such polls in the library's figure; else it takes it out.
+ *                              A related bk_stats key: "build_flush_ms", a flush of the adapter's own to disk inside bk_build, which `run`
+ *                              reports apart and takes out of the load time.
  *   "maintain"        bool     bk_maintain does anything
  *   "maintain_concurrent" bool bk_maintain may run on a second thread beside the other calls
  *   "persist"         bool     bk_save and bk_load work
@@ -191,9 +201,17 @@ int bk_search(bk_index* h, const float* query, uint32_t k, double effort, uint64
 /* Optional, all three or none: see "Filtered search" above. The arguments and errors are those of bk_build, bk_add and bk_search; `tags` has
  * one entry per row. */
 int bk_build_tagged(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors, const uint32_t* tags);
+
 int bk_add_tagged(bk_index* h, uint64_t id, const float* vector, uint32_t tag);
 int bk_search_filtered(bk_index* h, const float* query, uint32_t k, double effort, uint32_t tag, uint64_t* out_ids, float* out_distances,
                        uint32_t* out_n);
+
+/* Optional: bk_build of the same rows in the same order, the vectors read from the caller a part at a time, so that no one holds all of them
+ * (`run --load-block`). `rows(ctx, first, count)` returns rows first .. first + count - 1 (count <= block), valid until the next call of it,
+ * or NULL when they cannot be read (the build then fails with BK_E_INTERNAL). Only the thread inside bk_build_from calls it. The adapter does with the rows what bk_build does
+ * with them, whatever rows it asks for first (a training sample spread over all n). ids has all n. */
+typedef const float* (*bk_rows_fn)(void* ctx, uint64_t first, uint64_t count);
+int bk_build_from(bk_index* h, uint64_t n, const uint64_t* ids, bk_rows_fn rows, void* ctx, uint64_t block);
 
 /* See "Threads" above. */
 int bk_maintain(bk_index* h, uint64_t budget_us, uint32_t* did_work);

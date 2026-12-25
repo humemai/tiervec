@@ -1,0 +1,5 @@
+# vec1 and cksumvfs as HumemDB ships them, copied byte for byte (both public domain, the SQLite blessing in their headers).
+# source: humemai/humemdb, crates/humemdb/{vec1/vec1.c,cksumvfs/cksumvfs.c} at e5bad6cc989142ffe245a215f262968457cc7ae1
+# vec1.c is ext/vec1/vec1.c and cksumvfs.c is ext/misc/cksumvfs.c of the SQLite 3.55.0 release, vec1.c with HumemDB's underflow patch applied.
+vec1_sha256=f31a23bf5cdaa3cc219c3fe8913be1e3cfe382114d9cdb9f0cad4c9a2eda742a
+cksumvfs_sha256=75469843a1b2a680eab82a610f665fd04f9ce1083a71d2be01b379f1bb0b19a0

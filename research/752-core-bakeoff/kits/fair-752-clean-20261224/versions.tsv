@@ -1,0 +1,10 @@
+# tiervec versions, up to 30 lines: name<TAB>40-digit commit<TAB>params<TAB>design (a short name: segments, onegraph-inplace, bulk, rules, ...). base is
+# always listed. The pick takes up to TIERVEC_ENTER of them for the main rounds (pick.py). Not in SHA256SUMS: fill in before the first run of a name. A changed line needs a new name.
+base	eed77cb7d50fe618e730a7cda97e863846f6b327	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT"}	segments
+beam500	b56d1132aaf269452092f343643e3ccf519d41b8	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500}	segments
+beam	b56d1132aaf269452092f343643e3ccf519d41b8	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT"}	segments
+tail500	eed77cb7d50fe618e730a7cda97e863846f6b327	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500}	segments
+onegraph	eed77cb7d50fe618e730a7cda97e863846f6b327	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","maxSegments":1,"tailLimit":5000}	onegraph
+m32	eed77cb7d50fe618e730a7cda97e863846f6b327	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","graph.M":32}	segments
+beamint500	df9bb0ab656d3a665863130eeb8f918ff9be8c35	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500}	segments
+beamint500r5	df9bb0ab656d3a665863130eeb8f918ff9be8c35	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT","tailLimit":500,"mergeTriggerRatio":0.05}	segments

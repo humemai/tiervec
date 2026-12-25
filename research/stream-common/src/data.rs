@@ -10,6 +10,8 @@ use std::os::unix::fs::FileExt;
 pub struct Bin {
     f: File,
     pub d: usize,
+    /// the row that `row(0)` reads (`open_from`)
+    base: usize,
 }
 impl Bin {
     pub fn open(p: &str) -> Res<Bin> {
@@ -20,12 +22,18 @@ impl Bin {
         if d == 0 || d > 65_536 {
             return Err(format!("{p}: implausible dimension {d} in the header").into());
         }
-        Ok(Bin { f, d })
+        Ok(Bin { f, d, base: 0 })
+    }
+    /// The file from row `first` on: `row(i)` reads row `first + i`, so that a run can use rows that no other run has seen.
+    pub fn open_from(p: &str, first: usize) -> Res<Bin> {
+        let mut b = Bin::open(p)?;
+        b.base = first;
+        Ok(b)
     }
     pub fn bytes(&self, i: usize) -> Vec<u8> {
         let mut b = vec![0u8; self.d * 4];
         self.f
-            .read_exact_at(&mut b, 8 + (i * self.d * 4) as u64)
+            .read_exact_at(&mut b, 8 + ((self.base + i) * self.d * 4) as u64)
             .expect("read row");
         b
     }
@@ -208,6 +216,77 @@ pub fn exact(bin: &Bin, qs: &[Vec<f32>], map: &HashMap<u32, usize>, l2: bool) ->
         .collect()
 }
 
+/// The answers of `exact`, computed without holding the live rows in memory: they are read from the file in blocks (so from the page cache,
+/// which processes share), and the queries are divided over `threads` threads. The arithmetic per row and the order of the rows are those of
+/// `exact`, so the answers are the same.
+pub fn exact_streamed(
+    bin: &Bin,
+    qs: &[Vec<f32>],
+    map: &HashMap<u32, usize>,
+    l2: bool,
+    threads: usize,
+) -> Vec<Vec<u32>> {
+    const BLOCK: usize = 256;
+    let mut rows: Vec<(u32, usize)> = map.iter().map(|(a, b)| (*a, *b)).collect();
+    rows.sort();
+    let d = bin.d;
+    let part = qs.len().div_ceil(threads.max(1)).max(1);
+    let scan = |qs: &[Vec<f32>]| -> Vec<Vec<u32>> {
+        let qqs: Vec<Vec<f32>> = qs
+            .iter()
+            .map(|q| {
+                let qn = if l2 {
+                    1.0
+                } else {
+                    1.0 / dot(q, q).sqrt().max(1e-20)
+                };
+                q.iter().map(|x| x * qn).collect()
+            })
+            .collect();
+        let mut tops: Vec<Vec<(f32, u32)>> = vec![Vec::with_capacity(K + 1); qs.len()];
+        let mut flat = Vec::with_capacity(BLOCK * d);
+        let mut sq = Vec::with_capacity(BLOCK);
+        for block in rows.chunks(BLOCK) {
+            flat.clear();
+            sq.clear();
+            for &(_, pi) in block {
+                let v = bin.row(pi);
+                let inv = if l2 {
+                    1.0
+                } else {
+                    1.0 / dot(&v, &v).sqrt().max(1e-20)
+                };
+                flat.extend(v.iter().map(|x| x * inv));
+                sq.push(dot(&v, &v));
+            }
+            for (qq, top) in qqs.iter().zip(&mut tops) {
+                for (j, row) in flat.chunks_exact(d).enumerate() {
+                    let s = if l2 {
+                        2.0 * dot(qq, row) - sq[j]
+                    } else {
+                        dot(qq, row)
+                    };
+                    if top.len() < K || s > top[K - 1].0 {
+                        top.push((s, block[j].0));
+                        top.sort_by(|a, b| b.0.total_cmp(&a.0));
+                        top.truncate(K);
+                    }
+                }
+            }
+        }
+        tops.iter()
+            .map(|top| top.iter().map(|t| t.1).collect())
+            .collect()
+    };
+    std::thread::scope(|s| {
+        let parts: Vec<_> = qs.chunks(part).map(|c| s.spawn(move || scan(c))).collect();
+        parts
+            .into_iter()
+            .flat_map(|h| h.join().expect("a thread of the exact answers"))
+            .collect()
+    })
+}
+
 pub fn read_queries(path: &str, count: usize) -> Res<Vec<Vec<f32>>> {
     let b = Bin::open(path)?;
     Ok((0..count).map(|i| b.row(i)).collect())
@@ -316,6 +395,41 @@ mod tests {
         let b = vec![1f32; 9];
         assert_eq!(dot(&a, &b), 45.0); // 1 + ... + 9, the ninth coordinate included
         assert_eq!(dot(&[1.0, 2.0, 3.0], &[4.0, 5.0, 6.0]), 32.0);
+    }
+
+    #[test]
+    fn the_streamed_answers_are_those_of_exact() {
+        let p = std::env::temp_dir().join(format!("streamed-{}.bin", std::process::id()));
+        let (n, d) = (3000u32, 16u32);
+        let mut b: Vec<u8> = [n, d].iter().flat_map(|x| x.to_le_bytes()).collect();
+        let mut s = 1u64;
+        for i in 0..n * d {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1);
+            // every seventh row repeats: equal scores must fall the same way
+            let x = if (i / d) % 7 == 0 {
+                (i % d) as f32
+            } else {
+                (s >> 48) as f32 - 3e4
+            };
+            b.extend_from_slice(&x.to_le_bytes());
+        }
+        std::fs::write(&p, b).unwrap();
+        let bin = Bin::open(p.to_str().unwrap()).unwrap();
+        let qs: Vec<Vec<f32>> = (0..23).map(|i| bin.row(i * 7)).collect();
+        let map: HashMap<u32, usize> = (0..n)
+            .map(|i| (i + 1, (i as usize * 17) % n as usize))
+            .collect();
+        for l2 in [false, true] {
+            let want = exact(&bin, &qs, &map, l2);
+            for threads in [1, 3, 64] {
+                assert_eq!(
+                    exact_streamed(&bin, &qs, &map, l2, threads),
+                    want,
+                    "l2 {l2}, {threads} threads"
+                );
+            }
+        }
+        std::fs::remove_file(p).unwrap();
     }
 
     #[test]

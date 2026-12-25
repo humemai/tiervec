@@ -17,6 +17,7 @@
   "add_before_build": true,
   "maintain": true,
   "maintain_concurrent": true,
+  "background_work": true,
   "persist": true,
   "effort_name": "ef: the numCandidates of KnnFloatVectorQuery (the beam of each segment) and, for sq formats, the number of candidates rescored with the float32 vectors",
   "effort_grid": [10, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512],

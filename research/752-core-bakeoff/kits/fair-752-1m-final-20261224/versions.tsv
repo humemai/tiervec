@@ -1,0 +1,4 @@
+# The three tiervec versions: name<TAB>commit (40 hex, on GitHub)<TAB>params of the adapter (JSON)<TAB>NAMED on exactly one line.
+# The NAMED one is the version that is compared with the other libraries. It is marked before the first run and does not move after it.
+# Example (remove the leading #):
+# name1	eed77cb7d50fe618e730a7cda97e863846f6b327	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT"}	NAMED

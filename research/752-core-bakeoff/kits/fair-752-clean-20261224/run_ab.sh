@@ -1,0 +1,689 @@
+#!/usr/bin/env bash
+# One clean comparison at every size, write stream and aging stream, every candidate (humemai/tiervec#752). The Worker starts it as
+# `bash ./run_ab.sh` with OUT=<label>. <size>: 100k or 1m.
+#   build              the driver and tiervec's adapter for each line of versions.tsv (DRIVER_SHA), the other five adapters (ADAPTERS_SHA), their conformance (untimed)
+#   build-pack         after build: what a run needs (driver, adapters, libvsag, OpenBLAS, cpu.txt, checksums, pins) in one archive (untimed)
+#   build-import       on the other host instead of build: takes that archive, checks it, and leaves the same markers, so both run the same bytes (untimed)
+#   data               checks that no earlier run used the rows and queries of the main runs (untimed)
+#   truth-dev          the exact answers of the settings step, on the development rows (untimed)
+#   <setting>-write    one run of a setting of settings.tsv (any number for a library), on the development rows (the settings step)
+#   pick               one setting of each library by the pick rule, and up to TIERVEC_ENTER versions of tiervec, pick.py (needs tiervec-aging.tsv and
+#                      tiervec-1m.tsv; untimed)
+#   pick-1m            chooses between <lib> and <lib>b200 after their round 1 of the 1m write test (untimed)
+#   truth-<size>, truth-aging-<size>
+#                      the exact answers of the main streams on the new files (untimed)
+#   smoke              every name on a small write stream and a small aging stream of the development rows (untimed)
+#   order              prints what runs on this host (PLAN): the claims and the rounds of each block
+#   rehearsal          the whole chain at small scale on development rows, in a work folder and results of its own (untimed)
+#   <name>-<size>-write-<c>-r1..r5, <name>-<size>-aging-<c>-r1..r5
+#                      a main run (timed). <name>: a version of versions.tsv or a library; <c>: core type of the claim, p or e
+#   summary            one table for each size, test, host, and core type; also reads peers/<host>/, the results folder of the other host
+# Nothing is refused for other programs: load.tsv keeps what ran beside each run, env.txt the quota and the KIT_ overrides. A label with a counted
+# run (RAN) made with the present pins is never run again. A run that was killed or stopped from outside writes no RAN: run the label again.
+# A crash of the program is the library's result: it is counted and not repeated.
+# Results: results/$OUT/{result.jsonl, console.txt, env.txt, load.tsv, LINE, HOST, RAN}. Exit: 0 ran, 2 usage, SHA256SUMS, or a bad list, 3 the
+# program failed, 4 precondition (run it again), 5 cpus.
+# shellcheck disable=SC2154 # names with a lower-case part (MEM_rehearsal, REHEARSAL_N_100k, ...) come from config.env
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"; cd "$HERE"
+OUT="${OUT:?OUT names the label}"
+[[ "$OUT" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || { echo "bad label $OUT" >&2; exit 2; }
+sha256sum --quiet -c SHA256SUMS || { echo "the files differ from SHA256SUMS: copy the kit again, never edit it" >&2; exit 2; }
+set -a; . ./config.env; set +a
+export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
+unset CARGO_TARGET_DIR
+: "${WORK:?}"
+R="$HERE/results/$OUT"; mkdir -p "$R"
+refuse() { echo "CLEAN FAIL $1" | tee -a "$R/console.txt" >&2; exit "${2:-4}"; }
+fail() { refuse "$1" "${2:-3}"; }
+mkdir -p "$WORK/tmp"
+case "$(stat -f -c %T "$WORK")" in tmpfs | ramfs) refuse "WORK is in memory ($WORK): its files would count as memory of the runs" ;; esac
+export TMPDIR="$WORK/tmp"
+allowed="$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status)"
+cg="/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)"
+SRC="$WORK/src"
+LIBRARIES="${KIT_LIBRARIES:-faiss qdrant diskann3 vsag rabitq}"
+TREE="$WORK/driver-$DRIVER_SHA"                      # the driver, the tiervec builds, and the streams of the main runs
+FROZEN="$TREE/frozen/research/752-core-bakeoff"; D="$FROZEN/target/release/bakeoff"
+ADAPTERS="$WORK/adapters-$DRIVER_SHA-$ADAPTERS_SHA"  # the five other adapters
+THIRD="$WORK/third"                                  # FAISS, VSAG, and RaBitQ-Library, fetched and built here at x86-64-v3, one folder for each version of an adapter's folder
+tiervec_so() { echo "$TREE/versions/$1/research/752-core-bakeoff/adapters/tiervec/target/release/libbk_tiervec.so"; } # commit
+library_so() { # library
+    case "$1" in
+        qdrant | diskann3) echo "$ADAPTERS/src/research/752-core-bakeoff/adapters/$1/target/release/libbk_$1.so" ;;
+        *) echo "$ADAPTERS/src/research/752-core-bakeoff/adapters/$1/build/libbk_$1.so" ;;
+    esac
+}
+
+# --- the names: versions.tsv, and the five libraries with their picked settings ---
+declare -A DESIGN=() KIND=() COMMIT=() PARAMS=() LINE=() SETTING=() SETLIB=() SETVERSION=() LIB=() CHOSEN=()
+VERSIONS=()
+while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in '' | '#'*) continue ;; esac
+    [[ "$line" != *$'\t\t'* ]] || refuse "versions.tsv: one tab between the columns: $line" 2
+    IFS=$'\t' read -r name commit params design _ <<< "$line"
+    [[ "$name" =~ ^[a-z0-9]+$ ]] && [[ " $LIBRARIES tiervec summary pick order smoke truth build data rehearsal " != *" $name "* && "$name" != *b200 ]] || refuse "versions.tsv: bad name '$name'" 2
+    [[ "${design:-}" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || refuse "versions.tsv: $name: the fourth column is its design, a short name" 2
+    [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || refuse "versions.tsv: $name: the commit is 40 hex digits" 2
+    [[ "$params" == \{*\} ]] || refuse "versions.tsv: $name: the params are one JSON object" 2
+    [ -z "${KIND[$name]:-}" ] || refuse "$name is listed twice" 2
+    KIND[$name]=version; COMMIT[$name]="$commit"; PARAMS[$name]="$params"; DESIGN[$name]="$design"; VERSIONS+=("$name")
+    LINE[$name]="$name $commit $params driver $DRIVER_SHA"
+done < versions.tsv
+[ "${#VERSIONS[@]}" -ge 1 ] && [ "${#VERSIONS[@]}" -le 30 ] || refuse "versions.tsv: 1 to 30 versions, found ${#VERSIONS[@]}" 2
+while IFS=$'\t' read -r name lib params || [ -n "$name" ]; do # name<TAB>library<TAB>params, any number of lines for a library
+    case "$name" in '' | '#'*) continue ;; esac
+    [[ " $LIBRARIES " == *" $lib "* && "$name" =~ ^$lib(-[a-z0-9]+)+$ && "$params" == \{*\} ]] || refuse "settings.tsv: bad line of '$name' (<library>-<id>, library, JSON, one tab between)" 2
+    [ -z "${SETTING[$name]:-}" ] || refuse "settings.tsv: $name is there twice" 2
+    SETTING[$name]="$params"; SETLIB[$name]="$lib" # the library is the second column: a name may have more dashes
+done < settings.tsv
+# tiervec's candidates are the versions of versions.tsv: each is a setting of library tiervec, run with its own commit
+for v in "${VERSIONS[@]}"; do SETTING[tiervec-$v]="${PARAMS[$v]}"; SETLIB[tiervec-$v]=tiervec; SETVERSION[tiervec-$v]="$v"; done
+has_setting() { [[ " ${SETLIB[*]} " == *" $1 "* ]]; } # library
+core_of() { local x; for x in $SETTING_CORES; do [ "${x%:*}" != "$1" ] || echo "${x#*:}"; done; } # library : p or e, from config.env
+for l in $LIBRARIES tiervec; do [[ "$(core_of "$l")" =~ ^[pe]$ ]] || refuse "config.env: SETTING_CORES gives $l no one core type" 2; done
+setting_line() { # setting [core] : a tiervec setting records its version's commit too; core: p or e, without it the library's usual one
+    local c=""; [ "${SETLIB[$1]}" != tiervec ] || c=" commit ${COMMIT[${SETVERSION[$1]}]}"
+    echo "$1 ${SETTING[$1]} driver $DRIVER_SHA adapters $ADAPTERS_SHA n $TUNE_N ops ${TUNE_OPS:-default} seed $TUNE_SEED scored $DEV_SCORED_FIRST+$SCORED effort $DEV_EFFORT_FIRST+$EFFORT core ${2:-$(core_of "${SETLIB[$1]}")}$c"
+}
+pins() { echo "$DRIVER_SHA $ADAPTERS_SHA $TIERVEC_ENTER $(sha256sum < settings.tsv | cut -c1-16) $(cat tiervec-aging.tsv 2> /dev/null | sha256sum | cut -c1-16) $(cat tiervec-1m.tsv 2> /dev/null | sha256sum | cut -c1-16)"; }
+chosen_is_current() { [ -f "$HERE/results/pick-1m/chosen.tsv" ] && [ "$(cat "$HERE/results/pick-1m/PINS" 2> /dev/null)" = "$(pins)" ]; }
+# the versions that the pick chose from, as they were then: one added later leaves the pick as it is, a changed line does not
+candidates_stand() {
+    local v c p d
+    [ -s "$HERE/results/pick/CANDIDATES" ] || return 1
+    while IFS=$'\t' read -r v c p d; do [ "${COMMIT[$v]:-} ${PARAMS[$v]:-} ${DESIGN[$v]:-}" = "$c $p $d" ] || return 1; done < "$HERE/results/pick/CANDIDATES"
+}
+picked_is_current() { [ -s "$HERE/results/pick/picked.tsv" ] && [ "$(cat "$HERE/results/pick/PINS" 2> /dev/null)" = "$(pins)" ] && candidates_stand; }
+if [ -f "$TREE/IMPORTED" ]; then
+    libs=""; while IFS= read -r d; do [ -z "$d" ] || libs="$libs${libs:+:}$WORK/$d"; done < "$TREE/IMPORTED"
+    export LD_LIBRARY_PATH="$libs"
+fi
+loaded() { ldd "$1" | awk '$2 == "=>" && $3 ~ /^\// {print $3}'; } # the shared libraries a file loads here
+in_work() { loaded "$1" | while IFS= read -r x; do x="$(realpath -s "$x")"; [[ "$x" != "$WORK"/* ]] || echo "$x"; done; } # those of the work folder
+programs() { # the driver and every adapter of the present names, each built (check-cpu.sh passes when it is given none)
+    local s l so
+    echo "$D"
+    for s in "${VERSIONS[@]}"; do so_of "$s"; done
+    for l in $LIBRARIES; do library_so "$l"; done
+}
+foreign() { # file : a library it loads that must come from the work folder and does not, or one that is missing
+    ldd "$1" | grep 'not found' || true
+    loaded "$1" | while IFS= read -r x; do
+        x="$(realpath -s "$x")"
+        case "$x" in "$WORK"/*) ;; *openblas* | *vsag*) echo "$x is not the kit's" ;; /lib/* | /lib64/* | /usr/lib/* | /usr/lib64/*) ;; *) echo "$x is outside the work folder and the system" ;; esac
+    done
+}
+NAMES=() # after the pick: up to TIERVEC_ENTER versions of tiervec (the lead is `tiervec`, the others tiervec-<version>) and the five libraries
+if picked_is_current; then
+    while IFS=$'\t' read -r name lib params version; do
+        PARAMS[$name]="$params"; NAMES+=("$name")
+        if [ "$lib" = tiervec ]; then
+            KIND[$name]=version; COMMIT[$name]="${COMMIT[$version]}"; LINE[$name]="$name ${COMMIT[$name]} $params driver $DRIVER_SHA"
+        else
+            KIND[$name]=library; LIB[$name]="$lib"; LINE[$name]="$name $params driver $DRIVER_SHA adapters $ADAPTERS_SHA"
+        fi
+    done < "$HERE/results/pick/picked.tsv"
+    if chosen_is_current; then
+        while IFS=$'\t' read -r lib name; do CHOSEN[$lib]="$name"; done < "$HERE/results/pick-1m/chosen.tsv"
+    fi
+else
+    NAMES=("${VERSIONS[@]}")
+    for l in $LIBRARIES; do NAMES+=("$l"); done
+fi
+so_of() { if [ "${KIND[$1]:-library}" = version ]; then tiervec_so "${COMMIT[$1]}"; else library_so "${LIB[$1]:-$1}"; fi; } # name or library
+
+MAIN_RANGES=(--first-scored-query "$SCORED_FIRST" --scored-queries "$SCORED" --first-tune-query "$EFFORT_FIRST" --tune-queries "$EFFORT")
+DEV_RANGES=(--first-scored-query "$DEV_SCORED_FIRST" --scored-queries "$SCORED" --first-tune-query "$DEV_EFFORT_FIRST" --tune-queries "$EFFORT")
+data_line() { echo "pool $POOL_SOURCE queries $QUERIES_SOURCE rows $NEW_START+$NEW_ROWS used $USED_RANGES scored $SCORED_FIRST+$SCORED effort $EFFORT_FIRST+$EFFORT used $USED_QUERIES"; }
+data_checked() { [ "$(cat "$HERE/results/data/OK" 2> /dev/null)" = "$(data_line)" ]; }
+# the exact answers and the aging pools: one folder for each form of the driver's own sources. A commit that moves the pins and leaves these alone reuses them.
+TRUTHS="$WORK/truth-$(cat "$TREE/KEY" 2> /dev/null || echo unbuilt)"
+# A truth file's name carries its rows and query ranges: one made with other ranges is not found (the driver would refuse it as the run's own failure)
+files_key() { echo "$*" | sha256sum | cut -c1-8; }
+FROM="f$(files_key "$POOL_SOURCE" "$QUERIES_SOURCE" "$NEW_ROWS")" # NEW_ROWS too: a file is checked against it when made
+MAIN_AT="$FROM-r$NEW_START-q$SCORED_FIRST+$SCORED-e$EFFORT_FIRST+$EFFORT"
+TRUTH_DEV="$TRUTHS/truth-dev-$TUNE_N-${TUNE_OPS:-default}-s$TUNE_SEED-f$(files_key "$POOL_DEV" "$QUERIES_SOURCE")-q$DEV_SCORED_FIRST+$SCORED-e$DEV_EFFORT_FIRST+$EFFORT.bin"
+AGING_DEV="$TRUTHS/aging-dev-$TUNE_N-$AGING_OPS_100k-s$TUNE_SEED-w$SETTLE_100k-f$(files_key "$POOL_DEV")"
+TRUTH_DEV_AGING="$AGING_DEV-truth-f$(files_key "$QUERIES_SOURCE")-q$DEV_SCORED_FIRST+$SCORED-e$DEV_EFFORT_FIRST+$EFFORT.bin"
+setting_aging_line() { # setting core : the aging run of a setting on development rows
+    local c=""; [ "${SETLIB[$1]}" != tiervec ] || c=" commit ${COMMIT[${SETVERSION[$1]}]}"
+    echo "$1 ${SETTING[$1]} driver $DRIVER_SHA adapters $ADAPTERS_SHA n $TUNE_N aging $AGING_OPS_100k settle $SETTLE_100k seed $TUNE_SEED scored $DEV_SCORED_FIRST+$SCORED effort $DEV_EFFORT_FIRST+$EFFORT core $2$c"
+}
+size_vars() { # size : N, WRITE_OPS, AGING_OPS, SETTLE, TRUTH, AGING_POOL, TRUTH_AGING of it
+    [[ " $SIZES " == *" $1 "* ]] || refuse "no size $1 in config.env" 2
+    local v
+    v="N_$1"; N="${!v}"; v="WRITE_OPS_$1"; WRITE_OPS="${!v}"; v="AGING_OPS_$1"; AGING_OPS="${!v}"; v="SETTLE_$1"; SETTLE="${!v}"
+    TRUTH="$TRUTHS/truth-write-$N-${WRITE_OPS:-default}-s$SEED-$MAIN_AT.bin"
+    v="AGING_LONG_OPS_$1"; LONG_OPS="${!v:-}"
+    aging_files "$AGING_OPS"
+}
+aging_files() { # ops : the aging pool and the exact answers of a stream of this length
+    AGING_POOL="$TRUTHS/aging-pool-$N-$1-s$SEED-w$SETTLE-$FROM-r$NEW_START.bin"
+    TRUTH_AGING="$TRUTHS/truth-aging-$N-$1-s$SEED-w$SETTLE-$MAIN_AT.bin"
+}
+long_stream() { # size : the long aging run's operations and files take the place of the aging run's
+    [ -n "$LONG_OPS" ] || refuse "no long aging run at $1" 2
+    AGING_OPS="$LONG_OPS"; aging_files "$AGING_OPS"
+}
+sizes() { # size [test] : what a main run's line records of it
+    size_vars "$1"
+    [ "${2:-}" != aginglong ] || long_stream "$1"
+    echo "size $1 n $N write ${WRITE_OPS:-default} aging $AGING_OPS settle $SETTLE seed $SEED rows $NEW_START+$NEW_ROWS scored $SCORED_FIRST+$SCORED effort $EFFORT_FIRST+$EFFORT"
+}
+
+# --- the load of other programs: busy CPU time of the host minus the CPU time of this job's own control group ---
+busy() { awk '/^cpu /{print $2+$3+$4+$7+$8+$9}' /proc/stat; }
+own() { awk '$1=="usage_usec"{print $2}' "$cg/cpu.stat" 2> /dev/null || echo 0; }
+snap() { echo "$(date +%s.%N) $(busy) $(own)"; }
+other_cores() { # snapshot before, snapshot after
+    awk -v a="$1" -v b="$2" -v hz="$(getconf CLK_TCK)" 'BEGIN{split(a,x," "); split(b,y," "); t=y[1]-x[1]; if(t<=0)t=1; o=((y[2]-x[2])/hz-(y[3]-x[3])/1e6)/t; printf "%.2f\n", o<0?0:o}'
+}
+watch_load() { # one line a minute, and one for the rest at the end (also for a run shorter than a minute): seconds, other cores, loadavg
+    local a b s start n=0; a="$(snap)"; start="${a%%.*}"
+    window() { b="$(snap)"; s=$((${b%%.*} - start)); echo -e "$s\t$(other_cores "$a" "$b")\t$(cut -d' ' -f1-3 /proc/loadavg)"; a="$b"; n=$((n + 1)); }
+    trap 'kill "${nap:-}" 2> /dev/null || true; b="$(snap)"; [ "$n" -gt 0 ] && [ $((${b%%.*} - ${a%%.*})) -lt 20 ] || window; exit 0' TERM
+    while :; do sleep 60 & nap=$!; wait "$nap"; window; done
+}
+
+run_one() { # name params threads seed mix n ops pool queries truth out extra... : one run; the label in the result line is $LABEL
+    local s="$1" params="$2" threads="$3" seed="$4" mix="$5" n="$6" ops="$7" p="$8" qf="$9" t="${10}" o="${11}" w rc=0; shift 11
+    w="$WORK/run/$OUT-$s"; rm -rf "${w:?}"; mkdir -p "$w"
+    TMPDIR="$w" "$D" run --adapter "$(so_of "$s")" --pool "$p" --queries "$qf" --truth "$t" --n "$n" ${ops:+--ops "$ops"} --seed "$seed" --mix "$mix" --metric cos \
+        --threads "$threads" --effort-grid "$EFFORT_GRID" --label "${LABEL:-$s}" --params "$params" --work "$w" --out "$o" "$@" >> "$R/console.txt" 2>&1 || rc=$?
+    rm -rf "${w:?}"; return "$rc"
+}
+deleted_back() { grep -q '"violations_deleted_returned":[1-9]' "$1"; }
+claim() { # cpu core(p|e) memory_gb expect_gb : within a table every claim is the same
+    [ "$allowed" = "${HUMEM_HOST_CPUS:-}" ] || refuse "cpus $allowed, given ${HUMEM_HOST_CPUS:-none}" 5
+    local q="${HUMEM_HOST_CPU:-}" type_file=/sys/devices/cpu_core/cpus stray max
+    [ "${q%.0}" = "$1" ] || refuse "the claim must be $1 cpu, is ${HUMEM_HOST_CPU:-none}" 5
+    CORE="$2"; local MEM_GB="$3" EXPECT_GB="$4"
+    max="$(cat "$cg/memory.max" 2> /dev/null || echo unknown)"
+    # the limit itself, not only what the claim says: cpu.max of the job's control group is quota and period (expect_cpu only tells the Tower what to count)
+    [ -n "${KIT_ANY_CPUS:-}" ] || awk -v c="$1" '{exit !($1 != "max" && $1 == c * $2)}' "$cg/cpu.max" 2> /dev/null || refuse "the control group's cpu.max is $(cat "$cg/cpu.max" 2> /dev/null || echo unknown), not a limit of $1 cpu" 5
+    if [ -z "${KIT_ANY_MEM:-}" ]; then
+        awk -v a="${HUMEM_HOST_MEMORY_GB:-0}" -v b="$MEM_GB" 'BEGIN{exit !(a+0==b+0)}' || refuse "the claim must have memory_gb $MEM_GB, has ${HUMEM_HOST_MEMORY_GB:-none}" 5
+        awk -v a="${HUMEM_HOST_EXPECT_GB:-0}" -v b="$EXPECT_GB" 'BEGIN{exit !(a+0==b+0)}' || refuse "the claim must have expect_gb $EXPECT_GB, has ${HUMEM_HOST_EXPECT_GB:-none}" 5
+        [ "$max" = "$(awk -v g="$MEM_GB" 'BEGIN{printf "%.0f", g*1024*1024*1024}')" ] || refuse "the control group's memory.max is $max, not the $MEM_GB GiB of config.env" 5
+    fi
+    [ -z "${KIT_ANY_CPUS:-}" ] || return 0
+    [ "$2" = p ] || type_file=/sys/devices/cpu_atom/cpus
+    [ -r "$type_file" ] || refuse "this host does not list its core types ($type_file)" 5
+    cpu_list() { echo "$1" | awk -F, '{for(i=1;i<=NF;i++){n=split($i,a,"-"); for(c=a[1];c<=a[n];c++) print c}}'; }
+    stray="$(grep -vxFf <(cpu_list "$(cat "$type_file")") <(cpu_list "$allowed") || true)"
+    [ -z "$stray" ] || refuse "the claim has cpus of another core type than $2: $allowed" 5
+}
+timed() { # line name params threads seed mix n ops pool queries truth : a counted run with the load beside it
+    local line="$1" s="$2" rc=0 a b mon; shift
+    [ ! -f "$R/RAN" ] || [ "$(cat "$R/LINE")" != "$line" ] || refuse "$OUT has a counted run already"
+    exec 9> "$R/lock"; flock -n 9 || refuse "$OUT is running already"
+    rm -f "${R:?}/RAN"
+    [ ! -f "$R/env.txt" ] || cat "$R/env.txt" >> "$R/attempts.log"
+    { date -Is; hostname; echo "label $OUT driver $DRIVER_SHA adapters $ADAPTERS_SHA quota ${HUMEM_HOST_CPU:-none} cpus $allowed"; echo "line $line"
+      echo "counted: expect_cpu ${HUMEM_HOST_EXPECT_CPU:-none}"; echo "resources: cpu ${HUMEM_HOST_CPU:-none}, core type $CORE, cpu.max $(cat "$cg/cpu.max" 2> /dev/null || echo unknown), memory.max $(cat "$cg/memory.max" 2> /dev/null || echo unknown), memory_gb ${HUMEM_HOST_MEMORY_GB:-none}, expect_gb ${HUMEM_HOST_EXPECT_GB:-none}, threads $3, WORK $WORK on device $(stat -c %d "$WORK")"
+      echo "KIT overrides: $(env | grep '^KIT_' | sort | tr '\n' ' ')"; cat /proc/loadavg
+      grep -E 'MemTotal|MemAvailable' /proc/meminfo; sha256sum "$D" "$(so_of "$s")"; in_work "$(so_of "$s")" | xargs -r sha256sum; } > "$R/env.txt"
+    echo "$line" > "$R/LINE"; echo "$HOST_LABEL" > "$R/HOST"; : > "$R/result.jsonl"
+    watch_load > "$R/load.tsv" 9>&- & mon=$!
+    local said; said=$(stat -c %s "$R/console.txt" 2> /dev/null || echo 0) # this attempt's output starts here
+    held() { echo "quota $1: $(grep -E '^(nr_periods|nr_throttled|throttled_usec) ' "$cg/cpu.stat" 2> /dev/null | tr '\n' ' ')" >> "$R/env.txt"; }
+    held "before the run"; a="$(snap)"
+    LABEL="$OUT" run_one "$@" "$R/result.jsonl" --cpus "$allowed" "${EXTRA[@]}" 9>&- || rc=$?
+    b="$(snap)"; held "after the run"; kill "$mon" 2> /dev/null || true; wait "$mon" 2> /dev/null || true
+    echo "other cores during the run: mean $(other_cores "$a" "$b"), loadavg after $(cat /proc/loadavg)" >> "$R/env.txt"
+    echo "driver exit $rc; memory.events: $(tr '\n' ' ' < "$cg/memory.events" 2> /dev/null)" >> "$R/env.txt"
+    case "$rc" in 129 | 130 | 137 | 143) fail "$s: killed from outside (a stop, or the claim's memory): not counted, run it again" 4 ;; 2) fail "$s: the driver refused its arguments: not counted" 4 ;; esac
+    if [ "$rc" != 0 ] && tail -c "+$((said + 1))" "$R/console.txt" | grep -E 'No space left on device|Disk quota exceeded|Input/output error' > /dev/null; then fail "$s: the disk failed, not the library: not counted, run it again" 4; fi
+    if [ "$rc" != 0 ] || [ "$(wc -l < "$R/result.jsonl")" != 1 ]; then echo "program failed" > "$R/RAN"; fail "$s: no result row (exit $rc)"; fi
+    ! deleted_back "$R/result.jsonl" || { echo "a deleted row came back" > "$R/RAN"; fail "$s: a deleted row came back"; }
+    echo "result" > "$R/RAN"
+}
+gen() { # pool queries n ops mix seed out extra...
+    local p="$1" qf="$2" n="$3" ops="$4" mix="$5" seed="$6" o="$7"; shift 7
+    "$D" gen --pool "$p" --queries "$qf" --n "$n" ${ops:+--ops "$ops"} --mix "$mix" --metric cos --seed "$seed" --out "$o.tmp" "$@" >> "$R/console.txt" 2>&1 && mv "$o.tmp" "$o"
+}
+aging_pool() { # source n ops seed settle out extra...
+    local src="$1" n="$2" ops="$3" seed="$4" settle="$5" o="$6"; shift 6
+    "$D" aging-pool --pool "$src" --out "$o.tmp" --n "$n" --ops "$ops" --seed "$seed" --settle-ops "$settle" "$@" >> "$R/console.txt" 2>&1 && mv "$o.tmp" "$o"
+}
+# a RaBitQ row whose settings run outgrew its reserve runs again as <row>-room with a larger one, which stands in its place in the pick (pick.py)
+room_rows() {
+    local s p d c
+    for s in "${!SETTING[@]}"; do
+        [ "${SETLIB[$s]}" = rabitq ] && [[ "$s" != *-room ]] || continue
+        c="$(core_of rabitq)" # run 1 and every repeat on the usual core type: the runs a pick reads
+        for d in "$HERE/results/$s-write" "$HERE/results/$s-write-$c-r"[2-5]; do
+            [ -f "$d/RAN" ] && [ "$(cat "$d/LINE")" = "$(setting_line "$s" "$c")" ] || continue
+            p="$(uv run --no-project python -I -B "$HERE/pick.py" room "$d" "${SETTING[$s]}")" || refuse "${d##*/}: cannot read its result"
+            [ -z "$p" ] || { SETTING[$s-room]="$p"; SETLIB[$s-room]=rabitq; break; }
+        done
+        [ -z "${SETTING[$s-room]:-}" ] || continue
+        for d in "$HERE/results/$s-aging-$c-r"[1-3]; do # its aging runs on development rows too
+            [ -f "$d/RAN" ] && [ "$(cat "$d/LINE")" = "$(setting_aging_line "$s" "$c")" ] || continue
+            p="$(uv run --no-project python -I -B "$HERE/pick.py" room "$d" "${SETTING[$s]}")" || refuse "${d##*/}: cannot read its result"
+            [ -z "$p" ] || { SETTING[$s-room]="$p"; SETLIB[$s-room]=rabitq; break; }
+        done
+    done
+}
+type_word() { if [ "$1" = p ]; then echo performance; else echo efficiency; fi; }
+host_of() { local v="HOST_$1"; echo "${!v}"; } # size
+check_settings() { uv run --no-project python -I -B "$HERE/pick.py" check settings.tsv >> "$R/console.txt" 2>&1 || { tail -n 3 "$R/console.txt"; refuse "settings.tsv is refused" 2; }; }
+main_runs() { # a counted run of the main rounds (not a repeat of a settings run)
+    local s; for s in $SIZES; do ! compgen -G "$HERE/results/*-$s-*-r[1-5]/RAN" > /dev/null || return 0; done; return 1; }
+
+EXTRA=()
+[[ "$OUT" != smoke && "$OUT" != *-write && ! "$OUT" =~ -r[1-5]$ ]] || [ ! -f "$TREE/IMPORTING" ] || refuse "the last build-import did not finish: run OUT=build-import again"
+# a settings run: <setting>-write on the library's usual core type (its run 1), and <setting>-write-<p|e>-r<2..5>, the same run again on the named core type
+SET_NAME=""; SET_CORE=""; KIND_OF_OUT="$OUT"
+if [[ "$OUT" =~ ^(.+)-write-([pe])-r[2-5]$ ]]; then
+    n="${BASH_REMATCH[1]}"; c="${BASH_REMATCH[2]}"
+    [[ "$n" =~ -[0-9]+[km]$ ]] || { SET_NAME="$n"; SET_CORE="$c"; KIND_OF_OUT=repeat-of-write; } # with a size it is a main run
+elif [[ "$OUT" == *-write ]]; then SET_NAME="${OUT%-write}"; fi
+# the aging run of a setting on development rows: <setting>-aging-<p|e>-r<1..3> (with a size it is a main run)
+if [[ "$OUT" =~ ^(.+)-aging-([pe])-r[1-3]$ ]]; then
+    n="${BASH_REMATCH[1]}"; c="${BASH_REMATCH[2]}"
+    [[ "$n" =~ -[0-9]+[km]$ ]] || { SET_NAME="$n"; SET_CORE="$c"; KIND_OF_OUT=setting-aging; }
+fi
+
+case "$KIND_OF_OUT" in
+    build)
+        check_settings
+        [ ! -f "$TREE/IMPORTED" ] || refuse "this work folder holds an imported build: build does not write over it" 2
+        exec 9> "$WORK/build.lock"; flock -n 9 || refuse "another build is going"
+        export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" JOBS="${JOBS:-4}"
+        [[ "$DRIVER_SHA" =~ ^[0-9a-f]{40}$ && "$ADAPTERS_SHA" =~ ^[0-9a-f]{40}$ ]] || refuse "DRIVER_SHA and ADAPTERS_SHA are 40 hex digits" 2
+        [ -d "$SRC/.git" ] || git clone -q "$REPO" "$SRC" || refuse "cannot clone $REPO"
+        git -C "$SRC" fetch -q origin || refuse "cannot fetch from $REPO"
+        have() { git -C "$SRC" cat-file -e "$1^{commit}" 2> /dev/null || git -C "$SRC" fetch -q origin "$1" || fail "commit $1 is not on GitHub"; }
+        third_key() { local t; t="$(git -C "$SRC" ls-tree -r "$1" 2> /dev/null | grep -E $'\t(PIN|fetch\\.sh|build-deps\\.sh|patches/.*|.*\\.patch)$')" || t="none $1"; echo "$t" | sha256sum | cut -c1-16; }
+        crate() { (cd "$1" && cargo build --release --locked) >> "$R/build.log" 2>&1; } # from the crate's folder: its rust-toolchain.toml names the compiler
+        conform() { "$D" conformance --adapter "$1" --work "$WORK/tmp" --params "$3" > "$R/conformance-$2.txt" 2>&1 || fail "conformance of $2"; } # so name params
+        unpack() { # folder commit:path... : moved into place when complete
+            local to="$1" x; shift
+            [ -d "$to" ] && return 0
+            rm -rf "${to:?}.new"; mkdir -p "$to.new"
+            for x in "$@"; do have "${x%%:*}"; git -C "$SRC" archive "${x%%:*}" "${x#*:}" | tar -x -C "$to.new" || fail "sources $x"; done
+            mv "$to.new" "$to"
+        }
+        mkdir -p "$TREE/versions"
+        unpack "$TREE/frozen" "$DRIVER_SHA:research"
+        a_=research/752-core-bakeoff
+        git -C "$SRC" ls-tree "$DRIVER_SHA" "$a_/src" "$a_/include" "$a_/Cargo.toml" "$a_/Cargo.lock" "$a_/rust-toolchain.toml" research/stream-common | sha256sum | cut -c1-16 > "$TREE/KEY"
+        date -Is > "$TREE/BUILT_HERE"
+        crate "$FROZEN" || { tail -n 30 "$R/build.log"; fail "build of the driver"; }
+        for s in "${VERSIONS[@]}"; do
+            c="${COMMIT[$s]}"; v="$TREE/versions/$c"; [ ! -f "$v/BUILT" ] || continue
+            # the adapter of DRIVER_SHA beside rust/ of the version's commit
+            unpack "$v" "$c:rust" "$DRIVER_SHA:research/752-core-bakeoff/adapters" "$DRIVER_SHA:research/752-core-bakeoff/include"
+            TIERVEC_COMMIT="$c" crate "$v/research/752-core-bakeoff/adapters/tiervec" || { tail -n 30 "$R/build.log"; fail "build of $s ($c)"; }
+            conform "$(tiervec_so "$c")" "$s" '{}'; : > "$v/BUILT"
+        done
+        have "$ADAPTERS_SHA"
+        git -C "$SRC" diff --quiet "$DRIVER_SHA" "$ADAPTERS_SHA" -- research/752-core-bakeoff/include || refuse "the adapter interface differs between DRIVER_SHA and ADAPTERS_SHA"
+        a=research/752-core-bakeoff
+        unpack "$ADAPTERS/src" "$ADAPTERS_SHA:$a/adapters" "$ADAPTERS_SHA:$a/include"
+        for l in $LIBRARIES; do
+            [ ! -f "$ADAPTERS/$l.BUILT" ] || continue
+            dir="$ADAPTERS/src/$a/adapters/$l"
+            case "$l" in
+                qdrant | diskann3) crate "$dir" ;;
+                *)  # the library's sources at the commit of the adapter's PIN, built at the level of every candidate (the adapter's scripts set it). Kept by
+                    # what they depend on, so that a change of the adapter alone rebuilds the adapter alone
+                    root="${l^^}_ROOT"
+                    key="$(third_key "$ADAPTERS_SHA:$a/adapters/$l")"
+                    at="$THIRD/$l-$key"
+                    # a folder that an earlier form of this kit built from the same files is taken where it is (its libraries name their own paths)
+                    for old in "$WORK"/third/"$l"-* "$WORK"/third-*/"$l"; do
+                        [ -d "$old" ] && [ ! -d "$at" ] || continue
+                        was="${old##*/$l-}"; [ "$was" != "$old" ] || { was="${old%/$l}"; was="${was##*/third-}:$a/adapters/$l"; }
+                        [ "$(cat "$old/.kit-key" 2> /dev/null || third_key "$was")" != "$key" ] || at="$old"
+                    done
+                    echo "$l: third-party folder $at" >> "$R/console.txt"
+                    (
+                        export "$root=$at"
+                        if [ "$(cat "$at/.kit-key" 2> /dev/null)" != "$key" ]; then
+                            bash "$dir/fetch.sh" && { [ "$l" = rabitq ] || bash "$dir/build-deps.sh"; } && echo "$key" > "$at/.kit-key"
+                        fi && make -B -C "$dir"
+                    ) >> "$R/build.log" 2>&1 ;;
+            esac || { tail -n 30 "$R/build.log"; fail "build of $l"; }
+            params='{}'; [ "$l" != faiss ] || params='{"index":"hnswsq","rerank_k":2000}'
+            conform "$(library_so "$l")" "$l" "$params"
+            : > "$ADAPTERS/$l.BUILT"
+        done
+        for s in "${NAMES[@]}"; do [ -s "$(so_of "$s")" ] || continue; echo "$s $(sha256sum < "$(so_of "$s")" | cut -c1-16) $(so_of "$s")"; done | tee -a "$R/console.txt"
+        # every candidate at the same CPU level: what each was compiled for, and what its library chose here at run time
+        rm -f "${R:?}/cpu.txt"
+        # every library's adapter is named (check-cpu.sh passes when it is given none)
+        mapfile -t built < <(programs | tail -n +2)
+        for so in "${built[@]}"; do [ -s "$so" ] || fail "no adapter $so"; done
+        bash "$ADAPTERS/src/$a/adapters/check-cpu.sh" "$D" "${built[@]}" > "$R/cpu.txt.tmp" 2>&1 || { cat "$R/cpu.txt.tmp"; fail "a candidate is not built at the common CPU level"; }
+        { grep '^flags ' "$R/build.log" | sort -u || true; cat "$R/cpu.txt.tmp"; } > "$R/cpu.txt"; rm -f "${R:?}/cpu.txt.tmp"; cat "$R/cpu.txt" ;;
+    rehearsal)
+        [ -x "$D" ] && [ -s "$HERE/results/build/cpu.txt" ] || refuse "run OUT=build first"
+        claim "$CLAIM_CPU" p "$MEM_rehearsal" "$EXPECT_rehearsal"
+        # a copy of the kit with a work folder and results of its own; the builds are the kit's, read only, through links. No main run reads any of it
+        exec 8> "$WORK/rehearsal.lock"; flock -n 8 || refuse "another rehearsal is going"
+        d="$WORK/rehearsal"; rm -rf "${d:?}"; mkdir -p "$d/kit/results/build" "$d/work"
+        cp README.txt config.env run_ab.sh data.py order.py pick.py pins.sh summary.py "$d/kit/"
+        cp "$HERE/results/build/cpu.txt" "$d/kit/results/build/"
+        for x in "$TREE" "$ADAPTERS" "$THIRD"; do [ ! -e "$x" ] || ln -s "$x" "$d/work/$(basename "$x")"; done
+        # one setting of each library, two versions of tiervec, and version-test figures that are made up: the choice means nothing here
+        awk -F'\t' '/^#/ || !seen[$2]++' settings.tsv > "$d/kit/settings.tsv"
+        two=(base); for v in "${VERSIONS[@]}"; do [ "$v" = base ] || { two+=("$v"); break; }; done
+        for v in "${two[@]}"; do printf '%s\t%s\t%s\t%s\n' "$v" "${COMMIT[$v]}" "${PARAMS[$v]}" "${DESIGN[$v]}"; done > "$d/kit/versions.tsv"
+        for v in "${two[@]}"; do printf '%s\t0.97\t1.0\n' "$v"; done > "$d/kit/tiervec-aging.tsv"
+        for v in "${two[@]}"; do printf '%s\t0.97\t1.0\t1.0\t10\t100\n' "$v"; done > "$d/kit/tiervec-1m.tsv"
+        (cd "$d/kit" && sha256sum README.txt config.env run_ab.sh data.py order.py pick.py pins.sh settings.tsv summary.py > SHA256SUMS)
+        first="$REHEARSAL_FIRST_ROW"; end=$((first + REHEARSAL_ROWS))
+        under=(env "KIT_WORK=$d/work" KIT_ANY_MEM=1 KIT_ANY_CPUS=1 "KIT_PICK_HOST=$HOST_LABEL" "KIT_HOST_100k=$HOST_LABEL" "KIT_HOST_1m=$HOST_LABEL"
+            "KIT_NEW_START=$first" "KIT_NEW_ROWS=$REHEARSAL_ROWS" "KIT_USED_RANGES=$end:$((end + 1))"
+            "KIT_SCORED_FIRST=$DEV_SCORED_FIRST" "KIT_EFFORT_FIRST=$DEV_EFFORT_FIRST" KIT_USED_QUERIES=0:500
+            "KIT_TUNE_N=$REHEARSAL_TUNE_N" "KIT_N_100k=$REHEARSAL_N_100k" "KIT_AGING_OPS_100k=$REHEARSAL_AGING_OPS_100k" "KIT_SETTLE_100k=$REHEARSAL_SETTLE_100k"
+            "KIT_N_1m=$REHEARSAL_N_1m" "KIT_AGING_OPS_1m=$REHEARSAL_AGING_OPS_1m" "KIT_AGING_LONG_OPS_1m=$REHEARSAL_AGING_LONG_OPS_1m" "KIT_SETTLE_1m=$REHEARSAL_SETTLE_1m")
+        labels=(data truth-dev truth-dev-aging)
+        while IFS=$'\t' read -r name _; do case "$name" in '' | '#'*) ;; *) labels+=("$name-write") ;; esac; done < "$d/kit/settings.tsv"
+        for v in "${two[@]}"; do labels+=("tiervec-$v-write"); done
+        s1="$(awk -F'\t' '!/^#/ && NF {print $1; exit}' "$d/kit/settings.tsv")"
+        labels+=("$s1-write-e-r2" "$s1-write-p-r2") # repeats on both core types: one of them is a second run of the pick's median
+        labels+=("$s1-aging-p-r1") # one aging run of a setting
+        labels+=(pick smoke order truth-100k truth-aging-100k truth-aging-1m)
+        read -r -a timed_ones <<< "$REHEARSAL_RUNS"
+        [[ " $REHEARSAL_RUNS " != *-1m-write-* ]] || labels+=(truth-1m)
+        [[ " $REHEARSAL_RUNS " != *-1m-aginglong-* ]] || labels+=(truth-aginglong-1m)
+        labels+=("${timed_ones[@]}" summary)
+        step() { # label
+            local began=$SECONDS
+            "${under[@]}" "OUT=$1" bash "$d/kit/run_ab.sh" < /dev/null >> "$R/console.txt" 2>&1 || { local st=$?; tail -n 15 "$R/console.txt"; fail "rehearsal: $1 (its files: $d/kit/results/$1)" "$st"; }
+            echo "rehearsal: $1 passed in $((SECONDS - began)) s" | tee -a "$R/console.txt"
+        }
+        for x in "${labels[@]}"; do
+            if [ "$x" = pick ]; then # a RaBitQ row that outgrew its reserve runs again with a larger one before the pick, as in the real chain
+                while IFS=$'\t' read -r name lib params; do
+                    [ "$lib" = rabitq ] || continue
+                    p="$(uv run --no-project python -I -B "$HERE/pick.py" room "$d/kit/results/$name-write" "$params")" || fail "rehearsal: cannot read $name-write"
+                    [ -z "$p" ] || step "$name-room-write"
+                done < "$d/kit/settings.tsv"
+            fi
+            step "$x"
+            # there is no pick-1m here, so of a library with two build efforts only round 1 of the 1m write test can run: said right after the pick
+            [ "$x" != pick ] || for t in "${timed_ones[@]}"; do
+                [[ "$t" =~ ^(.+)-1m-(write|aging|aginglong)-[pe]-r([1-5])$ ]] && [ "${BASH_REMATCH[2]}${BASH_REMATCH[3]}" != write1 ] || continue
+                pair="${BASH_REMATCH[1]%b200}"
+                ! grep -q "^${pair}b200"$'\t' "$d/kit/results/pick/picked.tsv" || fail "rehearsal: KIT_REHEARSAL_RUNS has $t, and $pair has two build efforts: only its 1m write r1 can run here" 2
+            done
+        done
+        cp "$d/kit/results/summary/table.md" "$R/table.md"
+        rm -rf "${d:?}/work/run" "${d:?}/work/tmp" "${d:?}"/work/truth-* ;;
+    build-pack)
+        [ -f "$TREE/BUILT_HERE" ] && [ -s "$HERE/results/build/cpu.txt" ] || refuse "run OUT=build here first"
+        p="$WORK/tmp/pack"; rm -rf "${p:?}"; mkdir -p "$p"
+        files=()
+        while IFS= read -r f; do
+            [ -s "$f" ] || fail "not built: $f"
+            bad="$(foreign "$f")"; [ -z "$bad" ] || fail "$f: $bad"
+            files+=("$f"); while IFS= read -r x; do files+=("$x"); done < <(in_work "$f")
+        done < <(programs)
+        files+=("$TREE/KEY" "$ADAPTERS/src/research/752-core-bakeoff/adapters/check-cpu.sh")
+        printf '%s\n' "${files[@]}" | sed "s|^$WORK/||" | sort -u > "$p/files"
+        for f in "${files[@]}"; do [[ "$f" == "$WORK"/* ]] || fail "outside the work folder: $f"; done
+        (cd "$WORK" && xargs -d '\n' sha256sum < "$p/files") > "$p/programs.sha256"
+        { echo "$DRIVER_SHA $ADAPTERS_SHA"; for s in "${VERSIONS[@]}"; do echo "${COMMIT[$s]}"; done | sort -u; } > "$p/pins"
+        cp "$HERE/results/build/cpu.txt" "$p/cpu.txt"
+        tar -czhf "$R/programs.tar.gz" -C "$WORK" -T "$p/files" -C "$p" files programs.sha256 pins cpu.txt || fail "the archive"
+        rm -rf "${p:?}"; ls -l "$R/programs.tar.gz" | tee -a "$R/console.txt" ;;
+    build-import)
+        check_settings
+        [ ! -f "$TREE/BUILT_HERE" ] || refuse "this work folder holds its own build: an import does not write over it" 2
+        z="$HERE/results/build-pack/programs.tar.gz"; [ -s "$z" ] || refuse "no $z: copy the building host's results/build-pack here"
+        p="$WORK/tmp/import"; rm -rf "${p:?}"; mkdir -p "$p"
+        tar -xzf "$z" -C "$p" || fail "the archive does not unpack"
+        [ "$(head -n 1 "$p/pins")" = "$DRIVER_SHA $ADAPTERS_SHA" ] || refuse "the archive was made with other pins: $(head -n 1 "$p/pins")" 2
+        for s in "${VERSIONS[@]}"; do grep -qx "${COMMIT[$s]}" "$p/pins" || refuse "the archive has no build of $s (${COMMIT[$s]}): pack again" 2; done
+        (cd "$p" && sha256sum --quiet -c programs.sha256) || fail "a file of the archive differs from its checksum"
+        [ "$(cut -c67- "$p/programs.sha256")" = "$(cat "$p/files")" ] || fail "the archive's lists of files differ"
+        while IFS= read -r f; do
+            [ ! -f "$WORK/$f" ] || cmp -s "$p/$f" "$WORK/$f" || ! main_runs || fail "$f differs from the one that the runs here used"
+        done < "$p/files"
+        mkdir -p "$TREE"; : > "$TREE/IMPORTING" # until every check below has passed
+        rm -f "${ADAPTERS:?}"/*.BUILT "${TREE:?}"/versions/*/BUILT
+        while IFS= read -r f; do
+            mkdir -p "$WORK/$(dirname "$f")"; cp "$p/$f" "$WORK/$f"
+        done < "$p/files"
+        chmod +x "$D"
+        # the folders of the shared libraries that came along
+        dirs="$(grep -E '\.so(\.[0-9]+)*$' "$p/files" | grep -v '/libbk_' | xargs -r -n 1 dirname | sort -u)"
+        libs=""; for d in $dirs; do libs="$libs${libs:+:}$WORK/$d"; done
+        export LD_LIBRARY_PATH="$libs"
+        rm -f "${R:?}/ldd.txt"
+        while IFS= read -r f; do
+            [ -s "$f" ] || fail "not in the archive: $f"
+            { echo "== $f"; ldd "$f"; } >> "$R/ldd.txt"
+            bad="$(foreign "$f")"; [ -z "$bad" ] || fail "$f: $bad"
+        done < <(programs)
+        grep -E '^==|openblas|vsag' "$R/ldd.txt" | sed "s|$WORK/|WORK/|g" | tee -a "$R/console.txt"
+        mapfile -t built < <(programs | tail -n +2)
+        bash "$ADAPTERS/src/research/752-core-bakeoff/adapters/check-cpu.sh" "$D" "${built[@]}" > "$R/cpu.txt.tmp" 2>&1 || { cat "$R/cpu.txt.tmp"; fail "a candidate does not pass the CPU level here"; }
+        conform() { "$D" conformance --adapter "$1" --work "$WORK/tmp" --params "$3" > "$R/conformance-$2.txt" 2>&1 || fail "conformance of $2"; }
+        for s in "${VERSIONS[@]}"; do conform "$(so_of "$s")" "$s" '{}'; done
+        for l in $LIBRARIES; do
+            params='{}'; [ "$l" != faiss ] || params='{"index":"hnswsq","rerank_k":2000}'
+            conform "$(library_so "$l")" "$l" "$params"
+        done
+        for l in $LIBRARIES; do : > "$ADAPTERS/$l.BUILT"; done
+        for s in "${VERSIONS[@]}"; do : > "$TREE/versions/${COMMIT[$s]}/BUILT"; done
+        mkdir -p "$HERE/results/build"
+        { grep '^flags ' "$p/cpu.txt" || true; cat "$R/cpu.txt.tmp"; } > "$HERE/results/build/cpu.txt"; rm -f "${R:?}/cpu.txt.tmp"
+        printf '%s\n' $dirs > "$TREE/IMPORTED"
+        rm -f "${TREE:?}/IMPORTING"
+        rm -rf "${p:?}"; cat "$HERE/results/build/cpu.txt" ;;
+    data)
+        ! main_runs || refuse "main runs exist: the data does not change under them"
+        rm -f "${R:?}/OK"
+        uv run --no-project python -I -B "$HERE/data.py" --pool "$POOL_SOURCE" --queries "$QUERIES_SOURCE" --start "$NEW_START" --rows "$NEW_ROWS" \
+            --used "$USED_RANGES" --scored "$SCORED_FIRST:$((SCORED_FIRST + SCORED))" --effort "$EFFORT_FIRST:$((EFFORT_FIRST + EFFORT))" \
+            --used-queries "$USED_QUERIES" 2>&1 | tee -a "$R/console.txt" || fail data
+        data_line > "$R/OK" ;;
+    truth-dev)
+        [ -x "$D" ] || refuse "run OUT=build first"
+        mkdir -p "$TRUTHS"
+        gen "$POOL_DEV" "$QUERIES_SOURCE" "$TUNE_N" "$TUNE_OPS" write "$TUNE_SEED" "$TRUTH_DEV" "${DEV_RANGES[@]}" || fail truth ;;
+    truth-dev-aging)
+        [ -x "$D" ] || refuse "run OUT=build first"
+        mkdir -p "$TRUTHS"
+        aging_pool "$POOL_DEV" "$TUNE_N" "$AGING_OPS_100k" "$TUNE_SEED" "$SETTLE_100k" "$AGING_DEV.bin" || fail "aging pool"
+        gen "$AGING_DEV.bin" "$QUERIES_SOURCE" "$TUNE_N" "$AGING_OPS_100k" aging "$TUNE_SEED" "$TRUTH_DEV_AGING" --settle-ops "$SETTLE_100k" "${DEV_RANGES[@]}" || fail "truth of the aging stream" ;;
+    truth-aging-* | truth-aginglong-*)
+        [ -x "$D" ] && data_checked || refuse "run OUT=build and OUT=data first"
+        size_vars "${OUT##*-}"
+        [[ "$OUT" != truth-aginglong-* ]] || long_stream "${OUT##*-}"
+        mkdir -p "$TRUTHS"
+        aging_pool "$POOL_SOURCE" "$N" "$AGING_OPS" "$SEED" "$SETTLE" "$AGING_POOL" --first-row "$NEW_START" || fail "aging pool"
+        took="$(grep -o '"ordered":[0-9]*' "$R/console.txt" | tail -n 1 | cut -d: -f2)"
+        [ -n "$took" ] && [ "$took" -le "$NEW_ROWS" ] || { rm -f "${AGING_POOL:?}"; fail "the aging stream takes ${took:-?} rows, NEW_ROWS is $NEW_ROWS"; }
+        gen "$AGING_POOL" "$QUERIES_SOURCE" "$N" "$AGING_OPS" aging "$SEED" "$TRUTH_AGING" --settle-ops "$SETTLE" "${MAIN_RANGES[@]}" || fail "truth of the aging stream" ;;
+    truth-*)
+        [ -x "$D" ] && data_checked || refuse "run OUT=build and OUT=data first"
+        size_vars "${OUT#truth-}"
+        mkdir -p "$TRUTHS"
+        gen "$POOL_SOURCE" "$QUERIES_SOURCE" "$N" "$WRITE_OPS" write "$SEED" "$TRUTH" --first-row "$NEW_START" "${MAIN_RANGES[@]}" || fail truth
+        took="$(head -c 2000 "$TRUTH" | grep -ao '"rows":[0-9]*' | cut -d: -f2)"
+        [ -n "$took" ] && [ "$took" -le "$NEW_ROWS" ] || { rm -f "${TRUTH:?}"; fail "the write stream takes ${took:-?} rows, NEW_ROWS is $NEW_ROWS"; } ;;
+    *-write)
+        s="$SET_NAME"
+        [[ "$s" != *-room ]] || room_rows
+        [ -n "${SETTING[$s]:-}" ] || refuse "no setting $s in settings.tsv" 2
+        l="${SETLIB[$s]}"; [ "$l" != tiervec ] || l="${SETVERSION[$s]}" # a tiervec candidate runs as its version
+        check_settings
+        [ -s "$(so_of "$l")" ] || refuse "$l is not built: run OUT=build"
+        [ -s "$TRUTH_DEV" ] || refuse "run OUT=truth-dev first"
+        [ "$HOST_LABEL" = "$PICK_HOST" ] || refuse "the settings step runs on $PICK_HOST; copy its results/pick here"
+        EXTRA=("${DEV_RANGES[@]}")
+        # shellcheck disable=SC2154 # from config.env
+        SET_CORE="${SET_CORE:-$(core_of "${SETLIB[$s]}")}"
+        claim "$TUNE_CPU" "$SET_CORE" "$MEM_100k_write" "$EXPECT_100k_write"
+        timed "$(setting_line "$s" "$SET_CORE")" "$l" "${SETTING[$s]}" "$TUNE_THREADS" "$TUNE_SEED" write "$TUNE_N" "$TUNE_OPS" "$POOL_DEV" "$QUERIES_SOURCE" "$TRUTH_DEV" ;;
+    setting-aging)
+        s="$SET_NAME"
+        [[ "$s" != *-room ]] || room_rows
+        [ -n "${SETTING[$s]:-}" ] || refuse "no setting $s in settings.tsv" 2
+        l="${SETLIB[$s]}"; [ "$l" != tiervec ] || l="${SETVERSION[$s]}"
+        check_settings
+        [ -s "$(so_of "$l")" ] || refuse "$l is not built: run OUT=build"
+        [ -s "$TRUTH_DEV_AGING" ] && [ -s "$AGING_DEV.bin" ] || refuse "run OUT=truth-dev-aging first"
+        [ "$HOST_LABEL" = "$PICK_HOST" ] || refuse "the settings step runs on $PICK_HOST"
+        EXTRA=("${DEV_RANGES[@]}")
+        claim "$TUNE_CPU" "$SET_CORE" "$MEM_100k_aging" "$EXPECT_100k_aging"
+        timed "$(setting_aging_line "$s" "$SET_CORE")" "$l" "${SETTING[$s]}" "$TUNE_THREADS" "$TUNE_SEED" aging "$TUNE_N" "$AGING_OPS_100k" "$AGING_DEV.bin" "$QUERIES_SOURCE" "$TRUTH_DEV_AGING" ;;
+    pick)
+        ! { main_runs && [ -s "$R/picked.tsv" ]; } || refuse "main runs exist: the picked settings and versions do not move"
+        check_settings
+        for l in $LIBRARIES tiervec; do has_setting "$l" || refuse "settings.tsv has no setting of $l" 2; done
+        room_rows
+        declare -A ran_on=()
+        for s in "${!SETTING[@]}"; do # the runs of one library are compared with each other: one core type
+            t="$(grep -o 'core type [pe]' "$HERE/results/$s-write/env.txt" 2> /dev/null | tail -n 1 | cut -d' ' -f3 || true)"
+            [ -z "$t" ] || [[ "${ran_on[${SETLIB[$s]}]:-$t}" == "$t" ]] || refuse "the settings runs of ${SETLIB[$s]} mix core types: run them on one" 2
+            [ -z "$t" ] || ran_on[${SETLIB[$s]}]="$t"
+        done
+        for s in "${!SETTING[@]}"; do
+            d="$HERE/results/$s-write"
+            [ -f "$d/RAN" ] && [ "$(cat "$d/LINE")" = "$(setting_line "$s")" ] || refuse "$s-write has no run with the present pins"
+        done
+        # the repeats that count beside them: setting, core type, result folder
+        : > "$R/repeats.tsv"
+        for s in "${!SETTING[@]}"; do
+            for d in "$HERE/results/$s-write-"[pe]-r[2-5]; do
+                [ -f "$d/RAN" ] || continue
+                c="${d%-r[2-5]}"; c="${c##*-}"
+                [ "$(cat "$d/LINE")" = "$(setting_line "$s" "$c")" ] || { echo "${d##*/}: made with other pins or another setting, left out" | tee -a "$R/console.txt"; continue; }
+                printf '%s\t%s\t%s\n' "$s" "$c" "${d##*/}" >> "$R/repeats.tsv"
+            done
+        done
+        : > "$R/aging.tsv" # the aging runs of settings: setting, core type, result folder
+        for s in "${!SETTING[@]}"; do
+            for d in "$HERE/results/$s-aging-"[pe]-r[1-3]; do
+                [ -f "$d/RAN" ] || continue
+                c="${d%-r[1-3]}"; c="${c##*-}"
+                [ "$(cat "$d/LINE")" = "$(setting_aging_line "$s" "$c")" ] || { echo "${d##*/}: made with other pins or another setting, left out" | tee -a "$R/console.txt"; continue; }
+                printf '%s\t%s\t%s\n' "$s" "$c" "${d##*/}" >> "$R/aging.tsv"
+            done
+        done
+        { cat settings.tsv; echo; for s in "${!SETTING[@]}"; do [[ "$s" != *-room ]] || printf '%s\trabitq\t%s\n' "$s" "${SETTING[$s]}"; done; for v in "${VERSIONS[@]}"; do printf 'tiervec-%s\ttiervec\t%s\t%s\t%s\n' "$v" "${PARAMS[$v]}" "$v" "${COMMIT[$v]}"; done; } > "$R/settings-all.tsv"
+        for v in "${VERSIONS[@]}"; do printf '%s\t%s\t%s\t%s\n' "$v" "${COMMIT[$v]}" "${PARAMS[$v]}" "${DESIGN[$v]}"; done > "$R/CANDIDATES"
+        for t in tiervec-aging.tsv tiervec-1m.tsv; do
+            grep -q '^[^#]' "$t" 2> /dev/null || refuse "$t has no figures: the version tests come first" 2
+            cp "$t" "$R/"
+        done
+        uv run --no-project python -I -B "$HERE/pick.py" settings "$R/settings-all.tsv" "$HERE/results" "$R/picked.tsv" tiervec-aging.tsv tiervec-1m.tsv versions.tsv "$TIERVEC_ENTER" "$R/repeats.tsv" "$R/aging.tsv" 2>&1 | tee -a "$R/console.txt" || fail pick
+        pins > "$R/PINS"; cat "$R/picked.tsv" ;;
+    pick-1m)
+        picked_is_current || refuse "run OUT=pick first"
+        ! compgen -G "$HERE/results/*-1m-aging-*/RAN" > /dev/null || ! chosen_is_current || refuse "1m runs went on with this choice: it does not move"
+        for n in "${NAMES[@]}"; do
+            [[ "$n" == *b200 ]] || continue
+            for x in "${n%b200}" "$n"; do
+                d="$HERE/results/$x-1m-write-p-r1"
+                [ -f "$d/RAN" ] && [ "$(cat "$d/LINE")" = "${LINE[$x]} $(sizes 1m)" ] || refuse "$x-1m-write-p-r1 has no run with the present pins"
+            done
+        done
+        uv run --no-project python -I -B "$HERE/pick.py" between "$HERE/results/pick/picked.tsv" "$HERE/results" "$R/chosen.tsv" 2>&1 | tee -a "$R/console.txt" || fail pick-1m
+        pins > "$R/PINS" ;;
+    smoke)
+        [ -x "$D" ] || refuse "run OUT=build first"
+        picked_is_current || refuse "run OUT=pick first"
+        t="$WORK/tmp/truth-smoke.bin"; p="$WORK/tmp/aging-pool-smoke.bin"; ta="$WORK/tmp/truth-smoke-aging.bin"
+        gen "$POOL_DEV" "$QUERIES_SOURCE" "$SMOKE_N" "$SMOKE_OPS" write "$TUNE_SEED" "$t" "${DEV_RANGES[@]}" || fail truth
+        aging_pool "$POOL_DEV" "$SMOKE_N" "$SMOKE_AGING_OPS" "$TUNE_SEED" "$SMOKE_SETTLE_OPS" "$p" || fail "aging pool"
+        gen "$p" "$QUERIES_SOURCE" "$SMOKE_N" "$SMOKE_AGING_OPS" aging "$TUNE_SEED" "$ta" --settle-ops "$SMOKE_SETTLE_OPS" "${DEV_RANGES[@]}" || fail "truth of the aging stream"
+        bad=()
+        for s in "${NAMES[@]}"; do
+            [ "$(cat "$R/$s.pass" 2> /dev/null)" != "${LINE[$s]}" ] || continue
+            [ -s "$(so_of "$s")" ] || { bad+=("$s"); continue; }
+            rm -f "${R:?}/${s:?}.pass" "${R:?}/${s:?}.jsonl"
+            run_one "$s" "${PARAMS[$s]}" "$THREADS" "$TUNE_SEED" write "$SMOKE_N" "$SMOKE_OPS" "$POOL_DEV" "$QUERIES_SOURCE" "$t" "$R/$s.jsonl" "${DEV_RANGES[@]}" &&
+                run_one "$s" "${PARAMS[$s]}" "$THREADS" "$TUNE_SEED" aging "$SMOKE_N" "$SMOKE_AGING_OPS" "$p" "$QUERIES_SOURCE" "$ta" "$R/$s.jsonl" "${DEV_RANGES[@]}" &&
+                [ "$(wc -l < "$R/$s.jsonl")" = 2 ] && ! deleted_back "$R/$s.jsonl" || { bad+=("$s"); continue; }
+            echo "${LINE[$s]}" > "$R/$s.pass"
+        done
+        [ "${#bad[@]}" = 0 ] || fail "smoke failed: ${bad[*]}" ;;
+    order)
+        # the settings step: the settings of all libraries and the tiervec versions in one mixed order, each library's runs spread evenly over it, so that
+        # none runs last as a block; four at once
+        if ! picked_is_current && [ "$HOST_LABEL" = "$PICK_HOST" ]; then
+            for core in p e; do
+                v="SETTING_LANES_$core"; lanes="${!v}"
+                echo "claim of each: cpu $TUNE_CPU, expect_cpu $ECPU_settings, core_type $(type_word "$core"), memory_gb $MEM_100k_write, expect_gb $EXPECT_100k_write"
+                for s in "${!SETTING[@]}"; do [ "$(core_of "${SETLIB[$s]}")" != "$core" ] || echo "${SETLIB[$s]} $s"; done | LC_ALL=C sort |
+                    awk '{n[$1]++; row[NR] = $1 " " n[$1] " " $2} END {for (i = 1; i <= NR; i++) {split(row[i], a, " "); printf "%.6f %s %s-write\n", (a[2] - 0.5) / n[a[1]], a[1], a[3]}}' |
+                    LC_ALL=C sort | awk -v lanes="$lanes" -v core="$core" 'BEGIN {print "settings step, before pick, on " (core == "p" ? "performance" : "efficiency") " cores, " lanes " at a time, in this order (est_hours 0.2 a run):"} {printf "%s%s", (NR % lanes == 1 ? "  " : " "), $3; if (NR % lanes == 0) print ""} END {if (NR % lanes) print ""}'
+            done | tee "$R/settings-order.txt"
+        fi
+        if ! picked_is_current; then
+            [ "$HOST_LABEL" = "$PICK_HOST" ] || refuse "run OUT=pick first (or copy results/pick of $PICK_HOST here)"
+            echo "The main rounds are printed after OUT=pick."
+            echo "CLEAN PASS $OUT" | tee -a "$R/console.txt"; exit 0
+        fi
+        # every name is an equal in every round
+        base=(); extra=(); use=()
+        for n in "${NAMES[@]}"; do if [[ "$n" == *b200 ]]; then extra+=("$n"); else base+=("$n"); fi; done
+        for l in "${!CHOSEN[@]}"; do use+=("$l=${CHOSEN[$l]}"); done
+        for block in $PLAN; do
+            IFS=: read -r host core lanes what <<< "$block"
+            [ "$host" = "$HOST_LABEL" ] || continue
+            args=()
+            [ "$what" != 1m-write ] || args+=(--first "$(IFS=,; echo "${extra[*]}")")
+            [[ "$what" != 1m-* ]] || args+=(--use "$(IFS=,; echo "${use[*]}")")
+            size="${what%-*}"; mix="${what#*-}"; e="ECPU_${size}_$mix"; m="MEM_${size}_$mix"; x="EXPECT_${size}_$mix"
+            echo "claim of each run of $what: cpu $CLAIM_CPU, expect_cpu ${!e}, core_type $(type_word "$core"), memory_gb ${!m}, expect_gb ${!x}"
+            tm="MEM_truth_$size"; tx="EXPECT_truth_$size"; [ "$mix" != aging ] || { tm="MEM_truth_aging_$size"; tx="EXPECT_truth_aging_$size"; }
+            echo "claim of $([ "$mix" = aging ] && echo "truth-aging-$size" || echo "truth-$size"): cpu 4, memory_gb ${!tm}, expect_gb ${!tx}"
+            v="AGING_LONG_OPS_$size"
+            [ "$mix" != aging ] || [ -z "${!v:-}" ] || echo "only for a name that summary says needs the long run: truth-aginglong-$size (the claim of truth-aging-$size), then <name>-$size-aginglong-$core-r1 (the claim of a $what run)"
+            uv run --no-project python -I -B "$HERE/order.py" "${args[@]}" "$lanes" "$what" "$core" "${base[@]}" || fail order
+        done | tee "$R/order.txt"
+        [ -s "$R/order.txt" ] || refuse "PLAN has no block for host $HOST_LABEL" 2
+        [ "${#extra[@]}" = 0 ] || [ "${#CHOSEN[@]}" != 0 ] || echo "1m: ${extra[*]} run round 1 of the write test beside their base setting; then OUT=pick-1m, and OUT=order again. Until then no other 1m run of these libraries starts." | tee -a "$R/order.txt" ;;
+    summary)
+        [ -s "$HERE/results/build/cpu.txt" ] || refuse "run OUT=build first: no record of the CPU level"
+        picked_is_current || refuse "run OUT=pick first (or copy results/pick of $PICK_HOST here)"
+        for size in $SIZES; do
+            size_vars "$size"; long="$LONG_OPS"
+            for s in "${NAMES[@]}"; do
+                [[ "$s" != *b200 || "$size" = 1m ]] || continue
+                printf '%s\t%s\t%s\n' "$s" "$size" "${LINE[$s]} $(sizes "$size")"
+                [ -z "$long" ] || printf '%s\t%slong\t%s\n' "$s" "$size" "${LINE[$s]} $(sizes "$size" aginglong)"
+            done
+        done > "$R/names.tsv"
+        for l in "${!CHOSEN[@]}"; do printf '%s\t%s\n' "$l" "${CHOSEN[$l]}"; done > "$R/chosen.tsv"
+        uv run --no-project python -I -B "$HERE/summary.py" "$HERE" "$R/names.tsv" "$DRIVER_SHA" "$ADAPTERS_SHA" "$R/chosen.tsv" > "$R/table.md.tmp" &&
+            mv "$R/table.md.tmp" "$R/table.md" || fail summary
+        { printf '\nBuilt for, and chosen at run time (this host):\n\n```\n'; sed "s|$WORK/||g" "$HERE/results/build/cpu.txt"; printf '```\n'; } >> "$R/table.md"
+        cat "$R/table.md" ;;
+    *)
+        [[ "$OUT" =~ ^([a-z0-9]+(-[a-z0-9]+)?)-([0-9]+[km])-(write|aging|aginglong)-([pe])-r[1-5]$ ]] || refuse "unknown label $OUT" 2
+        s="${BASH_REMATCH[1]}"; size="${BASH_REMATCH[3]}"; mix="${BASH_REMATCH[4]}"; core="${BASH_REMATCH[5]}"
+        picked_is_current || refuse "run OUT=pick first (or copy results/pick of $PICK_HOST here)"
+        [[ " ${NAMES[*]} " == *" $s "* ]] || refuse "no name $s" 2
+        [ "$(cat "$HERE/results/smoke/$s.pass" 2> /dev/null)" = "${LINE[$s]}" ] || refuse "run OUT=smoke first: $s has not passed with this line"
+        size_vars "$size"
+        [ "$mix" != aginglong ] || long_stream "$size"
+        [ "$HOST_LABEL" = "$(host_of "$size")" ] || refuse "$size runs on $(host_of "$size") (config.env HOST_$size): a size stays on one host" 2
+        # a pair of build efforts: only round 1 of the 1m write test runs both; pick-1m chooses the one that goes on at 1m
+        pair="${s%b200}"
+        [ "$s" = "$pair" ] || [ "$size" = 1m ] || refuse "$s runs at 1m only" 2
+        if [ -n "${KIND[${pair}b200]:-}" ] && [ "$size" = 1m ] && ! { [ "$mix" = write ] && [ "${OUT##*-}" = r1 ]; }; then
+            [ -n "${CHOSEN[$pair]:-}" ] || refuse "run OUT=pick-1m first: $pair has two build efforts"
+            [ "${CHOSEN[$pair]}" = "$s" ] || refuse "pick-1m chose ${CHOSEN[$pair]} for 1m, not $s" 2
+        fi
+        if [ "$mix" = write ]; then
+            ops="$WRITE_OPS"; p="$POOL_SOURCE"; t="$TRUTH"; EXTRA=(--first-row "$NEW_START" "${MAIN_RANGES[@]}")
+        else
+            ops="$AGING_OPS"; p="$AGING_POOL"; t="$TRUTH_AGING"; EXTRA=("${MAIN_RANGES[@]}") # the derived file starts at row 0
+        fi
+        data_checked && [ -s "$t" ] && [ -s "$p" ] || refuse "no truth file: run OUT=truth-$size, OUT=truth-aging-$size, or OUT=truth-aginglong-$size"
+        v="MEM_${size}_${mix%long}"; w="EXPECT_${size}_${mix%long}" # the long aging run claims what the aging run does
+        claim "$CLAIM_CPU" "$core" "${!v}" "${!w}"
+        timed "${LINE[$s]} $(sizes "$size" "$mix")" "$s" "${PARAMS[$s]}" "$THREADS" "$SEED" "${mix%long}" "$N" "$ops" "$p" "$QUERIES_SOURCE" "$t" ;;
+esac
+echo "CLEAN PASS $OUT" | tee -a "$R/console.txt"

@@ -35,17 +35,20 @@ so_of() {
 params_of() { awk -F'\t' -v l="$1" '$1 == l {print $2}' settings.tsv; }
 
 build() { # library
-    local l="$1" src a dir so
+    local l="$1" src a dir so ad="$1"
+    [ "$l" != faiss-flat ] || ad=faiss
     [ -d "$WORK/src-$l/.git" ] || git clone -q --no-checkout "$REPO" "$WORK/src-$l"
     git -C "$WORK/src-$l" fetch -q origin research/older-adapters-752
     src="$WORK/build/$l-${ADAPTERS_SHA:0:12}"; a=research/752-core-bakeoff
     rm -rf "${src:?}"; mkdir -p "$src"
     git -C "$WORK/src-$l" archive "$ADAPTERS_SHA" "$a/adapters" "$a/include" | tar -x -C "$src"
-    dir="$src/$a/adapters/$l"
+    dir="$src/$a/adapters/$ad"
     export JOBS=4 CARGO_BUILD_JOBS=4 BK_JDK="$JDK"
     export HNSWLIB_DIR="$WORK/third/hnswlib" USEARCH_DIR="$WORK/third/usearch" NGT_ROOT="$WORK/third/ngt" SCANN_ROOT="$WORK/third/scann"
     export SVS_ROOT="$WORK/third/svs" LUCENE_DIR="$WORK/third/lucene" JVECTOR_DIR="$WORK/third/jvector"
     case "$l" in
+        faiss-flat) # the FAISS and OpenBLAS that the final kit built are read where they are
+            make -B -C "$dir" FAISS_ROOT="$(echo "$OLD"/third/faiss-415202ec*)" >> "$R/build.log" 2>&1 || return 1; so="$dir/build/libbk_faiss.so" ;;
         lance) (cd "$dir" && cargo build --release --locked) >> "$R/build.log" 2>&1 || return 1; so="$dir/target/release/libbk_lance.so" ;;
         *)
             {

@@ -79,6 +79,8 @@ def order_search(r):
     recall at the end of the run (back to back at recall 0.97 over back to back at the effort the run used). A library that does not reach 0.97 is
     given the time of its best tried effort."""
     e = r["equal_recall_end"]
+    if "error" in e:  # the driver records a failed search and keeps the run's other figures: not measured
+        return None
     at_target = e["p50_us_at_target"] if e["p50_us_at_target"] is not None else e["hi"]["p50_us"]
     return in_stream(r) * at_target / e["used"]["p50_us"]
 
@@ -186,7 +188,7 @@ ROWS = [
     ("bytes written during the load (MB)", written("load"), 1, ""),
     ("bytes written during the stream and its drain (MB)", written("stream"), 1, ""),
     ("bytes written by the saves (MB)", written("save", "save_end"), 1, ""),
-    ("search p50 at equal recall at the end, back to back (ms)", lambda r: None if r["equal_recall_end"]["p50_us_at_target"] is None else r["equal_recall_end"]["p50_us_at_target"] / 1000, 3, ""),
+    ("search p50 at equal recall at the end, back to back (ms)", lambda r: None if r["equal_recall_end"].get("p50_us_at_target") is None else r["equal_recall_end"]["p50_us_at_target"] / 1000, 3, ""),
     ("search time for the order (ms): in the stream, scaled to equal recall", order_search, 3, ""),
     ("dead rows at the end of the stream", lambda r: (r["checkpoints"][-1].get("adapter_stats") or {}).get("dead_rows"), 0, ""),
     ("dead rows after the drain", lambda r: (r.get("adapter_stats_end") or {}).get("dead_rows"), 0, ""),
@@ -297,12 +299,14 @@ def read(kit, names):
         cell["env"][d.name] = (*cell["env"][d.name][:4], stream_throttled(r))
         # the driver says how long the save after the load took on stderr only, which the run's console.txt holds
         console = (d / "console.txt").read_text(errors="replace") if (d / "console.txt").is_file() else ""
-        said = re.findall(r"^saved after the load: \d+ bytes in ([0-9.]+)s$", console, re.M)
+        said = re.findall(r"^saved after the load: \d+ bytes on disk in ([0-9.]+)s$", console, re.M)
         r["save_s"] = float(said[-1]) if said else None
         if r.get("result_version") != RESULT_VERSION:
             sys.exit(f"summary: {d.name} on {host}: result_version {r.get('result_version')}, the kit reads {RESULT_VERSION} only")
         if r["mem"].get("pool_populated") is False:
             notes.append(f"**WARNING** {d.name} on {host}: the pool rows were not made resident before the library was opened: its memory figures hold pool pages, run it again")
+        if "error" in r["equal_recall_end"]:
+            notes.append(f"**WARNING** {d.name} on {host}: the search at equal recall failed ({r['equal_recall_end']['error']}): the run is left out of the order's search time")
         pages = r.get("pool_pages") or {}
         if (pages.get("resident_kib_end") or 0) < (pages.get("resident_kib_start") or 0):
             notes.append(f"**WARNING** {d.name} on {host}: rows of the pool left memory during the run ({pages['resident_kib_start']} to {pages['resident_kib_end']} KiB): its times may hold reads from disk")
@@ -769,11 +773,15 @@ def order_parts(groups, size, names):
             continue
         f = {test: figures(c, test) for test, c in cells.items()}
         m = memory(groups, size, n)
-        low = sum(not r["equal_recall_end"]["target_met"] for c in cells.values() for r in c["runs"])
+        searches = {test: [x for r in c["runs"] if (x := order_search(r)) is not None] for test, c in cells.items()}
+        if failed := [test for test, x in searches.items() if not x]:
+            out[n] = f"waits: the search at equal recall failed in every {' and every '.join(failed)} run"
+            continue
+        low = sum(not r["equal_recall_end"].get("target_met", True) for c in cells.values() for r in c["runs"])
         missed = [f"**1 {test} run misses a limit**" for test, c in cells.items() if misses(c)]
         missed += [f"{low} run(s) did not reach recall 0.97 at the end: its best tried effort counts"] if low else []
         out[n] = {
-            "search": {test: median(map(order_search, c["runs"])) for test, c in cells.items()},
+            "search": {test: median(x) for test, x in searches.items()},
             "cpu": {test: f[test]["CPU"] for test in f},
             "unfinished": [test for test in f if f[test]["unfinished"]],
             "peak": max(m["normal"], m["build"], m["aging"]),

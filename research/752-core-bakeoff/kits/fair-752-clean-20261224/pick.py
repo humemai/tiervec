@@ -60,6 +60,11 @@ NOISE_ONE_RUN, NOISE_MEDIANS = 1.10, 1.05  # the drop rule's margins
 EQUAL_MS, EQUAL_DIFF_MS = 0.1, 0.02
 
 
+def one_thread_row(name):
+    """Whether a row runs with 1 thread: <setting>-t1, or its -room row."""
+    return name.removesuffix("-room").endswith("-t1")
+
+
 def settings(path):
     """[(name, library, params text, version or None)], refusing two settings of a library with the same params (and, for a tiervec version, commit)."""
     out, seen = [], {}
@@ -67,7 +72,7 @@ def settings(path):
         if not line or line.startswith("#"):
             continue
         name, library, params, *version = line.split("\t")
-        key = (library, json.dumps(json.loads(params), sort_keys=True), tuple(version[1:]), name.endswith("-t1"))
+        key = (library, json.dumps(json.loads(params), sort_keys=True), tuple(version[1:]), one_thread_row(name))
         if key in seen:
             sys.exit(f"settings.tsv: {name} and {seen[key]} give the same params")
         seen[key] = name
@@ -417,7 +422,7 @@ def main(argv):
         one_thread = []  # the picked names that run with 1 thread
 
         def enter(name, library, params, version, setting):
-            single = setting.endswith("-t1")
+            single = one_thread_row(setting)
             one_thread.extend([name] if single else [])
             tail = f"\t{version}" if version else ""
             out.append(f"{name}\t{library}\t{params}{tail}\n")

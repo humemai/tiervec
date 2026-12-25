@@ -60,7 +60,7 @@ def say(cases, env=None):
                     (d / "LINE").write_text(line + "\n")
                     (d / "HOST").write_text("made-up\n")
                     (d / "env.txt").write_text("resources: made up\n")
-                    (d / "console.txt").write_text("" if failed or not one["size_after_load"] else "saved after the load: 5000000 bytes in 1.5s\n")
+                    (d / "console.txt").write_text("" if failed or not one["size_after_load"] else "saved after the load: 5000000 bytes on disk in 1.5s\n")
                     (d / "result.jsonl").write_text("" if failed else json.dumps(one) + "\n")
         (kit / "names.tsv").write_text("".join(names))
         (kit / "chosen.tsv").write_text("")
@@ -391,6 +391,21 @@ def test_order_search_at_equal_recall():
     assert "| faiss | 2.000 |" in places and "| vsag | 1.000 |" in places, places
     assert "| faiss-100k-aging-p-r1 | not measured | not measured | 2.5 | not measured |" in out
     assert "bytes written during the stream and its drain (MB) | 2.0" in out
+
+
+def test_a_failed_equal_recall_search_is_left_out():
+    failed = row()
+    failed["equal_recall_end"] = {"error": "boom"}
+    out = say({("tiervec", "100k"): both(mib=500), ("faiss", "100k"): {"write": row(), "aging": failed}})
+    assert "the search at equal recall failed (boom)" in out
+    assert "faiss: waits: the search at equal recall failed in every aging run" in part(out, "### Places in the database test from 100k")
+
+
+def test_a_one_thread_room_row_is_one_thread():
+    spec = importlib.util.spec_from_file_location("pick", HERE / "pick.py")
+    pick = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pick)
+    assert [pick.one_thread_row(n) for n in ("a-s1", "a-s1-t1", "a-s1-t1-room", "a-s1-room")] == [False, True, True, False]
 
 
 def test_kept_view_decides_the_drop():

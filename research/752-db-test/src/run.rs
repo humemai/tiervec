@@ -841,17 +841,12 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         / done.max(1) as f64
         * 1000.0;
     line["rest"] = meter::at_rest();
-    // after the stream's phase and the reading at rest: in none of the engine's figures. The rows are those of the last checkpoint
-    if !aging && !aborted {
-        filtered_out.extend(filtered.exact(&cfg, &filter_truth[10], 10)?);
-    }
     line["stream"] = json!({"ops_done": done, "aborted": aborted, "seconds": stream_s, "cpu_s_per_1000_ops": cpu, "phase": phase,
         "search": sj, "add": aj, "update": uj, "delete": dj,
         "deleted_returned": deleted_returned, "probes": probes, "probe_not_found": not_found, "reads": reads.json(),
         "majflt": {"search": majflt[0], "add": majflt[1], "update": majflt[2], "delete": majflt[3]}, "read_bytes": stream_read, "pool_read_bytes": pool_read,
         "burst": {"deletes": burst_us.len(), "seconds": burst_s, "max_us": pct(&mut burst_us, 1.0)}});
     line["checkpoints"] = json!(checkpoints);
-    line["filtered"] = json!(filtered_out);
     line["recall_min"] = json!(recall_min);
     line["meets_limits"] = json!(meets_limits(recall_min, p99, slowest, aborted));
     line["size"] = json!({"db_bytes": db_bytes(&cfg), "index_files_bytes": e.files_bytes(), "disk_total_bytes": size_under(&cfg.dir).allocated});
@@ -868,6 +863,12 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         line["pair"] = json!({"partner": p.partner, "partner_whole_stream": whole, "alone_s": alone_s, "stream_wall_s": stream_wall_s, "waited_before_stream_s": waited_for_start, "waited_before_rebuild_s": waited,
             "waits": [[start_wait_from, start_wait_to], [turn_from, pair::epoch()]]});
     }
+    // the database's own exact search at the last checkpoint: after the stream's phase and the reading at rest, so in none of the engine's
+    // figures, after both streams of a pair, so in none of the partner's, and before the rebuild changes rows
+    if !aging && !aborted {
+        filtered_out.extend(filtered.exact(&cfg, &filter_truth[10], 10)?);
+    }
+    line["filtered"] = json!(filtered_out);
     if !aborted && a.get("rebuild").as_deref() != Some("no") {
         let live: Vec<(u32, usize)> = {
             let mut v: Vec<_> = stream.map().iter().map(|(a, b)| (*a, *b)).collect();

@@ -11,7 +11,7 @@ the one listed first. (The rule of the first round took the lowest CPU alone. It
 failed maintenance, those whose lowest recall is within 0.005 of the highest, by the same geometric mean; without such a run, its first setting.
 The kit's pick reads the runs of each name of second.tsv, the second settings pass (<name>-write, made with the final program), and their repeats. A name that ends in
 -t1 is a setting run with 1 thread; a picked one is written to threads.txt beside picked.tsv, and its main runs take 1 thread too. The result lines
-must have result_version 3. The program also takes repeats (repeats.tsv: setting, core type, folder; <name>-write-<p|e>-r<2..5>), which close settings get (README). A pick compares the runs of one core type only, the usual one, and takes for each setting the median of
+must have result_version 3. The program also takes repeats (repeats.tsv: setting, core type, folder; <name>-write-<p|e>-r<2..5>), which close settings get (README); a library with repeats is decided between the repeated ones. A pick compares the runs of one core type only, the usual one, and takes for each setting the median of
 its valid runs (those that got to the end without a deleted row or a failed maintenance): median back-to-back search p50 and median CPU. A setting
 meets every limit when more than half of its runs do, one that did not get to the end counted as not. The two best settings of each library are
 printed for each core type that has runs, with a note when they differ between the two; the other core type never changes the pick.
@@ -277,12 +277,18 @@ def best_two(by_name):
     return order[:2]
 
 
+def repeated(runs_of):
+    """The settings of a library that the write runs decide between: those with repeats, when it has any. The others were more than 15% behind after one run
+    each (README, Close settings), and one run under another load is not comparable with a median of three."""
+    return [n for n, runs in runs_of.items() if len(runs) > 1] or list(runs_of)
+
+
 def core_table(library, names, found, usual, aged):
     """Prints the best two of a library on each core type, and says when their order differs over the settings that have runs on both.
     found: (setting, core) -> its runs."""
     cores = sorted({c for n, c in found if n in names}, key=lambda c: c != usual)
     for core in cores:
-        two = best_two([(n, merged(found[n, core])) for n in names if (n, core) in found])
+        two = best_two([(n, merged(found[n, core])) for n in repeated({n: found[n, core] for n in names if (n, core) in found})])
         word = {"p": "performance", "e": "efficiency"}[core] + " cores" + (" (the pick's)" if core == usual else "")
         said = []
         for n, r in two:
@@ -471,8 +477,9 @@ def main(argv):
                 kept = {n for n, _ in without_doublings(worst)}
                 runs = [(n, r) for n, r in runs if n in kept]
             if library != "tiervec":
-                name, why = pick(runs)
                 first = {n: found[n, usual] for n, _ in runs}
+                close = repeated(first)
+                name, why = pick([(n, r) for n, r in runs if n in close])
                 name, why = with_aging(library, name, why, {n: mine[n][0] for n, _ in runs}, dict(runs), first, aged, usual)
                 print(f"{library}: {name} ({why})")
                 enter(library, library, *mine[name], name)

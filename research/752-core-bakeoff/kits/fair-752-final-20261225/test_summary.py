@@ -520,6 +520,13 @@ def test_idle_polls_count_alike():
         assert count(r)["cpu_s_per_1000_ops"] == 103.0
 
 
+def test_a_single_run_does_not_win_against_repeats():
+    import pick
+
+    assert pick.repeated({"s8": [1, 2, 3], "s9": [1]}) == ["s8"]
+    assert pick.repeated({"s1": [1], "s2": [1]}) == ["s1", "s2"]
+
+
 def test_the_b200_form_of_rabitq_has_its_memory():
     import contextlib
     import io

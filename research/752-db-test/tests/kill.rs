@@ -266,8 +266,16 @@ fn a_damaged_save_means_a_rebuild() {
 fn a_kill_inside_the_publishing_of_a_save_loses_nothing() {
     let tiervec = adapter("BK_TIERVEC")
         .expect("BK_TIERVEC is the path of the built tiervec adapter (run_check.sh)");
-    // after bk_save, after the checksums, after the rename, and after the older save is gone (the log not yet cut)
-    for stage in ["saved", "summed", "renamed", "removed"] {
+    // after bk_save, after the checksums, after the rename, and after the older save is gone (the log not yet cut); then both sides of the
+    // swap when a clean close saves a position that has a save already
+    for stage in [
+        "saved",
+        "summed",
+        "renamed",
+        "removed",
+        "replacing",
+        "replaced",
+    ] {
         let d = Data::new(&format!("die-{stage}"));
         d.dbtest("gen", &[]);
         let r = d.dbtest(

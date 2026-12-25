@@ -229,7 +229,9 @@ pub fn writer_cmd(a: &Args) -> Res<()> {
     let data = Data::open(&a.req("pool")?)?;
     let cfg = Config::from_args(a, data.bin.d, a.num("n", 0)?)?;
     let round: u64 = a.num("round", 0)?;
-    if let Some(stage) = a.get("die-in-save") {
+    let stage = a.get("die-in-save");
+    let replace = stage.as_deref().is_some_and(|s| s.starts_with("replac"));
+    if let Some(stage) = stage {
         crate::common::die_in_save(stage);
     }
     let (mut e, _) = engine::open(&a.req("mode")?, &cfg, false)?;
@@ -237,6 +239,12 @@ pub fn writer_cmd(a: &Args) -> Res<()> {
     let mut rng = 0x9E37_79B9_7F4A_7C15u64 ^ (round + 1).wrapping_mul(0xD1B5_4A32_D192_ED03);
     let mut out = std::io::stdout().lock();
     writeln!(out, "ready")?;
+    out.flush()?;
+    if replace {
+        // two clean closes with no write between: the second puts a save where one of the same position is
+        e.close()?;
+        e.close()?;
+    }
     for op in 1u64.. {
         rng ^= rng << 13;
         rng ^= rng >> 7;
@@ -400,7 +408,7 @@ pub fn killtest(a: &Args, rounds: usize) -> Res<Value> {
         snap.execute_batch("COMMIT")?;
         drop(snap);
         let mut r = open_child(&a.with("expect", expect_path.to_str().ok_or("path")?))?;
-        r["killed_after_ms"] = json!(wait);
+        r["killed_after_ms"] = json!((!in_save).then_some(wait));
         r["committed_ops"] = json!(acked);
         r["died_in_save"] = json!(died_in_save);
         out.push(r);

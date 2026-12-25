@@ -59,7 +59,7 @@ The changed bytes are small (3.6 kB per changed row), but they are spread over m
 
 ## In SQLite at 100,000 rows
 
-The database test of #752 (`research/752-db-test`, its `common` way, a copy of 2026-12-25 while it was still in work): rows in SQLite, the index in memory, changed after the commit, saved every 10,000 changed rows and at close, opened from the newest save plus the log. 30,000 operations of the write mix at 200 a second, 768-d development rows, 2 threads, the setting of `diskann3-s12`, x86-64-v3, the redo log off. **The two columns were not run one after the other** (`diskann3` about an hour before `diskann3-store`), on a heavily loaded laptop, so no times are quoted here: the kit [`store-vs-plain-752-20261225`](../../kits/store-vs-plain-752-20261225/) measures them.
+The database test of #752 (`research/752-db-test`, its `common` way, a copy of 2026-12-25 while it was still in work): rows in SQLite, the index in memory, changed after the commit, saved every 10,000 changed rows and at close, opened from the newest save plus the log. 30,000 operations of the write mix at 200 a second, 768-d development rows, 2 threads, the setting of `diskann3-s12`, x86-64-v3, the redo log off. **The two columns were not run one after the other** (`diskann3` about an hour before `diskann3-store`), on a heavily loaded laptop, so no times are quoted here: the kit `store-vs-plain-752-20261225` (on the branch `research/diskann3-store-752`, not in this one) measures them.
 
 | | `diskann3-store` | `diskann3` |
 | --- | ---: | ---: |

@@ -76,7 +76,7 @@ case "$OUT" in
 order)
     # the counted labels in the order to run them, a line for what runs side by side. r4 and r5 only for a cell whose first three spread
     # more than 5%
-    # every round and mix has its own order (shuffled with a fixed seed), so that neighbours differ from round to round
+    # every round and mix is shuffled on its own (a fixed seed), so that an engine seldom has the same neighbours in every round
     mapfile -t list < <(uv run --no-project python -c '
 import random, sys
 engines, mixes, core = sys.argv[1].split(), sys.argv[2].split(), sys.argv[3]
@@ -85,7 +85,7 @@ for r in (1, 2, 3):
         for e in random.Random(f"{r}-{mix}").sample(engines, len(engines)):
             print(f"{e}-{mix}-{core}-r{r}")
 ' "$RUN_ENGINES" "$MIXES" "${CORE:-p}")
-    [ "${#list[@]}" != 0 ] || { say "no order: RUN_ENGINES is empty"; exit 3; }
+    [ "${#list[@]}" != 0 ] || { say "no order: see the message above, or RUN_ENGINES is empty"; exit 3; }
     {
         echo "# $PLACE: at most $LANES runs at once, each line after the one before it has finished"
         for ((i = 0; i < ${#list[@]}; i += LANES)); do echo "${list[@]:i:LANES}"; done

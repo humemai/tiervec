@@ -374,17 +374,29 @@ impl Backend for Index {
         };
         let _w = graph.writes.write();
         let io = |e: std::io::Error| (E_IO, format!("{}: {e}", path.display()));
-        persist::save(graph, *settings, path).map_err(io)?;
+        // whether the log in use is the one beside this path, however the path is spelled
+        let own_log = || {
+            let now = graph
+                .log
+                .lock()
+                .as_ref()
+                .map(|l| std::fs::canonicalize(&l.path));
+            matches!((now, std::fs::canonicalize(log::path_of(path))), (Some(Ok(a)), Ok(b)) if a == b)
+        };
+        if let Err(e) = persist::save(graph, *settings, path) {
+            // no file at the path of the log in use: later writes would go to a log that nothing can follow
+            if !path.exists() && own_log() {
+                graph.log_broken.store(true, Ordering::SeqCst);
+            }
+            return Err(io(e));
+        }
         if self.options.log {
             // from here on every write is in the log of this file
             // a new path has a new log, and the old one stays in use if this one cannot be made. The same path again (its file removed by the
             // caller) has the old log's file, which this handle must release before it can lock it anew
-            {
-                let mut old = graph.log.lock();
-                if old.as_ref().is_some_and(|l| l.path == log::path_of(path)) {
-                    *old = None;
-                    graph.log_broken.store(true, Ordering::SeqCst);
-                }
+            if own_log() {
+                *graph.log.lock() = None;
+                graph.log_broken.store(true, Ordering::SeqCst);
             }
             match log::Log::create(path, graph.store.slots) {
                 Ok(new) => {
@@ -552,7 +564,11 @@ mod tests {
         ix.save(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
         ix.save(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        // the same file, spelled another way
+        ix.save(&dir.join(".").join("index")).unwrap();
         ix.remove(500).unwrap();
+        assert!(path.is_file());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

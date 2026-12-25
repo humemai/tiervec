@@ -33,7 +33,9 @@ unsafe impl Zeroed for AtomicU32 {}
 // SAFETY: as above
 unsafe impl Zeroed for AtomicU64 {}
 
-#[repr(C, align(64))]
+/// 64 bytes of codes. Aligned to 16 only, so that `alloc_zeroed` is the allocator's `calloc`: pages that are never written are never resident
+/// (above the allocator's own alignment it is an allocation and a `memset`). The store starts its codes at the first 64-byte boundary.
+#[repr(C, align(16))]
 struct Line(UnsafeCell<[u8; 64]>);
 // SAFETY: bytes; who may write them and when is the module's rule above
 unsafe impl Zeroed for Line {}
@@ -112,7 +114,9 @@ pub struct Store {
     pub slots: usize,
     pub code_bytes: usize,
     lines_per_slot: usize,
+    /// one line more than the slots need: the codes start `lead` bytes in, at a 64-byte boundary
     codes: Box<[Line]>,
+    lead: usize,
     state: Box<[AtomicU8]>,
     ids: Box<[AtomicU64]>,
     /// `max_degree + 1` words per slot: the length, then the neighbors
@@ -131,11 +135,17 @@ impl Store {
         }
         let lines_per_slot = code_bytes.div_ceil(64);
         let size = |per: usize| slots.checked_mul(per).ok_or("the index is too large");
+        let lines = size(lines_per_slot)?
+            .checked_add(1)
+            .ok_or("the index is too large")?;
+        let codes: Box<[Line]> = zeroed(lines)?;
+        let lead = codes.as_ptr().addr().wrapping_neg() % 64;
         Ok(Self {
             slots,
             code_bytes,
             lines_per_slot,
-            codes: zeroed(size(lines_per_slot)?)?,
+            codes,
+            lead,
             state: zeroed(slots)?,
             ids: zeroed(slots)?,
             links: zeroed(size(max_degree + 1)?)?,
@@ -172,7 +182,11 @@ impl Store {
     }
 
     fn code_ptr(&self, slot: usize) -> *mut u8 {
-        UnsafeCell::raw_get(&raw const self.codes[slot * self.lines_per_slot].0).cast()
+        let at = slot * self.lines_per_slot;
+        assert!(at + self.lines_per_slot < self.codes.len());
+        let base = self.codes.as_ptr().cast::<UnsafeCell<u8>>();
+        // SAFETY: `lead` is below one line, and the slice has one line more than the slots need
+        UnsafeCell::raw_get(unsafe { base.add(self.lead + at * 64) })
     }
 
     /// The code of a slot, `None` if it has none to read. The caller holds a [`Guard`] for as long as it uses the slice.

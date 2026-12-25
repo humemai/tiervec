@@ -3,7 +3,9 @@
 //! walk only orders candidates with it: every distance that a search returns comes from the rescore, and `error` widens the bound
 //! between a code distance and that rescore (`Search::rounding`, and `CodedQuery::widen` in the tail).
 //!
-//! The sums are exact integers, so the AVX2 form (x86-64), the NEON form (aarch64) and the portable form give the same bits.
+//! The sums are exact integers, so the AVX-VNNI and AVX2 forms (x86-64), the NEON form (aarch64) and the portable form give the same bits.
+//! AVX-VNNI is taken where the CPU has it, which all cores of a processor share. Measured by core type on a hybrid CPU (issue #752), a walk
+//! with it was 0.5 to 6% faster than with AVX2 on the efficiency cores and within 2% of it on the performance cores.
 
 /// A query rounded to integers: `q[i]` is about `values[i] * unit`.
 pub(crate) struct IntQuery {
@@ -75,8 +77,18 @@ fn portable_dot(q: &[i16], row: &[i8]) -> i64 {
         .sum()
 }
 
+#[cfg(target_arch = "x86_64")]
+fn has_vnni() -> bool {
+    std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("avxvnni")
+}
+
 /// the exact dots of `rows`, each as long as `q`
 fn dot4(q: &[i16], rows: [&[i8]; 4]) -> [i64; 4] {
+    #[cfg(target_arch = "x86_64")]
+    if has_vnni() {
+        // SAFETY: the CPU has AVX2 and AVX-VNNI
+        return unsafe { x86::vnni(q, rows) };
+    }
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2") {
         // SAFETY: the CPU has AVX2
@@ -92,6 +104,11 @@ fn dot4(q: &[i16], rows: [&[i8]; 4]) -> [i64; 4] {
 
 /// `dot4` for one row
 fn dot1(q: &[i16], row: &[i8]) -> i64 {
+    #[cfg(target_arch = "x86_64")]
+    if has_vnni() {
+        // SAFETY: the CPU has AVX2 and AVX-VNNI
+        return unsafe { x86::vnni(q, [row]) }[0];
+    }
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2") {
         // SAFETY: the CPU has AVX2
@@ -219,6 +236,37 @@ mod x86 {
         out
     }
 
+    /// `dot4` and `dot1` with `vpdpwssd`, which multiplies and adds in one step. Each row has two accumulators that take turns, so that
+    /// a step does not wait for the one before. Together a lane of the two takes the products that one lane takes in `dot4`, so the
+    /// bound of `IntQuery::new` holds for their sum.
+    #[target_feature(enable = "avx2,avxvnni")]
+    // `h` is the half of a step: it gives the offset too
+    #[allow(clippy::needless_range_loop)]
+    pub(super) fn vnni<const M: usize>(q: &[i16], rows: [&[i8]; M]) -> [i64; M] {
+        let whole = q.len() - q.len() % 16;
+        let pairs = q.len() - q.len() % 32;
+        let mut acc = [[_mm256_setzero_si256(); 2]; M];
+        for at in (0..pairs).step_by(32) {
+            for h in 0..2 {
+                let x = load(q, at + 16 * h);
+                for m in 0..M {
+                    acc[m][h] = _mm256_dpwssd_avx_epi32(acc[m][h], x, widen(rows[m], at + 16 * h));
+                }
+            }
+        }
+        if pairs < whole {
+            let x = load(q, pairs);
+            for m in 0..M {
+                acc[m][0] = _mm256_dpwssd_avx_epi32(acc[m][0], x, widen(rows[m], pairs));
+            }
+        }
+        let mut out = acc.map(|[a, b]| sum(_mm256_add_epi32(a, b)));
+        for m in 0..M {
+            out[m] += super::portable_dot(&q[whole..], &rows[m][whole..]);
+        }
+        out
+    }
+
     #[target_feature(enable = "avx2")]
     pub(super) fn dot1(q: &[i16], row: &[i8]) -> i64 {
         let mut acc = _mm256_setzero_si256();
@@ -259,7 +307,7 @@ mod tests {
 
     #[test]
     fn the_forms_of_this_cpu_give_the_bits_of_the_portable_form() {
-        for dim in [1usize, 15, 16, 17, 255, 768, 4_099] {
+        for dim in [1usize, 15, 16, 17, 31, 32, 33, 49, 255, 768, 771, 4_099] {
             let q: Vec<f32> = (0..dim)
                 .map(|i| ((i * 53 % 211) as f32 - 105.0) / 997.0)
                 .collect();
@@ -274,6 +322,45 @@ mod tests {
             for (row, got) in rows.iter().zip(four) {
                 assert_eq!(got, portable_dot(&a, row), "dim {dim}");
                 assert_eq!(got, dot1(&a, row), "dim {dim}");
+            }
+        }
+    }
+
+    /// every x86-64 form that this CPU runs, not only the one that `dot4` picks, on a query and rows that fill each lane to the bound of
+    /// `IntQuery::new`
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn each_x86_form_is_exact_at_the_bound_of_the_lanes() {
+        if !std::arch::is_x86_feature_detected!("avx2") {
+            return;
+        }
+        for dim in [
+            1usize, 15, 16, 17, 31, 32, 33, 47, 48, 49, 768, 771, 1_023, 1_024, 4_099, 65_536,
+        ] {
+            // one size for every value: each rounds to the largest integer that the bound allows
+            let flat: Vec<f32> = (0..dim)
+                .map(|i| if i % 3 == 0 { -1.0 } else { 1.0 })
+                .collect();
+            let q = IntQuery::new(&flat).expect("a finite query").values;
+            let full: Vec<i8> = flat
+                .iter()
+                .map(|&x| if x < 0.0 { -128 } else { 127 })
+                .collect();
+            let mixed: Vec<i8> = (0..dim).map(|i| (i * 89 % 256) as u8 as i8).collect();
+            let low = vec![-128i8; dim];
+            let rows = [&full[..], &mixed, &low, &full];
+            let want = rows.map(|row| portable_dot(&q, row));
+            // SAFETY: the CPU has AVX2
+            unsafe {
+                assert_eq!(super::x86::dot4(&q, rows), want, "dim {dim}");
+                assert_eq!(super::x86::dot1(&q, &full), want[0], "dim {dim}");
+            }
+            if super::has_vnni() {
+                // SAFETY: the CPU has AVX2 and AVX-VNNI
+                unsafe {
+                    assert_eq!(super::x86::vnni(&q, rows), want, "dim {dim}");
+                    assert_eq!(super::x86::vnni(&q, [&mixed[..]])[0], want[1], "dim {dim}");
+                }
             }
         }
     }

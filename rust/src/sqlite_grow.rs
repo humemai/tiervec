@@ -24,6 +24,9 @@ use super::*;
 use crate::effort::grown_effort;
 use crate::grow::{Added, delta};
 
+/// why a connection that works on a grown graph reads the manifest fingerprint
+const DELTAS_NEED: &str = "the fingerprint says whether the index holds deltas of a grown graph";
+
 /// A segment is written as a new image when its deltas hold this share of the bytes of its image. It sets what the deltas and the images
 /// cost against each other: each byte of delta brings about `1 / DELTA_SHARE` bytes of image writes at the compactions, the database holds up
 /// to this share more than the image, and a handle that opens the index applies up to this share of the image in deltas.
@@ -80,13 +83,17 @@ impl SqliteIndex {
         if let Some(marked) = st.query_row([], |r| r.get::<_, Option<bool>>(0))? {
             return Ok(marked);
         }
-        // an authorizer of the host reads the column as NULL: the table says it then, so that a search needs no fingerprint until a
-        // graph has grown
-        Ok(conn.query_row(
+        // An authorizer of the host reads the column as NULL. Without the table no graph has grown, and a search needs no fingerprint.
+        // With it, the deltas of this index cannot be told from tables that a dropped one left behind, so neither is guessed
+        let table = conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1 COLLATE NOCASE)",
             [format!("{}_tv_base", self.name)],
-            |r| r.get(0),
-        )?)
+            |r| r.get::<_, bool>(0),
+        )?;
+        if table {
+            return Err(hidden_column(&self.t_manifest, "fingerprint", DELTAS_NEED));
+        }
+        Ok(false)
     }
 
     fn base_of(&self, conn: &Connection, seg: i64) -> Result<Option<Base>> {
@@ -416,6 +423,7 @@ impl SqliteIndex {
         let seg = growth.seg;
         let (base, delta) = (self.sibling("base"), self.sibling("delta"));
         if !self.has_deltas(conn)? {
+            require_readable(conn, &self.t_manifest, "fingerprint", DELTAS_NEED)?;
             // tables without the mark are those of an index that is gone
             conn.execute_batch(&format!(
                 "DROP TABLE IF EXISTS {base};

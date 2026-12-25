@@ -69,11 +69,14 @@
 //! | call | columns that must be readable |
 //! |---|---|
 //! | `open` (and so every search-only connection) | `<name>_tv_manifest.instance`, checked; and the manifest columns `fingerprint`, `dim`, `metric`, `host_table`, `host_col`, `host_id` |
-//! | `search` | `<name>_tv_seg` (`id`, `uid`), `<name>_tv_img` (`seg`, `part`, `bytes`), `<name>_tv_ref`, `<name>_tv_chunk`, `<name>_tv_del` (`seg`, `id`), once a graph has grown `<name>_tv_base` and `<name>_tv_delta` (every column) and the manifest `fingerprint`, the tail: `<name>_tv_vec` (`id`, `v`, `seg`) or, over a host column, the manifest `watermark` and the host table's id and vector columns; a connection that may not read `<name>_tv_log` keeps nothing and reads the whole tail at every search |
+//! | `search` | `<name>_tv_seg` (`id`, `uid`), `<name>_tv_img` (`seg`, `part`, `bytes`), `<name>_tv_ref`, `<name>_tv_chunk`, `<name>_tv_del` (`seg`, `id`), once a graph has grown `<name>_tv_base` and `<name>_tv_delta` (every column), and wherever `<name>_tv_base` exists the manifest `fingerprint`, the tail: `<name>_tv_vec` (`id`, `v`, `seg`) or, over a host column, the manifest `watermark` and the host table's id and vector columns; a connection that may not read `<name>_tv_log` keeps nothing and reads the whole tail at every search |
 //! | a host `INSERT` or `UPDATE` (index over a host column) | the host vector column: the triggers `<name>_tv_nul` and `<name>_tv_upd` test it for NULL to keep the `seg = -1` hint, so a writing connection that denies its read fails the write |
 //! | `settle`, and the publish of a seal | what says which entries of the change log are needed: `<name>_tv_log` (`seq`, `id`) and `<name>_tv_vec` (`id`, `seg`) or, over a host column, `<name>_tv_del` (`seg`, `id`) and the key column of the host table (checked: the call is refused) |
 //! | the publish of a seal over a host column | also the host vector column and the key column (checked: the call is refused; a vector that really is NULL is not a hidden column) |
 //! | `prepare_merge`, `publish_merge` | `<name>_tv_del.seg` and, in own-vector mode, `<name>_tv_vec.seg`, or over a host column the key column of the host table (all checked, at the plan and again at the publish); over a host column, the host vector column (a live row that reads as NULL with no mark refuses the plan) |
+//!
+//! Where `<name>_tv_base` exists, a seal, a merge, a compaction and `maintain` need the manifest `fingerprint` too, and so does the first
+//! growth of a graph.
 //!
 //! The tail is the rows with `seg = 0` (own-vector mode). A seal is two steps so that the graph is built with no write lock held: [`SqliteIndex::prepare_seal`]
 //! reads (any snapshot) and builds, and [`SqliteIndex::publish`] writes the segment in one short step that is refused when the manifest

@@ -3,7 +3,8 @@
 HNSWLIB_DIR ?= $(HOME)/build-scratch/bakeoff-third/hnswlib
 HNSWLIB_COMMIT := $(shell cat PIN)
 CXX ?= g++
-CXXFLAGS ?= -O3 -mavx2 -mfma -std=c++17 -fPIC -Wall -Wextra -Wno-unused-parameter -DHNSWLIB_COMMIT='"$(HNSWLIB_COMMIT)"'
+MARCH := $(if $(filter x86_64,$(shell uname -m)),-march=x86-64-v3)
+CXXFLAGS ?= -O3 $(MARCH) -std=c++17 -fPIC -Wall -Wextra -Wno-unused-parameter -DHNSWLIB_COMMIT='"$(HNSWLIB_COMMIT)"'
 
 all: build/libbk_hnswlib.so
 

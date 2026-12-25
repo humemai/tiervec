@@ -28,6 +28,7 @@
 #include <sstream>
 
 #include "../../include/bakeoff.h"
+#include "../common/cpu.h"
 #include "../common/tags.h"
 #include "hnswlib/hnswlib.h"
 
@@ -284,7 +285,7 @@ const char* bk_capabilities(void) {
          "\"native_update\":true,\"native_delete\":true,"
          "\"delete_note\":\"markDelete leaves the row in the graph as a stepping stone; add(replace_deleted=true) reuses the slot of one deleted row; space of deleted rows is never returned\","
          "\"filters\":true,\"maintain\":false,\"maintain_concurrent\":false,\"persist\":true,"
-         "\"effort_name\":\"ef (search beam)\",\"effort_grid\":[10,20,30,40,60,80,100,120,160,200,240,320,400,480,640,800,1000],\"effort_auto\":false,\"abi\":1}";
+         "\"effort_name\":\"ef (search beam)\",\"effort_grid\":[10,20,30,40,60,80,100,120,160,200,240,320,400,480,640,800,1000],\"effort_auto\":false,\"abi\":1," BK_CPU_FEATURES_JSON "}";
 }
 
 int bk_open(uint32_t dim, int metric, const char* params_json, uint32_t threads, bk_index** out) {

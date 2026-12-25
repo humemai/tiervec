@@ -92,6 +92,7 @@ for r in (1, 2, 3):
     } | tee "$R/order-${CORE:-p}.txt"
     ;;
 build)
+    export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-2}" JOBS="${JOBS:-2}" # the claim is 2 cores; one compiler for each core of the host needs more memory than the claim
     [ -d "$WORK/src-$SHA/.git" ] || git clone -q "$REPO" "$WORK/src-$SHA"
     git -C "$WORK/src-$SHA" checkout -q "$SHA"
     FAISS_ROOT="$WORK/faiss" bash "$SRC/kit.sh" build >> "$R/console.txt" 2>&1

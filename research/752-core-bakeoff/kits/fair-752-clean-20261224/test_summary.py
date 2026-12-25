@@ -37,7 +37,8 @@ def row(search_ms=1.0, cpu=1.0, mib=1000, meets=True, kept_mib=0, saves=True):
 
 
 def say(cases, env=None):
-    """summary.py on a made-up kit. cases: (name, size) -> {"write": row, "aging": row}; a test that is left out has no run."""
+    """summary.py on a made-up kit. cases: (name, size) -> {"write": row, "aging": row}; a test that is left out has no run. Instead of a row, a list of
+    three: one for each run, a row or the text of a run without a result (RAN)."""
     with tempfile.TemporaryDirectory() as tmp:
         kit = Path(tmp)
         names = []
@@ -45,15 +46,16 @@ def say(cases, env=None):
             line = f"{name} {size}"
             names.append(f"{name}\t{size}\t{line}\n")
             for test, r in tests.items():
-                for i in (1, 2, 3):
+                for i, one in enumerate(r if isinstance(r, list) else [r] * 3, 1):
                     d = kit / "results" / f"{name}-{size}-{test}-p-r{i}"
                     d.mkdir(parents=True)
-                    (d / "RAN").write_text("result\n")
+                    failed = isinstance(one, str)
+                    (d / "RAN").write_text(f"{one if failed else 'result'}\n")
                     (d / "LINE").write_text(line + "\n")
                     (d / "HOST").write_text("made-up\n")
                     (d / "env.txt").write_text("resources: made up\n")
-                    (d / "console.txt").write_text("saved after the load: 5000000 bytes in 1.5s\n" if r["size_after_load"] else "")
-                    (d / "result.jsonl").write_text(json.dumps(r) + "\n")
+                    (d / "console.txt").write_text("" if failed or not one["size_after_load"] else "saved after the load: 5000000 bytes in 1.5s\n")
+                    (d / "result.jsonl").write_text("" if failed else json.dumps(one) + "\n")
         (kit / "names.tsv").write_text("".join(names))
         (kit / "chosen.tsv").write_text("")
         cmd = [sys.executable, "-I", str(HERE / "summary.py"), tmp, str(kit / "names.tsv"), "drv", "adp", str(kit / "chosen.tsv")]
@@ -114,8 +116,8 @@ def test_lead_fails_a_limit():
     cases = {("tiervec", "100k"): both(meets=False, mib=100), ("tiervec-a", "100k"): both(mib=500), ("faiss", "100k"): both(search_ms=2, mib=600)}
     out = part(say(cases), "### Places in the database test from 100k")
     show("the lead fails a limit", out)
-    assert "Not in the order: tiervec: does not meet every limit." in out
-    assert "**The lead fails a limit.**" in out and "**Places: tiervec-a, faiss.**" in out
+    assert "Not in the order: tiervec: two or more runs of the write and the aging test miss a limit." in out
+    assert "**The lead fails a limit**" in out and "**Places: tiervec-a, faiss.**" in out
 
 
 def test_dropped_at_100k_with_1m_rows():
@@ -141,6 +143,43 @@ def test_missing_aging_run():
     show("a missing aging run", out)
     assert "**Not final**, nothing is picked from an unfinished step: runs are due for vsag." in out
     assert "vsag: waits: no aging run." in out and "**Places: tiervec, faiss.**" in out
+
+
+def test_the_limits_threshold():
+    """One numeric miss stays, two in one test are out, one crash or deleted row is out: the same for the lead and a library."""
+    ok, miss = row(), row(meets=False)
+    scenarios = {
+        "one numeric miss": ({"write": [miss, ok, ok], "aging": ok}, None),
+        "two misses in one test": ({"write": [miss, miss, ok], "aging": ok}, "two or more runs of the write test miss a limit"),
+        "one miss in each test": ({"write": [miss, ok, ok], "aging": [ok, miss, ok]}, None),
+        "one crash": ({"write": ok, "aging": [ok, "program failed", ok]}, "a run crashed, was killed by its memory limit, or returned a deleted row"),
+        "one memory kill": ({"write": ["killed by the memory limit", ok, ok], "aging": ok}, "a run crashed, was killed by its memory limit, or returned a deleted row"),
+        "one deleted row": ({"write": ok, "aging": [ok, ok, "a deleted row came back"]}, "a run crashed, was killed by its memory limit, or returned a deleted row"),
+    }  # fmt: skip
+    for title, (tests, why) in scenarios.items():
+        for who in ("tiervec", "faiss"):
+            other = "faiss" if who == "tiervec" else "tiervec"
+            out = say({(who, "100k"): tests, (other, "100k"): both(search_ms=2), ("vsag", "100k"): both(search_ms=3, mib=3000)})
+            places = part(out, "### Places in the database test from 100k")
+            drops = part(out, "### Drop rule at 100k")
+            show(f"{title}: {who}", part(places, "### Places")[-900:])
+            placed_line = next(x for x in places.splitlines() if x.startswith("**Places:"))
+            if why is None:
+                assert who in placed_line, (title, who, places)
+                assert "misses a limit**" in places and f"| {who} | **dropped**" not in drops, (title, who, places, drops)
+                assert "**The lead fails a limit**" not in places
+            else:
+                assert who not in placed_line and f"{who}: {why}" in places, (title, who, places)
+                assert f"| {who} | **dropped**: {why} |" in drops, (title, who, drops)
+                assert ("**The lead fails a limit**" in places) == (who == "tiervec"), (title, who, places)
+                assert f"Dropped at 100k, one a line in `dropped-100k.txt` once this is final: " in places and who in places.split("once this is final: ")[1].split("\n")[0]
+
+
+def test_a_miss_drops_nobody():
+    # the better one has one numeric miss: it keeps its place and drops nobody
+    ok, miss = row(), row(meets=False)
+    out = say({("faiss", "100k"): {"write": [miss, ok, ok], "aging": ok}, ("vsag", "100k"): both(search_ms=3, cpu=3, mib=3000)})
+    assert "| vsag | stays |" in part(out, "### Drop rule at 100k"), out
 
 
 def test_1m_is_not_final_while_100k_runs_are_due():

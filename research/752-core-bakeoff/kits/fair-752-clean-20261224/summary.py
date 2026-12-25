@@ -413,7 +413,8 @@ DROP_RULE = (
     "search p50 (write test: the back-to-back searches at the checkpoints; aging test: inside the paced stream, the median of the last six tenths), add p50, update p50, CPU per 1,000 operations, peak own memory, disk, build time. CPU is the library's, with the maintenance owed "
     "at the end; own memory is its largest anonymous peak without the driver's share. No worse allows 10% when one of the two "
     "has one run, 5% on medians later; times under 0.1 ms are equal when they differ by less than 0.02 ms. A limit failed in the only run is repeated "
-    "once; two failures drop. An index that cannot be saved has no disk figure: not a reason to drop. A run whose cleanup was not finished when the driver "
+    "once. A candidate is dropped by its limits when two or more runs of one test miss one, or when any run crashed, was killed by its memory limit, or "
+    "returned a deleted row. An index that cannot be saved has no disk figure: not a reason to drop. A run whose cleanup was not finished when the driver "
     "stopped waiting has a CPU figure that is a lower bound: its candidate drops nobody, its CPU counts as the highest in the order, and the pick takes "
     "its setting only when none finished. The rule is applied twice, without and with the vectors that a library makes its caller keep "
     "(added to its own memory and disk): a candidate is dropped only when both views drop it. Only the lead decides tiervec against the libraries: the "
@@ -421,13 +422,15 @@ DROP_RULE = (
     "ranking there."
 )
 ORDER_RULE = (
-    "Order for the places of the database test: the candidates that meet every limit in every run of both tests of a size and are not dropped by the drop rule, at that size "
-    "or at 100k (the lead stays while it meets the limits), ordered by the geometric mean of three equal "
+    "Order for the places of the database test. Out by its limits at a size: a candidate of which two or more runs of one test miss a numeric limit (recall, "
+    "latency, or alike), or any run crashed, was killed by its own memory limit, or returned a deleted row; one miss alone keeps it in, and the table says so. "
+    "In the order: the other candidates with runs of both tests that are not dropped by the drop rule, at that size "
+    "or at 100k (the lead stays while its limits do not put it out), ordered by the geometric mean of three equal "
     "parts, the smaller the better. Search time: the geometric mean of the write test's back-to-back search p50 and the aging test's search p50 inside the "
     "stream. CPU: the geometric mean of the CPU per 1,000 operations of both tests. Peak memory: the highest of normal use after aging, build peak, and aging "
     "peak. A database that uses a library has to hold the vectors that the library makes its caller keep, so they are added to the peak memory, and that view "
     "decides the places; the view without them is printed for information. For each place all candidates within 10% of the best one left count as equal, and the one with the lowest peak memory gets it. At most two are "
-    "versions of tiervec. The lead and the first other library always have a place while they meet the limits. 100k fills 4 places, 1m fills 3."
+    "versions of tiervec. The lead and the first other library always have a place while their limits do not put them out. 100k fills 4 places, 1m fills 3."
 )
 SAFETY_RULE = (
     "Safety rule of the 1m aging test (4,050,000 operations): a candidate of which at least two of the first three runs are still getting worse at the "
@@ -498,6 +501,22 @@ def extra(name):
     return name.startswith("tiervec-")
 
 
+def out_by_limits(groups, size, name):
+    """Why a name is out at a size by its limits, or None: any run that crashed, was killed by its own memory limit, returned a deleted row, or failed its
+    maintenance; or two or more runs of one test that miss a limit (recall, latency, or a stop far behind the stream). One miss alone keeps it in."""
+    cells = {test: pooled(groups, size, test, name) for test in ("write", "aging")}
+    if any(c["failed"] or any(r["maintain"].get("error") for r in c["runs"]) for c in cells.values()):
+        return "a run crashed, was killed by its memory limit, or returned a deleted row"
+    if two := [test for test, c in cells.items() if misses(c) >= 2]:
+        return f"two or more runs of the {' and the '.join(two)} test miss a limit"
+    return None
+
+
+def misses(cell):
+    """The runs of a cell that miss a limit, those that stopped early among them."""
+    return cell["stopped"] + sum(not met_limits(r) for r in cell["runs"])
+
+
 def drop(size, groups, candidates):
     """name -> (what the drop rule says of it at this size, without the kept vectors, with them). Dropped only when both views drop it."""
     two = [drop_in_view(size, groups, candidates, with_kept) for with_kept in (False, True)]
@@ -518,8 +537,8 @@ def drop_in_view(size, groups, candidates, with_kept):
     said = {}
     for x in candidates:
         mine = [t[x] for ts in tables.values() for t in ts if x in t]
-        if any(f["failures"] >= 2 for f in mine):
-            said[x] = "**dropped**: failed a limit, crashed, or stopped early twice"
+        if why := out_by_limits(groups, size, x):
+            said[x] = f"**dropped**: {why}"
         elif any(f["failures"] and f["total"] == 1 for f in mine):
             said[x] = "repeat the run that failed a limit once"
         elif not mine or not all(any(x in t and t[x]["runs"] for t in tables.get(test, [])) for test in ("write", "aging")):
@@ -597,16 +616,11 @@ def pooled(groups, size, test, name):
     return out
 
 
-def meets_every_limit(groups, size, name):
-    both = [pooled(groups, size, test, name) for test in ("write", "aging")]
-    return all(c["runs"] and figures(c, test)["meets"] for test, c in zip(("write", "aging"), both))
-
-
 def judge(groups, names, chosen):
     """size -> (the names of the size, what is said of those outside the drop rule, the drop rule's verdicts, the names dropped at 100k).
 
-    A candidate dropped at 100k is no candidate at a later size: it drops nobody there and is in no ranking. The lead is the exception while it meets
-    the limits, because it always has a place."""
+    A candidate dropped at 100k is no candidate at a later size: it drops nobody there and is in no ranking. The lead is the exception while its limits do
+    not put it out (out_by_limits), because it always has a place."""
     out, gone = {}, set()
     for size in dict.fromkeys(s for _, s in names):
         here = [n for n, s in names if s == size]
@@ -622,7 +636,7 @@ def judge(groups, names, chosen):
         judged = drop(size, groups, [n for n in here if n not in said])
         out[size] = (here, said, judged, before)
         if size == "100k":
-            gone = {n for n, v in judged.items() if "**dropped**" in v[0] and not (is_lead(n) and meets_every_limit(groups, size, n))}
+            gone = {n for n, v in judged.items() if "**dropped**" in v[0] and not (is_lead(n) and not out_by_limits(groups, size, n))}
     return out
 
 
@@ -690,13 +704,13 @@ def order_parts(groups, size, names):
     out = {}
     for n in names:
         cells = {test: pooled(groups, size, test, n) for test in ("write", "aging")}
-        if missing := [test for test, c in cells.items() if not c["runs"] and not c["failed"] and not c["stopped"]]:
+        if why := out_by_limits(groups, size, n):
+            out[n] = why
+            continue
+        if missing := [test for test, c in cells.items() if not c["runs"]]:
             out[n] = f"waits: no {' and no '.join(missing)} run"
             continue
         f = {test: figures(c, test) for test, c in cells.items()}
-        if not all(x["meets"] for x in f.values()):
-            out[n] = "does not meet every limit"
-            continue
         m = memory(groups, size, n)
         out[n] = {
             "search": {test: f[test]["search p50"] for test in f},
@@ -704,6 +718,7 @@ def order_parts(groups, size, names):
             "unfinished": [test for test in f if f[test]["unfinished"]],
             "peak": max(m["normal"], m["build"], m["aging"]),
             "kept": m["kept"],
+            "missed": ", ".join(f"**1 {test} run misses a limit**" for test, c in cells.items() if misses(c)) or "none",
         }
     return out
 
@@ -772,23 +787,23 @@ def order_section(groups, size, judgement):
     got = [places(s, count) for s in scores]
     for title, s, p in zip(("With the vectors that the caller keeps (this view decides)", "Without them, for information"), scores[::-1], got[::-1]):
         print(f"{title}:\n")
-        print("| candidate | search time (ms) | CPU s per 1,000 operations | peak memory (MiB) | geometric mean | place |\n|---|---|---|---|---|---|")
+        print("| candidate | search time (ms) | CPU s per 1,000 operations | peak memory (MiB) | geometric mean | place | limit misses |\n|---|---|---|---|---|---|---|")
         at = {n: f"{i} ({why})" for i, (n, why) in enumerate(p, 1)}
         for n in sorted(s, key=lambda x: s[x][3]):
             search, cpu, peak, score = s[n]
-            print(f"| {n} | {search:.3f} | {cpu:.3f} | {peak:.0f} | {score:.3f} | {at.get(n, 'none')} |")
+            print(f"| {n} | {search:.3f} | {cpu:.3f} | {peak:.0f} | {score:.3f} | {at.get(n, 'none')} | {parts[n]['missed']} |")
         print()
     out = [marked(n, gone) for n in here if base_name(n) in gone] + [f"{n}: {why}" for n, why in parts.items() if isinstance(why, str)]
     if out:
         print("Not in the order: " + "; ".join(out) + ".\n")
     if any(is_lead(n) for n in dropped) and any(is_lead(n) for n in scores[0]):
-        print("The drop rule drops the lead; it stays in the order because it meets the limits and then always has a place.\n")
+        print("The drop rule drops the lead; it stays in the order, because its limits do not put it out and then it always has a place.\n")
     if size == "100k":
         lost = [n for n in names if n in dropped and not (is_lead(n) and isinstance(parts[n], dict))]
         print(f"Dropped at 100k, one a line in `dropped-100k.txt` once this is final: {', '.join(lost) or 'none'}.\n")
     lead = next((n for n in names if is_lead(n)), None)
-    if lead and parts[lead] == "does not meet every limit":
-        print("**The lead fails a limit.** Another version replaces it only after fresh runs on rows not used before.\n")
+    if lead and (why := out_by_limits(groups, size, lead)):
+        print(f"**The lead fails a limit** ({why}). Another version replaces it only after fresh runs on rows not used before.\n")
     without, decides = ([n for n, _ in p] for p in got)
     print(f"**Places: {', '.join(decides) or 'none'}.**\n")
     if without == decides:

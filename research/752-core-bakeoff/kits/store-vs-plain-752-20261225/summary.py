@@ -19,7 +19,6 @@ FIGURES = [
     ("delete p50, us", ["delete", "p50_us"]),
     ("CPU s per 1,000 operations", ["cpu_s_per_1000_ops"]),
     ("load s", ["load_s"]),
-    ("open s", ["open_s"]),
     ("library memory, peak of the load, KiB", ["mem", "library_peak_load", "total_kib"]),
     ("library memory, peak of the stream, KiB", ["mem", "library_peak_stream", "total_kib"]),
     ("library memory, peak of the save, KiB", ["mem", "library_peak_save", "total_kib"]),
@@ -33,12 +32,16 @@ def get(row, keys):
 
 
 def main(results):
-    runs, failed = {}, {}
+    runs, failed, changed = {}, {}, []
     for ran in sorted(Path(results).glob("*/RAN")):
         parts = ran.parent.name.split("-")
         if len(parts) != 4:
             continue
         arm, mix, core, _ = parts
+        env = ran.parent / "env.txt"
+        # a run with KIT_ overrides (a rehearsal, another size) is not one of this kit's: named below the tables
+        if env.is_file() and any(l.startswith("KIT overrides: KIT_") for l in env.read_text().splitlines()):
+            changed.append(ran.parent.name)
         if ran.read_text().strip() != "result":
             failed.setdefault((mix, core, arm), []).append(ran.parent.name)
             continue
@@ -64,6 +67,8 @@ def main(results):
         total = {a: len(arms.get(a, [])) + len(failed.get((mix, core, a), [])) for a in ("plain", "store")}
         met = [f"{sum(bool(r.get('meets_limits')) for r in arms.get(a, []))} of {total[a]}" for a in ("plain", "store")]
         print(f"| runs that met every limit | {met[0]} | {met[1]} | |")
+    if changed:
+        print(f"\nRun with KIT_ overrides, so not figures of this kit: {', '.join(changed)}.")
     for names in failed.values():
         print(f"\nNot in the medians (crashed, stopped early, or returned a deleted row): {', '.join(names)}.")
 

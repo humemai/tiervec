@@ -304,7 +304,9 @@ impl Backend for Index {
         }
         self.graph
             .set((graph, self.options.settings))
-            .map_err(|_| (E_STATE, "bk_build needs an empty index".into()))
+            .map_err(|_| (E_STATE, "bk_build needs an empty index".into()))?;
+        trim_heap();
+        Ok(())
     }
 
     fn add(&self, id: u64, v: &[f32]) -> R<()> {
@@ -410,6 +412,18 @@ impl Backend for Index {
             }
         }
         Ok(())
+    }
+}
+
+/// Hands the build's freed memory back, as the plain adapter does, so that both are measured the same way.
+fn trim_heap() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        // SAFETY: takes no pointer
+        unsafe { malloc_trim(0) };
     }
 }
 

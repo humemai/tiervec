@@ -38,6 +38,7 @@
 #include <unistd.h>
 
 #include "../../include/bakeoff.h"
+#include "../common/cpu.h"
 
 #ifndef SVS_ADAPTER_PLAIN
 #define SVS_ADAPTER_PLAIN 0
@@ -422,7 +423,7 @@ const char* bk_capabilities(void) {
          "\"native_update\":false,\"native_delete\":true,"
          "\"delete_note\":\"soft delete: the slot is marked Deleted and stays in the graph as a stepping stone, never returned by a search; consolidate() unlinks it and the slot becomes Empty, add_points(reuse_empty) fills it; compact() shrinks the storage\","
          "\"filters\":true,\"maintain\":true,\"maintain_concurrent\":false,\"persist\":true,"
-         "\"effort_name\":\"search_window_size\",\"effort_grid\":[10,12,15,20,25,30,40,50,60,80,100,120,150,200,250,300,400,500,800],\"effort_auto\":false,\"abi\":1}";
+         "\"effort_name\":\"search_window_size\",\"effort_grid\":[10,12,15,20,25,30,40,50,60,80,100,120,150,200,250,300,400,500,800],\"effort_auto\":false,\"abi\":1," BK_CPU_FEATURES_JSON "}";
 #else
   return "{\"name\":\"svs\",\"version\":\"0.5.1\",\"commit\":\"" SVS_COMMIT "\",\"license\":\"Apache-2.0\",\"language\":\"c++\","
          "\"metrics\":[\"l2\",\"cosine\"],\"code_widths\":[32,16],"
@@ -431,7 +432,7 @@ const char* bk_capabilities(void) {
          "\"native_update\":false,\"native_delete\":true,"
          "\"delete_note\":\"soft delete: the slot is marked Deleted and stays in the graph as a stepping stone, never returned by a search; consolidate() unlinks it (safe beside searches and writes) and the slot becomes Empty, add_points(reuse_empty) fills it; compact() shrinks the storage and stops all other work\","
          "\"filters\":true,\"maintain\":true,\"maintain_concurrent\":true,\"persist\":true,"
-         "\"effort_name\":\"search_window_size\",\"effort_grid\":[10,12,15,20,25,30,40,50,60,80,100,120,150,200,250,300,400,500,800],\"effort_auto\":false,\"abi\":1}";
+         "\"effort_name\":\"search_window_size\",\"effort_grid\":[10,12,15,20,25,30,40,50,60,80,100,120,150,200,250,300,400,500,800],\"effort_auto\":false,\"abi\":1," BK_CPU_FEATURES_JSON "}";
 #endif
 }
 

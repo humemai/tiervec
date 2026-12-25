@@ -1769,8 +1769,11 @@ mod gate {
                         r.next_int_bound(self.rows[c] as i32) as usize
                     };
                     let live = |row: usize| !gone.contains(&(c, row));
-                    let found = live_victim(drawn, self.rows[c], extra, live)
-                        .or_else(|| live_victim(drawn, 0, self.rows[c], live));
+                    let found = live_victim(drawn, self.rows[c], extra, live).or_else(|| {
+                        // a draw of its own: one of the added rows would always start this search at the first row
+                        let first = r.next_int_bound(self.rows[c] as i32) as usize;
+                        live_victim(first, 0, self.rows[c], live)
+                    });
                     expected = found.is_some();
                     found.unwrap_or(drawn)
                 } else {

@@ -109,7 +109,7 @@ A process kill is assumed. No claim is made about power loss until a test says o
 | During a rebuild | The previous persisted state. A rebuild replaces state in memory at the swap, and only a later `checkpoint` of the host makes it durable. | The previous state opens, or the host rebuilds again. |
 | After the host renumbered, before the library heard of it | The host's new numbering and its epoch, if it persisted them with the renumbering (rule 6). Old segments with the old epoch. | The epoch differs, so the index is cold and the host rebuilds. |
 | In the middle of a replay | Nothing new. A replay changes nothing durable until the next publish. | The same replay again. It is idempotent. |
-| A segment or manifest is damaged | Whatever damage the file has. | A damaged manifest falls back to an older generation. When none is usable, or a segment is damaged, `open` returns an error and `open_records` builds cold. |
+| A segment or manifest is damaged | Whatever damage the file has. | A damaged manifest falls back to an older generation. When none is usable, or a damaged segment section is found while it loads, `open` returns an error and `open_records` builds cold. |
 
 `exists today` for a process kill: `a_crash_at_every_step_of_a_publish_leaves_an_index_that_matches_the_host` ends the publish after each step, in `tests/record_source.rs`. The row for a crash in the middle of a replay has no test of its own: a replay changes nothing durable, and applying a batch again is tested. No claim is made about power loss ([#17]).
 

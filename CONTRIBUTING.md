@@ -42,7 +42,7 @@ The build fails on a link that points nowhere. The workflow `deploy-docs.yml` pu
 1. Fork the repository and branch from `main`.
 2. Keep the change small. One pull request does one thing.
 3. Add a test. A test for a bug fix must fail on the old code and pass on the new. Say in the pull request how you checked that.
-4. Run the fast tests. A change in a kernel must keep every SIMD form in agreement with the portable form (tests beside the kernels in `rust/src/kernel.rs`, `rust/src/quantkernel.rs`, and `rust/src/rabitq.rs`).
+4. Run the fast tests. A change in a kernel must keep every SIMD form in agreement with the portable form (tests beside the kernels in `rust/src/kernel.rs`, `rust/src/quantkernel.rs`, `rust/src/rabitq.rs`, and `rust/src/rabitq/records.rs`).
 5. Update the documentation that your change makes wrong: the README, the files in `docs/`, and the doc comments.
 6. Open a pull request. Say what changed and why, and write `Closes #N` for the issue it fixes.
 

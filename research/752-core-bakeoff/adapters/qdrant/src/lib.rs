@@ -374,6 +374,44 @@ fn original_bytes(dir: &Path, in_storage: bool) -> u64 {
         .sum()
 }
 
+/// A file with its holes kept: `std::fs::copy` writes them out as zeros, and the size on disk is counted in blocks.
+fn copy_sparse(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    use std::os::fd::AsRawFd;
+    unsafe extern "C" {
+        fn lseek(fd: i32, offset: i64, whence: i32) -> i64;
+    }
+    const SEEK_DATA: i32 = 3;
+    const SEEK_HOLE: i32 = 4;
+    const ENXIO: i32 = 6;
+    let mut src = std::fs::File::open(from)?;
+    let mut dst = std::fs::File::create(to)?;
+    let len = src.metadata()?.len();
+    dst.set_len(len)?;
+    let mut at = 0i64;
+    while (at as u64) < len {
+        // SAFETY: an open file; no pointers
+        let data = unsafe { lseek(src.as_raw_fd(), at, SEEK_DATA) };
+        if data < 0 {
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() == Some(ENXIO) {
+                break; // a hole to the end
+            }
+            return Err(e);
+        }
+        // SAFETY: as above
+        let hole = unsafe { lseek(src.as_raw_fd(), data, SEEK_HOLE) };
+        if hole < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        src.seek(SeekFrom::Start(data as u64))?;
+        dst.seek(SeekFrom::Start(data as u64))?;
+        std::io::copy(&mut (&src).take((hole - data) as u64), &mut dst)?;
+        at = hole;
+    }
+    Ok(())
+}
+
 fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir(to)?;
     for e in std::fs::read_dir(from)? {
@@ -382,7 +420,7 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
         if e.file_type()?.is_dir() {
             copy_tree(&e.path(), &target)?;
         } else {
-            std::fs::copy(e.path(), target)?;
+            copy_sparse(&e.path(), &target)?;
         }
     }
     Ok(())

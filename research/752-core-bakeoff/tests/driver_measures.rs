@@ -224,6 +224,16 @@ fn a_page_fault_of_the_pool_is_not_the_librarys_time() {
     ];
     bakeoff(&[&["gen"], &same[..], &["--out", &truth]].concat());
     drop_pages(&pool);
+    // the initial rows are read back in, as a sequential read of the file leaves them, so that the build does not read ahead into the rows
+    // that the stream adds
+    {
+        use std::io::Read;
+        let mut first = vec![0u8; 8 + 1000 * 768 * 4];
+        std::fs::File::open(&pool)
+            .unwrap()
+            .read_exact(&mut first)
+            .unwrap();
+    }
     bakeoff(
         &[
             &["run"],
@@ -333,15 +343,26 @@ fn the_flush_is_not_load_time_and_equal_recall_is_measured_at_the_end() {
     let e = &r["equal_recall_end"];
     assert_eq!(e["effort"], 57.0, "{e}");
     assert_eq!(e["used"]["effort"], 57.0);
-    assert!(f(&e["lo"]["effort"]) < 57.0 && f(&e["lo"]["recall"]) < 0.97, "{e}");
+    assert!(
+        f(&e["lo"]["effort"]) < 57.0 && f(&e["lo"]["recall"]) < 0.97,
+        "{e}"
+    );
     let (lo, hi, at) = (&e["lo"], &e["hi"], f(&e["p50_us_at_target"]));
     let (a, b) = (f(&lo["p50_us"]), f(&hi["p50_us"]));
     assert!(at >= a.min(b) - 1.0 && at <= a.max(b) + 1.0, "{e}");
     for k in ["library_end", "library_end_trimmed"] {
         assert!(r["mem"][k]["total_kib"].as_u64().is_some(), "{}", r["mem"]);
     }
-    assert!(r["checkpoints"][10]["library"]["anon_kib"].as_u64().is_some());
+    assert!(
+        r["checkpoints"][10]["library"]["anon_kib"]
+            .as_u64()
+            .is_some()
+    );
     assert!(r["pool_pages"]["major_faults_run"].as_u64().is_some());
     assert!(r["maintain"]["idle_polls"].as_u64().unwrap() > 0);
     assert!(r["disk_io"]["tune"]["write_bytes"].as_u64().is_some());
+    // `gen` left the tuning queries' answers beside the truth file
+    assert_eq!(r["tune_truth_from_file"], true);
+    assert!(r["mem"]["driver_peak_before_open_kib"].as_u64().is_some());
+    assert!(d.join("truth.bin.tune").is_file());
 }

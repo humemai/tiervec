@@ -12,7 +12,7 @@
 // documented option): less unused memory at small sizes and no 128 MiB allocation inside a call.
 // Build: with nsw and more than 10,000 rows, bk_build trains the codes on 25,000 rows spread over all of them (Train), then hands the rows over
 // 10,000 at a time (a Build, then Adds), so that under cosine no second copy of all rows is held. rabitq8 has no Train: it trains on the rows of
-// its first call. odescent needs one Build.
+// its first call, which are spread over all of them. odescent needs one Build.
 // The graph is built on the exact copy when there is one, else on the codes (vsag's default, build_by_base false).
 // Deletes: bk_remove only marks (MARK_REMOVE: searches walk through the row and never return it). bk_maintain, on the driver's second thread, then
 // takes remove_batch marked rows and removes them with one FORCE_REMOVE call ("support_force_remove", "use_reverse_edges"): their neighbours are
@@ -422,9 +422,32 @@ int build_rows(bk_index* h, uint64_t n, const std::vector<int64_t>& labels, cons
     auto t = h->index->Train(rows(h, (int64_t)m, ids.data(), sample.data()));
     if (!t.has_value()) return fail(h, BK_E_INTERNAL, "vsag train: " + t.error().message);
   }
+  // rabitq8: the first call is what it trains on, so that is rows spread over all of them, and the others follow
+  std::vector<uint64_t> order;
+  if (parts && h->prm.base == "rabitq8") {
+    std::vector<bool> first(n, false);
+    for (uint64_t i = 0; i < kAddRows; ++i) order.push_back((uint64_t)((unsigned __int128)i * n / kAddRows));
+    for (const uint64_t i : order) first[i] = true;
+    for (uint64_t i = 0; i < n; ++i)
+      if (!first[i]) order.push_back(i);
+  }
+  std::vector<float> picked;
+  std::vector<int64_t> picked_ids;
   for (uint64_t at = 0; at < n;) {
     const uint64_t m = parts ? std::min(kAddRows, n - at) : n;
-    auto part = rows(h, (int64_t)m, labels.data() + at, unit(h, vectors + at * h->dim, m, buf));
+    const float* from = vectors + at * h->dim;
+    const int64_t* ids = labels.data() + at;
+    if (!order.empty()) {
+      picked.resize(m * h->dim);
+      picked_ids.resize(m);
+      for (uint64_t i = 0; i < m; ++i) {
+        std::memcpy(&picked[i * h->dim], vectors + order[at + i] * h->dim, h->dim * sizeof(float));
+        picked_ids[i] = labels[order[at + i]];
+      }
+      from = picked.data();
+      ids = picked_ids.data();
+    }
+    auto part = rows(h, (int64_t)m, ids, unit(h, from, m, buf));
     auto r = at == 0 ? h->index->Build(part) : h->index->Add(part);
     if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag build: " + r.error().message);
     if (!r.value().empty()) return fail(h, BK_E_INTERNAL, "vsag build rejected " + std::to_string(r.value().size()) + " rows");

@@ -2,10 +2,12 @@
 //! `gen` writes for it: a header that says all of this, then the exact answers. `run` and `beside` build the same header from their own
 //! arguments and refuse a file whose header differs, so that answers of another stream, pool, or query range cannot be scored against.
 use crate::Args;
+use crate::driver::Pool;
 use bakeoff_stream::Res;
 use bakeoff_stream::aging::{Aging, AgingSpec};
-use bakeoff_stream::data::{Bin, K, Op, Workload, check_ops, exact, read_queries};
+use bakeoff_stream::data::{Bin, K, Op, Workload, check_ops, dot, exact, read_queries};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::Write;
 
@@ -299,6 +301,159 @@ pub fn header(
     }))
 }
 
+/// Rows of the pool that `exact_blocks` normalizes at a time.
+const BLOCK: usize = 1000;
+
+/// `bakeoff_stream::data::exact` without a copy of the live rows: they are read from the mapped pool a block at a time into one buffer. The
+/// same arithmetic, and every query meets the rows in the same order (ascending ids), so the ids are the same, ties included.
+pub fn exact_blocks(
+    pool: &Pool,
+    qs: &[Vec<f32>],
+    live: &HashMap<u32, usize>,
+    l2: bool,
+) -> Vec<Vec<u32>> {
+    let mut ids: Vec<u32> = live.keys().copied().collect();
+    ids.sort();
+    let inverse_length = |v: &[f32]| {
+        if l2 {
+            1.0
+        } else {
+            1.0 / dot(v, v).sqrt().max(1e-20)
+        }
+    };
+    let unit: Vec<Vec<f32>> = qs
+        .iter()
+        .map(|q| {
+            let qn = inverse_length(q);
+            q.iter().map(|x| x * qn).collect()
+        })
+        .collect();
+    let mut tops: Vec<Vec<(f32, u32)>> = vec![Vec::with_capacity(K + 1); qs.len()];
+    let d = pool.d;
+    let mut flat = Vec::<f32>::with_capacity(BLOCK * d);
+    let mut sq = Vec::<f32>::with_capacity(BLOCK);
+    for block in ids.chunks(BLOCK) {
+        flat.clear();
+        sq.clear();
+        for id in block {
+            let v = pool.row(live[id]);
+            let inv = inverse_length(v);
+            flat.extend(v.iter().map(|x| x * inv));
+            sq.push(dot(v, v));
+        }
+        for (q, top) in unit.iter().zip(&mut tops) {
+            for (j, row) in flat.chunks_exact(d).enumerate() {
+                let s = if l2 {
+                    2.0 * dot(q, row) - sq[j]
+                } else {
+                    dot(q, row)
+                };
+                if top.len() < K || s > top[K - 1].0 {
+                    top.push((s, block[j]));
+                    top.sort_by(|a, b| b.0.total_cmp(&a.0));
+                    top.truncate(K);
+                }
+            }
+        }
+    }
+    tops.iter()
+        .map(|t| t.iter().map(|x| x.1).collect())
+        .collect()
+}
+
+const TUNE_MAGIC: &[u8; 4] = b"BKTU";
+/// The version of the file of the tuning queries' answers; not the truth file's.
+const TUNE_VERSION: u64 = 1;
+
+/// The file of the tuning queries' exact answers at the load, beside the truth file.
+pub fn tune_path(truth: &str) -> String {
+    format!("{truth}.tune")
+}
+
+/// What that file has to have been made from: the initial rows (ids 1 to n over the pool rows from `first_row` on) and the tuning queries.
+pub fn tune_key(pool: &str, r: &Ranges, n: usize, metric: &str) -> Res<Value> {
+    Ok(json!({
+        "version": TUNE_VERSION, "pool": std::fs::canonicalize(pool)?.to_string_lossy(), "pool_bytes": std::fs::metadata(pool)?.len(),
+        "dim": Bin::open(pool)?.d, "first_row": r.first_row, "n": n, "metric": metric,
+        "first_tune_query": r.first_tune, "tune_queries": r.tune, "k": K,
+    }))
+}
+
+pub fn write_tune(path: &str, key: &Value, answers: &[Vec<u32>]) -> Res<()> {
+    let head = key.to_string();
+    let mut out = Vec::new();
+    out.extend_from_slice(TUNE_MAGIC);
+    out.extend_from_slice(&(head.len() as u32).to_le_bytes());
+    out.extend_from_slice(head.as_bytes());
+    for id in answers.iter().flatten() {
+        out.extend_from_slice(&id.to_le_bytes());
+    }
+    let tmp = format!("{path}.partial");
+    std::fs::write(&tmp, out)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// The answers in the file, or `None` when there is no file. A file made for something else is an error.
+pub fn read_tune(path: &str, key: &Value) -> Res<Option<Vec<Vec<u32>>>> {
+    let b = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{path}: {e}").into()),
+    };
+    let bad = || format!("{path}: not a file of tuning answers, or cut short (remove it)");
+    if b.len() < 8 || &b[..4] != TUNE_MAGIC {
+        return Err(bad().into());
+    }
+    let len = u32::from_le_bytes(b[4..8].try_into()?) as usize;
+    let head = b.get(8..8usize.saturating_add(len)).ok_or_else(bad)?;
+    let head: Value = serde_json::from_slice(head).map_err(|_| bad())?;
+    if head != *key {
+        return Err(
+            format!("{path}: made for another run (it says {head}, this run {key})").into(),
+        );
+    }
+    let per_query = K.min(key["n"].as_u64().unwrap_or(0) as usize);
+    let queries = key["tune_queries"].as_u64().unwrap_or(0) as usize;
+    let body = &b[8 + len..];
+    if per_query == 0 || body.len() != queries * per_query * 4 {
+        return Err(bad().into());
+    }
+    Ok(Some(
+        body.chunks_exact(per_query * 4)
+            .map(|q| {
+                q.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|c| u32::from_le_bytes(*c))
+                    .collect()
+            })
+            .collect(),
+    ))
+}
+
+/// `gen`'s file of the tuning answers, for the initial rows.
+pub fn write_tune_of(
+    n: usize,
+    r: &Ranges,
+    pool: &str,
+    queries: &str,
+    metric: &str,
+    truth: &str,
+) -> Res<()> {
+    let t = std::time::Instant::now();
+    let (_, tune) = r.queries(&read_queries(queries, QUERY_ROWS)?);
+    let live: HashMap<u32, usize> = (0..n).map(|i| (i as u32 + 1, i)).collect();
+    let mapped = Pool::open_from(pool, r.first_row)?;
+    if n > mapped.rows {
+        return Err(format!("{pool}: fewer than {n} rows from row {}", r.first_row).into());
+    }
+    let answers = exact_blocks(&mapped, &tune, &live, metric == "l2");
+    write_tune(&tune_path(truth), &tune_key(pool, r, n, metric)?, &answers)?;
+    eprintln!("tuning queries: exact in {:.1}s", t.elapsed().as_secs_f64());
+    Ok(())
+}
+
 /// `gen`: the header, then for the load and for each checkpoint `scored_queries * K` u32 ids, the exact top ten over the live rows.
 pub fn write(
     s: &Stream,
@@ -356,6 +511,8 @@ pub fn write(
     }
     out.flush()?;
     drop(out);
+    // before the truth file is in place: a finished truth file has its tuning answers beside it
+    write_tune_of(s.n, r, pool, queries, metric, out_path)?;
     std::fs::rename(&tmp, out_path)?;
     Ok(())
 }
@@ -575,5 +732,65 @@ mod tests {
         // the source file is not the pool of the aging stream
         assert!(header(&s, &s.shape(), &r, &p("src.bin"), &p("q.bin"), "cosine").is_err());
         let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+#[cfg(test)]
+mod tune_tests {
+    use super::*;
+
+    #[test]
+    fn exact_in_blocks_gives_the_ids_of_exact_ties_included() {
+        let dir = std::env::temp_dir().join(format!("bk-exact-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pool.bin").to_str().unwrap().to_string();
+        let (rows, d) = (2600usize, 11usize);
+        let mut x = 7u64;
+        let mut rnd = move || {
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            x >> 40
+        };
+        // every row is one of 200 vectors, so most scores are tied, within a block and across blocks
+        let base: Vec<Vec<f32>> = (0..200)
+            .map(|_| {
+                (0..d)
+                    .map(|_| rnd() as f32 / (1u64 << 24) as f32 - 0.5)
+                    .collect()
+            })
+            .collect();
+        let mut bytes = [(rows as u32).to_le_bytes(), (d as u32).to_le_bytes()].concat();
+        for _ in 0..rows {
+            for v in &base[rnd() as usize % base.len()] {
+                bytes.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        std::fs::write(&path, bytes).unwrap();
+        // ids in another order than the rows, some rows not live
+        let live: HashMap<u32, usize> = (0..rows)
+            .filter(|i| i % 7 != 0)
+            .map(|i| (((i * 1009) % rows) as u32 + 1, i))
+            .collect();
+        let qs: Vec<Vec<f32>> = base[..40].to_vec();
+        let pool = Pool::open(&path).unwrap();
+        for l2 in [false, true] {
+            let want = exact(&Bin::open(&path).unwrap(), &qs, &live, l2);
+            assert_eq!(exact_blocks(&pool, &qs, &live, l2), want, "l2 {l2}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_tuning_file_is_read_back_only_under_its_key() {
+        let path = std::env::temp_dir().join(format!("bk-tune-{}", std::process::id()));
+        let path = path.to_str().unwrap();
+        let key = json!({"n": 3, "tune_queries": 2});
+        assert!(read_tune(path, &key).unwrap().is_none());
+        let answers = vec![vec![3, 1, 2], vec![2, 3, 1]];
+        write_tune(path, &key, &answers).unwrap();
+        assert_eq!(read_tune(path, &key).unwrap(), Some(answers));
+        assert!(read_tune(path, &json!({"n": 4, "tune_queries": 2})).is_err());
+        std::fs::remove_file(path).unwrap();
     }
 }

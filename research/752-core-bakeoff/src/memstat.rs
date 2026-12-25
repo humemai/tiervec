@@ -216,15 +216,20 @@ impl DiskIo {
 pub fn major_faults() -> Option<u64> {
     let s = fs::read_to_string("/proc/self/stat").ok()?;
     // the fields after the command name, which may hold spaces: the state is field 3, majflt field 12
-    s.rsplit_once(')')?.1.split_whitespace().nth(9)?.parse().ok()
+    s.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(9)?
+        .parse()
+        .ok()
 }
 
 /// The process's control group (version 2) as the kernel counts it, or null. It holds every process of the group, not only this one.
 pub fn cgroup() -> Value {
-    let Some(rel) = fs::read_to_string("/proc/self/cgroup")
-        .ok()
-        .and_then(|s| s.lines().find_map(|l| l.strip_prefix("0::").map(str::to_string)))
-    else {
+    let Some(rel) = fs::read_to_string("/proc/self/cgroup").ok().and_then(|s| {
+        s.lines()
+            .find_map(|l| l.strip_prefix("0::").map(str::to_string))
+    }) else {
         return Value::Null;
     };
     let dir = format!("/sys/fs/cgroup{}", rel.trim_end_matches('/'));
@@ -235,7 +240,9 @@ pub fn cgroup() -> Value {
                 s.lines()
                     .filter_map(|l| l.split_once(' '))
                     .filter(|(k, _)| keys.is_none_or(|w| w.contains(k)))
-                    .filter_map(|(k, v)| Some((k.to_string(), json!(v.trim().parse::<u64>().ok()?))))
+                    .filter_map(|(k, v)| {
+                        Some((k.to_string(), json!(v.trim().parse::<u64>().ok()?)))
+                    })
                     .collect(),
             )
         })
@@ -359,7 +366,10 @@ mod tests {
         let d = std::env::temp_dir().join(format!("bk-size-{}", std::process::id()));
         fs::create_dir_all(d.join("sub")).unwrap();
         // a sparse file: 64 MiB long, nothing written
-        fs::File::create(d.join("sparse")).unwrap().set_len(64 << 20).unwrap();
+        fs::File::create(d.join("sparse"))
+            .unwrap()
+            .set_len(64 << 20)
+            .unwrap();
         fs::write(d.join("sub/dense"), vec![1u8; 1 << 20]).unwrap();
         let s = size_under(&d);
         fs::remove_dir_all(&d).unwrap();

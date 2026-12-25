@@ -9,7 +9,7 @@ use crate::memstat::{self, DiskIo, Now, Sampler, ThreadClock};
 use crate::truth::{self, Ranges};
 use bakeoff_stream::Res;
 use bakeoff_stream::aging::{Aging, AgingSpec, slope};
-use bakeoff_stream::data::{Bin, K, Op, Workload, exact, read_queries};
+use bakeoff_stream::data::{K, Op, Workload, read_queries};
 use bakeoff_stream::pace::Pacer;
 use bakeoff_stream::proc::{cpu_s, status};
 use bakeoff_stream::score::{
@@ -548,7 +548,6 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     )?;
     let truth = truth::read(&truth_path, &head)?;
     let pool = Pool::open_from(&a.req("pool"), ranges.first_row)?;
-    let bin = Bin::open_from(&a.req("pool"), ranges.first_row)?;
     let dim = pool.d;
     // `--populate 0` leaves the rows to be read when the stream first needs them (for the test of that read; the memory figures then hold
     // the pool's pages)
@@ -585,7 +584,14 @@ pub fn run_cmd(a: &Args) -> Res<()> {
 
     // the tuning queries are separate from the scored ones; the effort is chosen on them, the same way for every adapter, and they are
     // never scored
-    let tune_truth = exact(&bin, &tune, w.map(), metric == 0);
+    // `gen` leaves them beside the truth file; without that file they are computed here, a block of rows at a time
+    let tune_file = truth::read_tune(
+        &truth::tune_path(&truth_path),
+        &truth::tune_key(&a.req("pool"), &ranges, n, metric_name)?,
+    )?;
+    let tune_truth_from_file = tune_file.is_some();
+    let tune_truth =
+        tune_file.unwrap_or_else(|| truth::exact_blocks(&pool, &tune, w.map(), metric == 0));
 
     let work = Path::new(&a.req("work")).to_path_buf();
     fs::create_dir_all(&work)?;
@@ -609,6 +615,8 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let pool_resident_before = pool_resident(&pool);
     // what the driver's own setup freed goes back first, so that the adapter does not fill it unseen
     memstat::trim_heap();
+    // the driver's own peak up to here, the pool's populated pages included: what the job holds at least before any library
+    let driver_peak = status("VmHWM:");
     memstat::reset_hwm();
     let base = memstat::now();
     let at_base = (base, pool_resident_before);
@@ -637,6 +645,9 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let (b_anon, b_file, b_total) = sampler.peak(0);
     let hwm_load = status("VmHWM:");
     let stats_load = as_json(&idx.stats()?);
+    // an adapter with threads of its own may still be at the build: its writes are the load's, and the sweep and the first checkpoint are
+    // timed without it
+    let (wait0_s, wait0_ended) = Maint::wait_idle(&idx, max_quiet);
     let io_load = io_since(io0);
     // load_s ends when every row is searchable: an adapter's flush of its own to disk inside bk_build (`build_flush_ms`) is apart
     let load_flush_s = stats_load["build_flush_ms"].as_f64().map(|ms| ms / 1e3);
@@ -667,9 +678,6 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             size_after_load.allocated
         );
     }
-
-    // an adapter with threads of its own may still be at the build: the sweep and the first checkpoint are timed without it
-    let (wait0_s, wait0_ended) = Maint::wait_idle(&idx, max_quiet);
 
     // ---- the effort: the least of the grid whose recall@10 on the tuning queries reaches the target (never scored)
     let (effort, target_met, sweep) =
@@ -955,8 +963,11 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let load2 = fs::read_to_string("/proc/loadavg").unwrap_or_default();
     // read before the search below, whose exact answers are the driver's memory and CPU
     let cgroup_end = memstat::cgroup();
-    let end_truth = exact(&bin, &tune, w.map(), metric == 0);
-    let equal_recall_end = equal_recall(&idx, &tune, &end_truth, effort, target, &grid)?;
+    let vmhwm_end = status("VmHWM:");
+    let end_truth = truth::exact_blocks(&pool, &tune, w.map(), metric == 0);
+    // a failure here is recorded: the run's other figures are not lost with it
+    let equal_recall_end = equal_recall(&idx, &tune, &end_truth, effort, target, &grid)
+        .unwrap_or_else(|e| json!({"error": e.to_string()}));
     let recall_min = ck
         .iter()
         .filter_map(|c| c["recall"].as_f64())
@@ -1022,7 +1033,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         "result_version": RESULT_VERSION, "truth": head,
         "mix": mix, "rate": rate, "n": n, "ops": ops, "seed": seed, "rep": rep, "threads": threads,
         "setting": effort, "effort_rule": if fixed_effort.is_some() { "fixed" } else { "least effort with tune recall@10 >= target, else within 0.002 of the best, at least 0.95 when the best is" },
-        "target_met": target_met, "target": target, "tune_queries": ranges.tune,
+        "target_met": target_met, "target": target, "tune_queries": ranges.tune, "tune_truth_from_file": tune_truth_from_file,
         "effort_grid": grid, "effort_at_grid_top": at_grid_top(effort, &grid), "effort_tune_recall": tune_recall, "effort_bisect_step": EFFORT_STEP,
         "load_s": load_s, "load_wall_s": load_wall_s, "load_flush_s": load_flush_s, "live_end": w.len(),
         "size_after_load": size_after_load.allocated, "size_end": size_end.allocated,
@@ -1033,10 +1044,11 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         "late_probe_after_writes": late_after, "late_probe_checked": late_checked, "late_probe_not_found": late_notfound,
         "late_probe_not_found_but_found_at_top_effort": late_at_top, "late_probe_row_gone": late_gone, "late_probe_never_due": late.len(),
         "vectors_caller_must_keep_bytes_after_load": kept(n), "vectors_caller_must_keep_bytes_end": kept(w.len()),
-        "vmhwm_load_kib": hwm_load, "vmhwm_end_kib": status("VmHWM:"), "rss_max_stream_kib": rss_max,
+        "vmhwm_load_kib": hwm_load, "vmhwm_end_kib": vmhwm_end, "rss_max_stream_kib": rss_max,
         "rss_anon_end_kib": end.anon_kib, "rss_file_end_kib": end.file_kib, "rss_anon_end_trimmed_kib": end_trimmed.anon_kib,
         "mem": {
             "driver_before_open": {"rss_anon_kib": base.anon_kib, "rss_file_kib": base.file_kib, "rss_kib": base.total_kib},
+            "driver_peak_before_open_kib": driver_peak,
             "library_peak_load": library((b_anon, b_file, b_total)), "library_peak_save_and_tune": library((t_anon, t_file, t_total)),
             "library_peak_stream": library((r_anon, r_file, r_total)),
             "library_end_anon_kib": end.anon_kib.saturating_sub(base.anon_kib), "library_end_anon_trimmed_kib": end_trimmed.anon_kib.saturating_sub(base.anon_kib),

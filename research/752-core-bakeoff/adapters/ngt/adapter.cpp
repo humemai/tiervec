@@ -30,6 +30,7 @@
 #include "NGT/Index.h"
 
 #include "../../include/bakeoff.h"
+#include "../common/cpu.h"
 
 #ifndef NGT_TAG
 #define NGT_TAG "unknown"
@@ -265,7 +266,7 @@ const char* bk_capabilities(void) {
          "\"native_update\":false,\"native_delete\":true,"
          "\"delete_note\":\"the node is unlinked, its neighbours are reconnected and the object is freed at once; a later row reuses the number\","
          "\"filters\":true,\"add_before_build\":false,\"maintain\":false,\"maintain_concurrent\":false,\"persist\":true,"
-         "\"effort_name\":\"search exploration coefficient (1 + epsilon)\",\"effort_grid\":[1.0,1.02,1.05,1.08,1.1,1.15,1.2,1.3,1.5,1.75,2.0,2.5,3.0,4.0,5.0,6.0,8.0,10.0,14.0,20.0],\"effort_auto\":false,\"abi\":1}";
+         "\"effort_name\":\"search exploration coefficient (1 + epsilon)\",\"effort_grid\":[1.0,1.02,1.05,1.08,1.1,1.15,1.2,1.3,1.5,1.75,2.0,2.5,3.0,4.0,5.0,6.0,8.0,10.0,14.0,20.0],\"effort_auto\":false,\"abi\":1," BK_CPU_FEATURES_JSON "}";
 }
 
 int bk_open(uint32_t dim, int metric, const char* params_json, uint32_t threads, bk_index** out) {

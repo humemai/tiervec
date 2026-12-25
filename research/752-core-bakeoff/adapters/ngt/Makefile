@@ -2,7 +2,8 @@
 NGT_ROOT ?= $(HOME)/build-scratch/bakeoff-third/ngt-adapter
 include PIN
 CXX ?= g++
-CXXFLAGS ?= -O3 -march=native -std=c++17 -fPIC -fopenmp -w -DNGT_TAG='"$(NGT_TAG)"' -DNGT_COMMIT='"$(NGT_COMMIT)"'
+MARCH := $(if $(filter x86_64,$(shell uname -m)),-march=x86-64-v3)
+CXXFLAGS ?= -O3 $(MARCH) -std=c++17 -fPIC -fopenmp -w -DNGT_TAG='"$(NGT_TAG)"' -DNGT_COMMIT='"$(NGT_COMMIT)"'
 NGT_LIB = $(NGT_ROOT)/build/lib/NGT/libngt.a
 
 all: build/libbk_ngt.so

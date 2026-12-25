@@ -336,7 +336,8 @@ jobs:
           - shard: tail, config, maintain
             filters: "tail:: config:: tiered::maintain::"
             key: tail-config-maintain
-          # two tests take almost all the time of tiered::tests (about 9 and 8 minutes under Miri), so each has a shard of its own half
+          # two tests take almost all the time of tiered::tests under Miri, a_seal_with_the_outside_slot_splits_at_the_limit (about 9 minutes) and
+          # a_close_at_a_batch_boundary_stops_an_unpaced_seal_and_merge (about 8 minutes), so they run in different shards
           - shard: tiered seal split
             filters: "tiered::tests::a_seal_with_the_outside_slot_splits_at_the_limit"
             key: tiered-seal-split
@@ -378,7 +379,7 @@ jobs:
         working-directory: rust
         run: cargo +"$NIGHTLY" miri setup
       # The filters above are read from this file. A test that no filter matches, or that two shards match, fails the diff; a filter that matches no test
-      # (a renamed test or module) fails too. It only lists the tests, in the shortest shard.
+      # (a renamed test or module) fails too. It only lists the tests (ignored ones too), in the shortest shard.
       - name: The shards run every test once
         if: matrix.key == 'tiered-rest'
         working-directory: rust
@@ -393,7 +394,9 @@ jobs:
             for word in "${words[@]}"; do
               if [ "$word" = --skip ]; then skip=1
               elif [ -n "$skip" ]; then skip=
-              elif [ -z "$(list "$word")" ]; then echo "no test matches: $word"; exit 1
+              else
+                found="$(list "$word")" # on its own line, so that a failed listing stops the step with its own error
+                [ -n "$found" ] || { echo "no test matches: $word"; exit 1; }
               fi
             done
             list "${words[@]}" >>"$RUNNER_TEMP/parts"

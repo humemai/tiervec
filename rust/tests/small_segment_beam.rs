@@ -1,4 +1,4 @@
-//! `SearchParams::small_segment_beam` (on by default in this research arm): on it narrows the walk of the smaller segments of codes alone only.
+//! `SearchParams::small_segment_beam` (on by default): on it narrows the walk of the smaller segments of codes alone only.
 use tiervec::{Config, IdVector, Metric, Scratch, SearchParams, TieredIndex};
 
 const DIM: usize = 32;

@@ -1619,6 +1619,7 @@ impl TieredIndex {
             &mut Pace::new(),
             &|p, th| self.tick_of_build(beside, p.started, p.inserted, Self::share_of(rate, th)),
         )?;
+        b.clear_warm(); // the old neighbors are not held through `finish`
         let mut built = b.finish();
         if !params.sq8 {
             built.sq8 = None; // the temporary codes of a build for a RaBitQ index

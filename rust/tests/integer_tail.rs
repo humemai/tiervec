@@ -1,4 +1,4 @@
-//! `SearchParams::integer_tail` (on by default in this research arm): the scan of the unsealed rows returns the same ids and score bits with it on and off.
+//! `SearchParams::integer_tail` (on by default): the scan of the unsealed rows returns the same ids and score bits with it on and off.
 use tiervec::{Config, IdFilter, Metric, Scratch, SearchParams, TieredIndex};
 
 fn vector(dim: usize, i: u64) -> Vec<f32> {

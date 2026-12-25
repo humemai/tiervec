@@ -18,13 +18,20 @@ impl Pacer {
             due: Duration::ZERO,
         }
     }
-    /// Sleeps until operation `i` (1-based) is due.
-    pub fn wait_for(&mut self, i: usize) {
-        self.due = if self.rate > 0.0 {
+    fn after_start(&self, i: usize) -> Duration {
+        if self.rate > 0.0 {
             Duration::from_secs_f64(i as f64 / self.rate) + self.shift
         } else {
             Duration::ZERO
-        };
+        }
+    }
+    /// When operation `i` is due; None when unpaced.
+    pub fn due_at(&self, i: usize) -> Option<Instant> {
+        (self.rate > 0.0).then(|| self.t1 + self.after_start(i))
+    }
+    /// Sleeps until operation `i` (1-based) is due.
+    pub fn wait_for(&mut self, i: usize) {
+        self.due = self.after_start(i);
         if self.rate > 0.0
             && let Some(wait) = (self.t1 + self.due).checked_duration_since(Instant::now())
         {

@@ -10,9 +10,13 @@ set +a
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "SHA is not set in config.env" >&2; exit 2; }
 R="$HERE/results/$OUT"
+# KIT_FILLER=1: a run that is only the partner of another one (a label that is counted already, run again beside a rerun); never counted
+[ -z "${KIT_FILLER:-}" ] || R="$HERE/results/fillers/$OUT"
 mkdir -p "$R" "$WORK/tmp"
 export TMPDIR="$WORK/tmp" CARGO_TARGET_DIR="$WORK/target-$SHA"
 SRC="$WORK/src-$SHA/research/752-db-test"
+SRC2="$WORK/src-$SHA-tiervec-$SEGTWO_SHA"
+export SEGTWO_TARGET_DIR="$WORK/target-$SHA-tiervec-$SEGTWO_SHA"
 export ENGINES_FILE="$HERE/engines.tsv"
 # the exact answers and the pools: a folder of their own for every set of inputs (and `run` checks the key beside the answers again). DATA_SHA
 # (config.env): the commit that made them, when SHA moved on and nothing that makes data changed
@@ -73,7 +77,7 @@ one() { # engine mix out [extra arguments of dbtest run]
     engine_args "$e" || return 2
     common "$mix"
     local rc=0
-    local run=("$BIN" run "${ARGS_MIX[@]}" --engine "$e" --dir "$w" --out "$out" "${ARGS[@]}" "$@")
+    local run=("$ENGINE_BIN" run "${ARGS_MIX[@]}" --engine "$e" --dir "$w" --out "$out" "${ARGS[@]}" "$@")
     # the smoke compares the figures from outside, staying in the job's own control group ("-")
     [ "$OUT" != smoke ] || run=(uv run --no-project python "$SRC/crosscheck.py" "$out" - "${run[@]}")
     "${run[@]}" >> "$R/console.txt" 2>&1 || rc=$?
@@ -95,6 +99,8 @@ for r in (1, 2, 3):
             print(f"{e}-{mix}-{core}-r{r}")
 ' "$RUN_ENGINES" "$MIXES" "${CORE:-p}")
     [ "${#list[@]}" != 0 ] || { say "no order: see the message above, or RUN_ENGINES is empty"; exit 3; }
+    # a pair is one line: the two labels start together
+    [ "$PAIR" != 1 ] || { [ "$LANES" = 2 ] && [ $(($(wc -w <<< "$RUN_ENGINES") % 2)) = 0 ]; } || { say "PAIR=1 takes LANES=2 and an even number of engines"; exit 3; }
     {
         echo "# $PLACE: at most $LANES runs at once, each line after the one before it has finished"
         for ((i = 0; i < ${#list[@]}; i += LANES)); do echo "${list[@]:i:LANES}"; done
@@ -105,7 +111,16 @@ build)
     export CARGO_BUILD_JOBS="$jobs" CMAKE_BUILD_PARALLEL_LEVEL="$jobs" JOBS="$jobs"
     [ -d "$WORK/src-$SHA/.git" ] || git clone -q "$REPO" "$WORK/src-$SHA"
     git -C "$WORK/src-$SHA" checkout -q "$SHA"
-    FAISS_ROOT="$WORK/faiss" bash "$SRC/kit.sh" build >> "$R/console.txt" 2>&1
+    git -C "$WORK/src-$SHA" diff --quiet "$ONEGRAPH_SHA" "$SHA" -- rust research/338-vector-manifest || { say "rust/ of SHA is not that of ONEGRAPH_SHA"; exit 4; }
+    TIERVEC_COMMIT="$ONEGRAPH_SHA" FAISS_ROOT="$WORK/faiss" bash "$SRC/kit.sh" build >> "$R/console.txt" 2>&1
+    if [ -n "$SEGTWO_SHA" ]; then
+        # the same harness and adapters on the second commit's rust/
+        [ -d "$SRC2/.git" ] || git clone -q "$REPO" "$SRC2"
+        git -C "$SRC2" checkout -qf "$SHA"
+        rm -rf "$SRC2/rust" "$SRC2/research/338-vector-manifest"
+        git -C "$SRC2" checkout -q "$SEGTWO_SHA" -- rust research/338-vector-manifest
+        TIERVEC_COMMIT="$SEGTWO_SHA" CARGO_TARGET_DIR="$SEGTWO_TARGET_DIR" bash "$SRC2/research/752-db-test/kit.sh" build-tiervec >> "$R/console.txt" 2>&1
+    fi
     picks
     ;;
 data)
@@ -119,14 +134,6 @@ data)
         generate >> "$R/console.txt" 2>&1
         touch "$DATA/done"
     fi
-    ;;
-keep)
-    # the rows that the timed runs read from the pools stay in memory for KEEP_HOURS or until this job is stopped (EX63's kernel throws file pages
-    # out although memory is free). Untimed; it runs beside the timed runs
-    need "$DONE" data
-    spans=()
-    for mix in $MIXES; do spans+=("$DATA/$mix-pool.bin:0:all"); done
-    uv run --no-project python -I "$HERE/warm.py" keep "$KEEP_HOURS" "${spans[@]}" 2>&1 | tee -a "$R/console.txt"
     ;;
 smoke)
     need "$DONE" data
@@ -168,10 +175,12 @@ summary)
         [ ! -f "$d/RAN" ] || continue
         f=("$d"FAILED-*)
         [ ! -f "${f[0]}" ] || echo "failed and never counted: $(basename "$d") (${#f[@]} attempts)" | tee -a "$R/summary.md"
+        x=("$d"result.refused-*)
+        [ ! -f "${x[0]}" ] || echo "late reads or no partner, never counted: $(basename "$d") (${#x[@]} attempts)" | tee -a "$R/summary.md"
         t=("$d"result.throttled-*)
         [ ! -f "${t[0]}" ] || echo "throttled by heat and never counted: $(basename "$d") (${#t[@]} attempts)" | tee -a "$R/summary.md"
         # stopped or killed before the kit could say why
-        [ -f "${f[0]}" ] || [ -f "${t[0]}" ] || [ ! -f "$d/HOST" ] || echo "not finished, not counted: $(basename "$d")" | tee -a "$R/summary.md"
+        [ -f "${f[0]}" ] || [ -f "${t[0]}" ] || [ -f "${x[0]}" ] || [ ! -f "$d/HOST" ] || echo "not finished, not counted: $(basename "$d")" | tee -a "$R/summary.md"
     done
     ;;
 *)
@@ -203,6 +212,13 @@ PY
     echo "cpus=$(nproc) cpu.max=$(cat "$cg/cpu.max" 2> /dev/null | tr ' ' '/') memory.max=$(cat "$cg/memory.max" 2> /dev/null)" > "$R/limits.txt"
     kills=$KILLS
     [ "$engine" != none ] || kills=0
+    pair=()
+    if [ "$PAIR" = 1 ]; then
+        # the other label of this one's line in the order (KIT_PARTNER for a rerun: both runs name each other)
+        partner="${KIT_PARTNER:-$(awk -v me="$OUT" '!/^#/ && NF == 2 && ($1 == me || $2 == me) { print ($1 == me ? $2 : $1); exit }' "$HERE/results/order/order-${BASH_REMATCH[3]}.txt")}"
+        [ -n "$partner" ] || { say "no partner for $OUT: run the label order first, or set KIT_PARTNER"; exit 4; }
+        pair=(--pair "$WORK/pair/$(printf '%s\n' "$OUT" "$partner" | sort | paste -sd+)" --me "$OUT" --partner "$partner")
+    fi
     # the same rule for every engine: a run whose package was throttled by heat for more than 1% of its measured time is not counted
     (
         trap 'kill "${s:-}" 2> /dev/null; exit 0' TERM
@@ -220,7 +236,7 @@ PY
     start=$(date +%s.%N)
     load_start=$(cut -d' ' -f1 /proc/loadavg)
     rc=0
-    one "$engine" "$mix" "$R/result.jsonl" --kills "$kills" || rc=$?
+    one "$engine" "$mix" "$R/result.jsonl" --kills "$kills" ${pair[@]+"${pair[@]}"} || rc=$?
     end=$(date +%s.%N)
     read -r after < "$THROTTLE"
     kill "$sampler" 2> /dev/null || true
@@ -232,6 +248,13 @@ PY
         say "NOT COUNTED: the package was throttled by heat for $((after - before)) ms of $measured s; run this label again"
         exit 5
     fi
-    echo "$SHA" > "$R/RAN"
+    why=0
+    reasons=$(uv run --no-project python -I "$SRC/summary.py" why "$R/result.jsonl") || why=$?
+    if [ "$why" != 0 ]; then
+        mv "$R/result.jsonl" "$R/result.refused-${end%.*}.jsonl"
+        say "NOT COUNTED: ${reasons:-summary.py why: exit $why}; run this label again"
+        exit 5
+    fi
+    [ -n "${KIT_FILLER:-}" ] || echo "$SHA" > "$R/RAN"
     ;;
 esac

@@ -4,19 +4,33 @@
 picks/settings.tsv and picks/versions.tsv are copies of the files of the kit fair-752-final-20261225 (research/clean-kit-freeze-752, 44704967).
 
     picks.py write <engines.tsv>...    writes the files from the picks
-    picks.py check <engines.tsv>...    exit 4 when a file differs from the picks in a name, the params (a -list engine has list_limit 500 more), or the threads
+    picks.py check <engines.tsv>...    exit 4 when a file differs from the picks in a name, the params (a -list engine has list_limit 500 more), or the
+                                       threads, or when an adapter's source is not that of the library test (EXCEPT aside)
+    picks.py manifest <commit>         writes picks/adapters.tsv, the sums of the adapters' source at that commit
+
+The picks were measured with the adapters of one commit (picks/adapters.tsv names it), so the database test builds that source.
 """
 
+import hashlib
 import json
 import pathlib
+import subprocess
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent / "picks"
+BAKEOFF = "research/752-core-bakeoff"
+# what the database test builds of the library test's adapters: folders and files under BAKEOFF. newest-list is not of the library test
+SOURCES = [f"adapters/{x}" for x in ("common", "faiss", "qdrant", "diskann3", "diskann3-store", "tiervec", "rust-shim", "check-cpu.sh")] + ["include/bakeoff.h", "src/ffi.rs"]
+# built or written by a build, and documents
+NOT_SOURCE = {"build", "target", "__pycache__"}
+# path under BAKEOFF: why it may differ from the library test's
+EXCEPT: dict[str, str] = {}
 # engine: (file of the library test, row, threads)
 PICKS = {
-    "tiervec-own": ("versions.tsv", "base", 2),
     "tiervec-own-grow": ("versions.tsv", "onegraph", 2),
-    "tiervec-common": ("versions.tsv", "base", 2),
+    # a second tiervec commit, off until the library test's ranking gives it a place (SEGTWO_SHA of a kit)
+    "tiervec-own-segtwo": ("versions.tsv", "segtwo", 2),
+    "tiervec-common-segtwo": ("versions.tsv", "segtwo", 2),
     "tiervec-common-grow": ("versions.tsv", "onegraph", 2),
     "faiss": ("settings.tsv", "faiss-s12", 2),
     "qdrant": ("settings.tsv", "qdrant-s8", 1),
@@ -27,7 +41,7 @@ PICKS = {
 }
 # not of the library test: the baseline without an index, and the reference
 OTHERS = {"none": ("{}", 2), "vec1": ('{"index":"flat"}', 2)}
-ORDER = ["none", "tiervec-own", "tiervec-own-grow", "tiervec-common", "tiervec-common-grow", "faiss", "qdrant", "diskann3", "diskann3-store", "faiss-list", "diskann3-list", "vec1"]
+ORDER = ["none", "tiervec-own-grow", "tiervec-common-grow", "tiervec-own-segtwo", "tiervec-common-segtwo", "faiss", "qdrant", "diskann3", "diskann3-store", "faiss-list", "diskann3-list", "vec1"]
 # rows of the exact list in front of the -list engines
 LIST_LIMIT = 500
 HEADER = "# name\tparams\tthreads (the library test's picks: written and checked by picks.py, never typed)\n"
@@ -81,10 +95,48 @@ def differences(path):
     return bad
 
 
+def manifest(commit):
+    repo = HERE.parents[2]
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True).stdout
+
+    full = git("rev-parse", commit).decode().strip()
+    names = git("ls-tree", "-r", "--name-only", full, "--", *(f"{BAKEOFF}/{s}" for s in SOURCES)).decode().split()
+    lines = [f"# sha256 and path under {BAKEOFF} of the adapters' source at {full} (picks.py manifest)\n"]
+    lines += [f"{hashlib.sha256(git('show', f'{full}:{n}')).hexdigest()}\t{n.removeprefix(BAKEOFF + '/')}\n" for n in names if not n.endswith(".md")]
+    (HERE / "adapters.tsv").write_text("".join(lines))
+
+
+def adapter_differences():
+    root = HERE.parents[1] / "752-core-bakeoff"
+    want = dict(line.split("\t")[::-1] for line in (HERE / "adapters.tsv").read_text().splitlines() if line and not line.startswith("#"))
+    found = set()
+    for source in SOURCES:
+        top = root / source
+        for f in [top] if top.is_file() else sorted(top.rglob("*")):
+            name = f.relative_to(root)
+            if f.is_file() and f.suffix != ".md" and not NOT_SOURCE & set(name.parts):
+                found.add(name.as_posix())
+    bad = []
+    for name in sorted(found | set(want)):
+        same = name in found and name in want and hashlib.sha256((root / name).read_bytes()).hexdigest() == want[name]
+        if not same and name not in EXCEPT:
+            bad.append(f"{name}: not the source that the library test measured")
+    return bad
+
+
 def main(argv):
-    if len(argv) < 2 or argv[0] not in ("write", "check"):
-        sys.exit("picks.py write|check <engines.tsv>...")
+    if len(argv) < 2 or argv[0] not in ("write", "check", "manifest"):
+        sys.exit("picks.py write|check <engines.tsv>... | manifest <commit>")
+    if argv[0] == "manifest":
+        manifest(argv[1])
+        return
     failed = False
+    if argv[0] == "check":
+        for x in adapter_differences():
+            failed = True
+            print(x, file=sys.stderr)
     for path in argv[1:]:
         if argv[0] == "write":
             write(path)

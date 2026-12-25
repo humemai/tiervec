@@ -48,10 +48,13 @@ The same for every engine, one process per engine in its own control group.
 | Benchmark's own share | resident memory before the engine opens, taken out in the table; the rest of it (stream maps, answers) shows in the baseline |
 | Baseline (`--mode none`) | the same table and vectors with no vector index: the table shows each total and, in brackets, what the index adds |
 | CPU | user and system time of the group for the phase, every thread, with the owed work waited for; the checks' own time (main thread) and the memory sampler's are taken out |
-| Disk | database, WAL, and every index file after a checkpoint, and the folder's largest size during a phase (sampled every 200 ms), both in allocated blocks; all bytes written in the phase (`/proc/self/io`). The pool is read with `pread` and never mapped |
+| Disk | database, WAL, and every index file after a checkpoint, and the folder's largest size during a phase (sampled every 200 ms), both in allocated blocks; all bytes written in the phase (`/proc/self/io`). The pool is read with `pread`; it is mapped only to ask the kernel what of it is in memory, and that mapping is never touched |
+| Reads from the pool | every stream asks the kernel for the rows of its next 60 s and reads a row before the operation's clock and wait; the line counts the reads that came from disk and the operations they made late (`reads`), and a kit does not count a run with any |
 | Time | a write until its `COMMIT` has returned and the index has the change; a search until the caller has the ids of live rows |
 | Versions | every line carries a hash of the harness's sources and of the adapter; `summary.py` refuses mixed versions or groups |
 | Cross-check | `crosscheck.py` reads `/proc` and the group from a separate process and compares peaks, CPU, and bytes with the line |
+
+Two runs side by side (`--pair`, the kits' `PAIR`): the streams start together, and neither rebuilds before both streams have ended, then one at a time. The line says whether the partner ran beside the whole stream (`pair`), and a kit does not count a run without it.
 
 Heat: in a kit, a timed run whose processor package was throttled by heat for more than 1% of its measured time is not counted and runs again, the same for every engine; the summary shows the throttled seconds of every counted run.
 
@@ -67,10 +70,10 @@ Limits as in the clean kit: recall at least 0.95, search p99 at most 100 ms, no 
 
 ## Where the comparison could be unfair
 
-- The engines are tiervec (both ways, and its own way both with sealed segments and with one graph that grows), FAISS, Qdrant's segment, DiskANN3 with no save (built again at every open, and the line says so), our DiskANN3 provider with save and load (redo log off), and `vec1`. `faiss-list` and `diskann3-list` are the FAISS adapter and our DiskANN3 provider behind an exact float32 list of the newest 500 rows ([newest-list](../752-core-bakeoff/adapters/newest-list/README.md)), as tiervec's tail: a write goes to the list and maintenance moves it into the library. RaBitQ-Library and VSAG are not in the kit. Each engine's params and threads are one line of [`engines.tsv`](engines.tsv); the lines there are first choices, not the library test's pick.
+- The engines are tiervec (both ways, with one graph that grows; a kit can add a second commit with sealed segments, `SEGTWO_SHA`), FAISS, Qdrant's segment, DiskANN3 with no save (built again at every open, and the line says so), our DiskANN3 provider with save and load (redo log off), and `vec1`. `faiss-list` and `diskann3-list` are the FAISS adapter and our DiskANN3 provider behind an exact float32 list of the newest 500 rows ([newest-list](../752-core-bakeoff/adapters/newest-list/README.md)), as tiervec's tail: a write goes to the list and maintenance moves it into the library. RaBitQ-Library and VSAG are not in the kit. Each engine's params and threads are one line of [`engines.tsv`](engines.tsv); the lines there are first choices, not the library test's pick.
 
 - The `own` way exists for tiervec only, and was developed in this repository. It was built for this database, the common way is a small generic layer.
-- `engines.tsv` holds the library test's picks, written and checked by `picks.py` from copies of that test's files (`picks/`). tiervec runs with the same params in its own way and in the common way, with sealed segments and with one graph that grows.
+- `engines.tsv` holds the library test's picks, written and checked by `picks.py` from copies of that test's files (`picks/`). tiervec runs with the same params in its own way and in the common way.
 - The table's "search beside a writer": the common way shows the library's own claim (`search_beside_write`; without it a search waits for the writer's lock; this harness runs one call at a time); tiervec's own way and `vec1` are tried, with a search on a second connection while a write transaction is open. "update in place" is what the harness does on an update of a vector: the library's own update, or a delete and an add.
 - tiervec had more tuning than the libraries (see the clean kit). Each engine runs one setting here.
 - Common way: an engine that sets its size in advance is told the rows it is built from plus 40% for the write mix (the table grows while a rebuild goes on) and plus 15% for the aging stream (`--headroom`); the library driver tells it 1.05 times the peak.

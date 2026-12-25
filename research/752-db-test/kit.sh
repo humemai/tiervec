@@ -26,6 +26,11 @@ build() {
   list filtered,by-source "$faiss/build/libbk_faiss.so" libbk_faiss_list.so
   (cd "$here" && cargo build --release --locked)
 }
+# the harness and tiervec's adapter alone: the second tiervec commit of a kit
+build_tiervec() {
+  (cd "$adapters/tiervec" && cargo build --release --locked --target-dir "$CARGO_TARGET_DIR/adapter")
+  (cd "$here" && cargo build --release --locked)
+}
 # list FEATURES INNER NAME: newest-list with the functions that the inner adapter has, copied to its own name beside the file that names INNER
 list() {
   (cd "$adapters/newest-list" && cargo build --release --locked --target-dir "$CARGO_TARGET_DIR/adapter" --features "$1")
@@ -48,7 +53,7 @@ run() {
     rm -f "$out/$e.jsonl"
     echo "## $e"
     uv run --no-project python "$here/crosscheck.py" "$out/$e.jsonl" "${MEM:-6G}" \
-      "$bin" run "${common[@]}" --sync "${SYNC:-normal}" --engine "$e" --dir "$out/db" --out "$out/$e.jsonl" "${args[@]}" 2>&1 | tee "$out/$e.log" | tail -9 || failed=1
+      "$ENGINE_BIN" run "${common[@]}" --sync "${SYNC:-normal}" --engine "$e" --dir "$out/db" --out "$out/$e.jsonl" "${args[@]}" 2>&1 | tee "$out/$e.log" | tail -9 || failed=1
     rm -rf "$out/db"
     [ -s "$out/$e.jsonl" ] && lines+=("$out/$e.jsonl")
   done
@@ -95,7 +100,8 @@ parity() {
 }
 case "${1:-}" in
   build) build ;;
+  build-tiervec) build_tiervec ;;
   run) run "${2:?usage: kit.sh run OUT}" ;;
   parity) parity "${2:?usage: kit.sh parity OUT}" ;;
-  *) echo "usage: kit.sh build | parity OUT | run OUT" >&2; exit 2 ;;
+  *) echo "usage: kit.sh build | build-tiervec | parity OUT | run OUT" >&2; exit 2 ;;
 esac

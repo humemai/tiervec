@@ -4,6 +4,8 @@ use crate::db::{self, Change};
 use crate::engine::{self, Config, Engine, Filter};
 use crate::memstat::size_under;
 use crate::meter::{self, Meter};
+use crate::pair::Pair;
+use crate::prefetch::{self, Raw, Reads};
 use crate::truth::{FILTER_SIZES, aging_spec, filter_spec, share};
 use bakeoff_stream::Res;
 use bakeoff_stream::aging::Aging;
@@ -22,15 +24,29 @@ const TEMP_IDS: u64 = 1 << 30;
 pub struct Data {
     pub bin: Bin,
     pub rows: usize,
+    raw: Raw,
 }
 impl Data {
     pub fn open(p: &str) -> Res<Data> {
         let bin = Bin::open(p)?;
         let rows = (std::fs::metadata(p)?.len() as usize - 8) / (bin.d * 4);
-        Ok(Data { bin, rows })
+        let raw = Raw::open(p, bin.d)?;
+        Ok(Data { bin, rows, raw })
     }
     pub fn vec(&self, i: usize) -> Vec<f32> {
         self.bin.row(i % self.rows)
+    }
+    /// Asks the kernel for the row ahead of its use.
+    fn advise(&self, i: usize) {
+        self.raw.advise(i % self.rows);
+    }
+    /// `vec` for the operation due at `due`, booked in `reads`.
+    fn vec_due(&self, i: usize, due: Option<Instant>, reads: &mut Reads) -> Res<Vec<f32>> {
+        let cached = self.raw.cached(i % self.rows)?;
+        let before = Instant::now();
+        let v = self.vec(i);
+        reads.book(cached, before, due);
+        Ok(v)
     }
 }
 
@@ -130,44 +146,81 @@ fn build_under_load(
     let most_temps = (live.len() / 20).max(1000);
     let t0 = Instant::now();
     e.start_build()?;
+    // the rows of the next operations are asked for ahead: the updates' from the same generator run ahead, the adds' in their order
+    let window = prefetch::ahead(rate);
+    let add_row = |k: u64| spare + k as usize % data.rows.saturating_sub(spare).max(1);
+    let (mut ahead, mut adds_asked, mut reads) = (rng, 0u64, Reads::default());
+    let mut ask = |ahead: &mut u64, added: u64| {
+        *ahead ^= *ahead << 13;
+        *ahead ^= *ahead >> 7;
+        *ahead ^= *ahead << 17;
+        if (50..80).contains(&((*ahead >> 40) % 100)) {
+            data.advise(live[(*ahead >> 8) as usize % live.len()].1);
+        }
+        while adds_asked < added + window as u64 / 2 {
+            data.advise(add_row(adds_asked));
+            adds_asked += 1;
+        }
+    };
+    for _ in 0..window {
+        ask(&mut ahead, 0);
+    }
+    // the first seconds' rows are waited for before the clock starts: their request has only just gone out
+    let mut first = rng;
+    for k in 0..window / 12 {
+        first ^= first << 13;
+        first ^= first >> 7;
+        first ^= first << 17;
+        data.vec(live[(first >> 8) as usize % live.len()].1);
+        data.vec(add_row(k as u64));
+    }
     let mut pace = Pacer::start(rate);
     let mut looked = Instant::now();
     loop {
         i += 1;
-        pace.wait_for(i);
+        ask(&mut ahead, added);
+        let due = pace.due_at(i);
         rng ^= rng << 13;
         rng ^= rng >> 7;
         rng ^= rng << 17;
         let (kind, pick) = (rng % 100, (rng >> 8) as usize);
-        let t = Instant::now();
-        let is_search = match &searches {
-            Some(s) if kind < 11 => {
-                e.search(&s.qs[pick % s.qs.len()], K, s.effort)?;
-                true
-            }
+        // None is a search; a write's vector is read before the clock and the wait, as in the stream
+        let change = match &searches {
+            Some(_) if kind < 11 => None,
             _ => {
                 let w = (rng >> 40) % 100;
                 held |= temps.len() >= most_temps;
-                if (w >= 80 || temps.len() >= most_temps && w < 50) && !temps.is_empty() {
-                    let id = temps.pop_front().ok_or("no temp row")?;
-                    e.write(&[Change::Delete { id }])?;
-                } else if (50..80).contains(&w) {
-                    let (id, pi) = live[pick % live.len()];
-                    e.write(&[Change::Update {
-                        id: u64::from(id),
-                        v: data.vec(pi),
-                    }])?;
-                } else {
-                    let id = TEMP_IDS + added;
-                    e.write(&[Change::Add {
-                        id,
-                        owner: 0,
-                        v: data
-                            .vec(spare + added as usize % data.rows.saturating_sub(spare).max(1)),
-                    }])?;
-                    temps.push_back(id);
-                    added += 1;
-                }
+                Some(
+                    if (w >= 80 || temps.len() >= most_temps && w < 50) && !temps.is_empty() {
+                        Change::Delete {
+                            id: temps.pop_front().ok_or("no temp row")?,
+                        }
+                    } else if (50..80).contains(&w) {
+                        let (id, pi) = live[pick % live.len()];
+                        Change::Update {
+                            id: u64::from(id),
+                            v: data.vec_due(pi, due, &mut reads)?,
+                        }
+                    } else {
+                        let id = TEMP_IDS + added;
+                        let v = data.vec_due(add_row(added), due, &mut reads)?;
+                        temps.push_back(id);
+                        added += 1;
+                        Change::Add { id, owner: 0, v }
+                    },
+                )
+            }
+        };
+        pace.wait_for(i);
+        let t = Instant::now();
+        let is_search = match change {
+            None => {
+                let s = searches.as_ref().ok_or("a search without queries")?;
+                e.search(&s.qs[pick % s.qs.len()], K, s.effort)?;
+                true
+            }
+            Some(c) => {
+                e.write(&[c])?;
                 false
             }
         };
@@ -204,7 +257,7 @@ fn build_under_load(
         json!({"build_s": build_s, "writes": lat_json(&mut writes), "searches": lat_json(&mut found), "rows_added": added, "added_rows_live_at_most": most_temps,
               // true when that many were live, from where the writes hold more deletes and fewer adds
               "added_rows_held": added > most_temps as u64 && held,
-              "waiting_max": (!own).then_some(pending_max), "phase": phase.end(0.0)}),
+              "waiting_max": (!own).then_some(pending_max), "reads": reads.json(), "phase": phase.end(0.0)}),
     )
 }
 
@@ -456,23 +509,45 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let tune_json: Value = serde_json::from_str(&std::fs::read_to_string(path("tune.json"))?)?;
     let tune_truth: Vec<Vec<u32>> = serde_json::from_value(tune_json["unfiltered"].clone())?;
     let tune_qs: Vec<Vec<f32>> = qs[qs.len() - tune_truth.len()..].to_vec();
-    let (truth, mut stream, ck_ops): (_, Stream, Vec<usize>) = if aging {
+    let (truth, spec, ck_ops) = if aging {
         let spec = aging_spec(a)?;
         let (settle_ops, truth) = crate::truth::read_answers(&path("truth.bin"))?;
         let spec = bakeoff_stream::aging::AgingSpec { settle_ops, ..spec };
-        let w = crate::truth::aging_stream(spec, &pool)?;
         (
             truth,
-            Stream::Age(Box::new(w)),
+            Some(spec),
             spec.checkpoints().iter().map(|c| c.0).collect(),
         )
     } else {
         (
             crate::truth::read_answers(&path("truth.bin"))?.1,
-            Stream::Std(Workload::new(seed, n, 5000, &mix)),
-            (1..=10).map(|c| c * (ops / 10)).collect(),
+            None,
+            (1..=10).map(|c| c * (ops / 10)).collect::<Vec<usize>>(),
         )
     };
+    let new_stream = || -> Res<Stream> {
+        Ok(match spec {
+            Some(spec) => Stream::Age(Box::new(crate::truth::aging_stream(spec, &pool)?)),
+            None => Stream::Std(Workload::new(seed, n, 5000, &mix)),
+        })
+    };
+    let mut stream = new_stream()?;
+    // (operation, pool row) of every write that reads the pool, from a second copy of the stream: what is asked for ahead
+    let upcoming: Vec<(usize, usize)> = {
+        let mut s = new_stream()?;
+        (1..=ops)
+            .filter_map(|i| match s.next_op() {
+                Op::Add(_, pi) | Op::Update(_, pi) => Some((i, pi)),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut pair = match a.get("pair") {
+        Some(dir) => Some(Pair::join(&dir, &a.req("me")?, &a.req("partner")?)?),
+        None => None,
+    };
+    let pair_appear = Duration::from_secs(a.num("pair-appear", 2 * 3600)?);
+    let pair_wait = Duration::from_secs(a.num("pair-wait", 12 * 3600)?);
     if truth.len() != 1 + ck_ops.len() {
         return Err("the truth file does not fit this stream".into());
     }
@@ -498,7 +573,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         "engine": a.get("engine").unwrap_or_else(|| mode.clone()), "mode": mode, "params": cfg.params, "n": n, "ops": ops, "seed": seed, "mix": mix,
         "rate": rate, "threads": cfg.threads, "sync": cfg.sync.name(), "metric": cfg.metric, "save_every": cfg.save_every,
         "sqlite": rusqlite::version(), "data": key, "page_checksum": "cksumvfs, 8 bytes a page",
-        "driver": driver, "version": env!("DBTEST_VERSION"), "adapter_hash": cfg.adapter.as_deref().map(meter::file_hash), "cgroup": meter::cgroup(),
+        "driver": driver, "version": env!("DBTEST_VERSION"), "tiervec": {"commit": env!("DBTEST_TIERVEC_COMMIT"), "source": env!("DBTEST_TIERVEC_SOURCE")}, "adapter_hash": cfg.adapter.as_deref().map(meter::file_hash), "cgroup": meter::cgroup(),
         "pool": std::path::Path::new(&pool).file_name().map(|f| f.to_string_lossy().into_owned()),
     });
 
@@ -559,6 +634,9 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     };
 
     // ---- the stream
+    if let Some(p) = &pair {
+        p.start(pair_appear, pair_wait)?;
+    }
     let phase = Meter::start();
     let mut cls: [Lat; 4] = Default::default();
     let (mut deleted_returned, mut probes, mut not_found) = (0u64, 0u64, 0u64);
@@ -568,20 +646,34 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let mut burst_checks = Duration::ZERO;
     let (mut burst_t0, mut burst_us, mut burst_s, mut skipped) =
         (None::<Instant>, Vec::new(), 0f64, 0usize);
+    let (window, mut asked, mut reads) = (prefetch::ahead(rate), 0usize, Reads::default());
+    let ask = |asked: &mut usize, until: usize| {
+        while let Some(&(_, pi)) = upcoming.get(*asked).filter(|u| u.0 <= until) {
+            data.advise(pi);
+            *asked += 1;
+        }
+    };
+    ask(&mut asked, window);
+    // the first seconds' rows are waited for before the clock starts: their request has only just gone out
+    for &(_, pi) in upcoming.iter().take_while(|u| u.0 <= window / 12) {
+        data.vec(pi);
+    }
     let mut pace = Pacer::start(rate);
     for i in 1..=ops {
         let op = stream.next_op();
+        ask(&mut asked, i + window);
+        let due = pace.due_at(i - skipped);
         // the owner of an id and the vector of a row are read before the clock starts
         let change = match op {
             Op::Search(_) => None,
             Op::Add(id, pi) => Some(Change::Add {
                 id: u64::from(id),
                 owner: tags.get(id as usize).copied().unwrap_or(0),
-                v: data.vec(pi),
+                v: data.vec_due(pi, due, &mut reads)?,
             }),
             Op::Update(id, pi) => Some(Change::Update {
                 id: u64::from(id),
-                v: data.vec(pi),
+                v: data.vec_due(pi, due, &mut reads)?,
             }),
             Op::Delete(id) => Some(Change::Delete { id: u64::from(id) }),
         };
@@ -686,7 +778,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     line["rest"] = meter::at_rest();
     line["stream"] = json!({"ops_done": done, "aborted": aborted, "seconds": stream_s, "cpu_s_per_1000_ops": cpu, "phase": phase,
         "search": sj, "add": aj, "update": uj, "delete": dj,
-        "deleted_returned": deleted_returned, "probes": probes, "probe_not_found": not_found,
+        "deleted_returned": deleted_returned, "probes": probes, "probe_not_found": not_found, "reads": reads.json(),
         "burst": {"deletes": burst_us.len(), "seconds": burst_s, "max_us": pct(&mut burst_us, 1.0)}});
     line["checkpoints"] = json!(checkpoints);
     line["filtered"] = json!(filtered_out);
@@ -697,7 +789,12 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     line["close"] = close;
     line["engine_stats"] = e.stats()?;
 
-    // ---- a rebuild while searches and writes go on, then the recall on the same rows
+    // ---- a rebuild while searches and writes go on, then the recall on the same rows. In a pair: after both streams, one at a time
+    if let Some(p) = pair.as_mut() {
+        let (whole, alone_s) = p.stream_done(aborted)?;
+        let waited = p.rebuild_turn(pair_wait)?;
+        line["pair"] = json!({"partner": p.partner, "partner_whole_stream": whole, "alone_s": alone_s, "waited_before_rebuild_s": waited});
+    }
     if !aborted && a.get("rebuild").as_deref() != Some("no") {
         let live: Vec<(u32, usize)> = {
             let mut v: Vec<_> = stream.map().iter().map(|(a, b)| (*a, *b)).collect();
@@ -749,6 +846,9 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         "{line}"
     )?;
     println!("{line}");
+    if let Some(p) = pair.as_mut() {
+        p.done = true;
+    }
     Ok(())
 }
 

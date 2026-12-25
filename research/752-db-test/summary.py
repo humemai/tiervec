@@ -92,6 +92,18 @@ def merge(runs):
     return out
 
 
+def not_counted(r):
+    """Why a result line may not be counted, beyond heat: an operation that a read from disk made late, or a pair without its partner."""
+    why = []
+    for part in ("first_build_under_writes", "stream", "rebuild_under_load"):
+        late = ((r.get(part) or {}).get("reads") or {}).get("made_late", 0)
+        if late:
+            why.append(f"{late} operations of {part} started late because of a read from disk")
+    if "pair" in r and not r["pair"]["partner_whole_stream"]:
+        why.append(f"its partner {r['pair']['partner']} did not run beside its whole stream")
+    return why
+
+
 def counted(paths):
     """The counted runs of a kit (a file result.jsonl): all on one host, under one set of limits, and none throttled by heat for more than 1%
     of its time. Called before anything is printed; the lines of its table."""
@@ -104,14 +116,19 @@ def counted(paths):
     limits = {(p.parent / "limits.txt").read_text().strip() for p in runs}
     if len(limits) != 1:
         sys.exit(f"refused: the counted runs had different CPU or memory limits: {sorted(limits)}")
-    lines = [f"limits of every run: {limits.pop()}", "", "| counted run | measured s | load at start, end | package throttled by heat, s | not counted for heat | failed attempts |", "|---|---|---|---|---|---|"]
+    lines = [f"limits of every run: {limits.pop()}", "", "| counted run | measured s | load at start, end | package throttled by heat, s | not counted for heat | failed attempts | partner (seconds alone) |", "|---|---|---|---|---|---|---|"]
     for p in runs:
         figures = dict(f.split("=") for f in (p.parent / "throttle.txt").read_text().split())
         ms, s = int(figures["package_throttle_ms"]), float(figures["measured_s"])
         if ms / 1000 > 0.01 * s:
             sys.exit(f"refused: {p} was throttled for more than 1% of its time")
         throttled, failed = len(list(p.parent.glob("result.throttled-*.jsonl"))), len(list(p.parent.glob("FAILED-*")))
-        lines.append(f"| {p.parent.name} | {s:.0f} | {figures['load_start']}, {figures['load_end']} | {ms / 1000:.3f} | {throttled} | {failed} |")
+        line = json.loads(p.read_text())
+        if why := not_counted(line):
+            sys.exit(f"refused: {p}: {'; '.join(why)}")
+        pair = line.get("pair")
+        partner = f"{pair['partner']} ({pair['alone_s']:.0f})" if pair else "none"
+        lines.append(f"| {p.parent.name} | {s:.0f} | {figures['load_start']}, {figures['load_end']} | {ms / 1000:.3f} | {throttled} | {failed} | {partner} |")
     return lines
 
 
@@ -124,8 +141,10 @@ def main(paths):
     print(dict(zip(GROUP, next(iter(groups)))))
     # one adapter build and one set of params for all runs of an engine
     for e in {r["engine"] for r in rows}:
-        if len({(r["params"], r.get("adapter_hash"), r["threads"]) for r in rows if r["engine"] == e}) != 1:
-            sys.exit(f"refused: the runs of {e} differ in params or adapter build")
+        if len({(r["params"], r.get("adapter_hash"), r["threads"], json.dumps(r.get("tiervec"))) for r in rows if r["engine"] == e}) != 1:
+            sys.exit(f"refused: the runs of {e} differ in params, adapter build, or tiervec commit")
+    for e, commit in sorted({(r["engine"], r["tiervec"]["commit"]) for r in rows if r["engine"].startswith("tiervec") and "tiervec" in r}):
+        print(f"{e}: tiervec {commit}")
     # what an index adds is counted against the median of all baseline runs
     baselines = [r for r in rows if r["mode"] == "none"]
     base = None
@@ -156,4 +175,8 @@ def main(paths):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["why"]:  # the kit asks before it counts a run
+        reasons = [w for x in open(sys.argv[2]) if x.strip() for w in not_counted(json.loads(x))]
+        print("; ".join(reasons))
+        sys.exit(5 if reasons else 0)
     main(sys.argv[1:])

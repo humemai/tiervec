@@ -1,27 +1,6 @@
 //! Compiles vec1 and cksumvfs (vendor/PIN) against the sqlite3.h of the SQLite that rusqlite bundles.
-fn main() {
-    // one version for every engine of a table: a hash of the harness's sources, carried by each result line
-    println!("cargo:rerun-if-changed=src");
-    let mut files: Vec<_> = std::fs::read_dir("src")
-        .expect("src")
-        .map(|e| e.expect("src").path())
-        .collect();
-    files.extend(["build.rs", "Cargo.lock"].map(Into::into));
-    // and everything compiled in from outside src/: the engine, the stream and scorer, the loader and /proc readings, vec1
-    let outside = [
-        "../../rust/src",
-        "../../rust/Cargo.toml",
-        "Cargo.toml",
-        "../stream-common/src",
-        "../752-core-bakeoff/src/ffi.rs",
-        "../752-core-bakeoff/src/memstat.rs",
-        "../752-core-bakeoff/include/bakeoff.h",
-        "vendor",
-    ];
-    for p in outside.iter().chain(&["Cargo.lock"]) {
-        println!("cargo:rerun-if-changed={p}");
-    }
-    let mut todo: Vec<std::path::PathBuf> = outside.map(Into::into).to_vec();
+/// A hash of `files` and of everything under `todo`, in the order of their names.
+fn hash(mut todo: Vec<std::path::PathBuf>, mut files: Vec<std::path::PathBuf>) -> u64 {
     while let Some(p) = todo.pop() {
         if p.is_dir() {
             todo.extend(
@@ -34,12 +13,47 @@ fn main() {
         }
     }
     files.sort();
-    let hash = files
+    files
         .iter()
         .flat_map(|f| std::fs::read(f).unwrap_or_default())
         .fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
             (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
-        });
+        })
+}
+
+fn main() {
+    // one version for every engine of a table: a hash of the harness's sources, carried by each result line
+    println!("cargo:rerun-if-changed=src");
+    let mut files: Vec<_> = std::fs::read_dir("src")
+        .expect("src")
+        .map(|e| e.expect("src").path())
+        .collect();
+    files.extend(["build.rs", "Cargo.lock"].map(Into::into));
+    // tiervec is named beside it (a kit may build the same harness on two tiervec commits): the commit the kit says, and a hash of the
+    // sources compiled in
+    println!("cargo:rerun-if-env-changed=TIERVEC_COMMIT");
+    println!("cargo:rerun-if-changed=../../rust/src");
+    println!("cargo:rerun-if-changed=../../rust/Cargo.toml");
+    let commit = std::env::var("TIERVEC_COMMIT").unwrap_or_else(|_| "unnamed".into());
+    println!("cargo:rustc-env=DBTEST_TIERVEC_COMMIT={commit}");
+    let tiervec = hash(
+        vec!["../../rust/src".into(), "../../rust/Cargo.toml".into()],
+        Vec::new(),
+    );
+    println!("cargo:rustc-env=DBTEST_TIERVEC_SOURCE={tiervec:016x}");
+    // and everything compiled in from outside src/: the stream and scorer, the loader and /proc readings, vec1
+    let outside = [
+        "Cargo.toml",
+        "../stream-common/src",
+        "../752-core-bakeoff/src/ffi.rs",
+        "../752-core-bakeoff/src/memstat.rs",
+        "../752-core-bakeoff/include/bakeoff.h",
+        "vendor",
+    ];
+    for p in outside.iter().chain(&["Cargo.lock"]) {
+        println!("cargo:rerun-if-changed={p}");
+    }
+    let hash = hash(outside.map(Into::into).to_vec(), files);
     println!("cargo:rustc-env=DBTEST_VERSION={hash:016x}");
     println!("cargo:rerun-if-changed=vendor");
     let include =

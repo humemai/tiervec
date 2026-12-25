@@ -9,6 +9,50 @@ import sys
 GROUP = ("version", "n", "ops", "seed", "mix", "rate", "sync", "metric", "save_every", "sqlite", "data")
 
 
+# the recall limit of a run; with reused vectors it is lowered by what the harder end of the data costs every engine (README, "Limits")
+RECALL_LIMIT = 0.95
+# not engines of the comparison: the baseline has no search, and vec1 compares every vector (it loses nothing to a harder set)
+NOT_COMPARED = ("none", "vec1")
+
+
+def data_share(runs):
+    """What the data itself costs an engine: the median over its runs of load recall minus the recall of a rebuild on the end rows, at
+    least 0; None when no run of it rebuilt."""
+    shares = [max(0.0, r["checkpoints"][0]["recall"] - r["rebuild_under_load"]["recall_after"]) for r in runs if r.get("rebuild_under_load")]
+    return statistics.median(shares) if shares else None
+
+
+def recall_limit(rows):
+    """One limit for all engines: 0.95 minus the smallest data share among them. An engine without any rebuild leaves 0.95 for all."""
+    by_engine = {}
+    for r in rows:
+        if r["mode"] not in NOT_COMPARED:
+            by_engine.setdefault(r["engine"], []).append(r)
+    shares = [data_share(v) for v in by_engine.values()]
+    return RECALL_LIMIT if not shares or None in shares else RECALL_LIMIT - min(shares)
+
+
+def meets(r, limit):
+    """The limits of a run (bakeoff-stream `meets_limits`) with `limit` for the recall."""
+    s = r["stream"]
+    slowest = max(s[k].get("sched_max_us", 0) for k in ("search", "add", "update", "delete"))
+    return not s["aborted"] and r["recall_min"] >= limit and s["search"].get("sched_p99_us", 0) <= 100_000 and slowest <= 1_000_000
+
+
+def recall_rows(r, limit):
+    """The recall of a run with reused vectors: at the load, after the stream, after a rebuild on the same rows, and both verdicts."""
+    none = r["mode"] == "none"
+    rebuilt = (r.get("rebuild_under_load") or {}).get("recall_after")
+    aged = r["checkpoints"][-1]["recall"]
+    return {
+        "load recall": "n/a" if none else f"{r['checkpoints'][0]['recall']:.4f}",
+        "recall after the rebuild": "n/a" if none or rebuilt is None else f"{rebuilt:.4f}",
+        "aged minus rebuilt": "n/a" if none or rebuilt is None else f"{aged - rebuilt:.4f}",
+        "recall limit, adjusted": f"{limit:.4f}",
+        "meets limits, adjusted recall limit": "n/a" if none else ("yes" if meets(r, limit) else "NO"),
+    }
+
+
 def rss(rest):
     return rest["rss_mb"]
 
@@ -206,9 +250,14 @@ def main(paths):
 
         each = [figures(r) for r in baselines]
         base = {k: sorted(f[k] for f in each)[len(each) // 2] for k in each[0]}
+    # a stream with reused vectors (the 10M size) has both verdicts
+    limit = recall_limit(rows) if (rows[0].get("data") or {}).get("reuse_after") else None
     runs = {}
     for r in rows:
-        runs.setdefault(r["engine"], []).append(row(r, None if r["mode"] == "none" else base))
+        out = row(r, None if r["mode"] == "none" else base)
+        if limit is not None:
+            out.update(recall_rows(r, limit))
+        runs.setdefault(r["engine"], []).append(out)
     table = [merge(v) for v in runs.values()]
     print("\n| measure | " + " | ".join(f"{e} (n={len(v)})" for e, v in runs.items()) + " |")
     print("|---" * (len(runs) + 1) + "|")

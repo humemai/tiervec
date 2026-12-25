@@ -11,3 +11,4 @@ cd "$here"
 cargo fmt --check
 cargo clippy --release --all-targets --locked -- -D warnings
 cargo test --release --locked
+uv run --no-project python -m unittest -q test_summary

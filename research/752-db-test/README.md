@@ -61,6 +61,13 @@ Heat: in a kit, a timed run whose processor package was throttled by heat for mo
 
 Limits as in the clean kit: recall at least 0.95, search p99 at most 100 ms, no operation of 1 s or more. Sizes later: 100K, 1M, 10M, on 2 cores with the library test's memory limit. Memory is that of the whole process, because the other data needs room too.
 
+**With reused vectors** (the 10M size), the stream ends on a harder set of vectors: an index built fresh on the same end rows loses as much recall as the aged one (at 1,000,000 rows, one run each: DiskANN3 aged 0.9494, rebuilt 0.9483; tiervec aged 0.9516, rebuilt 0.9456). The summary therefore gives a second verdict, with one recall limit for all engines:
+
+    data share of an engine = max(0, its load recall - its recall after the rebuild), the median over its runs
+    limit = 0.95 - the smallest data share among the engines compared
+
+The smallest share, so that no engine gets a softer limit than another because its own rebuild is weak. The baseline without an index and `vec1`, which compares every vector, are not among the engines compared. If an engine has no rebuild in any run, the limit stays 0.95 for all. The latency, slowest-operation, and not-stopped limits do not change. The table shows both verdicts, the load recall, the recall after the rebuild, and aged minus rebuilt, which is the loss that aging itself causes. This rule was added after the 1,000,000-row reuse check and before any 10,000,000-row run.
+
 ## Filtered search
 
 | filter | how | engines |

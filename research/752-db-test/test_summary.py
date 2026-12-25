@@ -1,0 +1,37 @@
+"""`uv run --no-project python -m unittest test_summary`: the recall limit for reused vectors."""
+
+import unittest
+
+import summary
+
+
+def run(engine, load, aged, rebuilt, mode="common"):
+    r = {"engine": engine, "mode": mode, "checkpoints": [{"recall": load}, {"recall": aged}]}
+    if rebuilt is not None:
+        r["rebuild_under_load"] = {"recall_after": rebuilt}
+    return r
+
+
+class RecallLimit(unittest.TestCase):
+    # the 1,000,000-row reuse check
+    ROWS = [run("diskann3", 0.9638, 0.9494, 0.9483), run("tiervec", 0.9693, 0.9516, 0.9456)]
+
+    def test_one_limit_from_the_smallest_share(self):
+        self.assertAlmostEqual(summary.recall_limit(self.ROWS), 0.95 - min(0.9638 - 0.9483, 0.9693 - 0.9456))
+        self.assertEqual(f"{summary.recall_limit(self.ROWS):.4f}", "0.9345")
+
+    def test_references_are_not_compared(self):
+        more = [run("none", 0.0, 0.0, 0.0, "none"), run("vec1", 1.0, 1.0, None, "vec1")]
+        self.assertEqual(summary.recall_limit(self.ROWS + more), summary.recall_limit(self.ROWS))
+
+    def test_the_median_of_an_engine_and_no_negative_share(self):
+        rows = [run("a", 0.97, 0.95, b) for b in (0.90, 0.96, 0.969)]
+        self.assertAlmostEqual(summary.recall_limit(rows), 0.94)
+        self.assertAlmostEqual(summary.recall_limit([run("a", 0.96, 0.95, 0.97)]), 0.95)
+
+    def test_an_engine_without_a_rebuild_leaves_the_limit(self):
+        self.assertEqual(summary.recall_limit(self.ROWS + [run("x", 0.97, 0.9, None)]), 0.95)
+
+
+if __name__ == "__main__":
+    unittest.main()

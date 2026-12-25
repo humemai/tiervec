@@ -30,6 +30,11 @@ def made_with(line, driver, adapters):
     return f" driver {driver} " in words and (" adapters " not in words or f" adapters {adapters} " in words)
 
 
+def counted(ran):
+    """The final kit also writes RAN for a failed run: only "result" is one that it takes a figure from."""
+    return ran.is_file() and ran.read_text().strip() == "result"
+
+
 def main():
     results, name, params, threads, rows, commit, driver, adapters = sys.argv[1:9]
     want = plain(json.loads(params))
@@ -37,7 +42,7 @@ def main():
     for path in sorted(pathlib.Path(results).glob("*/result.jsonl")):
         folder = path.parent
         if (
-            not (folder / "RAN").is_file()
+            not counted(folder / "RAN")
             or not (folder / "LINE").is_file()
             or not made_with((folder / "LINE").read_text(), driver, adapters)
         ):

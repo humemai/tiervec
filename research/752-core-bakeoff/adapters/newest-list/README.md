@@ -62,7 +62,7 @@ The inner adapter is named by a file beside the wrapper: `<wrapper>.so.inner`. `
 file for each inner library:
 
 ```bash
-cargo build --release --locked                                    # for diskann3-store
+cargo build --release --locked --features by-source               # for diskann3-store
 cargo build --release --locked --features filtered,by-source      # for FAISS
 bash wrap.sh target/release/libbk_newest_list.so ../faiss/build/libbk_faiss.so /some/dir/libbk_faiss_list.so
 ```

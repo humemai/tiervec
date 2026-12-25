@@ -64,24 +64,32 @@ unsafe extern "C" fn block_rows(ctx: *mut std::ffi::c_void, first: u64, count: u
     }
 }
 
+/// How long the maintenance thread waits, between two steps, for the write path to come back for the gate it asked for: longer than the gap
+/// between two writes of a stream, short beside a phase without writes.
+const WANTED_FOR: Duration = Duration::from_secs(1);
+
 struct Maint {
     stop: Arc<AtomicBool>,
     /// held while a save runs, so that no `bk_maintain` runs beside it
     gate: Arc<Mutex<()>>,
-    /// raised while the writer waits for the gate: std's lock is not fair, and the thread would take it again and again
+    /// the request that `try_hold` leaves up; it lapses after `WANTED_FOR`
     wanted: Arc<AtomicBool>,
+    /// raised while the writer blocks in `hold`, and does not lapse: std's lock is not fair, and the thread would take it again and again
+    waiting: Arc<AtomicBool>,
     h: Option<JoinHandle<Result<(), String>>>,
 }
 impl Maint {
     /// The gate, ahead of the thread's next step.
     fn hold(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.wanted.store(true, Relaxed);
+        self.waiting.store(true, Relaxed);
         let guard = self.gate.lock().unwrap();
+        self.waiting.store(false, Relaxed);
         self.wanted.store(false, Relaxed);
         guard
     }
     /// The gate if the thread is between two steps, else `None` without a wait: the writer must not wait for a step, which may be long (an
-    /// adapter need not keep the time budget). The request stays up, so the thread starts no further step and a later call gets the gate.
+    /// adapter need not keep the time budget). The request stays up, so the thread starts no further step for a while (`WANTED_FOR`) and a
+    /// write that comes in that time gets the gate.
     fn try_hold(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
         self.wanted.store(true, Relaxed);
         let guard = match self.gate.try_lock() {
@@ -99,13 +107,24 @@ impl Maint {
     fn start(idx: Arc<Index>) -> Maint {
         let (stop, gate) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(())));
         let wanted = Arc::new(AtomicBool::new(false));
-        let (s, g, w) = (stop.clone(), gate.clone(), wanted.clone());
+        let waiting = Arc::new(AtomicBool::new(false));
+        let (s, g, w, b) = (stop.clone(), gate.clone(), wanted.clone(), waiting.clone());
         let h = std::thread::spawn(move || {
+            let mut since = None;
             while !s.load(Relaxed) {
-                if w.load(Relaxed) {
+                if b.load(Relaxed) {
                     std::thread::sleep(Duration::from_micros(100));
                     continue;
                 }
+                if w.load(Relaxed) {
+                    // a request nobody comes back for is dropped: without writes, maintenance must go on
+                    if since.get_or_insert_with(Instant::now).elapsed() < WANTED_FOR {
+                        std::thread::sleep(Duration::from_micros(100));
+                        continue;
+                    }
+                    w.store(false, Relaxed);
+                }
+                since = None;
                 let did = {
                     let _g = g.lock().unwrap();
                     idx.maintain(20_000).map_err(|e| e.to_string())?
@@ -120,6 +139,7 @@ impl Maint {
             stop,
             gate,
             wanted,
+            waiting,
             h: Some(h),
         }
     }
@@ -718,7 +738,9 @@ impl Common {
         };
         let h = p.h.take().ok_or("no publish")?;
         let saved = h.join().map_err(|_| "publishing a save panicked")??;
+        let t = Instant::now();
         self.trim(p.upto)?;
+        self.writer_max_s = self.writer_max_s.max(t.elapsed().as_secs_f64());
         self.saves.push(saved);
         Ok(())
     }
@@ -755,6 +777,29 @@ fn die_at(stage: &str) {
     }
 }
 
+/// Swaps the names of two folders atomically (Linux `renameat2` with `RENAME_EXCHANGE`).
+fn exchange(a: &Path, b: &Path) -> Res<()> {
+    use std::os::unix::ffi::OsStrExt;
+    unsafe extern "C" {
+        fn renameat2(
+            from_dir: i32,
+            from: *const std::ffi::c_char,
+            to_dir: i32,
+            to: *const std::ffi::c_char,
+            flags: u32,
+        ) -> i32;
+    }
+    const AT_FDCWD: i32 = -100;
+    const RENAME_EXCHANGE: u32 = 2;
+    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes());
+    let (a, b) = (c(a)?, c(b)?);
+    // SAFETY: two NUL-terminated paths that live through the call
+    if unsafe { renameat2(AT_FDCWD, a.as_ptr(), AT_FDCWD, b.as_ptr(), RENAME_EXCHANGE) } != 0 {
+        return Err(format!("renameat2: {}", std::io::Error::last_os_error()).into());
+    }
+    Ok(())
+}
+
 /// The save in `dir/tmp` becomes `dir/save-<upto>`: its files and their checksums durable, then the changes it holds, then the name. Returns
 /// its size on disk. Runs beside the writes and searches.
 fn publish(dir: &Path, db: &Path, upto: i64) -> Res<u64> {
@@ -777,9 +822,6 @@ fn publish(dir: &Path, db: &Path, upto: i64) -> Res<u64> {
     die_at("summed");
     // written again even when a save of this position exists: that one may be the damaged one this open rebuilt around
     let done = dir.join(format!("save-{upto}"));
-    if done.exists() {
-        fs::remove_dir_all(&done)?;
-    }
     // every change the save holds was committed before bk_save: syncing the write-ahead log makes them survive a power cut before the save
     // appears (what a checkpoint has moved to the database file since, SQLite synced then). No SQLite lock is taken, so no writer waits; and
     // SQLite keeps no lock on this file that closing it here could drop
@@ -791,8 +833,18 @@ fn publish(dir: &Path, db: &Path, upto: i64) -> Res<u64> {
         Err(e) => return Err(e.into()),
     }
     sync_path(db.parent().ok_or("no parent")?)?;
-    fs::rename(&tmp, &done)?;
-    sync_path(dir)?;
+    // a save of this position may exist (a close with no write since the last save); it is the only one, so it is swapped for the new one in
+    // one step and removed after: at every moment a whole save has the name
+    if done.exists() {
+        die_at("replacing");
+        exchange(&tmp, &done)?;
+        sync_path(dir)?;
+        die_at("replaced");
+        fs::remove_dir_all(&tmp)?;
+    } else {
+        fs::rename(&tmp, &done)?;
+        sync_path(dir)?;
+    }
     die_at("renamed");
     for e in fs::read_dir(dir)?.flatten() {
         if e.path() != done

@@ -14,6 +14,7 @@ OUT="${OUT:?OUT names the label}"
 [[ "$OUT" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || { echo "bad label $OUT" >&2; exit 2; }
 sha256sum --quiet -c SHA256SUMS || { echo "the files differ from SHA256SUMS: copy the kit again, never edit it" >&2; exit 2; }
 MAIN_KIT="${KIT_MAIN_KIT:-${HERE%/*}/fair-752-final-20261225}"
+MAIN_KIT="$(cd "$MAIN_KIT" && pwd)" || { echo "no main kit" >&2; exit 2; } # absolute: the script changes into it
 (cd "$MAIN_KIT" && sha256sum --quiet -c SHA256SUMS) || { echo "the main kit's files in $MAIN_KIT differ from its SHA256SUMS" >&2; exit 2; }
 set -a; . ./config.env; set +a
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
@@ -355,6 +356,9 @@ timed() { # line name params threads seed mix n ops pool queries truth : a count
     fi
     echo "other cores during the run: mean $(other_cores "$a" "$b"), loadavg after $(cat /proc/loadavg)" >> "$R/env.txt"
     echo "driver exit $rc; memory.events: $(tr '\n' ' ' < "$cg/memory.events" 2> /dev/null)" >> "$R/env.txt"
+    # before any RAN is written: a run beside a change of what it reads is not counted, whatever it did
+    [ "$(main_state)" = "$READS" ] || fail "$s: a file that the run reads changed during it: not counted, run it again" 4
+    echo "the pool, truth, and query files did not change during the run" >> "$R/env.txt"
     # the run's own limit reached (oom) and a process killed for it (oom_kill): the library's own failure. A kill because the host ran out of memory
     # raises oom_kill alone, and is a kill from outside
     if [ "$(events oom)" -gt "$oom" ] && [ "$(events oom_kill)" -gt "$kills" ]; then echo "killed by the memory limit" > "$R/RAN"; fail "$s: killed by the memory limit (exit $rc): its own failure, counted"; fi
@@ -416,7 +420,7 @@ host_of() { local v="HOST_$1"; echo "${!v}"; } # size
 check_settings() { uv run --no-project python -I -B "$HERE/pick.py" check settings.tsv >> "$R/console.txt" 2>&1 || { tail -n 3 "$R/console.txt"; refuse "settings.tsv is refused" 2; }; }
 
 EXTRA=()
-[[ "$OUT" != smoke && "$OUT" != *-write && ! "$OUT" =~ -r[1-5]$ ]] || [ ! -f "$TREE/IMPORTING" ] || refuse "the last build-import did not finish: run OUT=build-import again"
+[[ "$OUT" != smoke && "$OUT" != *-write && ! "$OUT" =~ -r[1-5]$ ]] || [ ! -f "$TREE/IMPORTING" ] || refuse "the last build did not finish: run OUT=build again"
 # a settings run: <setting>-write on the library's usual core type (its run 1), and <setting>-write-<p|e>-r<2..5>, the same run again on the named core type
 SET_NAME=""; SET_CORE=""; KIND_OF_OUT="$OUT"
 if [[ "$OUT" =~ ^(.+)-write-([pe])-r[2-5]$ ]]; then
@@ -915,9 +919,7 @@ for line in open(sys.argv[1]):
         SPAN="$span"
         warmth check "$span" >> "$R/console.txt" 2>&1 || refuse "the pool rows of this run are not in memory ($(tail -n 1 "$R/console.txt")): run OUT=warm-$size"
         main_state() { stat -c '%n %s %y %z' "$p" "$t" "$t.tune" "$QUERIES_SOURCE"; } # what the run reads of the main kit
-        read_before="$(main_state)"
-        timed "${LINE[$s]} $(sizes "$size" "$mix")" "$s" "${PARAMS[$s]}" "${THREADS_OF[$s]:-$THREADS}" "$SEED" "${mix%long}" "$N" "$ops" "$p" "$QUERIES_SOURCE" "$t"
-        [ "$(main_state)" = "$read_before" ] || fail "a file that the run reads changed during it: $read_before"
-        echo "the pool, truth, and query files did not change during the run" >> "$R/env.txt" ;;
+        READS="$(main_state)"
+        timed "${LINE[$s]} $(sizes "$size" "$mix")" "$s" "${PARAMS[$s]}" "${THREADS_OF[$s]:-$THREADS}" "$SEED" "${mix%long}" "$N" "$ops" "$p" "$QUERIES_SOURCE" "$t" ;;
 esac
 echo "CLEAN PASS $OUT" | tee -a "$R/console.txt"

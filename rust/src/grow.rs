@@ -403,8 +403,9 @@ impl Segment {
     /// A segment with the rows of this one and `added`, in the order of their versions. `dead` marks, one bit a row, the rows that are
     /// hidden: no new link goes to one, and an id of `added` that this segment holds (in a hidden row) takes that row. Gives the segment
     /// and the rows that were taken so. `tick` is told the rows linked so far every 32 rows and ends the growth with its error; it paces a
-    /// throttled seal. The caller sets the 1-bit records
-    /// and the measured effort.
+    /// throttled seal. `records` are the 1-bit records of this segment:
+    /// those of the new rows are coded before the rows are linked, the walks of the growth take them as a search does, and the grown segment
+    /// holds them. The caller sets the measured effort.
     pub(crate) fn grow(
         &self,
         added: &[Added<'_>],

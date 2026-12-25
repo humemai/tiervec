@@ -763,7 +763,7 @@ impl Segment {
 
 /// (live rows, live rows that no layer 0 list leads to, live rows that no walk over layer 0 from the entry row reaches, the same when the
 /// walk may also start at every row of the upper layers that the entry row leads to)
-#[cfg(test)]
+#[cfg(all(test, not(any(loom, shuttle))))]
 pub(crate) fn unreached(seg: &Segment, hidden: &[u64]) -> [usize; 4] {
     let n = seg.info.n;
     let is_hidden = |r: usize| hidden.get(r >> 6).is_some_and(|w| w >> (r & 63) & 1 != 0);

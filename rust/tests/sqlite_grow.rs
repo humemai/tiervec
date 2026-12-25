@@ -619,16 +619,16 @@ fn a_masked_fingerprint_never_takes_left_tables_for_deltas() {
     let mut c = w.db.open();
     let ix = SqliteIndex::open(&c, "x", config(MergeMode::Grow)).unwrap();
     mask_fingerprint(&mut c);
-    let found = ix.search(
-        &c,
-        &vector(10_007),
-        &SearchParams::new(5, 400),
-        &mut Scratch::new(),
-    );
-    match found {
-        Ok(hits) => assert_eq!(hits[0].id, 7, "a wrong answer"),
-        Err(e) => assert!(e.to_string().contains("fingerprint"), "{e}"),
-    }
+    let e = ix
+        .search(
+            &c,
+            &vector(10_007),
+            &SearchParams::new(5, 400),
+            &mut Scratch::new(),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("fingerprint` is hidden"), "{e}");
 }
 
 /// Where no graph has grown, a search needs no fingerprint, and a growth on a connection that cannot read it says what it needs.
@@ -654,6 +654,22 @@ fn a_masked_fingerprint_searches_and_refuses_the_first_growth_by_name() {
     let e = ix.seal(&c).unwrap_err().to_string();
     assert!(e.contains("fingerprint` is hidden"), "{e}");
     w.check(&w.conn, &w.ix);
+    // once the graph has grown, the deltas are never passed over in silence
+    assert!(w.ix.seal(&w.conn).unwrap());
+    assert_eq!(w.scalar("SELECT count(*) > 0 FROM x_tv_delta"), 1);
+    let mut cold = w.db.open();
+    let ix = SqliteIndex::open(&cold, "x", config(MergeMode::Grow)).unwrap();
+    mask_fingerprint(&mut cold);
+    let e = ix
+        .search(
+            &cold,
+            &vector(7),
+            &SearchParams::new(5, 400),
+            &mut Scratch::new(),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("fingerprint` is hidden"), "{e}");
 }
 
 #[test]

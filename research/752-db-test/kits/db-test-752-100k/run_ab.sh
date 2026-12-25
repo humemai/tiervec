@@ -104,6 +104,9 @@ order)
 import random, sys
 engines, mixes, core = sys.argv[1].split(), sys.argv[2].split(), sys.argv[3]
 pair, lanes = sys.argv[4] == "1", int(sys.argv[5])
+# ONCE: engines that run once a mix, on their own line beside the first round, never as part of a pair
+once = [e for e in sys.argv[6].split() if e in engines]
+engines = [e for e in engines if e not in once]
 together = ["none", "vec1"] if pair and {"none", "vec1"} <= set(engines) else []
 lines, odd, flat = [], {m: [] for m in mixes}, []
 for r in (1, 2, 3):
@@ -118,16 +121,16 @@ for r in (1, 2, 3):
         if together:
             at = random.Random(f"{r}-{mix}-together").randrange(len(round_lines) + 1)
             round_lines.insert(at, [f"{e}-{mix}-{core}-r{r}" for e in together])
-        lines += round_lines
+        lines += round_lines + ([[f"{e}-{mix}-{core}-r1"] for e in once] if r == 1 else [])
 # the leftovers are paired inside their mix: the two streams of a pair are the same length
-lines += [o[i:i + 2] for o in odd.values() for i in range(0, len(o), 2)] if pair else [flat[i:i + lanes] for i in range(0, len(flat), lanes)]
+lines += [o[i:i + 2] for o in odd.values() for i in range(0, len(o), 2)] if pair else [[f"{e}-{m}-{core}-r1"] for e in once for m in mixes] + [flat[i:i + lanes] for i in range(0, len(flat), lanes)]
 if not engines:
     sys.exit("RUN_ENGINES is empty")
-for single in [line[0] for line in lines if pair and len(line) == 1]:
+for single in [line[0] for line in lines if pair and len(line) == 1 and line[0].rsplit("-", 3)[0] not in once]:
     print(f"# {single} has no partner: start it with KIT_PARTNER=<a counted label of this order and the same mix>, and that label with KIT_FILLER=1 KIT_PARTNER={single}")
 for line in lines:
     print(*line)
-' "$RUN_ENGINES" "$MIXES" "${CORE:-p}" "$PAIR" "$LANES" > "$R/order.body" || { say "no order: see the message above"; exit 3; }
+' "$RUN_ENGINES" "$MIXES" "${CORE:-p}" "$PAIR" "$LANES" "${ONCE:-}" > "$R/order.body" || { say "no order: see the message above"; exit 3; }
     [ "$PAIR" != 1 ] || [ "$LANES" = 2 ] || { say "PAIR=1 takes LANES=2"; exit 3; }
     {
         echo "# $PLACE: lines of $LANES runs, in the order to start them; how many go side by side follows from the load and the memory"
@@ -252,7 +255,7 @@ PY
     kills=$KILLS
     [ "$engine" != none ] || kills=0
     pair=()
-    if [ "$PAIR" = 1 ]; then
+    if [ "$PAIR" = 1 ] && [[ " ${ONCE:-} " != *" $engine "* ]]; then
         # the other label of this one's line in the order (KIT_PARTNER for a rerun: both runs name each other)
         order="$HERE/results/order/order-${BASH_REMATCH[3]}.txt"
         partner="${KIT_PARTNER:-$([ ! -f "$order" ] || awk -v me="$OUT" '!/^#/ && NF == 2 && ($1 == me || $2 == me) { print ($1 == me ? $2 : $1); exit }' "$order")}"

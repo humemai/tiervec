@@ -26,15 +26,15 @@ echo "installed at $dest from $(git -C "$here" rev-parse HEAD)${trial:+ (TRIAL, 
 cat <<'CLAIMS'
 
 Each label is run as `OUT=<label> bash ./run_ab.sh` in the installed folder, in this order: build, data, smoke, order, then the labels of
-results/order/order-p.txt, the two of a line started together, then summary. Claims (hours, expected memory, and floor are estimates, not
+results/order/order-p.txt, the two of a line started together (none, alone on its line, beside the first pair), then summary. Claims (hours, expected memory, and floor are estimates, not
 measurements; core_type -: any). memory_gb is the same for every timed run: summary refuses runs of different limits.
 label                                          cpu  memory_gb  expect_gb  timed  est_hours  core_type  floor_gb
 build                                          4    12         8          no     0.5        -          -
 data (10,000,000: checks sums; trial: makes)   2    24         12         no     0.2 (0.7)  -          -
 smoke                                          2    5          3          no     0.7        -          -
 order, summary                                 1    1          1          no     0.1        -          -
-<diskann3*|tiervec*|qdrant>-aging-p-r<1..3>    2    40         18         yes    13 (2)     p          26
-<none|vec1>-aging-p-r<1..3>                    2    40         4          yes    10 (1.5)   p          4
+diskann3-store-, tiervec-*-aging-p-r<1..3>     2    40         18         yes    12 (2)     p          26
+none-aging-p-r1                                2    40         4          yes    10 (1.5)   p          4
 (in brackets: the trial, whose timed runs may be queued with expect_gb 6 and floor_gb 8). floor_gb: the memory that admission keeps for a run over its whole time, for the rebuild beside the live index late
 in its life; the two runs of a pair rebuild one at a time.
 CLAIMS

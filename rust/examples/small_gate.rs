@@ -1828,7 +1828,8 @@ mod gate {
         }
     }
 
-    /// The first row of `lo..lo + n` that is `live`, looking from `drawn` on and around; none when `drawn` is outside or no row is live.
+    /// The first row of `lo..lo + n` that is `live`, looking from `drawn` on and around, or from `lo` when `drawn` is outside; none when no
+    /// row is live.
     fn live_victim(
         drawn: usize,
         lo: usize,
@@ -2094,7 +2095,7 @@ mod gate {
     }
 
     /// The child of the crash gate: opens collections, adds and deletes, seals the large ones, checkpoints, and unloads, until it is killed. It
-    /// appends `collection high delHigh` to the ledger after each batch checkpoint that returned.
+    /// appends `collection high delHigh` to the ledger after each checkpoint that returned with rows that no record covered yet.
     fn crash_child(o: &Opts) -> Res<i32> {
         let dim: usize = o.num("dim", "768")?;
         let ncol: usize = o.num("collections", "10")?;

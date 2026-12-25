@@ -28,7 +28,8 @@ SRC="$WORK/src-$SHA"
 B="$SRC/research/752-core-bakeoff"
 D="$B/target/release/bakeoff"
 so() { case "$1" in plain) echo "$B/adapters/diskann3/target/release/libbk_diskann3.so" ;; store) echo "$B/adapters/diskann3-store/target/release/libbk_diskann3_store.so" ;; esac; }
-TRUTHS="$WORK/truth-$SHA-$N"
+# every value that shapes the exact answers is in the folder's name: a changed one makes new files
+TRUTHS="$WORK/truth-$SHA-$N-$(echo "$POOL $QUERIES $SEED $WRITE_OPS $AGING_OPS $SETTLE ${RANGES[*]}" | sha256sum | cut -c1-8)"
 allowed="$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status)"
 cg="/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)"
 built() { [ -f "$SRC/BUILT" ] || fail "run OUT=build first" 4; }
@@ -119,9 +120,13 @@ case "$OUT" in
         built; [ -s "$TRUTHS/$mix.bin" ] || fail "run OUT=data first" 4
         claim "$core" "$MEM_run"; env_start
         : > "$R/result.jsonl"; rc=0
+        said=$(stat -c %s "$R/console.txt" 2> /dev/null || echo 0) # this attempt's output starts here
         drive "$a" "$mix" "$TRUTHS" "$N" "$WRITE_OPS" "$AGING_OPS" "$R/result.jsonl" "$OUT" || rc=$?
         env_end
         case "$rc" in 129 | 130 | 137 | 143) fail "killed from outside: not counted, run it again" 4 ;; 2) fail "the driver refused its arguments" 4 ;; esac
+        if [ "$rc" != 0 ] && tail -c "+$((said + 1))" "$R/console.txt" | grep -E 'No space left on device|Disk quota exceeded|Input/output error' > /dev/null; then
+            fail "the disk failed, not the library: not counted, run it again" 4
+        fi
         # a crash of the program is the result of that run: counted, named by the summary, not repeated
         [ "$rc" = 0 ] && [ "$(wc -l < "$R/result.jsonl")" = 1 ] || { echo "program failed" > "$R/RAN"; fail "no result row (exit $rc)"; }
         echo result > "$R/RAN" ;;

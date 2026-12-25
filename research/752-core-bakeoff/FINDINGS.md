@@ -17,7 +17,7 @@ Many runs share the machine. With 21 jobs running, the CPU was about 25% busy an
 
 The large user is the build of an index of 1M vectors: about 12.6 GiB/s for one build, against 0.4 to 1.6 GiB/s for a run in its measured part. These two figures are counted from cache misses and leave out what the processor fetches ahead, so they are too low.
 
-**What follows:** builds start one or two at a time, and the machine is kept at or under 50% of its CPU. Runs repeated at 55 to 60% were 8 to 37% slower than at 29 to 50%, and not by the same amount for each library. At equal load, repeats differed by 2 to 7%.
+**What follows:** builds start one or two at a time, and the machine is kept at or under 50% of its CPU. Runs repeated at 55 to 60% were 8 to 37% slower than at 29 to 50%, and not by the same amount for each library. In that check (repeated settings runs at 100K, median search time without pauses between the calls), repeats at equal load differed by 2 to 7%. The main runs below are paced and have more neighbours that change, so they differ more.
 
 ### Repeated runs still differ
 
@@ -36,11 +36,11 @@ The difference between the slowest and the fastest of the repeated runs, for the
 
 In the write test, one slow period hit nearly every library about once, so the median of five leaves it out. In the aging test, the later runs were slower for most libraries.
 
-**What follows:** two candidates that are within about 15% of each other are not ranked from these runs alone. They run again side by side, in turn, with a control that compares a candidate with itself.
+**What follows:** the places in the next step follow [the written rule](../../docs/ROADMAP.md#how-the-libraries-are-tested) (within 10% counts as equal, then the lowest peak memory), which uses medians of several measures and not one search time. For a claim that one of the last two is faster, these runs are not enough. Those two run again side by side, in turn, with a control that compares a candidate with itself.
 
 ### Qdrant's index can lose its vectors from memory because of a neighbour
 
-Qdrant's index maps its vectors from a file. The other libraries hold them in memory of their own. When large jobs beside it started or ended, the operating system dropped file pages from memory, although several GB were free. Then the searches of Qdrant's index had to read from disk.
+With the setting that was picked for it, Qdrant's index maps its 8-bit vectors from a file and keeps only its graph pinned in memory. (The adapter's older int8 setting pinned the codes too.) The other libraries hold everything in memory of their own. When large jobs beside it started or ended, the operating system dropped file pages from memory, although several GB were free. Then the searches of Qdrant's index had to read from disk.
 
 | Qdrant run | Searches | Reads from disk in searches | Searches over 100 ms | Slowest operation, ms | Meets the limits |
 |---|---:|---:|---:|---:|---|
@@ -52,7 +52,14 @@ Qdrant's index maps its vectors from a file. The other libraries hold them in me
 
 None of the 76 finished runs of the other libraries read from disk in any operation.
 
-**The rule, written before any repeat:** a run whose searches had to read from disk because the operating system dropped file pages under a neighbour does not put a candidate out, and it is repeated once under a new name. The rule holds for every library. Both runs are shown. From now on a small job keeps the files of Qdrant's index in memory during its 1M runs. The runs inside SQLite record their reads from disk too, for every engine.
+**The rule**, written after these runs were seen and before any repeat:
+
+- It holds for every library and does not look at the speed: a run is repeated when its searches read from disk more than once per 100 searches while the operating system was dropping file pages. In the table that is run 5 of aging and both runs at 1M.
+- The repeat takes the place of the run in the median and in the check of the limits. Both are shown, with the reason.
+- When the repeat has the same trouble, it is not counted either, and the runs wait until the files stay in memory.
+- The repeats are made only while Qdrant is still in the comparison.
+
+From now on a small job keeps the files of Qdrant's index in memory during its 1M runs. The runs inside SQLite record their reads from disk too, for every engine.
 
 This is also a property of the design: on a machine with little free memory, an index that is mapped from a file can become slow at any time.
 
@@ -60,8 +67,7 @@ This is also a property of the design: on a machine with little free memory, an 
 
 | Change | Why | How it stays fair |
 |---|---|---|
-| A new version of tiervec with a Vamana graph (one flat graph, linked by DiskANN3's rule) is being tried | DiskANN3 did well at 100K, and tiervec had never been tested with the same kind of graph and a low build effort together | It was added after the first results, and every table will say so. It is tuned on practice vectors only, with at most 12 settings. It enters a step only beside new runs of DiskANN3 and of today's tiervec. No running step waits for it |
-| 1M: three runs for each candidate, also when they differ by more than 5% (before: five in that case) | Time | Decided when only the first round had ended. Candidates that three runs cannot separate count as close, and then the library wins |
+| A new version of tiervec with a Vamana graph (one flat graph, linked by DiskANN3's rule) is being tried | DiskANN3 did well at 100K, and tiervec had never been tested with the same kind of graph and a low build effort together | It was added after the first results, and every table will say so. It is tuned on practice vectors only, with at most 12 settings (each library had 7 to 10). It enters a step only beside new runs of DiskANN3 and of the lead version of tiervec, and no running step waits for it. It is not the lead: it can take the lead's place only after fresh runs on vectors not used before, the same rule as for every other version |
 
 ## What was found in the code
 

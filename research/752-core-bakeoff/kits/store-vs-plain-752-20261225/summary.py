@@ -27,13 +27,18 @@ def get(row, keys):
 
 
 def main(results):
-    runs = {}
+    runs, left_out = {}, []
     for ran in sorted(Path(results).glob("*/RAN")):
         parts = ran.parent.name.split("-")
         if len(parts) != 4:
             continue
         arm, mix, core, _ = parts
-        runs.setdefault((mix, core), {}).setdefault(arm, []).append(json.loads((ran.parent / "result.jsonl").read_text()))
+        row = json.loads((ran.parent / "result.jsonl").read_text())
+        # a run that stopped early or returned a deleted row has figures of another stream: named, not counted
+        if row.get("aborted_at_op") or row.get("violations_deleted_returned"):
+            left_out.append(ran.parent.name)
+            continue
+        runs.setdefault((mix, core), {}).setdefault(arm, []).append(row)
     for (mix, core), arms in sorted(runs.items()):
         print(f"\n## {mix}, {core} cores ({', '.join(f'{a}: {len(r)} runs' for a, r in sorted(arms.items()))})\n")
         print("| figure | plain | store | store / plain |\n| --- | ---: | ---: | ---: |")
@@ -45,6 +50,10 @@ def main(results):
                 cells.append(f"{medians[-1]:g} ({min(values):g} to {max(values):g})" if values else "")
             ratio = f"{medians[1] / medians[0]:.2f}" if medians[0] and medians[1] is not None else ""
             print(f"| {name} | {cells[0]} | {cells[1]} | {ratio} |")
+        met = [f"{sum(bool(r.get('meets_limits')) for r in arms.get(a, []))} of {len(arms.get(a, []))}" for a in ("plain", "store")]
+        print(f"| runs that met every limit | {met[0]} | {met[1]} | |")
+    if left_out:
+        print(f"\nLeft out, stopped early or returned a deleted row: {', '.join(left_out)}.")
 
 
 if __name__ == "__main__":

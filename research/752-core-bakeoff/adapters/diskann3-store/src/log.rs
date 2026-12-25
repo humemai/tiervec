@@ -81,6 +81,7 @@ pub fn has_records(saved: &Path) -> io::Result<bool> {
 }
 
 pub struct Log {
+    pub path: PathBuf,
     file: File,
     /// the slots whose list the running operation has changed
     pub dirty: HashSet<u32>,
@@ -107,11 +108,12 @@ impl Log {
         file.set_len(0)?;
         file.seek(io::SeekFrom::Start(0))?;
         file.write_all(&header(crc_of(saved)?, slots))?;
-        Ok(Self::on(file))
+        Ok(Self::on(file, saved))
     }
 
-    fn on(file: File) -> Self {
+    fn on(file: File, saved: &Path) -> Self {
         Self {
+            path: path_of(saved),
             file,
             dirty: HashSet::new(),
             buf: Vec::new(),
@@ -279,7 +281,7 @@ pub fn replay(saved: &Path, store: &Store, ids: &mut HashMap<u64, u32>) -> io::R
     file.write_all(&header(crc_of(saved)?, store.slots))?;
     file.set_len(end)?;
     file.seek(io::SeekFrom::Start(end))?;
-    let mut log = Log::on(file);
+    let mut log = Log::on(file, saved);
     log.bytes = end - HEADER;
     log.records = records;
     Ok(log)

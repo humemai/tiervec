@@ -73,7 +73,7 @@ fn options(o: &Params) -> R<Options> {
             alpha: shim::num(o, "alpha", 1.2)? as f32,
         },
         scalar_std: shim::num(o, "scalar_std", 3.0)?,
-        train_rows: count("train_rows", 100_000.0)?,
+        train_rows: count("train_rows", 25_000.0)?,
         capacity: capacity.map(|k| count(k, 0.0)).transpose()?,
         count_changes: shim::flag(o, "count_changes", false)?,
         log: shim::flag(o, "log", false)?,
@@ -150,13 +150,14 @@ impl Index {
         }
     }
 
-    /// Trains the quantizer on the first rows, picks the start point, and allocates the slots.
+    /// Trains the quantizer on `train_rows` rows spread evenly over the build (the plain adapter's sample), picks the start point, and allocates the slots.
     fn train(&self, vectors: &[f32], rows: usize) -> R<Graph> {
         let dim = self.dim;
         let m = rows.min(self.options.train_rows);
         let mut sample = Vec::with_capacity(m * dim);
-        for v in vectors.chunks_exact(dim).take(m) {
-            sample.extend_from_slice(&prepared(self.cosine, v));
+        for k in 0..m {
+            let i = (k as u128 * rows as u128 / m as u128) as usize;
+            sample.extend_from_slice(&prepared(self.cosine, &vectors[i * dim..(i + 1) * dim]));
         }
         let view = rowmajor::Ref::try_from_data(&sample, m, dim)
             .map_err(|e| (E_ARG, format!("sample: {e}")))?;
@@ -376,7 +377,15 @@ impl Backend for Index {
         persist::save(graph, *settings, path).map_err(io)?;
         if self.options.log {
             // from here on every write is in the log of this file
-            // the path is new, so the old log is another file and stays in use if this one cannot be made
+            // a new path has a new log, and the old one stays in use if this one cannot be made. The same path again (its file removed by the
+            // caller) has the old log's file, which this handle must release before it can lock it anew
+            {
+                let mut old = graph.log.lock();
+                if old.as_ref().is_some_and(|l| l.path == log::path_of(path)) {
+                    *old = None;
+                    graph.log_broken.store(true, Ordering::SeqCst);
+                }
+            }
             match log::Log::create(path, graph.store.slots) {
                 Ok(new) => {
                     *graph.log.lock() = Some(new);
@@ -531,6 +540,19 @@ mod tests {
         drop(ix);
         let without = Index::load(&path, DIM, true, &Params::new(), 1);
         assert_eq!(without.err().map(|e| e.0), Some(E_STATE));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_logged_index_saves_again_to_the_same_path() {
+        let dir = scratch("again");
+        let path = dir.join("index");
+        let mut ix = churned(true);
+        ix.options.log = true;
+        ix.save(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        ix.save(&path).unwrap();
+        ix.remove(500).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
 

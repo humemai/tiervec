@@ -84,9 +84,12 @@ case "$OUT" in
         for dir in "$B" "$B/adapters/diskann3" "$B/adapters/diskann3-store"; do
             (cd "$dir" && cargo build --release --locked) >> "$R/console.txt" 2>&1 || { tail -n 30 "$R/console.txt"; fail "build in $dir"; }
         done
+        # both with their default params, as the clean kit does (the plain adapter's scalar form cannot add before a build, which two tests do); the
+        # store adapter, whose codes are 8 bit either way, with the measured params too
         for a in plain store; do
-            "$D" conformance --adapter "$(so "$a")" --work "$WORK/tmp" --params "$PARAMS" > "$R/conformance-$a.txt" 2>&1 || "$D" conformance --adapter "$(so "$a")" --work "$WORK/tmp" > "$R/conformance-$a.txt" 2>&1 || fail "conformance of $a"
+            "$D" conformance --adapter "$(so "$a")" --work "$WORK/tmp" > "$R/conformance-$a.txt" 2>&1 || fail "conformance of $a"
         done
+        "$D" conformance --adapter "$(so store)" --work "$WORK/tmp" --params "$PARAMS" > "$R/conformance-store-params.txt" 2>&1 || fail "conformance of store with PARAMS"
         bash "$B/adapters/check-cpu.sh" "$D" "$(so plain)" "$(so store)" > "$R/cpu.txt" 2>&1 || { cat "$R/cpu.txt"; fail "not built at the common CPU level"; }
         : > "$SRC/BUILT" ;;
     data)

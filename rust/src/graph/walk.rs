@@ -1,5 +1,5 @@
 //! Research switches of the walk of one search (issue #752, theme `walk`). All off by default: the graph and the answers are those of the
-//! walk without them. `TIERVEC_WALK="width=4,iwidth=2,sorted,early,hash"` sets them for a process, `set_walk_default` for the scratches
+//! walk without them. `TIERVEC_WALK="width=4,iwidth=2,sorted,early,hash,tail"` sets them for a process, `set_walk_default` for the scratches
 //! made after it, and `Scratch::set_walk` for one scratch.
 
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -17,10 +17,12 @@ pub struct Walk {
     pub early_links: bool,
     /// the visited rows are kept in a small hash set, not in a mark per row of the segment
     pub hash_seen: bool,
+    /// the fp32 scan of a tail asks for the next four rows while it scores four
+    pub tail_ahead: bool,
 }
 
 impl Walk {
-    /// reads `width=N,iwidth=N,sorted,early,hash`; an empty text is all off
+    /// reads `width=N,iwidth=N,sorted,early,hash,tail`; an empty text is all off
     pub fn parse(text: &str) -> Option<Walk> {
         let mut w = Walk::default();
         for part in text.split(',').map(str::trim).filter(|p| !p.is_empty()) {
@@ -30,6 +32,7 @@ impl Walk {
                 None if part == "sorted" => w.open_sorted = true,
                 None if part == "early" => w.early_links = true,
                 None if part == "hash" => w.hash_seen = true,
+                None if part == "tail" => w.tail_ahead = true,
                 _ => return None,
             }
         }
@@ -42,6 +45,7 @@ impl Walk {
             | u32::from(self.open_sorted) << 16
             | u32::from(self.early_links) << 17
             | u32::from(self.hash_seen) << 18
+            | u32::from(self.tail_ahead) << 19
     }
 
     fn unpack(x: u32) -> Walk {
@@ -51,6 +55,7 @@ impl Walk {
             open_sorted: x >> 16 & 1 != 0,
             early_links: x >> 17 & 1 != 0,
             hash_seen: x >> 18 & 1 != 0,
+            tail_ahead: x >> 19 & 1 != 0,
         }
     }
 }
@@ -70,7 +75,8 @@ pub(crate) fn walk_default() -> Walk {
             let walk = std::env::var("TIERVEC_WALK")
                 .ok()
                 .map(|text| {
-                    Walk::parse(&text).expect("TIERVEC_WALK: width=N,iwidth=N,sorted,early,hash")
+                    Walk::parse(&text)
+                        .expect("TIERVEC_WALK: width=N,iwidth=N,sorted,early,hash,tail")
                 })
                 .unwrap_or_default();
             set_walk_default(walk);

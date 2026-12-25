@@ -732,6 +732,9 @@ impl TailRef {
                 waiting.push((off, id));
                 offered += 1;
                 if waiting.len() == 4 {
+                    if kept.is_none() && poll.tail_ahead() {
+                        chunk.prefetch_rows(off + 1..lim.min(off + 5), self.dim);
+                    }
                     match kept.as_deref_mut() {
                         Some(kept) => scan.offer_coded(
                             query,
@@ -766,6 +769,17 @@ impl TailRef {
 }
 
 impl Chunk {
+    /// asks the cache for the fp32 rows of `slots` (`Walk::tail_ahead`, issue #752); a hint, under loom and shuttle nothing
+    #[inline(always)]
+    fn prefetch_rows(&self, slots: std::ops::Range<usize>, dim: usize) {
+        #[cfg(not(any(loom, shuttle)))]
+        for off in slots {
+            crate::prefetch::range(&self.vecs, off * dim, dim);
+        }
+        #[cfg(any(loom, shuttle))]
+        let _ = (slots, dim);
+    }
+
     /// The stored vector of a slot, where it lies. A copy of it, one load a float, cost several times the kernel that scores it (issue #722).
     ///
     /// # Safety

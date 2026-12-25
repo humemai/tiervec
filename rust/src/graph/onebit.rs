@@ -253,75 +253,90 @@ impl Search<'_> {
             for &x in rest {
                 found.push(one.estimate(&q, x as usize));
             }
-            need.clear();
-            for (&x, &(estimate, bound)) in pick.iter().zip(found.iter()) {
-                let possible = s.results.len() < k
-                    || s.results
-                        .top()
-                        .is_some_and(|(key, _)| estimate - bound < -key);
-                if !open && !by_marks {
-                    if possible {
+            // with several candidates a step, a list's worth of rows at a time, so that the bound follows the k-th as it moves
+            let part = if width > 1 {
+                2 * self.seg.info.m as usize
+            } else {
+                usize::MAX
+            };
+            let mut from = 0;
+            loop {
+                let to = pick.len().min(from.saturating_add(part.max(1)));
+                need.clear();
+                for (&x, &(estimate, bound)) in pick[from..to].iter().zip(&found[from..to]) {
+                    let possible = s.results.len() < k
+                        || s.results
+                            .top()
+                            .is_some_and(|(key, _)| estimate - bound < -key);
+                    if !open && !by_marks {
+                        if possible {
+                            need.push(x);
+                        }
+                        sorted.insert(estimate, x);
+                        continue;
+                    }
+                    let candidate = if by_marks {
+                        marked.takes(estimate)
+                    } else {
+                        pool.len() < cap || pool.top().is_some_and(|(key, _)| estimate < -key)
+                    };
+                    // the filter is asked only about a row that it can make a difference for
+                    let passes = (candidate || possible) && self.passes(x as usize);
+                    if passes && possible {
                         need.push(x);
                     }
-                    sorted.insert(estimate, x);
-                    continue;
-                }
-                let candidate = if by_marks {
-                    marked.takes(estimate)
-                } else {
-                    pool.len() < cap || pool.top().is_some_and(|(key, _)| estimate < -key)
-                };
-                // the filter is asked only about a row that it can make a difference for
-                let passes = (candidate || possible) && self.passes(x as usize);
-                if passes && possible {
-                    need.push(x);
-                }
-                if !candidate {
-                    continue;
-                }
-                asked += 1;
-                if by_marks {
-                    marked.insert(estimate, x, passes);
-                    continue;
-                }
-                s.candidates.push(estimate, x);
-                if passes {
-                    pool.push(-estimate, x);
-                    if pool.len() > cap {
-                        pool.pop();
+                    if !candidate {
+                        continue;
                     }
-                }
-            }
-            // the neighbor lists of the rows that are expanded next
-            if ask {
-                if open {
-                    self.ask_links(s.candidates.top().map(|(_, row)| row), None);
-                } else if by_marks {
-                    for next in marked.next(width) {
-                        self.ask_links(Some(next), None);
+                    asked += 1;
+                    if by_marks {
+                        marked.insert(estimate, x, passes);
+                        continue;
                     }
-                } else if width > 1 {
-                    for next in sorted.next(width) {
-                        self.ask_links(Some(next), None);
-                    }
-                } else {
-                    let (next, after) = sorted.peek_two();
-                    self.ask_links(next, after);
-                }
-            }
-            count_walk(2, need.len());
-            if !need.is_empty() {
-                let mut dist = std::mem::take(&mut s.dist);
-                self.score_rows(&s.query, need, &mut dist);
-                for (&x, &d) in need.iter().zip(&dist) {
-                    if s.results.len() < k || s.results.top().is_some_and(|(key, _)| d < -key) {
-                        s.results.push(-d, x);
-                        if s.results.len() > k {
-                            s.results.pop();
+                    s.candidates.push(estimate, x);
+                    if passes {
+                        pool.push(-estimate, x);
+                        if pool.len() > cap {
+                            pool.pop();
                         }
                     }
                 }
-                s.dist = dist;
+                // once, when the last rows of the step are in the candidate list
+                // the neighbor lists of the rows that are expanded next
+                if ask && to == pick.len() {
+                    if open {
+                        self.ask_links(s.candidates.top().map(|(_, row)| row), None);
+                    } else if by_marks {
+                        for next in marked.next(width) {
+                            self.ask_links(Some(next), None);
+                        }
+                    } else if width > 1 {
+                        for next in sorted.next(width) {
+                            self.ask_links(Some(next), None);
+                        }
+                    } else {
+                        let (next, after) = sorted.peek_two();
+                        self.ask_links(next, after);
+                    }
+                }
+                count_walk(2, need.len());
+                if !need.is_empty() {
+                    let mut dist = std::mem::take(&mut s.dist);
+                    self.score_rows(&s.query, need, &mut dist);
+                    for (&x, &d) in need.iter().zip(&dist) {
+                        if s.results.len() < k || s.results.top().is_some_and(|(key, _)| d < -key) {
+                            s.results.push(-d, x);
+                            if s.results.len() > k {
+                                s.results.pop();
+                            }
+                        }
+                    }
+                    s.dist = dist;
+                }
+                from = to;
+                if from >= pick.len() {
+                    break;
+                }
             }
         }
         s.one_bit = lists;

@@ -78,6 +78,9 @@ fn aged(dim: usize, n: i64) -> TieredIndex {
     for i in (0..n).step_by(9) {
         t.delete(i).unwrap();
     }
+    for i in (n..n + 300).filter(|i| i % 9 != 0) {
+        t.add(i, &row(i, dim)).unwrap();
+    }
     t
 }
 
@@ -106,7 +109,7 @@ fn switches_that_keep_the_order_keep_the_answers_and_the_others_return_no_delete
     for (dim, n) in [(512, 2_500), (24, 3_000)] {
         let t = aged(dim, n);
         let base = answers(&t, dim, "");
-        for walk in ["sorted", "hash", "early", "sorted,hash,early"] {
+        for walk in ["sorted", "hash", "early", "tail", "sorted,hash,early,tail"] {
             assert_eq!(answers(&t, dim, walk), base, "dim {dim}: {walk}");
         }
         // the recall against the exact answer of the live rows: another width walks another way, and must not find less
@@ -117,7 +120,7 @@ fn switches_that_keep_the_order_keep_the_answers_and_the_others_return_no_delete
                     v.iter().map(|x| x / len).collect()
                 };
                 let q = unit(row(1_000_000 + q, dim));
-                let mut all: Vec<(f32, i64)> = (0..n)
+                let mut all: Vec<(f32, i64)> = (0..n + 300)
                     .filter(|i| i % 9 != 0)
                     .map(|i| {
                         let v = unit(row(i, dim));

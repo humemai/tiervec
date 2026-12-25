@@ -404,6 +404,11 @@ impl Scratch {
         self.switches = walk;
     }
 
+    /// `Walk::tail_ahead`
+    pub(crate) fn tail_ahead(&self) -> bool {
+        self.switches.tail_ahead
+    }
+
     /// a growth links rows with `Walk::insert_width`
     pub(crate) fn use_insert_width(&mut self) {
         self.switches.width = self.switches.insert_width;

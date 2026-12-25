@@ -3,6 +3,7 @@
 use std::fs::File;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bakeoff_stream::Res;
@@ -34,6 +35,8 @@ pub struct Raw {
     map: Mmap,
     row: usize,
     page: usize,
+    /// the last page that a request was counted for
+    counted: AtomicUsize,
 }
 impl Raw {
     pub fn open(path: &str, d: usize) -> Res<Raw> {
@@ -53,17 +56,23 @@ impl Raw {
             map,
             row: d * 4,
             page,
+            counted: AtomicUsize::new(usize::MAX),
         })
     }
     fn at(&self, row: usize) -> usize {
         8 + row * self.row
     }
-    /// Returns the bytes that the request has to fetch (whole pages of a row that is not in memory).
+    /// Returns the bytes that the request has to fetch: the row's pages that are not in memory, a page that the request before it
+    /// has counted aside (it is still on its way).
     pub fn advise(&self, row: usize) -> u64 {
-        let fetched = match self.cached(row) {
-            Ok(false) => ((self.row.div_ceil(self.page) + 1) * self.page) as u64,
-            _ => 0,
-        };
+        let mut fetched = 0;
+        if let Ok((first, here)) = self.pages(row) {
+            for (page, p) in (first..).zip(here) {
+                if p & 1 == 0 && self.counted.swap(page, Ordering::Relaxed) != page {
+                    fetched += self.page as u64;
+                }
+            }
+        }
         // SAFETY: an open descriptor and a range; the call only asks for read-ahead, and a failure leaves the read to find it
         unsafe {
             posix_fadvise(
@@ -77,6 +86,10 @@ impl Raw {
     }
     /// Whether the whole row is in memory (a page that is still being read is not).
     pub fn cached(&self, row: usize) -> Res<bool> {
+        Ok(self.pages(row)?.1.iter().all(|p| p & 1 == 1))
+    }
+    /// The first page of the row, and the kernel's byte for each of its pages (bit 0: in memory).
+    fn pages(&self, row: usize) -> Res<(usize, Vec<u8>)> {
         let (from, to) = (
             self.at(row) / self.page * self.page,
             self.at(row) + self.row,
@@ -89,7 +102,7 @@ impl Raw {
         if unsafe { mincore(self.map.as_ptr().add(from), to - from, here.as_mut_ptr()) } != 0 {
             return Err(format!("mincore of the pool: {}", std::io::Error::last_os_error()).into());
         }
-        Ok(here.iter().all(|p| p & 1 == 1))
+        Ok((from / self.page, here))
     }
 }
 

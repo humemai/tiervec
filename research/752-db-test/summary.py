@@ -3,6 +3,7 @@
 
 import json
 import pathlib
+import statistics
 import sys
 
 GROUP = ("version", "n", "ops", "seed", "mix", "rate", "sync", "metric", "save_every", "sqlite", "data")
@@ -126,16 +127,18 @@ def waited(result, samples):
 
 
 def disk_reads(line):
-    """(bytes that the stream had the disk read, the pool's rows aside; major faults by operation type)"""
+    """(bytes that the stream had the disk read, the pool's rows aside, or None if the line has none; major faults by operation type)"""
     s = line.get("stream") or {}
-    return max(s.get("read_bytes", 0) - s.get("pool_read_bytes", 0), 0), s.get("majflt") or {}
+    read = None if "read_bytes" not in s else max(s["read_bytes"] - s.get("pool_read_bytes", 0), 0)
+    return read, s.get("majflt") or {}
 
 
 def far_above(mine, others):
     """A run that read much more from the disk than the other runs of its engine: more than twice their median, and 1 GB more."""
-    if not others:
+    others = [x for x in others if x is not None]
+    if mine is None or not others:
         return False
-    middle = sorted(others)[len(others) // 2]
+    middle = statistics.median(others)
     return mine > 2 * middle and mine > middle + 1e9
 
 
@@ -168,7 +171,7 @@ def counted(paths):
         others = [disk_reads(x)[0] for q, x in of.items() if q != p and x.get("engine") == line.get("engine")]
         # a mark only: nothing is dropped for it
         mark = " (FAR ABOVE the other runs)" if far_above(read, others) else ""
-        lines.append(f"| {p.parent.name} | {s:.0f} | {figures['load_start']}, {figures['load_end']} | {ms / 1000:.3f} | {throttled} | {failed} | {partner} | {read / 1e9:.2f}{mark} | {', '.join(str(faults.get(k, 'n/a')) for k in ('search', 'add', 'update', 'delete'))} |")
+        lines.append(f"| {p.parent.name} | {s:.0f} | {figures['load_start']}, {figures['load_end']} | {ms / 1000:.3f} | {throttled} | {failed} | {partner} | {'n/a' if read is None else f'{read / 1e9:.2f}'}{mark} | {', '.join(str(faults.get(k, 'n/a')) for k in ('search', 'add', 'update', 'delete'))} |")
     return lines
 
 

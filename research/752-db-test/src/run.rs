@@ -653,12 +653,15 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let (window, mut asked, mut reads) = (prefetch::ahead(rate), 0usize, Reads::default());
     // what the harness itself has the disk read for the pool: part of the process's read_bytes, so named beside it
     let mut pool_read = 0u64;
-    let mut ask = |asked: &mut usize, until: usize| {
+    let ask = |asked: &mut usize, until: usize| {
+        let mut bytes = 0;
         while let Some(&(_, pi)) = upcoming.get(*asked).filter(|u| u.0 <= until) {
-            pool_read += data.advise(pi);
+            bytes += data.advise(pi);
             *asked += 1;
         }
+        bytes
     };
+    // asked for before the stream's reading is taken, so not part of it
     ask(&mut asked, window);
     // the first seconds' rows are waited for before the clock starts: their request has only just gone out
     for &(_, pi) in upcoming.iter().take_while(|u| u.0 <= window / 12) {
@@ -671,7 +674,11 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let mut pace = Pacer::start(rate);
     for i in 1..=ops {
         let op = stream.next_op();
-        ask(&mut asked, i + window);
+        let asked_bytes = ask(&mut asked, i + window);
+        // what is asked for inside the burst goes out of the stream's reading with the burst
+        if burst_read_from.is_none() {
+            pool_read += asked_bytes;
+        }
         let due = pace.due_at(i - skipped);
         // the owner of an id and the vector of a row are read before the clock starts
         let change = match op {
@@ -744,7 +751,8 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         }
         let (u, c0) = (Instant::now(), meter::thread_cpu_s());
         // the harness's own searches: what they read is not the stream's
-        let checking = !in_burst
+        // (the burst's own reading ends with its last operation, so a check there is taken out by itself)
+        let checking = !(in_burst && burst.is_some_and(|s| s.in_burst(i + 1)))
             && (matches!(op, Op::Add(..) | Op::Update(..)) && i % 20 == 0
                 || ck_ops.get(next) == Some(&i));
         let check_read_from = checking.then(meter::read_bytes);

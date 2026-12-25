@@ -796,9 +796,10 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     // ---- a rebuild while searches and writes go on, then the recall on the same rows. In a pair: after both streams, one at a time
     if let Some(p) = pair.as_mut() {
         let (whole, alone_s) = p.stream_done(aborted)?;
+        let stream_wall_s = stream_from.elapsed().as_secs_f64();
         let turn_from = pair::epoch();
         let waited = p.rebuild_turn(pair_wait)?;
-        line["pair"] = json!({"partner": p.partner, "partner_whole_stream": whole, "alone_s": alone_s, "stream_wall_s": stream_from.elapsed().as_secs_f64(), "waited_before_stream_s": waited_for_start, "waited_before_rebuild_s": waited,
+        line["pair"] = json!({"partner": p.partner, "partner_whole_stream": whole, "alone_s": alone_s, "stream_wall_s": stream_wall_s, "waited_before_stream_s": waited_for_start, "waited_before_rebuild_s": waited,
             "waits": [[start_wait_from, start_wait_to], [turn_from, pair::epoch()]]});
     }
     if !aborted && a.get("rebuild").as_deref() != Some("no") {

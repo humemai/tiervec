@@ -275,8 +275,9 @@ PY
         say "NOT COUNTED: the package was throttled by heat for $heat ms of $measured s; run this label again"
         exit 5
     fi
-    why=0
-    reasons=$(uv run --no-project python -I "$SRC/summary.py" why "$R/result.jsonl") || why=$?
+    why=0 reasons=
+    # a filler is never counted, so nothing is asked of it
+    [ -n "${KIT_FILLER:-}" ] || reasons=$(uv run --no-project python -I "$SRC/summary.py" why "$R/result.jsonl") || why=$?
     if [ "$why" != 0 ]; then
         mv "$R/result.jsonl" "$R/result.refused-${end%.*}.jsonl"
         say "NOT COUNTED: ${reasons:-summary.py why: exit $why}; run this label again"

@@ -106,7 +106,8 @@ def not_counted(r):
         if not pair["partner_whole_stream"]:
             why.append(f"its partner {pair['partner']} did not run beside its whole stream")
         # the two streams are the same length, so a partner that finishes early leaves only a short end
-        elif pair["alone_s"] > max(60.0, 0.05 * pair["stream_wall_s"]):
+        # (not asked of vec1 beside the baseline, whose searches and checkpoints cost nothing)
+        elif not pair["partner"].startswith("none-") and pair["alone_s"] > max(60.0, 0.05 * pair["stream_wall_s"]):
             why.append(f"its partner {pair['partner']} ended {pair['alone_s']:.0f} s before its stream of {pair['stream_wall_s']:.0f} s")
     return why
 

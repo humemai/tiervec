@@ -274,6 +274,7 @@ fn mapped_under(dir: &str) -> (u64, usize) {
 
 #[derive(Clone, Copy)]
 struct Base {
+    total_kib: u64,
     anon_kib: u64,
     shmem_kib: u64,
     threads: usize,
@@ -285,6 +286,7 @@ impl Base {
         memstat::trim_heap();
         let m = memstat::now();
         Base {
+            total_kib: m.anon_kib + m.file_kib + m.shmem_kib,
             anon_kib: m.anon_kib,
             shmem_kib: m.shmem_kib,
             threads: threads_now(),
@@ -642,7 +644,11 @@ fn open_many(cfg: &Cfg, a: &Args, pool: &File32, queries: &File32) -> Res<Value>
             }
         }
         open_ms.push(ms(t));
-        if memstat::now().anon_kib.saturating_sub(base.anon_kib) as f64 > max_kib {
+        // resident pages of mapped files count against a claim as much as anonymous memory does
+        let now = memstat::now();
+        if (now.anon_kib + now.file_kib + now.shmem_kib).saturating_sub(base.total_kib) as f64
+            > max_kib
+        {
             stopped = json!(format!("over --max-mem-gb after {} indexes", ix.len()));
             break;
         }

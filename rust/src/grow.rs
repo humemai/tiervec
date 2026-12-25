@@ -36,7 +36,7 @@ pub(crate) const EXPANDED: usize = 64;
 pub(crate) struct RepairKnobs {
     /// replacements that an in-neighbor takes for each deleted row in its list (`TIERVEC_REPAIR_IN`, 1; DiskANN3 takes 3)
     pub(crate) per_in: usize,
-    /// the rows that get a link to each out-neighbor of a deleted row (`TIERVEC_REPAIR_OUT`, 0; DiskANN3 takes 3)
+    /// the rows that get a link to each out-neighbor of a deleted row (`TIERVEC_REPAIR_OUT`, 1; DiskANN3 takes 3; with 0 recall fell to 0.78 on clustered rows)
     pub(crate) per_out: usize,
     /// candidates from a walk through the deleted rows and not from one hop (`TIERVEC_HEAL`, as Qdrant's healer)
     pub(crate) heal: bool,
@@ -69,7 +69,7 @@ pub(crate) fn repair_knobs() -> &'static RepairKnobs {
             min: n("TIERVEC_REPAIR_MIN", usize::MAX),
             reach: n("TIERVEC_REACH", 1) != 0,
             per_in: n("TIERVEC_REPAIR_IN", 1),
-            per_out: n("TIERVEC_REPAIR_OUT", 0),
+            per_out: n("TIERVEC_REPAIR_OUT", 1),
             heal: n("TIERVEC_HEAL", 0) != 0,
             pick: match std::env::var("TIERVEC_REPAIR_PICK").as_deref() {
                 Ok("rule") => PICK_RULE,

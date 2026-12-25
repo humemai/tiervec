@@ -43,7 +43,7 @@ struct bk_index {
   int metric = 0;
   uint32_t threads = 1;
   int m = 50, ef_construction = 500;
-  bool int8 = true;
+  bool int8 = true, fp16 = false;  // neither: float32
   zvec_collection_t* col = nullptr;
   std::string dir;  // temporary directory; the collection is dir/c
   std::unordered_set<uint64_t> live;
@@ -126,6 +126,7 @@ int create_collection(bk_index* h) {
   if (rc == ZVEC_OK) rc = zvec_index_params_set_metric_type(ip, h->metric == BK_METRIC_COSINE ? ZVEC_METRIC_TYPE_COSINE : ZVEC_METRIC_TYPE_L2);
   if (rc == ZVEC_OK) rc = zvec_index_params_set_hnsw_params(ip, h->m, h->ef_construction);
   if (rc == ZVEC_OK && h->int8) rc = zvec_index_params_set_quantize_type(ip, ZVEC_QUANTIZE_TYPE_INT8);
+  if (rc == ZVEC_OK && h->fp16) rc = zvec_index_params_set_quantize_type(ip, ZVEC_QUANTIZE_TYPE_FP16);
   if (rc == ZVEC_OK) rc = zvec_field_schema_set_index_params(f, ip);
   if (rc == ZVEC_OK) rc = zvec_collection_schema_add_field(s, f);
   if (rc == ZVEC_OK) rc = zvec_collection_create_and_open((h->dir + "/c").c_str(), s, nullptr, &h->col);
@@ -159,8 +160,9 @@ int make(uint32_t dim, int metric, const char* params, uint32_t threads, bk_inde
     if (!(v = json_value(p, "M")).empty()) h->m = std::atoi(v.c_str());
     if (!(v = json_value(p, "ef_construction")).empty()) h->ef_construction = std::atoi(v.c_str());
     if (!(v = json_value(p, "quantize")).empty()) {
-      if (v != "int8" && v != "none") return fail(nullptr, BK_E_ARG, "quantize must be int8 or none");
+      if (v != "int8" && v != "fp16" && v != "none") return fail(nullptr, BK_E_ARG, "quantize must be int8, fp16 or none");
       h->int8 = v == "int8";
+      h->fp16 = v == "fp16";
     }
   }
   if (h->m < 2 || h->ef_construction < 1) return fail(nullptr, BK_E_ARG, "M must be >= 2 and ef_construction >= 1");
@@ -247,7 +249,7 @@ uint32_t bk_abi_version(void) { return BK_ABI_VERSION; }
 
 const char* bk_capabilities(void) {
   return "{\"name\":\"zvec\",\"version\":\"0.9.0\",\"commit\":\"" ZVEC_COMMIT "\",\"license\":\"Apache-2.0\",\"language\":\"c++\","
-         "\"metrics\":[\"l2\",\"cosine\"],\"code_widths\":[8,32],\"code_note\":\"INT8 scalar quantization (quantize=none: float32); the writing segment is searched as zvec does it\","
+         "\"metrics\":[\"l2\",\"cosine\"],\"code_widths\":[8,16,32],\"code_note\":\"INT8 scalar quantization (quantize=none: float32); the writing segment is searched as zvec does it\","
          "\"rerank\":\"codes (zvec's refiner is off)\",\"vectors\":\"mapped\",\"borrows_vectors\":false,"
          "\"native_update\":true,\"native_delete\":true,"
          "\"delete_note\":\"delete by primary key marks the row; optimize() purges marked rows only above 30 percent\","
@@ -382,7 +384,7 @@ int bk_maintain(bk_index* h, uint64_t, uint32_t* did_work) {
 int bk_stats(bk_index* h, char* buf, size_t cap, size_t* needed) {
   if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
   GUARD_BEGIN
-  std::string s = std::string("{\"code_bits\":") + (h->int8 ? "8" : "32") + ",\"M\":" + std::to_string(h->m) +
+  std::string s = std::string("{\"code_bits\":") + (h->int8 ? "8" : h->fp16 ? "16" : "32") + ",\"M\":" + std::to_string(h->m) +
                   ",\"ef_construction\":" + std::to_string(h->ef_construction) + ",\"live\":" + std::to_string(h->live.size()) +
                   ",\"dead_since_optimize\":" + std::to_string(h->dead.load()) + ",\"optimizes\":" + std::to_string(h->optimizes.load()) +
                   ",\"threads\":" + std::to_string(h->threads) + "}";

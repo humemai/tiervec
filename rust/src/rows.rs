@@ -145,7 +145,7 @@ impl<T: Copy + Default> Rows<T> {
     /// let go.
     pub(crate) fn retain(&mut self, keep: impl Fn(usize) -> bool) {
         // a plain build: every row stays and every chunk is this array's own, so no row would move
-        if self.slot.is_empty()
+        if false && self.slot.is_empty()
             && (0..self.len).all(&keep)
             && self.chunks.iter_mut().all(|c| Arc::get_mut(c).is_some())
         {

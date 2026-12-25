@@ -195,7 +195,7 @@ fn a_search_beside_writes_and_maintenance() {
     t.seal_now();
     let shape = t.shape();
     assert_eq!(shape.live, t.len());
-    assert_eq!(shape.unreachable, 0);
+    assert_eq!((shape.unreachable, shape.broken), (0, 0));
 }
 
 /// The tier with `graph.inPlace`: the calls of a program that times it, and what it saved comes back.
@@ -269,5 +269,72 @@ fn a_tier_runs_on_the_graph_in_place() {
         back.add(5000, &want[&1299]).unwrap();
         assert!(back.delete(5000).unwrap());
         check(&back, &mut sc, &mut x);
+    }
+}
+
+/// Streams of updates and of deletes, one at a time and many at once: every row stays within reach of the start, at every step.
+#[test]
+fn every_row_stays_within_reach() {
+    let seeds = if cfg!(miri) { 1 } else { 60 };
+    for seed in 0..seeds {
+        // tight groups, which the neighbor rule links among themselves
+        let dim = 4;
+        let n = if cfg!(miri) { 40 } else { 600 };
+        let mut x = 1000 + seed;
+        let near = |x: &mut u64, group: u64| -> Vec<f32> {
+            let mut c = group * 77 + 5;
+            let (at, off) = (vector(&mut c, dim), vector(x, dim));
+            at.iter()
+                .zip(off)
+                .map(|(a, b)| a * 10.0 + b * 0.01)
+                .collect()
+        };
+        let set = GraphSettings {
+            degree: 4,
+            cap: 5,
+            ef_build: 8,
+            ..GraphSettings::default()
+        };
+        let sample = vec![near(&mut x, 0)];
+        let t = InplaceIndex::new(dim, Metric::L2, set, 50, &sample).repair_later(200);
+        let whole = |t: &InplaceIndex, what: &str| {
+            let s = t.shape();
+            assert_eq!(
+                (s.unreachable, s.broken),
+                (0, 0),
+                "seed {seed}, {what}: {s:?}"
+            );
+        };
+        for id in 0..n {
+            t.add(id, &near(&mut x, id as u64 % 9));
+            if id % 50 == 49 {
+                t.seal_now();
+            }
+        }
+        whole(&t, "loaded");
+        for step in 0..8 {
+            for _ in 0..n / 4 {
+                let group = x >> 40 & 15;
+                let v = near(&mut x, group);
+                t.add((x >> 33) as i64 % n, &v);
+            }
+            t.seal_now();
+            whole(&t, "updated");
+            t.repair_now(usize::MAX);
+            whole(&t, "repaired");
+            // a whole group, or half of the rows, at once
+            let goes = |id: i64| match step % 2 {
+                0 => id % 9 == step / 2,
+                _ => id % 2 == 0,
+            };
+            let gone: Vec<i64> = (0..n).filter(|&id| goes(id)).collect();
+            t.apply(&[], &gone);
+            whole(&t, "deleted");
+            for id in gone {
+                t.add(id, &near(&mut x, id as u64 % 9));
+            }
+            t.seal_now();
+            whole(&t, "added again");
+        }
     }
 }

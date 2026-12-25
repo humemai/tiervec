@@ -85,7 +85,10 @@ fn schedule() {
     t.repair_now(usize::MAX);
     t.seal_now();
     let shape = t.shape();
-    assert_eq!((shape.live, shape.unreachable), (t.len(), 0));
+    assert_eq!(
+        (shape.live, shape.unreachable, shape.broken),
+        (t.len(), 0, 0)
+    );
 }
 
 #[test]

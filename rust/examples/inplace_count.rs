@@ -204,8 +204,6 @@ impl Arm {
             repair_in: num("--rin", base.repair_in),
             repair_out: num("--rout", base.repair_out),
             repair_two_hops: !has("--onehop"),
-            start_at_mean: has("--mean"),
-            rescue: !has("--no-rescue"),
             degree: num("--degree", base.degree),
             ef_build: num("--efc", base.ef_build),
             alpha: arg("--alpha", &base.alpha.to_string()).parse().unwrap(),
@@ -381,6 +379,110 @@ fn recall(arm: &mut Arm, queries: &[Vec<f32>], want: &[Vec<i64>], state: &str) {
     }
 }
 
+/// `--mix reach`: many small streams, each with other rows, and after each step how many rows no walk can reach. The steps: load, a stream of
+/// `n` updates and pairs of a delete and an add, then the rows most like one row at once (a tenth of all, then half of the rest), each before
+/// and after the repair, then as many new rows. A search that ends in a group that is cut off shows as a low worst recall of 50 queries.
+fn reach(pool: &Vectors, queries: &[Vec<f32>], n: usize) {
+    let seeds = num("--seeds", 10);
+    let mut worst: BTreeMap<&str, (usize, usize, usize, f64, f64)> = BTreeMap::new();
+    let mut steps = 0;
+    for seed in 0..seeds {
+        let first = seed * 3 * n % 4_000_000;
+        let row = |at: usize| pool.row(first + at);
+        let mut live: Vec<(i64, usize)> = (0..n).map(|i| (i as i64, i)).collect();
+        let sample: Vec<Vec<f32>> = (0..n).step_by((n / 1000).max(1)).map(row).collect();
+        let set = GraphSettings::default();
+        let t = InplaceIndex::new(DIM, Metric::Cosine, set, SEAL, &sample).repair_later(n);
+        t.load(
+            live.iter().map(|&(id, at)| (id, row(at))),
+            num("--threads", 2),
+        );
+        let mut s = InplaceScratch::default();
+        let mut look = |what: &'static str, live: &[(i64, usize)]| {
+            let shape = t.shape();
+            assert_eq!(shape.live, live.len());
+            let rows: Vec<Vec<f32>> = live.iter().map(|r| row(r.1)).collect();
+            let mut least = 1.0f64;
+            let mut sum = 0.0;
+            for q in &queries[..50] {
+                let mut all: Vec<(f32, i64)> = rows
+                    .iter()
+                    .zip(live)
+                    // SAFETY: AVX2 and FMA were looked for
+                    .map(|(v, r)| (-unsafe { dot_fast(q, v) }, r.0))
+                    .collect();
+                all.select_nth_unstable_by(9, |a, b| a.0.total_cmp(&b.0));
+                let got = t.search(q, 10, 80, &mut s);
+                let hit = |h: &&tiervec::Hit| all[..10].iter().any(|a| a.1 == h.id);
+                let found = got.iter().filter(hit).count() as f64 / 10.0;
+                (least, sum) = (least.min(found), sum + found / 50.0);
+            }
+            let w = worst.entry(what).or_insert((0, 0, 0, 1.0, 1.0));
+            w.0 += shape.unreachable;
+            w.1 += shape.broken;
+            w.2 = w.2.max(shape.depth);
+            (w.3, w.4) = (w.3.min(sum), w.4.min(least));
+            steps += 1;
+        };
+        look("1 loaded", &live);
+        let (mut fresh, mut x) = (n, seed as u64 + 99);
+        for _ in 0..n {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let pick = (x >> 3) as usize % live.len();
+            if x >> 40 & 1 == 0 {
+                live[pick].1 = fresh;
+                t.add(live[pick].0, &row(fresh));
+            } else {
+                t.delete(live.swap_remove(pick).0);
+                live.push((fresh as i64, fresh));
+                t.add(fresh as i64, &row(fresh));
+            }
+            fresh += 1;
+            if fresh % SEAL == 0 {
+                t.repair_now(usize::MAX);
+                t.seal_now();
+            }
+        }
+        t.repair_now(usize::MAX);
+        t.seal_now();
+        look("2 stream", &live);
+        for (share, before, after, again) in [
+            (10, "3 tenth gone", "4 tenth repaired", "5 tenth back"),
+            (2, "6 half gone", "7 half repaired", "8 half back"),
+        ] {
+            let pivot = row(live[x as usize % live.len()].1);
+            // SAFETY: as above
+            let like = |r: &(i64, usize)| -unsafe { dot_fast(&pivot, &row(r.1)) };
+            live.sort_by_cached_key(|r| (like(r) * 1e6) as i64);
+            let gone: Vec<i64> = live.drain(..live.len() / share).map(|r| r.0).collect();
+            t.apply(&[], &gone);
+            look(before, &live);
+            t.repair_now(usize::MAX);
+            look(after, &live);
+            for (i, id) in gone.iter().enumerate() {
+                live.push((*id, fresh % (3 * n)));
+                t.add(*id, &row(fresh % (3 * n)));
+                fresh += 1;
+                if i % SEAL == SEAL - 1 {
+                    t.seal_now();
+                }
+            }
+            t.seal_now();
+            look(again, &live);
+        }
+        let (c, r) = t.take_counts();
+        if seed == 0 {
+            println!("REACH-WORK {n} batch {c:?} repair {r:?}");
+        }
+    }
+    for (what, (cut, broken, depth, mean, least)) in worst {
+        println!(
+            "REACH {n} seeds {seeds} step {what}: cut off {cut} broken {broken} deepest {depth} recall worst seed {mean:.3} worst query {least:.1}"
+        );
+    }
+    println!("REACH-DONE {n} steps {steps}");
+}
+
 fn main() {
     let data = arg("--data", "");
     let (n, ops) = (num("--n", 100_000), num("--ops", 60_000));
@@ -393,6 +495,11 @@ fn main() {
     let pool = Vectors::open(&format!("{data}/base.bin"));
     let file = Vectors::open(&format!("{data}/q.bin"));
     let queries: Vec<Vec<f32>> = (1500..2500).map(|i| file.row(i)).collect();
+    if arg("--mix", "write") == "reach" {
+        assert!(std::arch::is_x86_feature_detected!("avx2"));
+        assert!(std::arch::is_x86_feature_detected!("fma"));
+        return reach(&pool, &queries, n);
+    }
     let mut live: Vec<(i64, usize)> = Vec::with_capacity(n + ops);
     live.extend((0..n).map(|i| (i as i64, i)));
     let reset = || {
@@ -482,23 +589,24 @@ fn main() {
     if let Arm::Inplace(t, _) = &arm {
         let (c, r) = t.take_counts();
         println!(
-            "WORK batch per written row: walk {:.1} pair {:.1} prunes {:.2} dead links met {:.2} lists {:.2} of {:.1} links, rescued {:.3}",
+            "WORK batch per written row: walk {:.1} pair {:.1} prunes {:.2} dead links met {:.2} lists {:.2} of {:.1} links",
             c.walk as f64 / written,
             c.pair as f64 / written,
             c.prunes as f64 / written,
             c.dead_links as f64 / written,
             c.lists as f64 / written,
-            c.links as f64 / c.lists.max(1) as f64,
-            c.rescued as f64 / written
+            c.links as f64 / c.lists.max(1) as f64
         );
         let k = r.repairs.max(1) as f64;
         println!(
-            "WORK repair of {k}: pair {:.1} prunes {:.2} led to it {:.2} lists {:.2} rescued {:.3}",
+            "WORK repair of {k}: pair {:.1} prunes {:.2} led to it {:.2} lists {:.2} children moved {:.3} tried {:.3} steps up {:.2}",
             r.pair as f64 / k,
             r.prunes as f64 / k,
             r.found_in as f64 / k,
             r.lists as f64 / k,
-            r.rescued as f64 / k
+            r.moved as f64 / k,
+            r.tried as f64 / k,
+            r.climbed as f64 / k
         );
     }
     let want = truth(&pool, &queries, &live, &format!("{key}-end.txt"));

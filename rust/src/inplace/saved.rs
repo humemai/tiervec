@@ -137,7 +137,7 @@ impl InplaceIndex {
                 continue;
             }
             let f = from.floats(5).map_err(&io)?;
-            let named = from.u32().map_err(&io)?;
+            let parent = from.u32().map_err(&io)?;
             let id = from.u64().map_err(&io)? as i64;
             let born = from.u64().map_err(&io)?;
             let links = usize::from(from.u8().map_err(&io)?);
@@ -148,7 +148,9 @@ impl InplaceIndex {
             for _ in 0..links {
                 list.push(from.u32().map_err(&io)?);
             }
-            if list.iter().any(|&x| x as usize >= minted) {
+            if list.iter().any(|&x| x as usize >= minted)
+                || (slot != START && parent as usize >= minted)
+            {
                 return Err(bad("a link past the last slot"));
             }
             let mut code = vec![0u8; dim];
@@ -164,7 +166,7 @@ impl InplaceIndex {
             // SAFETY: nobody else knows this store yet
             unsafe { store.write(&table, slot, &code, factors, id, born) };
             table.set_links(slot, &list);
-            store.set_named(&table, slot, named);
+            table.set_parent(slot, parent);
             store.publish(&table, slot);
             if slot != START {
                 if slots.get(id, |s| table.id(s)).is_some() {

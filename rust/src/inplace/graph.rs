@@ -5,21 +5,28 @@
 //! rule, and a list is pruned back to `degree` only when it passes `cap`. The repair is the in-place delete of DiskANN ("two hop and one
 //! hop", `diskann/src/graph/algorithms/inplace_delete.rs`, Copyright (c) Microsoft Corporation, MIT license; arXiv 2502.13826), read there and
 //! written here against this store.
+//!
+//! Every row stays within reach of the start: the rows form a tree. Each has a parent, whose list holds a link to it, and the parents lead to
+//! `START`, which is never deleted. A prune never drops the link of a parent to its child, a new row is attached to one of its neighbors as a
+//! leaf, and the repair of a deleted row gives each of its children another parent, one that is not below the child, before the row leaves
+//! the tree. So whole groups cannot be cut off either, whatever the neighbor rule leaves out. One lock (`tree`) covers every change of a
+//! parent; a prune takes no lock, see `relink`.
 
-use super::store::{Factors, Guard, LIVE, Store, Table, WAITING};
+use super::store::{Factors, Guard, LIVE, NONE, Store, Table, WAITING};
 use crate::graph::onebit::Sorted;
 use crate::intq8::IntQuery;
 use crate::kernel::{self, Kernel, SumOrder};
 use crate::quantkernel::QuantKernel;
 use crate::segment::Metric;
 use crate::sq8mean::{quantize_about, unit_scale};
+use crate::sync::{Arc, Mutex, lock};
 
 /// The start of every walk: a copy of the row of the sample that is nearest to its mean. It is never deleted and never an answer.
 pub(crate) const START: u32 = 0;
 /// what a writer sees: the rows of now
 pub(crate) const NOW: u64 = LIVE - 1;
 /// what the walk of a writer passes through: the rows of now, and the deleted ones that wait for their repair
-const PASS: u64 = WAITING - 1;
+pub(crate) const PASS: u64 = WAITING - 1;
 /// how many rows ahead of the scoring the walk asks the cache for
 const AHEAD: usize = 8;
 
@@ -36,10 +43,6 @@ pub struct GraphSettings {
     pub repair_out: usize,
     /// the rows that led to it are looked for among its neighbors, and with this also among their neighbors
     pub repair_two_hops: bool,
-    /// research: the walks start at the mean itself and not at the row nearest to it
-    pub start_at_mean: bool,
-    /// a row that no list names any more gets a link at once
-    pub rescue: bool,
 }
 
 impl Default for GraphSettings {
@@ -52,8 +55,6 @@ impl Default for GraphSettings {
             repair_in: 1,
             repair_out: 1,
             repair_two_hops: true,
-            start_at_mean: false,
-            rescue: true,
         }
     }
 }
@@ -74,8 +75,10 @@ pub struct Counts {
     /// rows that led to a deleted row and were found
     pub found_in: u64,
     pub repairs: u64,
-    /// rows that no list named and that got a link
-    pub rescued: u64,
+    /// children of deleted rows that got another parent, the parents looked at for that, and the steps up the tree
+    pub moved: u64,
+    pub tried: u64,
+    pub climbed: u64,
 }
 
 /// What one thread keeps between walks.
@@ -87,8 +90,6 @@ pub struct Scratch {
     list: Vec<u32>,
     pick: Vec<u32>,
     expanded: Vec<(f32, u32)>,
-    /// rows that lost the last list that named them
-    lost: Vec<u32>,
     pub counts: Counts,
 }
 
@@ -132,6 +133,7 @@ pub(crate) struct Graph {
     codes: QuantKernel,
     pub(crate) mean: Vec<f32>,
     mean_norm: f64,
+    tree: Mutex<()>,
 }
 
 impl Graph {
@@ -145,6 +147,7 @@ impl Graph {
             mean_norm: mean.iter().map(|&m| f64::from(m) * f64::from(m)).sum(),
             set,
             mean,
+            tree: Mutex::new(()),
         }
     }
 
@@ -431,22 +434,19 @@ impl Graph {
     }
 
     /// Changes the list of `x`: without `gone`, and with `new` appended. A list that would pass `cap` is pruned to `degree`, and then it also
-    /// loses its links to slots without a row.
-    pub(crate) fn relink(
-        &self,
-        t: &Table,
-        x: u32,
-        gone: Option<u32>,
-        new: &[u32],
-        s: &mut Scratch,
-    ) {
+    /// loses its links to slots without a row; the links to the children of `x` always stay. True when the list holds all of `new` that are
+    /// children of `x`: `false`, and no change, when the children alone would pass `cap`.
+    ///
+    /// Beside `attach`: it names `x` as the parent first and writes the list of `x` after that, also when the link is there already. A prune that
+    /// read the parents before that finds another first word when it writes, and starts again.
+    fn relink(&self, t: &Table, x: u32, gone: Option<u32>, new: &[u32], s: &mut Scratch) -> bool {
         let n = &mut s.counts;
         let mut list = Vec::with_capacity(self.set.cap + new.len());
-        let mut old = Vec::new();
+        // a slot past this table was added since: it may be a child
+        let child = |y: u32| (y as usize) >= t.slots() || t.parent(y) == x;
         loop {
             let head = t.links(x, &mut list);
             let before = list.len();
-            old.clone_from(&list);
             list.retain(|&y| Some(y) != gone);
             let mut changed = list.len() != before;
             for &y in new {
@@ -454,48 +454,104 @@ impl Graph {
                     list.push(y);
                     changed = true;
                 }
+                changed |= child(y);
             }
             if !changed {
-                return;
+                return true;
             }
             if list.len() > self.set.cap {
-                list.retain(|&y| t.readable(y, NOW));
+                list.retain(|&y| t.readable(y, NOW) || child(y));
             }
             if list.len() > self.set.cap {
                 n.prunes += 1;
                 let near = self.ranked(t, x, &list, n);
-                list = self.select(t, &near, self.set.degree, n);
+                let mut kept = self.select(t, &near, self.set.degree, n);
+                let mut rest: Vec<u32> = list.iter().copied().filter(|&y| child(y)).collect();
+                if rest.len() > self.set.cap {
+                    return false;
+                }
+                rest.retain(|y| !kept.contains(y));
+                // the farthest of the chosen links make room
+                while kept.len() + rest.len() > self.set.cap {
+                    let i = kept.iter().rposition(|&y| !child(y));
+                    kept.remove(i.expect("the children fit"));
+                }
+                kept.append(&mut rest);
+                list = kept;
             }
             if t.change_links(x, head, &list) {
                 n.lists += 1;
                 n.links += list.len() as u64;
-                for &y in list.iter().filter(|y| !old.contains(y)) {
-                    if (y as usize) < t.slots() {
-                        t.name(y);
-                    }
-                }
-                for &y in old.iter().filter(|y| !list.contains(y)) {
-                    // a slot past this table was added by another thread, which counts it
-                    if (y as usize) < t.slots() && t.unname(y) {
-                        s.lost.push(y);
-                    }
-                }
-                return;
+                return true;
             }
         }
     }
 
-    /// Closes the graph around the killed row at `slot`: the rows found that led to it get its nearest neighbors instead, and each of its
-    /// neighbors gets a link from the ones nearest to it. Rows that led to it and were not found keep their link, which a walk skips.
-    pub(crate) fn repair(&self, t: &Table, _inside: &Guard<'_>, slot: u32, s: &mut Scratch) {
+    /// Makes `p` the parent of `c`, with the link. False when `p` is not in the tree or has no room. The caller holds the lock of the tree and took
+    /// `t` under it (rows come into the tree under that lock, so `t` has them all), and `p` is not below `c`.
+    fn attach(&self, t: &Table, p: u32, c: u32, gone: Option<u32>, s: &mut Scratch) -> bool {
+        if p != START && t.parent(p) == NONE {
+            return false;
+        }
+        t.set_parent(c, p);
+        self.relink(t, p, gone, &[c], s)
+    }
+
+    /// Makes a row at or below `p` the parent of `c`: a list that is full of children leads to one with room, a leaf at the latest.
+    fn attach_below(&self, t: &Table, mut p: u32, c: u32, gone: Option<u32>, s: &mut Scratch) {
+        let mut list = Vec::new();
+        while !self.attach(t, p, c, gone, s) {
+            t.links(p, &mut list);
+            let next = list
+                .iter()
+                .find(|&&y| y != c && Some(y) != gone && t.parent(y) == p);
+            p = *next.expect("a full list of children has another child");
+        }
+    }
+
+    /// whether `x` is `c` or below it in the tree; also true for a row that is not in the tree
+    fn below(&self, t: &Table, mut x: u32, c: u32, n: &mut Counts) -> bool {
+        while x != START {
+            if x == c || x == NONE {
+                return true;
+            }
+            n.climbed += 1;
+            x = t.parent(x);
+        }
+        false
+    }
+
+    /// Closes the graph around the killed row at `slot`: its children get other parents, the rows found that led to it get its nearest
+    /// neighbors instead, and each of its neighbors gets a link from the ones nearest to it. Rows that led to it and were not found keep
+    /// their link, which a walk skips.
+    pub(crate) fn repair(
+        &self,
+        table: impl FnOnce() -> Arc<Table>,
+        _inside: &Guard<'_>,
+        slot: u32,
+        s: &mut Scratch,
+    ) {
+        let _tree = lock(&self.tree);
+        let t = &*table();
         s.counts.repairs += 1;
         let mut out = Vec::new();
         t.links(slot, &mut out);
-        out.retain(|&x| x != slot && t.readable(x, NOW));
+        out.retain(|&x| x != slot && (x as usize) < t.slots());
+        let children: Vec<u32> = out
+            .iter()
+            .copied()
+            .filter(|&x| t.parent(x) == slot)
+            .collect();
+        out.retain(|&x| t.readable(x, NOW));
         s.begin(t.slots());
         s.first(slot);
         let mut near: Vec<u32> = out.iter().copied().filter(|&x| s.first(x)).collect();
-        let mut into: Vec<u32> = Vec::new();
+        // the parent leads to it, whether the lists near it say so or not
+        let parent = t.parent(slot);
+        debug_assert_ne!(parent, NONE);
+        let mut into: Vec<u32> = vec![parent];
+        // the rows near it that lead to a child of it
+        let mut lead: Vec<(u32, u32)> = Vec::new();
         let mut list = std::mem::take(&mut s.list);
         let hops = near.len();
         let mut i = 0;
@@ -505,8 +561,13 @@ impl Graph {
                 t.warm_links(y);
             }
             t.links(x, &mut list);
-            if list.contains(&slot) {
+            if x != parent && list.contains(&slot) {
                 into.push(x);
+            }
+            for &c in &children {
+                if x != c && list.contains(&c) {
+                    lead.push((c, x));
+                }
             }
             if i < hops && self.set.repair_two_hops {
                 near.extend(
@@ -518,7 +579,21 @@ impl Graph {
             i += 1;
         }
         s.list = list;
-        into.retain(|&x| t.readable(x, NOW));
+        for c in children {
+            s.counts.moved += 1;
+            let found = lead.iter().filter(|l| l.0 == c).any(|&(_, x)| {
+                s.counts.tried += 1;
+                t.readable(x, NOW)
+                    && !self.below(t, x, c, &mut s.counts)
+                    && self.attach(t, x, c, None, s)
+            });
+            if !found {
+                self.attach_below(t, parent, c, Some(slot), s);
+            }
+        }
+        t.set_parent(slot, NONE);
+        // the parent can be a deleted row that waits for its own repair
+        into.retain(|&x| x == START || t.readable(x, NOW));
         s.counts.found_in += into.len() as u64;
         // the links to add, by the row that gets them
         let mut add: Vec<(u32, u32)> = Vec::new();
@@ -540,17 +615,10 @@ impl Graph {
             let new: Vec<u32> = add.iter().filter(|x| x.0 == a).map(|x| x.1).collect();
             self.relink(t, a, Some(slot), &new, s);
         }
-        // the list of the deleted row counts no more; its slot gets a new one with the next row
-        t.links(slot, &mut out);
-        for &y in &out {
-            if (y as usize) < t.slots() && t.unname(y) {
-                s.lost.push(y);
-            }
-        }
-        self.rescue(t, s);
     }
 
-    /// Links the new row at `slot`, which `publish` makes readable (`false`: the row is gone by now, and nothing links to it).
+    /// Links the new row at `slot`, which `publish` makes readable and answers with the blocks of now (`None`: the row is gone, and nothing links
+    /// to it).
     pub(crate) fn link(
         &self,
         t: &Table,
@@ -558,66 +626,27 @@ impl Graph {
         slot: u32,
         q: &Query,
         s: &mut Scratch,
-        publish: impl FnOnce() -> bool,
+        publish: impl FnOnce() -> Option<Arc<Table>>,
     ) -> bool {
         let chosen = self.choose(t, inside, slot, q, s);
         t.set_links(slot, &chosen);
-        if !publish() {
-            return false;
+        {
+            // a delete that comes at once waits here with its repair
+            let _tree = lock(&self.tree);
+            let Some(now) = publish() else {
+                return false;
+            };
+            // a leaf below the nearest neighbor that takes it
+            if !chosen.iter().any(|&p| self.attach(&now, p, slot, None, s)) {
+                self.attach_below(&now, START, slot, None, s);
+            }
         }
-        chosen.iter().for_each(|&x| t.name(x));
         for &x in &chosen {
-            self.relink(t, x, None, &[slot], s);
+            if t.parent(slot) != x {
+                self.relink(t, x, None, &[slot], s);
+            }
         }
-        if t.named(slot) == 0 {
-            s.lost.push(slot);
-        }
-        self.rescue(t, s);
         true
-    }
-
-    /// Gives every row of `s.lost` that is still there, and that no list names, a link from the nearest of its own neighbors. A full list
-    /// gives up its farthest link whose target keeps another (`link_orphans` of a growth, without its pass over all rows).
-    fn rescue(&self, t: &Table, s: &mut Scratch) {
-        let lost = std::mem::take(&mut s.lost);
-        if !self.set.rescue {
-            return;
-        }
-        let mut list = Vec::new();
-        for y in lost {
-            if y == START || t.named(y) > 0 || !t.readable(y, NOW) {
-                continue;
-            }
-            t.links(y, &mut list);
-            let own = self.ranked(t, y, &list, &mut s.counts);
-            for p in own.iter().map(|x| x.1).chain([START]) {
-                let head = t.links(p, &mut list);
-                let mut dropped = None;
-                if list.len() < self.set.cap {
-                    list.push(y);
-                } else {
-                    let near = self.ranked(t, p, &list, &mut s.counts);
-                    let far = near.iter().rev().find(|x| t.named(x.1) > 1);
-                    let Some(&(_, z)) = far else { continue };
-                    let at = list
-                        .iter()
-                        .position(|&l| l == z)
-                        .expect("ranked keeps rows of the list");
-                    list[at] = y;
-                    dropped = Some(z);
-                }
-                // a list that another writer changed meanwhile: the next neighbor
-                if t.change_links(p, head, &list) {
-                    t.name(y);
-                    if let Some(z) = dropped {
-                        t.unname(z);
-                    }
-                    s.counts.rescued += 1;
-                    s.counts.lists += 1;
-                    break;
-                }
-            }
-        }
     }
 }
 
@@ -632,6 +661,8 @@ impl Counts {
         self.links += o.links;
         self.found_in += o.found_in;
         self.repairs += o.repairs;
-        self.rescued += o.rescued;
+        self.moved += o.moved;
+        self.tried += o.tried;
+        self.climbed += o.climbed;
     }
 }

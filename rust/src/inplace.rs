@@ -28,7 +28,7 @@ use std::collections::HashMap;
 use crate::graph::{Hit, IdFilter};
 use crate::segment::Metric;
 use crate::sync::{Arc, AtomicU64, AtomicUsize, Cell, Mutex, Ordering, lock};
-use graph::{Graph, NOW, START};
+use graph::{Graph, NOW, PASS, START};
 use idmap::IdMap;
 use store::{LIVE, Table};
 
@@ -116,9 +116,11 @@ pub struct Shape {
     /// links that lead to a slot without a row
     pub dead_links: usize,
     pub longest: usize,
-    /// live rows that no walk from the start can reach, and those that no list names
+    /// live rows that no walk from the start can reach, rows whose parent does not lead to them or not to the start, and the longest way down
+    /// the tree
     pub unreachable: usize,
-    pub unnamed: usize,
+    pub broken: usize,
+    pub depth: usize,
     pub bytes: usize,
 }
 
@@ -138,7 +140,8 @@ pub struct InplaceIndex {
 }
 
 impl InplaceIndex {
-    /// An empty index. The codes are taken about the mean of `sample` (rows as they are given), and the walks start at that mean.
+    /// An empty index. The codes are taken about the mean of `sample` (rows as they are given), and the walks start at a copy of the
+    /// row nearest to it.
     pub fn new(
         dim: usize,
         metric: Metric,
@@ -154,14 +157,11 @@ impl InplaceIndex {
         }
         let mean = sum.mean();
         let far = |v: &[f32]| -> f32 { v.iter().zip(&mean).map(|(a, b)| (a - b) * (a - b)).sum() };
-        let start = match set.start_at_mean {
-            true => mean.clone(),
-            false => sample
-                .iter()
-                .map(|v| crate::build::graph_form(metric, v))
-                .min_by(|a, b| far(a).total_cmp(&far(b)))
-                .unwrap_or_default(),
-        };
+        let start = sample
+            .iter()
+            .map(|v| crate::build::graph_form(metric, v))
+            .min_by(|a, b| far(a).total_cmp(&far(b)))
+            .unwrap_or_default();
         let start = if start.is_empty() {
             vec![0.0; dim]
         } else {
@@ -277,10 +277,10 @@ impl InplaceIndex {
                 return done;
             };
             let inside = self.graph.store.enter();
-            let table = Arc::clone(&self.view.load().table);
-            self.graph.repair(&table, &inside, slot, &mut s);
+            let table = || Arc::clone(&self.view.load().table);
+            self.graph.repair(table, &inside, slot, &mut s);
             drop(inside);
-            self.graph.store.retire(&table, slot);
+            self.graph.store.retire(&table(), slot);
         }
         max
     }
@@ -382,13 +382,13 @@ impl InplaceIndex {
         }
     }
 
-    /// Links one row into the graph. `publish` makes the slot readable, or says that the row is gone by now.
+    /// Links one row into the graph. `publish` makes the slot readable, or says that the row is gone by now (`None`).
     fn link(
         &self,
         (id, version, v): (i64, u64, &[f32]),
         code: &mut [i8],
         s: &mut Scratch,
-        publish: impl FnOnce(&Table, u32) -> bool,
+        publish: impl FnOnce(&Table, u32) -> Option<Arc<Table>>,
     ) {
         let (slot, table) = self.slot();
         let g = &self.graph;
@@ -432,13 +432,13 @@ impl InplaceIndex {
                         // a delete marks the row under the same lock, so it either marks the slot too or is seen here
                         let mut w = lock(&self.writer);
                         if tail.died[at].load(Ordering::Acquire) != LIVE {
-                            return false;
+                            return None;
                         }
                         self.graph.store.publish(table, slot);
                         // the map reads ids from the table of now, which can have more blocks
                         let now = self.view.load();
                         w.slots.insert(id, slot, |s| now.table.id(s));
-                        true
+                        Some(Arc::clone(&now.table))
                     },
                 );
             }
@@ -478,11 +478,11 @@ impl InplaceIndex {
                             let mut w = lock(&self.writer);
                             let now = self.view.load();
                             if w.slots.get(id, |s| now.table.id(s)).is_some() {
-                                return false;
+                                return None;
                             }
                             self.graph.store.publish(table, slot);
                             w.slots.insert(id, slot, |s| now.table.id(s));
-                            true
+                            Some(Arc::clone(&now.table))
                         });
                     }
                     let mut t = total.lock().expect("no panic");
@@ -636,7 +636,6 @@ impl InplaceIndex {
             bytes: self.bytes(),
             ..Shape::default()
         };
-        let mut named = vec![false; slots];
         let mut reached = vec![false; slots];
         let mut list = Vec::new();
         for x in 0..slots as u32 {
@@ -648,7 +647,6 @@ impl InplaceIndex {
             out.links += list.len();
             out.longest = out.longest.max(list.len());
             for &y in &list {
-                named[y as usize] = true;
                 out.dead_links += usize::from(!t.readable(y, NOW));
             }
         }
@@ -657,16 +655,36 @@ impl InplaceIndex {
         while let Some(x) = todo.pop() {
             t.links(x, &mut list);
             for &y in &list {
-                if t.readable(y, NOW) && !std::mem::replace(&mut reached[y as usize], true) {
+                if t.readable(y, PASS) && !std::mem::replace(&mut reached[y as usize], true) {
                     todo.push(y);
                 }
             }
         }
-        for x in 1..slots {
-            if t.died(x as u32) == LIVE {
-                out.unreachable += usize::from(!reached[x]);
-                out.unnamed += usize::from(!named[x]);
+        // the depth of every row in the tree, found by going up until a row whose depth is known
+        let mut depth = vec![0usize; slots];
+        for x in 1..slots as u32 {
+            if t.died(x) != LIVE {
+                continue;
             }
+            out.unreachable += usize::from(!reached[x as usize]);
+            let (mut way, mut y) = (Vec::new(), x);
+            while y != START && depth[y as usize] == 0 {
+                let p = t.parent(y);
+                if p as usize >= slots || way.len() > slots {
+                    out.broken += 1;
+                    break;
+                }
+                t.links(p, &mut list);
+                out.broken += usize::from(!list.contains(&y));
+                way.push(y);
+                y = p;
+            }
+            let mut d = depth[y as usize];
+            for y in way.into_iter().rev() {
+                d += 1;
+                depth[y as usize] = d;
+            }
+            out.depth = out.depth.max(d);
         }
         out
     }

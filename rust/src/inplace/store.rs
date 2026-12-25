@@ -33,6 +33,9 @@ const FREE: u64 = 0;
 /// set in the stamp of a deleted slot until its repair
 pub(crate) const WAITING: u64 = 1 << 63;
 
+/// no parent
+pub(crate) const NONE: u32 = u32::MAX;
+
 /// the first word of a link list: the length, the lock bit, and above them a count of the changes
 const LEN: u32 = 0x7f;
 const LOCK: u32 = 0x80;
@@ -56,12 +59,12 @@ unsafe impl Sync for Seen {}
 // SAFETY: as above
 unsafe impl Send for Seen {}
 
-/// What a distance reads beside the code, the count of the lists that name the slot, and the stamp that says whether it may be read: half a
+/// What a distance reads beside the code, the parent of the slot in the tree (`graph.rs`), and the stamp that says whether it may be read: half a
 /// cache line.
 #[repr(align(32))]
 struct Meta {
     factors: [AtomicU32; 5],
-    named: AtomicU32,
+    parent: AtomicU32,
     died: AtomicU64,
 }
 
@@ -160,24 +163,17 @@ impl Table {
         }
     }
 
-    /// How many lists of live rows name the slot. Kept beside the lists and not under one lock with them, so it can be off by a few beside
-    /// other writers; it decides only which rows get a link more.
-    pub(crate) fn named(&self, slot: u32) -> u32 {
+    /// The slot whose list holds the link that keeps this one within reach (`NONE`: the slot is not in the tree).
+    #[inline]
+    pub(crate) fn parent(&self, slot: u32) -> u32 {
         let (b, i) = self.at(slot);
-        b.meta[i].named.load(Ordering::Relaxed)
+        b.meta[i].parent.load(Ordering::Relaxed)
     }
 
-    pub(crate) fn name(&self, slot: u32) {
+    /// The caller holds the lock of the tree.
+    pub(crate) fn set_parent(&self, slot: u32, parent: u32) {
         let (b, i) = self.at(slot);
-        b.meta[i].named.fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// true when no list is left
-    #[allow(deprecated)] // loom has no `try_update`
-    pub(crate) fn unname(&self, slot: u32) -> bool {
-        let (b, i) = self.at(slot);
-        let n = &b.meta[i].named;
-        n.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |x| x.checked_sub(1)) == Ok(1)
+        b.meta[i].parent.store(parent, Ordering::Relaxed);
     }
 
     pub(crate) fn id(&self, slot: u32) -> i64 {
@@ -269,7 +265,7 @@ impl Table {
             return;
         }
         let m = &b.meta[i];
-        for w in m.factors.iter().chain([&m.named]) {
+        for w in m.factors.iter().chain([&m.parent]) {
             out.extend(w.load(Ordering::Relaxed).to_le_bytes());
         }
         out.extend(self.id(slot).to_le_bytes());
@@ -358,7 +354,7 @@ impl Store {
             meta: (0..BLOCK)
                 .map(|_| Meta {
                     factors: std::array::from_fn(|_| AtomicU32::new(0)),
-                    named: AtomicU32::new(0),
+                    parent: AtomicU32::new(NONE),
                     died: AtomicU64::new(FREE),
                 })
                 .collect(),
@@ -493,11 +489,6 @@ impl Store {
     pub(crate) fn restore(&self, minted: usize, free: Vec<u32>) {
         let mut f = lock(&self.free);
         (f.minted, f.ready) = (minted, free);
-    }
-
-    pub(crate) fn set_named(&self, table: &Table, slot: u32, lists: u32) {
-        let (b, i) = table.at(slot);
-        b.meta[i].named.store(lists, Ordering::Relaxed);
     }
 
     /// slots that were ever given out, and those of them that hold no row

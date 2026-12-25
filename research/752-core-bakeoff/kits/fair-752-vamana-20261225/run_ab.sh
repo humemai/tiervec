@@ -313,7 +313,12 @@ claim() { # cpu core(p|e) memory_gb expect_gb : within a table every claim is th
 # Light core sleep, for every timed run: the kernel keeps the limit only while the file is open (fd 3 of this shell, to the end of the run). 10 us is
 # MMDBBench's value. KIT_LATENCY_FILE (a plain file for a laptop trial) makes the run not counted
 DMA="${KIT_LATENCY_FILE:-/dev/cpu_dma_latency}"
-limit_us() { local v; v="$(od -An -t d4 -N4 "$DMA" 2> /dev/null | tr -d ' ')" || v=""; echo "${v:-unreadable}"; }
+limit_us() { # the device reads as a binary number; the plain file of a trial holds the text that was written
+    local v
+    if [ -z "${KIT_LATENCY_FILE:-}" ]; then v="$(od -An -t d4 -N4 "$DMA" 2> /dev/null | tr -d ' ')" || v=""
+    else v="$(cat "$DMA" 2> /dev/null)" || v=""; [[ ! "$v" =~ ^0x[0-9a-f]{8}$ ]] || v=$((v)); fi
+    echo "${v:-unreadable}"
+}
 light() { [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -le 10 ]; } # value
 cstates() { # when : the idle-state counters of two cpus of the claim
     local c d
@@ -332,9 +337,8 @@ timed() { # line name params threads seed mix n ops pool queries truth : a count
     heat() { local v; v="$(cat "$heat_file" 2> /dev/null)" && [[ "$v" =~ ^[0-9]+$ ]] && printf '%s\t%s\n' "$(date +%s.%N)" "$v"; }
     heat > /dev/null || refuse "cannot read the heat counter $heat_file" 4
     { exec 3> "$DMA"; } 2> /dev/null || refuse "cannot open $DMA to hold the cores in light sleep" 4
-    # the kernel takes a binary value only as one write of 4 bytes; printf splits at the newline byte (10 is 0x0a), so dd writes it from a file
-    printf '\x0a\x00\x00\x00' > "$R/limit-10"
-    dd if="$R/limit-10" bs=4 count=1 status=none >&3 || refuse "cannot write the light-sleep limit to $DMA" 4
+    # as text: bash flushes printf after a newline byte, so the binary value (10 is 0x0a) reaches the kernel in two writes, and it refuses them
+    printf 0x0000000a >&3 || refuse "cannot write the light-sleep limit to $DMA" 4
     local held_at_start; held_at_start="$(limit_us)"
     light "$held_at_start" || refuse "the light-sleep limit is $held_at_start us, not 10 or less" 4
     if [ -f "$R/RAN" ]; then # made with other pins or another line: kept, beside the results that are read

@@ -485,6 +485,50 @@ fn a_handle_that_spells_the_name_in_another_case_reads_the_deltas() {
     w.check(&w.conn, &other);
 }
 
+/// The first growth makes the tables of the deltas; rolled back, it takes them with it, and the handle that made them goes on.
+#[test]
+fn a_first_growth_that_is_rolled_back_leaves_a_handle_that_searches() {
+    for hosted in [true, false] {
+        let mut w = World::filled("first", hosted, MergeMode::Grow, 300);
+        for id in 300..340 {
+            w.put(id, id as u64);
+        }
+        w.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(w.ix.seal(&w.conn).unwrap());
+        w.check(&w.conn, &w.ix);
+        w.conn.execute_batch("ROLLBACK").unwrap();
+        w.check(&w.conn, &w.ix);
+        assert!(w.ix.seal(&w.conn).unwrap());
+        w.check(&w.conn, &w.ix);
+    }
+}
+
+/// A version without deltas drops an index and leaves the two tables behind. They say nothing about the index that is made next under the
+/// same name, and its first growth makes them anew.
+#[test]
+fn tables_left_behind_by_another_index_are_not_read() {
+    let mut w = World::filled("left", true, MergeMode::Grow, 300);
+    w.conn
+        .execute_batch(
+            "CREATE TABLE x_tv_base (seg INTEGER PRIMARY KEY, img INTEGER, uid INTEGER, seq INTEGER, bytes INTEGER);
+             CREATE TABLE x_tv_delta (seg INTEGER, seq INTEGER, part INTEGER, uid INTEGER, bytes BLOB);
+             INSERT INTO x_tv_base SELECT id, 999, 1, 7, 1 FROM x_tv_seg;",
+        )
+        .unwrap();
+    let reader = w.db.open();
+    let second = SqliteIndex::open(&reader, "x", config(MergeMode::Grow)).unwrap();
+    w.check(&reader, &second);
+    for id in 300..340 {
+        w.put(id, id as u64);
+    }
+    assert!(w.ix.seal(&w.conn).unwrap());
+    w.check(&reader, &second);
+    assert_eq!(
+        w.scalar("SELECT count(*) FROM x_tv_base WHERE img <> seg"),
+        0
+    );
+}
+
 #[test]
 fn a_tail_larger_than_the_segment_is_built_and_not_grown() {
     let mut w = World::filled("backlog", true, MergeMode::Grow, 100);

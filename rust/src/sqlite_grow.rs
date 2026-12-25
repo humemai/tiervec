@@ -70,14 +70,14 @@ impl SqliteIndex {
         format!("\"main\".\"{}_tv_{table}\"", self.name)
     }
 
-    /// whether the two tables are there, in the snapshot of the connection. Asked of the table itself, not of `sqlite_master`: SQLite
-    /// matches the name without regard to case, as every other statement does, and a connection that may not read the schema table can ask.
+    /// whether the index holds deltas, in the snapshot of the connection: the mark in the fingerprint, which the transaction that makes the
+    /// two tables writes. The tables alone do not say it: a version that does not know them leaves them behind when it drops the index.
     pub(super) fn has_deltas(&self, conn: &Connection) -> Result<bool> {
-        match conn.prepare_cached(&format!("SELECT 1 FROM {}", self.sibling("delta"))) {
-            Ok(_) => Ok(true),
-            Err(e) if e.to_string().contains("no such table") => Ok(false),
-            Err(e) => Err(e.into()),
-        }
+        let mut st = conn.prepare_cached(&format!(
+            "SELECT instr(fingerprint, ';deltas=') > 0 FROM {} WHERE k = 1",
+            self.t_manifest
+        ))?;
+        Ok(st.query_row([], |r| r.get(0))?)
     }
 
     fn base_of(&self, conn: &Connection, seg: i64) -> Result<Option<Base>> {
@@ -389,8 +389,11 @@ impl SqliteIndex {
         let seg = growth.seg;
         let (base, delta) = (self.sibling("base"), self.sibling("delta"));
         if !self.has_deltas(conn)? {
+            // tables without the mark are those of an index that is gone
             conn.execute_batch(&format!(
-                "CREATE TABLE {base} (seg INTEGER PRIMARY KEY, img INTEGER NOT NULL, uid INTEGER NOT NULL, seq INTEGER NOT NULL, bytes INTEGER NOT NULL);
+                "DROP TABLE IF EXISTS {base};
+                 DROP TABLE IF EXISTS {delta};
+                 CREATE TABLE {base} (seg INTEGER PRIMARY KEY, img INTEGER NOT NULL, uid INTEGER NOT NULL, seq INTEGER NOT NULL, bytes INTEGER NOT NULL);
                  CREATE TABLE {delta} (seg INTEGER NOT NULL, seq INTEGER NOT NULL, part INTEGER NOT NULL, uid INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (seg, seq, part));"
             ))?;
             conn.execute(

@@ -59,7 +59,7 @@
 //! | call | columns that must be readable |
 //! |---|---|
 //! | `open` (and so every search-only connection) | `<name>_tv_manifest.instance`, checked; and the manifest columns `fingerprint`, `dim`, `metric`, `host_table`, `host_col`, `host_id` |
-//! | `search` | `<name>_tv_seg` (`id`, `uid`), `<name>_tv_img` (`seg`, `part`, `bytes`), `<name>_tv_del` (`seg`, `id`), the tail: `<name>_tv_vec` (`id`, `v`, `seg`, `ver`) or, over a host column, the manifest `watermark`, `<name>_tv_del.ver` and the host table's id and vector columns |
+//! | `search` | `<name>_tv_seg` (`id`, `uid`), `<name>_tv_img` (`seg`, `part`, `bytes`), `<name>_tv_del` (`seg`, `id`), once a graph has grown `<name>_tv_base` and `<name>_tv_delta` (every column) and the manifest `fingerprint`, the tail: `<name>_tv_vec` (`id`, `v`, `seg`, `ver`) or, over a host column, the manifest `watermark`, `<name>_tv_del.ver` and the host table's id and vector columns |
 //! | a host `INSERT` or `UPDATE` (index over a host column) | the host vector column: the triggers `<name>_tv_nul` and `<name>_tv_upd` test it for NULL to keep the `seg = -1` hint, so a writing connection that denies its read fails the write |
 //! | `prepare_merge`, `publish_merge` | `<name>_tv_del.seg` and, in own-vector mode, `<name>_tv_vec.seg`, or over a host column the key column of the host table (all checked, at the plan and again at the publish); over a host column, the host vector column (a live row that reads as NULL with no mark refuses the plan) |
 //!

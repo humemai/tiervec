@@ -9,7 +9,7 @@ build     builds src/bin/lost-rows.rs at LOST_SHA and makes the 60,000-operation
           the seed, the threads, the settings and the versions are read from the final kit, not copied here.
 summary   results/summary/table.md.
 
-The effort of a run: what the final kit's runs of the same library, params, threads, rows and (tiervec) commit chose (effort.py: main
+The effort of a run: what the final kit's counted runs (RAN, present pins) of the same adapter, params, threads, rows and (tiervec) commit chose (effort.py: main
 100k aging runs, else main write runs, else settings runs). A candidate with no such run is refused (exit 4): run this kit after the
 main runs. It changes only "not in own top 10", never "not found".
 

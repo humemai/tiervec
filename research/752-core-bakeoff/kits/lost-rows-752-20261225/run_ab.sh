@@ -25,7 +25,8 @@ fi
 
 # the final kit's pins and data, as its own config.env gives them on this host
 [ -f "$FINAL/config.env" ] || fail "no final kit at $FINAL" 4
-eval "$(cd "$FINAL" && { . ./config.env; for v in DRIVER_SHA ADAPTERS_SHA DISKANN3 WORK POOL_SOURCE QUERIES_SOURCE NEW_START SCORED SCORED_FIRST EFFORT EFFORT_FIRST SEED THREADS; do printf 'F_%s=%q\n' "$v" "${!v}"; done; })"
+pins="$(cd "$FINAL" && { . ./config.env; for v in DRIVER_SHA ADAPTERS_SHA DISKANN3 WORK POOL_SOURCE QUERIES_SOURCE NEW_START SCORED SCORED_FIRST EFFORT EFFORT_FIRST SEED THREADS; do printf 'F_%s=%q\n' "$v" "${!v}"; done; })" || fail "cannot read the pins of $FINAL/config.env" 4
+eval "$pins"
 TREE="$F_WORK/driver-$F_DRIVER_SHA"
 [ ! -f "$TREE/IMPORTING" ] || fail "the final kit's last build-import did not finish: run its OUT=build-import again" 4
 # a build that the final kit imported from another host: its libraries are found as that kit finds them
@@ -68,7 +69,7 @@ name="${OUT%-r1}"
 [ ! -f "$R/RAN" ] || fail "$OUT has a run already" 4
 threads="$F_THREADS"; setting="$name"
 [[ "$name" != *-t1 ]] || { setting="${name%-t1}"; threads=1; }
-commit=""; lib=""; params=""
+commit=""; lib=""; params=""; folder=tiervec
 if [[ "$setting" == tiervec-* ]]; then
     lib=tiervec
     IFS=$'\t' read -r commit params <<< "$(awk -F'\t' -v n="${setting#tiervec-}" '$1==n{print $2 "\t" $3}' "$FINAL/versions.tsv")"
@@ -85,7 +86,9 @@ fi
 [[ -n "$lib" && "$params" == \{*\} ]] || fail "$setting is not in the final kit's lists" 4
 [ -s "$so" ] || fail "no adapter $so" 4
 # the effort: what the final kit's runs of this very candidate chose
-effort="$(uv run --no-project python -I -B "$HERE/effort.py" "$FINAL/results" "$lib" "$params" "$threads" "$ROWS" "$commit" 2> "$R/effort.err")" || { cat "$R/effort.err"; fail "no effort for $name: run it in the final kit first" 4; }
+# the name that the adapter gives itself in a result line
+case "$folder" in qdrant) adapter=qdrant-edge ;; rabitq) adapter=rabitqlib ;; *) adapter="$folder" ;; esac
+effort="$(uv run --no-project python -I -B "$HERE/effort.py" "$FINAL/results" "$adapter" "$params" "$threads" "$ROWS" "$commit" "$F_DRIVER_SHA" "$F_ADAPTERS_SHA" 2> "$R/effort.err")" || { cat "$R/effort.err"; fail "no effort for $name: run it in the final kit first" 4; }
 read -r effort from <<< "$effort"
 { date -Is; hostname; echo "label $OUT lost $LOST_SHA driver $F_DRIVER_SHA adapters $F_ADAPTERS_SHA"; echo "adapter $(sha256sum < "$so" | cut -c1-16) $so"
   echo "effort $effort from $from"; echo "claim cpu ${HUMEM_HOST_CPU:-none} memory_gb ${HUMEM_HOST_MEMORY_GB:-none}"; } > "$R/env.txt"

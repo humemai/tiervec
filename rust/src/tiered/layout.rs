@@ -370,7 +370,8 @@ impl TieredIndex {
                 cfg.build_threads as usize,
                 &|| self.closed.load(Ordering::Acquire),
             );
-            self.spill_image(&spill, &bytes, Mapping::Fp32)?
+            let write = move |path: &Path| StdFs.write_file(path, &bytes, true);
+            self.spill_image(&spill, write, Mapping::Fp32)?
         } else {
             let computed;
             let codes = if cfg.graph.sq8 {

@@ -5917,6 +5917,11 @@ impl SqliteIndex {
                 None => MergeRows::F32(self.scan_f32(conn, &mut read, read_rows, prec)?),
             }
         };
+        // shared codes take nothing from the host for the kept rows: they are read all the same, one at a time, so that a row that is gone or
+        // short with no mark refuses the merge as it does when every row is coded again
+        if let Some(base) = insert.as_ref().filter(|base| base.fresh) {
+            self.check_readable(conn, &mut read, &rows, &base.added, prec)?;
+        }
         // the rows have moved away from the mean of the shared codes: every row is read again, and coded about their own mean
         let mean_share = match (&insert, &stored) {
             (Some(base), MergeRows::Codes(added)) if base.fresh => {
@@ -6078,6 +6083,34 @@ impl SqliteIndex {
             normalize(&self.kernel, self.metric, &mut stored[at..]);
         }
         Ok(stored)
+    }
+
+    /// Reads each row of `rows` whose id is not in `read_before` (in increasing order) and keeps nothing of it: the error of
+    /// [`Self::unreadable`] for the first one that cannot be read.
+    fn check_readable(
+        &self,
+        conn: &Connection,
+        read: &mut rusqlite::Statement<'_>,
+        rows: &[(i64, i64)],
+        read_before: &[i64],
+        prec: HostPrecision,
+    ) -> Result<()> {
+        let mut row: Vec<f32> = Vec::with_capacity(self.dim);
+        let mut cache_base = cache_used(conn);
+        let kept = rows
+            .iter()
+            .filter(|r| read_before.binary_search(&r.0).is_err());
+        for (n, &(id, _)) in kept.enumerate() {
+            if n.is_multiple_of(SCAN_CHECK_ROWS) {
+                scan_step(conn, &mut cache_base);
+                self.check_stop("read")?;
+            }
+            row.clear();
+            if read_vector_into(read, id, &mut row, self.dim, prec)? != Some(true) {
+                return Err(self.unreadable(id));
+            }
+        }
+        Ok(())
     }
 
     /// The mean of each of `pieces` balanced pieces of `rows`, for centered codes: every row is read once, normalized and dropped. Empty

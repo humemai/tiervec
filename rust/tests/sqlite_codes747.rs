@@ -167,7 +167,8 @@ fn the_build_from_codes_keeps_the_recall_of_the_fp32_build() {
     }
 }
 
-/// the same rows through a seal and through a merge give the same graph on codes, and a reopened index answers as before
+/// the same rows through a seal and through a merge give the same graph on codes, and a reopened index answers as before. The merge shares
+/// the codes of its largest input and inserts that input's rows first, so the larger input holds the lower ids: the order of the seal
 #[test]
 #[cfg_attr(miri, ignore = "builds graphs")]
 fn a_seal_and_a_merge_of_the_same_rows_give_the_same_graph_on_codes() {
@@ -184,10 +185,10 @@ fn a_seal_and_a_merge_of_the_same_rows_give_the_same_graph_on_codes() {
         let ia = open_index(&a, DIM, metric, config(None, 1));
         assert!(ia.seal(&a).unwrap());
         let b = Connection::open(&fb).unwrap();
-        host(&b, &rows[..1500], 0);
+        host(&b, &rows[..2000], 0);
         let ib = open_index(&b, DIM, metric, config(None, 1));
         assert!(ib.seal(&b).unwrap());
-        host(&b, &rows[1500..], 1500);
+        host(&b, &rows[2000..], 2000);
         assert!(ib.seal(&b).unwrap());
         assert_eq!(ib.segment_count(&b).unwrap(), 2);
         let plan = ib.prepare_merge(&b, true).unwrap().unwrap();

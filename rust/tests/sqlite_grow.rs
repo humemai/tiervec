@@ -414,6 +414,15 @@ fn a_growth_that_is_rolled_back_leaves_the_index_as_it_was() {
         w.check(&w.conn, &w.ix);
         w.ix.maintain(&w.conn).unwrap();
         w.check(&w.conn, &w.ix);
+        // the segment that the search of the rolled back transaction cached is replaced by the first load, not read anew at every search
+        w.put(9000, 9000);
+        w.check(&w.conn, &w.ix);
+        let reads = w.ix.image_reads();
+        for id in 9001..9004 {
+            w.put(id, id as u64);
+            w.check(&w.conn, &w.ix);
+        }
+        assert_eq!(w.ix.image_reads(), reads);
     }
 }
 
@@ -462,6 +471,70 @@ fn searches_and_writes_go_on_beside_growths_and_folds() {
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
     });
     w.ix.maintain(&w.conn).unwrap();
+}
+
+/// The names of SQLite's tables have no case, so a handle of another spelling reads the deltas.
+#[test]
+fn a_handle_that_spells_the_name_in_another_case_reads_the_deltas() {
+    let mut w = World::filled("case", true, MergeMode::Grow, 300);
+    for id in 300..340 {
+        w.put(id, id as u64);
+    }
+    assert!(w.ix.seal(&w.conn).unwrap());
+    let other = SqliteIndex::open(&w.conn, "X", config(MergeMode::Grow)).unwrap();
+    w.check(&w.conn, &other);
+}
+
+#[test]
+fn a_tail_larger_than_the_segment_is_built_and_not_grown() {
+    let mut w = World::filled("backlog", true, MergeMode::Grow, 100);
+    for id in 100..500 {
+        w.put(id, id as u64);
+    }
+    assert!(w.ix.seal(&w.conn).unwrap());
+    assert_eq!(w.ix.segment_count(&w.conn).unwrap(), 2);
+    assert_eq!(
+        w.scalar("SELECT count(*) FROM sqlite_master WHERE name = 'x_tv_delta'"),
+        0
+    );
+    w.check(&w.conn, &w.ix);
+}
+
+/// A growth of another connection between the staging of a compaction and its publish: the image is published, and the delta of that
+/// growth applies on it.
+#[test]
+fn a_compaction_is_published_though_the_graph_grew_while_it_was_staged() {
+    for hosted in [true, false] {
+        let mut w = World::filled("late", hosted, MergeMode::Grow, 500);
+        let mut next = 500;
+        while !w.ix.seal(&w.conn).unwrap()
+            || w.scalar("SELECT sum(length(bytes)) FROM x_tv_delta") * 2
+                < w.scalar("SELECT sum(bytes) FROM x_tv_base")
+        {
+            for _ in 0..40 {
+                w.put(next, next as u64);
+                next += 1;
+            }
+        }
+        for id in next..next + 40 {
+            w.put(id, id as u64);
+        }
+        let other = w.db.open();
+        let writer = SqliteIndex::open(&other, "x", config(MergeMode::Grow)).unwrap();
+        assert!(
+            w.ix.compact_deltas_observed(&w.conn, &|| assert!(writer.seal(&other).unwrap()))
+                .unwrap()
+        );
+        assert_eq!(
+            w.scalar("SELECT count(*) FROM x_tv_base WHERE img <> seg"),
+            1
+        );
+        assert_eq!(w.scalar("SELECT count(DISTINCT seq) FROM x_tv_delta"), 1);
+        w.check(&w.conn, &w.ix);
+        let reader = w.db.open();
+        let second = SqliteIndex::open(&reader, "x", config(MergeMode::Grow)).unwrap();
+        w.check(&reader, &second);
+    }
 }
 
 /// A process that is killed inside a growth or a compaction (the harness of `tests/sqlite_crash.rs`): the reopened database answers as it

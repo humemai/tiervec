@@ -344,67 +344,43 @@ impl Segment {
     /// in chunks that are shared until they are written, the new rows zero but for their levels, and `by_id` of the old rows only
     /// (`index_new_rows` follows, once the new rows have their ids).
     fn extended(&self, end: usize) -> Result<Segment, Error> {
+        let mut out = self.copy_to_grow()?;
+        out.extend_to(end);
+        Ok(out)
+    }
+
+    /// The segment as one that can grow: a copy that shares the chunks of the codes and the slots with `self` until a row of one is written.
+    fn copy_to_grow(&self) -> Result<Segment, Error> {
         let Some(q) = self.sq8.as_ref() else {
             return Err(Error::Argument(
                 "a segment without codes cannot grow".into(),
             ));
         };
-        let n = self.info.n;
         let mut links = self.slots();
         let mut codes = q.codes.clone();
         codes.own_last();
         links.own_last();
-        let mut info = self.info.clone();
-        info.n = end;
-        let mut ids = Vec::with_capacity(end);
-        ids.extend_from_slice(&self.ids);
-        ids.resize(end, 0);
-        let mut versions = Vec::with_capacity(end);
-        versions.extend_from_slice(self.versions.as_deref().unwrap_or_default());
-        versions.resize(end, 0);
-        let mut level = Vec::with_capacity(end);
-        level.extend_from_slice(&self.level);
-        let mut up_idx = Vec::with_capacity(end);
-        up_idx.extend_from_slice(&self.up_idx);
-        let mut up_off = self.up_off.clone();
-        let up_edges = self.up_edges.clone();
-        let grown = |from: &[f32]| {
-            let mut to = Vec::with_capacity(end);
-            to.extend_from_slice(from);
-            to.resize(end, 0.0);
-            to
-        };
-        let (base, delta, norm) = (grown(&q.base), grown(&q.delta), grown(&q.norm));
-        for r in n..end {
-            let lv = level_of(info.seed, r as u64, info.m);
-            level.push(lv as u8);
-            if lv == 0 {
-                up_idx.push(-1);
-            } else {
-                up_idx.push(up_off.len() as i32);
-                up_off.extend(std::iter::repeat_n(up_edges.len() as u32, lv + 1));
-            }
-            codes.push_zeroed();
-            links.push_zeroed();
-        }
         Ok(Segment {
-            info,
+            info: self.info.clone(),
             kernel: self.kernel,
-            ids,
-            versions: Some(versions),
+            ids: self.ids.clone(),
+            versions: Some(match &self.versions {
+                Some(v) => v.clone(),
+                None => vec![0; self.info.n],
+            }),
             by_id: self.by_id.clone(),
             vectors: crate::mapped::Vectors::Codes,
-            level,
+            level: self.level.clone(),
             off0: Vec::new(),
             edges0: Vec::new(),
-            up_idx,
-            up_off,
-            up_edges,
+            up_idx: self.up_idx.clone(),
+            up_off: self.up_off.clone(),
+            up_edges: self.up_edges.clone(),
             sq8: Some(Sq8 {
                 codes,
-                base,
-                delta,
-                norm,
+                base: q.base.clone(),
+                delta: q.delta.clone(),
+                norm: q.norm.clone(),
                 mean: q.mean.clone(),
             }),
             rabitq: None,
@@ -412,6 +388,34 @@ impl Segment {
             dropped_code_bytes: self.dropped_code_bytes,
             grown: Some(links),
         })
+    }
+
+    /// Adds empty rows up to `end`, each with the layers that its number gives it. They are not in the order by id yet (`index_new_rows`).
+    fn extend_to(&mut self, end: usize) {
+        let n = self.info.n;
+        let q = self.sq8.as_mut().expect("a segment that grows has codes");
+        let links = self.grown.as_mut().expect("a segment that grows has slots");
+        self.info.n = end;
+        self.ids.resize(end, 0);
+        if let Some(v) = &mut self.versions {
+            v.resize(end, 0);
+        }
+        for v in [&mut q.base, &mut q.delta, &mut q.norm] {
+            v.resize(end, 0.0);
+        }
+        for r in n..end {
+            let lv = level_of(self.info.seed, r as u64, self.info.m);
+            self.level.push(lv as u8);
+            if lv == 0 {
+                self.up_idx.push(-1);
+            } else {
+                self.up_idx.push(self.up_off.len() as i32);
+                self.up_off
+                    .extend(std::iter::repeat_n(self.up_edges.len() as u32, lv + 1));
+            }
+            q.codes.push_zeroed();
+            links.push_zeroed();
+        }
     }
 
     /// merges the rows from `n` on into the order by id

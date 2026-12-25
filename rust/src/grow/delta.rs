@@ -173,108 +173,139 @@ pub(crate) fn encode(base: &Segment, new: &Segment, taken: &[u32]) -> Result<Vec
 
 /// The segment that the growth with the delta `bytes` made from `base`. A delta that was cut or changed, or that was made from another
 /// segment, is refused.
+#[cfg(test)]
 pub(crate) fn apply(base: &Segment, bytes: &[u8]) -> Result<Segment, Error> {
-    let Some((body, crc)) = bytes.split_last_chunk::<4>() else {
-        return Err(bad("the delta ends in the middle"));
-    };
-    if crc32c(body) != u32::from_le_bytes(*crc) {
-        return Err(bad(
-            "the checksum of the delta does not match: it was cut or changed",
-        ));
-    }
-    let mut c = Cursor(body);
-    if c.u32()? != MAGIC as usize {
-        return Err(bad("this is not a delta"));
-    }
-    let (n, end) = (c.u64()? as usize, c.u64()? as usize);
-    let dim = c.u32()?;
-    if !super::takes(base) || base.info.n != n || base.info.dim != dim || end < n {
-        return Err(bad(format!(
-            "the delta is of a segment of {n} rows of dimension {dim}, not of this one"
-        )));
-    }
-    let entry = c.u64()? as usize;
-    let max_level = c.u32()?;
-    let (ver_min, ver_max) = (c.i64()?, c.i64()?);
-    let file_length = c.u64()?;
-    let (effort, changed) = (c.u32()?, c.u32()?);
-    let count = c.u32()?;
-    // each new row is in the list, so a count that the bytes cannot hold is refused before the arrays are made
-    if entry >= end || count < end - n || count > c.0.len() / (32 + dim) {
-        return Err(bad("the delta does not hold its rows"));
-    }
-    base.check_upper()?;
-    let mut out = base.extended(end)?;
-    let mut fresh = vec![false; end - n];
-    for _ in 0..count {
-        let r = c.row(end)?;
-        let (id, ver) = (c.i64()?, c.i64()?);
-        let (b, d, norm) = (c.f32()?, c.f32()?, c.f32()?);
-        let codes = c.take(dim)?;
-        if r >= n {
-            fresh[r - n] = true;
-        } else if out.ids[r] != id {
-            return Err(bad(format!("row {r} is taken by another id")));
-        }
-        out.ids[r] = id;
-        if let Some(v) = &mut out.versions {
-            v[r] = ver;
-        }
-        let q = out.sq8.as_mut().expect("takes");
-        (q.base[r], q.delta[r], q.norm[r]) = (b, d, norm);
-        for (to, &from) in q.codes.row_mut(r).iter_mut().zip(codes) {
-            *to = from as i8;
-        }
-    }
-    if fresh.contains(&false) {
-        return Err(bad("a new row of the delta has no vector"));
-    }
-    out.index_new_rows(n);
+    let mut replay = Replay::new(base)?;
+    replay.apply(bytes)?;
+    Ok(replay.finish())
+}
 
-    let mut list = Vec::new();
-    for _ in 0..c.u32()? {
-        let r = c.row(end)?;
-        let l = usize::from(c.u8()?);
-        if l == 0 || l > usize::from(out.level[r]) {
-            return Err(bad(format!("row {r} has no layer {l}")));
+/// Deltas applied one after the other to one copy of a segment, so that each costs what it changed and not a copy of the segment. After an
+/// error the segment is dropped.
+pub(crate) struct Replay {
+    out: Segment,
+    /// the rows of the segment that it started from: the others are not in the order by id until `finish`
+    from: usize,
+}
+
+impl Replay {
+    pub(crate) fn new(base: &Segment) -> Result<Replay, Error> {
+        if !super::takes(base) {
+            return Err(bad("a delta of a segment that does not grow"));
         }
-        list.clear();
-        for _ in 0..c.u16()? {
-            list.push(c.row(end)? as u32);
-        }
-        out.set_upper(r as u32, l, &list);
+        base.check_upper()?;
+        Ok(Replay {
+            out: base.copy_to_grow()?,
+            from: base.info.n,
+        })
     }
 
-    let width = out.slot_width();
-    for _ in 0..c.u32()? {
-        let r = c.row(end)?;
-        let len = c.u16()?;
-        if len >= width {
-            return Err(bad(format!("the list of row {r} has {len} links")));
-        }
-        list.clear();
-        for _ in 0..len {
-            let at = c.u8()?;
-            let x = if at == NEW {
-                c.row(end)? as u32
-            } else {
-                *out.links0(r)
-                    .get(usize::from(at))
-                    .ok_or_else(|| bad(format!("row {r} had no link at {at}")))?
-            };
-            list.push(x);
-        }
-        out.set_links0(r as u32, &list);
+    pub(crate) fn finish(mut self) -> Segment {
+        self.out.index_new_rows(self.from);
+        self.out
     }
-    if !c.0.is_empty() {
-        return Err(bad("bytes follow the delta"));
+
+    pub(crate) fn apply(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        let Some((body, crc)) = bytes.split_last_chunk::<4>() else {
+            return Err(bad("the delta ends in the middle"));
+        };
+        if crc32c(body) != u32::from_le_bytes(*crc) {
+            return Err(bad(
+                "the checksum of the delta does not match: it was cut or changed",
+            ));
+        }
+        let mut c = Cursor(body);
+        if c.u32()? != MAGIC as usize {
+            return Err(bad("this is not a delta"));
+        }
+        let (n, end) = (c.u64()? as usize, c.u64()? as usize);
+        let dim = c.u32()?;
+        if self.out.info.n != n || self.out.info.dim != dim || end < n {
+            return Err(bad(format!(
+                "the delta is of a segment of {n} rows of dimension {dim}, not of this one"
+            )));
+        }
+        let entry = c.u64()? as usize;
+        let max_level = c.u32()?;
+        let (ver_min, ver_max) = (c.i64()?, c.i64()?);
+        let file_length = c.u64()?;
+        let (effort, changed) = (c.u32()?, c.u32()?);
+        let count = c.u32()?;
+        // each new row is in the list, so a count that the bytes cannot hold is refused before the arrays are made
+        if entry >= end || count < end - n || count > c.0.len() / (32 + dim) {
+            return Err(bad("the delta does not hold its rows"));
+        }
+        self.out.extend_to(end);
+        let out = &mut self.out;
+        let mut fresh = vec![false; end - n];
+        for _ in 0..count {
+            let r = c.row(end)?;
+            let (id, ver) = (c.i64()?, c.i64()?);
+            let (b, d, norm) = (c.f32()?, c.f32()?, c.f32()?);
+            let codes = c.take(dim)?;
+            if r >= n {
+                fresh[r - n] = true;
+            } else if out.ids[r] != id {
+                return Err(bad(format!("row {r} is taken by another id")));
+            }
+            out.ids[r] = id;
+            if let Some(v) = &mut out.versions {
+                v[r] = ver;
+            }
+            let q = out.sq8.as_mut().expect("takes");
+            (q.base[r], q.delta[r], q.norm[r]) = (b, d, norm);
+            for (to, &from) in q.codes.row_mut(r).iter_mut().zip(codes) {
+                *to = from as i8;
+            }
+        }
+        if fresh.contains(&false) {
+            return Err(bad("a new row of the delta has no vector"));
+        }
+        let mut list = Vec::new();
+        for _ in 0..c.u32()? {
+            let r = c.row(end)?;
+            let l = usize::from(c.u8()?);
+            if l == 0 || l > usize::from(out.level[r]) {
+                return Err(bad(format!("row {r} has no layer {l}")));
+            }
+            list.clear();
+            for _ in 0..c.u16()? {
+                list.push(c.row(end)? as u32);
+            }
+            out.set_upper(r as u32, l, &list);
+        }
+
+        let width = out.slot_width();
+        for _ in 0..c.u32()? {
+            let r = c.row(end)?;
+            let len = c.u16()?;
+            if len >= width {
+                return Err(bad(format!("the list of row {r} has {len} links")));
+            }
+            list.clear();
+            for _ in 0..len {
+                let at = c.u8()?;
+                let x = if at == NEW {
+                    c.row(end)? as u32
+                } else {
+                    *out.links0(r)
+                        .get(usize::from(at))
+                        .ok_or_else(|| bad(format!("row {r} had no link at {at}")))?
+                };
+                list.push(x);
+            }
+            out.set_links0(r as u32, &list);
+        }
+        if !c.0.is_empty() {
+            return Err(bad("bytes follow the delta"));
+        }
+        out.info.entry_row = entry;
+        out.info.max_level = max_level;
+        out.info.ver_min = ver_min;
+        out.info.ver_max = ver_max;
+        out.info.file_length = file_length;
+        out.info.measured_effort = effort as u32;
+        out.info.changed_since_measured = changed as u32;
+        Ok(())
     }
-    out.info.entry_row = entry;
-    out.info.max_level = max_level;
-    out.info.ver_min = ver_min;
-    out.info.ver_max = ver_max;
-    out.info.file_length = file_length;
-    out.info.measured_effort = effort as u32;
-    out.info.changed_since_measured = changed as u32;
-    Ok(out)
 }

@@ -70,12 +70,14 @@ impl SqliteIndex {
         format!("\"main\".\"{}_tv_{table}\"", self.name)
     }
 
-    /// whether the two tables are there, in the snapshot of the connection
+    /// whether the two tables are there, in the snapshot of the connection. Asked of the table itself, not of `sqlite_master`: SQLite
+    /// matches the name without regard to case, as every other statement does, and a connection that may not read the schema table can ask.
     pub(super) fn has_deltas(&self, conn: &Connection) -> Result<bool> {
-        let mut st = conn.prepare_cached(
-            "SELECT EXISTS (SELECT 1 FROM main.sqlite_master WHERE type = 'table' AND name = ?1)",
-        )?;
-        Ok(st.query_row([format!("{}_tv_delta", self.name)], |r| r.get(0))?)
+        match conn.prepare_cached(&format!("SELECT 1 FROM {}", self.sibling("delta"))) {
+            Ok(_) => Ok(true),
+            Err(e) if e.to_string().contains("no such table") => Ok(false),
+            Err(e) => Err(e.into()),
+        }
     }
 
     fn base_of(&self, conn: &Connection, seg: i64) -> Result<Option<Base>> {
@@ -151,7 +153,6 @@ impl SqliteIndex {
         id: i64,
         uid: i64,
     ) -> Result<Arc<Segment>> {
-        let grown = self.has_deltas(conn)?;
         if let Some(c) = cache.get(&id) {
             if c.uid == uid {
                 return Ok(Arc::clone(&c.segment));
@@ -163,7 +164,11 @@ impl SqliteIndex {
                 return Ok(s);
             }
         }
-        let base = if grown { self.base_of(conn, id)? } else { None };
+        let base = if self.has_deltas(conn)? {
+            self.base_of(conn, id)?
+        } else {
+            None
+        };
         let delta = self.sibling("delta");
         // the number of the last delta of this snapshot
         let last: i64 = match &base {
@@ -209,18 +214,17 @@ impl SqliteIndex {
         let older = cache
             .get(&id)
             .map(|c| (c.seq, c.uid, Arc::downgrade(&c.segment)));
-        // a search on an older snapshot does not replace what a newer one uses
-        if older.as_ref().is_none_or(|o| o.0 <= last) {
-            cache.insert(
-                id,
-                Cached {
-                    uid,
-                    seq: last,
-                    segment: Arc::clone(&segment),
-                    older: older.map(|o| (o.1, o.2)),
-                },
-            );
-        }
+        // what this snapshot reads replaces the entry, an older one too: a cached segment with a higher number may be one that a rollback
+        // took back, which nothing would ever replace. A newer snapshot goes on from this one by the deltas since
+        cache.insert(
+            id,
+            Cached {
+                uid,
+                seq: last,
+                segment: Arc::clone(&segment),
+                older: older.map(|o| (o.1, o.2)),
+            },
+        );
         Ok(segment)
     }
 
@@ -241,6 +245,8 @@ impl SqliteIndex {
         let mut rows = st.query([id, seq])?;
         let mut bytes: Vec<u8> = Vec::new();
         let mut open: Option<(i64, i64)> = None;
+        // one copy of the segment takes all the deltas, one at a time
+        let mut replay: Option<delta::Replay> = None;
         loop {
             let row = rows.next()?;
             let next = match &row {
@@ -257,9 +263,14 @@ impl SqliteIndex {
                     )
                     .into());
                 }
-                segment = Arc::new(delta::apply(&segment, &bytes).map_err(|e| {
-                    Error::corrupt("DELTA", format!("segment {id}, delta {n}: {e}"))
-                })?);
+                let named =
+                    |e: Error| Error::corrupt("DELTA", format!("segment {id}, delta {n}: {e}"));
+                if replay.is_none() {
+                    replay = Some(delta::Replay::new(&segment).map_err(named)?);
+                }
+                replay
+                    .as_mut()
+                    .map_or(Ok(()), |r| r.apply(&bytes).map_err(named))?;
                 (seq, at) = (n, to);
                 bytes.clear();
             }
@@ -273,6 +284,9 @@ impl SqliteIndex {
                 format!("segment {id}: the deltas end at {seq} and do not reach the segment of the table"),
             )
             .into());
+        }
+        if let Some(r) = replay {
+            segment = Arc::new(r.finish());
         }
         Ok(segment)
     }
@@ -439,6 +453,16 @@ impl SqliteIndex {
     /// it outside a transaction; `maintain` does. Writes and searches go on beside it: the image is staged in small transactions, and the
     /// publish changes one row.
     pub fn compact_deltas(&self, conn: &Connection) -> Result<bool> {
+        self.compact_deltas_observed(conn, &|| {})
+    }
+
+    /// [`SqliteIndex::compact_deltas`] with a call between the staging of the image and its publish, for the tests.
+    #[doc(hidden)]
+    pub fn compact_deltas_observed(
+        &self,
+        conn: &Connection,
+        staged_now: &dyn Fn(),
+    ) -> Result<bool> {
         if !conn.is_autocommit() {
             return Err(Error::Argument(
                 "a compaction is staged in transactions of its own: call it outside a transaction"
@@ -506,17 +530,23 @@ impl SqliteIndex {
             _live: live,
         };
         kill_point!("rebase.staged");
+        staged_now();
         self.checkpoint_wal(conn)?;
         let mut old = None;
         let done = atomically_unless(conn, || {
             self.check_instance(conn)?;
-            let same = self.growth_current(
-                conn,
-                &Growth {
-                    seg,
-                    uid,
-                    delta: Vec::new(),
-                },
+            // the staged image is the segment as delta `seq` left it. Growths since then do not matter, their deltas apply on it; what
+            // refuses it is a segment that is gone, or an image that already holds as much
+            let same: bool = conn.query_row(
+                &format!(
+                    "SELECT EXISTS (SELECT 1 FROM {d} AS d JOIN {b} AS b ON b.seg = d.seg JOIN {s} AS s ON s.id = d.seg
+                     WHERE d.seg = ?1 AND d.seq = ?2 AND d.uid = ?3 AND b.seq < ?2)",
+                    d = self.sibling("delta"),
+                    b = self.sibling("base"),
+                    s = self.t_seg
+                ),
+                [seg, seq, uid],
+                |r| r.get(0),
             )?;
             if !same || !self.staged_intact(conn, &staged)? {
                 return Ok(false);

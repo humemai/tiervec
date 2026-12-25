@@ -2017,18 +2017,12 @@ impl SqliteIndex {
     /// per segment, oldest first, its rows and the effort that its build measured (0 for none): a test hook
     #[doc(hidden)]
     pub fn segments_measured(&self, conn: &Connection) -> Result<Vec<(usize, u32)>> {
-        let ids: Vec<i64> = conn
-            .prepare(&format!("SELECT id FROM {} ORDER BY id", self.t_seg))?
-            .query_map([], |r| r.get(0))?
-            .collect::<std::result::Result<_, _>>()?;
-        let mut out = Vec::new();
-        for id in ids {
-            let image = self.read_image(conn, id)?;
-            let seg =
-                Segment::from_hosted_image(image, std::path::Path::new("<segment>"), self.order)?;
-            out.push((seg.info().n, seg.info().measured_effort));
-        }
-        Ok(out)
+        let mut segments = self.segments(conn, &mut || false)?.unwrap_or_default();
+        segments.sort_by_key(|s| s.0);
+        Ok(segments
+            .iter()
+            .map(|(_, s)| (s.info().n, s.info().measured_effort))
+            .collect())
     }
 
     pub fn segment_count(&self, conn: &Connection) -> Result<usize> {
@@ -2191,7 +2185,12 @@ impl SqliteIndex {
         let cache_before = cache_used(conn);
         let (base, read) = reading(conn, || {
             self.check_instance(conn)?;
-            let base = self.growth_base(conn)?;
+            // a tail that is larger than the segment is built into one of its own: linking it row by row would cost a build of more than
+            // twice its rows, and its delta, more bytes than the image, would be one long write
+            let tail = self.tail_rows(conn)?;
+            let base = self
+                .growth_base(conn)?
+                .filter(|b| tail <= b.segment.info().n);
             // a growth takes the rows as floats: they are the tail, which is small
             let read = self.read_tail(conn, base.is_some())?;
             Ok((base, read))

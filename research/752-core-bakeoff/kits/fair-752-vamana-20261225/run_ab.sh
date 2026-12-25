@@ -5,6 +5,7 @@
 #   warm-<size>, keep-<size>   as in the main kit (untimed); size 100k or 1m
 #   smoke              both names on the main kit's small write and aging streams (untimed)
 #   <name>-<size>-write-p-r1..r5, <name>-<size>-aging-e-r1..r5     a main run (timed), as the main kit runs it; name diskann3 or tiervec-vamana
+#   <name>-1m-aginglong-e-r1    the long aging run, only for a name that summary says needs it (the main kit's safety rule)
 #   summary            the main kit's tables with these runs beside its own (untimed)
 # Code below that no label of this kit reaches is left as it is, so that the difference to the main kit stays small.
 # shellcheck disable=SC2154 # names with a lower-case part (MEM_rehearsal, REHEARSAL_N_100k, ...) come from config.env
@@ -23,7 +24,7 @@ unset CARGO_TARGET_DIR
 R="$HERE/results/$OUT"; mkdir -p "$R"
 refuse() { echo "CLEAN FAIL $1" | tee -a "$R/console.txt" >&2; exit "${2:-4}"; }
 fail() { refuse "$1" "${2:-3}"; }
-[[ "$OUT" =~ ^(build|smoke|summary|(warm|keep)-(100k|1m)|(diskann3|tiervec-vamana)-(100k|1m)-(write-p|aging-e)-r[1-5])$ ]] || refuse "unknown label $OUT" 2
+[[ "$OUT" =~ ^(build|smoke|summary|(warm|keep)-(100k|1m)|(diskann3|tiervec-vamana)-((100k|1m)-(write-p|aging-e)-r[1-5]|1m-aginglong-e-r1))$ ]] || refuse "unknown label $OUT" 2
 [ "$(realpath -m "$WORK")" != "$(realpath -m "$MAIN_WORK")" ] || refuse "WORK is the main kit's work folder" 2
 cd "$MAIN_KIT" # versions.tsv, settings.tsv, second.tsv, and the version-test figures are the main kit's, read only
 PICKS="$MAIN_KIT/results"
@@ -851,11 +852,11 @@ for line in open(sys.argv[1]):
         # the main kit's runs of diskann3 and tiervec and this kit's runs in one folder of links, so that the main kit's summary.py reads both; nothing is
         # written there. This kit's diskann3 is the column diskann3-new, so that the two waves are never in one median
         v="$R/view"; rm -rf "${v:?}"; mkdir -p "$v/results"
-        for x in "$PICKS"/pick "$PICKS"/{diskann3,tiervec}-{100k,1m}-{write-p,aging-e}-r[1-5]; do [ ! -e "$x" ] || ln -s "$x" "$v/results/${x##*/}"; done
+        for x in "$PICKS"/pick "$PICKS"/{diskann3,tiervec}-{100k,1m}-{write-p,aging-e,aginglong-e}-r[1-5]; do [ ! -e "$x" ] || ln -s "$x" "$v/results/${x##*/}"; done
         # summary.py calls resources unequal when the work folder's path differs. These runs have their own folder: its path reads as the main one
         # in this view only. The device number beside it stays, so another disk still shows
         declare -A has=()
-        for x in "$HERE"/results/{diskann3,tiervec-vamana}-{100k,1m}-{write-p,aging-e}-r[1-5]; do
+        for x in "$HERE"/results/{diskann3,tiervec-vamana}-{100k,1m}-{write-p,aging-e,aginglong-e}-r[1-5]; do
             [ -f "$x/LINE" ] || continue # a refused label leaves a folder with a console.txt only
             n="${x##*/}"; column=tiervec-vamana
             [[ "$n" != diskann3-* ]] || { column=diskann3-new; n="diskann3-new-${n#diskann3-}"; }
@@ -870,6 +871,7 @@ for line in open(sys.argv[1]):
             for column in diskann3 diskann3-new tiervec tiervec-vamana; do
                 [[ "$column" = diskann3 || "$column" = tiervec || -n "${has[$column-$size]:-}" ]] || continue
                 printf '%s\t%s\t%s\n' "$column" "$size" "${LINE[${column%-new}]} $(sizes "$size")"
+                [ "$size" != 1m ] || printf '%s\t1mlong\t%s\n' "$column" "${LINE[${column%-new}]} $(sizes 1m aginglong)"
             done
         done > "$R/names.tsv"
         : > "$R/chosen.tsv" # no pair of build efforts among these names
@@ -879,13 +881,13 @@ for line in open(sys.argv[1]):
           printf '| column | size | test | runs started | first | last |\n|---|---|---|---|---|---|\n'
           for size in $SIZES; do
               for column in diskann3 tiervec diskann3-new tiervec-vamana; do
-                  for test in write-p aging-e; do
+                  for test in write-p aging-e aginglong-e; do
                       starts="$(for x in "$v/results/$column-$size-$test"-r[1-5]/env.txt; do [ ! -f "$x" ] || head -n 1 "$x"; done | sort)"
                       [ -z "$starts" ] || printf '| %s | %s | %s | %s | %s | %s |\n' "$column" "$size" "${test%-*}" "$(wc -l <<< "$starts")" "$(head -n 1 <<< "$starts")" "$(tail -n 1 <<< "$starts")"
                   done
               done
           done
-          printf '\nThe keep, drop, and order sections at the end were computed with these four columns as the only candidates: they are not the main kit'\''s decision, which its own summary holds.\n\n'
+          printf '\nThe keep, drop, and order sections at the end were computed with these four columns as the only candidates: they are not the main kit'\''s decision, which its own summary holds. So are the "dropped at 100k" marks on the 1m tables and their repeat advice.\n\n'
           cat "$R/table.md"; } > "$R/table.md.tmp" && mv "$R/table.md.tmp" "$R/table.md"
         { printf '\nBuilt for, and chosen at run time (this host):\n\n```\n'; sed "s|$WORK/||g" "$HERE/results/build/cpu.txt"; printf '```\n'; } >> "$R/table.md"
         cat "$R/table.md" ;;
@@ -919,7 +921,7 @@ for line in open(sys.argv[1]):
         main_state() { stat -c '%n %s %y %z' "$p" "$t" "$t.tune" "$QUERIES_SOURCE"; } # what the run reads of the main kit
         READS="$(main_state)"
         # DiskANN3's line is the one that the main kit's run of the same test records
-        [ "$s" != diskann3 ] || [ "$(cat "$MAIN_KIT/results/$s-$size-$mix-$core-r1/LINE" 2> /dev/null)" = "${LINE[$s]} $(sizes "$size" "$mix")" ] || refuse "the line differs from that of the main kit's run $s-$size-$mix-$core-r1" 2
+        [ "$s" != diskann3 ] || [ "$mix" = aginglong ] || [ "$(cat "$MAIN_KIT/results/$s-$size-$mix-$core-r1/LINE" 2> /dev/null)" = "${LINE[$s]} $(sizes "$size" "$mix")" ] || refuse "the line differs from that of the main kit's run $s-$size-$mix-$core-r1" 2
         timed "${LINE[$s]} $(sizes "$size" "$mix")" "$s" "${PARAMS[$s]}" "${THREADS_OF[$s]:-$THREADS}" "$SEED" "${mix%long}" "$N" "$ops" "$p" "$QUERIES_SOURCE" "$t" ;;
 esac
 echo "CLEAN PASS $OUT" | tee -a "$R/console.txt"

@@ -31,7 +31,7 @@ capabilities ("add_before_build": false): FAISS (HNSW SQ), diskann3-store, VSAG,
 codes train on data).
 Seen at smoke scale on the laptop (sizes and behaviour only, no times):
 - An index built on 30 rows (10 percent of 300) and then filled to 300 reached only 0.65 recall with FAISS and VSAG ("target_met": false). Built on 1,000
-  rows and filled to 10,000, every library reached 0.94 or more.
+  rows and filled to 10,000, every library reached 0.94 or more. FAISS built on 100 rows and filled to 1,000 reached 0.82.
 - qdrant-s1 built no graph at 10,000 rows ("indexed_vectors": 0, under its indexing threshold): its searches scan the codes.
 - A loaded index of 1,000 rows held about 0.9 to 1.1 MB (tiervec-base, FAISS, diskann3-store, RaBitQ-Library), 3 MB (exact, float32), 4.4 MB (VSAG), 34 MB (Qdrant, resident
   pages of its mapped files).

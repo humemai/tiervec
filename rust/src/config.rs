@@ -247,6 +247,7 @@ const SQ8_CENTERED: &str = "graph.sq8Centered";
 const SPLIT_BEAM: &str = "splitBeam";
 const COMPACT_EF: &str = "compactEfSearch";
 const ONE_BIT_WALK: &str = "oneBitWalk";
+const GROW_SIZES: [&str; 3] = ["growLinkChunkRows", "growCodeChunkRows", "growDecodedRows"];
 
 impl Default for Config {
     fn default() -> Config {
@@ -580,7 +581,8 @@ fn read<K: AsRef<str>, V: AsRef<str>>(
         .map(|(k, v)| (k.as_ref().to_string(), v.as_ref().to_string()))
         .collect();
     for (k, v) in given {
-        if !m.contains_key(&k) {
+        // the sizes of a growth are written only when they are set, so the defaults do not list them
+        if !m.contains_key(&k) && !GROW_SIZES.contains(&k.as_str()) {
             match ignored.as_mut() {
                 None => {
                     return Err(Error::Argument(format!("unknown configuration key '{k}'")));
@@ -903,6 +905,28 @@ mod tests {
             (MergeMode::Rebuild, VectorStorage::Auto, 80)
         );
         c.validate().expect("the defaults are valid");
+    }
+
+    #[test]
+    fn the_sizes_of_a_growth_are_read_from_a_map_and_written_only_when_set() {
+        let set: Vec<(&str, &str)> = GROW_SIZES.iter().copied().zip(["8", "32", "512"]).collect();
+        let c = Config::from_map(set).unwrap();
+        assert_eq!(
+            (
+                c.grow_link_chunk_rows,
+                c.grow_code_chunk_rows,
+                c.grow_decoded_rows
+            ),
+            (8, 32, 512)
+        );
+        assert_eq!(Config::from_map(c.to_map()).unwrap(), c);
+        assert!(
+            !Config::defaults()
+                .to_map()
+                .iter()
+                .any(|(k, _)| GROW_SIZES.contains(k))
+        );
+        assert!(Config::from_map([("growLinkChunkRows", "12")]).is_err());
     }
 
     #[test]

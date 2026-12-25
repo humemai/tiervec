@@ -219,6 +219,67 @@ fn config() -> Config {
     Config::from_map(map).unwrap()
 }
 
+unsafe extern "C" {
+    fn syscall(number: i64, ...) -> i64;
+    fn ioctl(fd: i32, request: u64, ...) -> i32;
+}
+
+/// the user-space instructions of this thread and of the threads that it starts after this, in the windows between `on` and `off`; a
+/// processor of two kinds of core has one counter for each
+struct Instructions(Vec<std::fs::File>);
+
+impl Instructions {
+    fn new() -> Instructions {
+        let kinds: Vec<u64> = ["cpu_core", "cpu_atom"]
+            .iter()
+            .filter_map(|p| {
+                let file = format!("/sys/bus/event_source/devices/{p}/type");
+                std::fs::read_to_string(file).ok()?.trim().parse().ok()
+            })
+            .collect();
+        let kinds = if kinds.is_empty() { vec![0] } else { kinds };
+        let open = |kind: u64| {
+            // `perf_event_attr`: hardware event, instructions of the PMU `kind`; disabled, inherited, no kernel, no hypervisor
+            let mut attr = [0u64; 16];
+            attr[0] = 128 << 32;
+            attr[1] = kind << 32 | 1;
+            attr[5] = 1 | 1 << 1 | 1 << 5 | 1 << 6;
+            // SAFETY: x86-64 perf_event_open reads `size` bytes of `attr`
+            let fd = unsafe { syscall(298, attr.as_ptr(), 0i32, -1i32, -1i32, 0u64) };
+            assert!(fd >= 0, "perf_event_open");
+            // SAFETY: a descriptor that was just opened and that only this file owns
+            unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(fd as i32) }
+        };
+        Instructions(kinds.into_iter().map(open).collect())
+    }
+
+    fn switch(&self, request: u64) {
+        for f in &self.0 {
+            // SAFETY: an ioctl of a perf descriptor without an argument
+            unsafe { ioctl(std::os::fd::AsRawFd::as_raw_fd(f), request, 0u64) };
+        }
+    }
+
+    fn on(&self) {
+        self.switch(0x2400);
+    }
+
+    fn off(&self) {
+        self.switch(0x2401);
+    }
+
+    fn read(&self) -> u64 {
+        self.0
+            .iter()
+            .map(|f| {
+                let mut n = [0u8; 8];
+                std::io::Read::read_exact(&mut &*f, &mut n).unwrap();
+                u64::from_ne_bytes(n)
+            })
+            .sum()
+    }
+}
+
 struct Meter {
     base: usize,
     rss_base: f64,
@@ -260,6 +321,8 @@ impl Meter {
 fn main() {
     let data = arg("--data", "");
     let (n, ops) = (num("--n", 100_000), num("--ops", 60_000));
+    // before any thread is started, so that the threads of every build are counted
+    let (inserting, searching) = (Instructions::new(), Instructions::new());
     let sites = num("--sites", 0);
     let pool = Vectors::open(&format!("{data}/base.bin"));
     let queries = Vectors::open(&format!("{data}/q.bin"));
@@ -330,7 +393,9 @@ fn main() {
                 *SITES.lock().unwrap() = Some(Sites::default());
                 SITES_ON.store(true, Relaxed);
             }
+            inserting.on();
             t.seal_now().unwrap();
+            inserting.off();
             let sealed = m.peak();
             worst_resident = worst_resident.max(hwm() - resident);
             if seals == sites {
@@ -355,6 +420,22 @@ fn main() {
             m.line(&format!("op{}", op + 1), &t);
         }
     }
+    println!(
+        "INSTR seal {} per written row of {} seals",
+        inserting.read() / (fresh - n).max(1) as u64,
+        seals
+    );
+    let asked = 5000;
+    let mut found = 0usize;
+    searching.on();
+    for i in 0..asked {
+        found += t.search(&queries[i % 100], &params, &mut s).unwrap().len();
+    }
+    searching.off();
+    println!(
+        "INSTR search {} per search, {found} hits",
+        searching.read() / asked as u64
+    );
     println!("PEAK seal resident rise {worst_resident:.1}");
     println!(
         "PEAK seal {:.1} from {:.1} at seal {} of {seals}",

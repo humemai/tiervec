@@ -16,7 +16,7 @@ A `kill -9` loses no committed transaction with either `NORMAL` or `FULL`. Only 
 |---|---|
 | `common` | The same code for every library. Index in memory. Triggers name each changed row in `ix_log` in the row's transaction. The index is changed after the commit, so a rolled back transaction never reaches it. A save every `--save-every` changed rows (default a tenth of n) and at a clean close: written to a temporary directory, synced, renamed to `save-<last log entry>`, then the log is cut. Open: newest save whose checksums match, loaded from a private copy (a library may write into what it loads; the copy is part of the open time), then replay. No usable save, or a library without one (DiskANN3): build from the table, and the result says so. |
 | `own` | The engine's native storage in the file. Only tiervec's SQLite adapter (codes and graph in tables, its own triggers, maintenance on a second thread). Another native store is one more module behind the `Engine` trait. |
-| `vec1` | The reference: what HumemDB ships today, `vec1` with a flat index (exact), and as a second row its trained index (`{"index":"ivf"}`). Not a candidate and not tuned. |
+| `vec1` | The reference: what HumemDB ships today, `vec1` with a flat index (exact); its trained index (`{"index":"ivf"}`) can be run by hand. Not a candidate and not tuned. |
 
 ## What one `run` measures
 
@@ -84,7 +84,7 @@ Power cuts (only process kills). A cold page cache (the open times are with the 
 bash run_check.sh                          # adapter, fmt, clippy, tests with kill -9
 bash kit.sh build                          # harness and the adapters
 POOL=P QUERIES=Q bash kit.sh parity OUT    # recall against the library driver at 20,000 rows, same effort
-POOL=P QUERIES=Q bash kit.sh run OUT       # baseline, tiervec both ways, FAISS; 100,000 rows; table in OUT/table.md
+POOL=P QUERIES=Q bash kit.sh run OUT       # baseline and every engine of engines.sh, 100,000 rows; table in OUT/table.md
 dbtest run --mode vec1 ...                 # the vec1 reference
 ```
 

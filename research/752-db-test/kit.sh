@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The kit: `kit.sh build` compiles the harness and the tiervec and FAISS adapters; `kit.sh run OUT` runs the baseline, tiervec both ways,
 # and FAISS, each in its own control group, and writes the table to OUT/table.md.
-# `kit.sh parity OUT` (after build) checks recall against the library driver at 20,000 rows. `run` is long: it belongs on a quiet host, not in a build slot.
+# `kit.sh build` needs FAISS_ROOT for FAISS (default under ~/build-scratch). `kit.sh parity OUT` (after build) checks recall against the library driver at 20,000 rows. `run` is long: it belongs on a quiet host, not in a build slot.
 # Environment: POOL and QUERIES (big-ann style fp32 files; POOL needs at least N rows plus the stream's adds), N (100000), OPS (20000),
 # KILLS (3), SYNC (normal|full), ENGINES (all of engines.sh), MEM (the cgroup's limit, 6G), CARGO_TARGET_DIR.
 set -euo pipefail
@@ -55,13 +55,15 @@ parity() {
   (cd "$here/../752-core-bakeoff" && cargo build --release --locked --target-dir "$CARGO_TARGET_DIR/driver")
   mkdir -p "$1"; out="$(cd "$1" && pwd)"
   local same=(--pool "${POOL:?}" --queries "${QUERIES:?}" --n "$n" --ops "$ops" --seed 1 --mix write --metric cos)
-  "$lib" gen "${same[@]}" --out "$out/lib-truth.bin" > "$out/lib-gen.log" 2>&1
+  # the harness scores the first 100 queries at each checkpoint; the library driver is told the same
+  local ranges=(--scored-queries 100 --min-dead-share 0)
+  "$lib" gen "${same[@]}" "${ranges[@]}" --out "$out/lib-truth.bin" > "$out/lib-gen.log" 2>&1
   "$bin" gen "${same[@]}" --truth-dir "$out/truth" > "$out/gen.log" 2>&1
   local e so p mode
   for e in tiervec faiss; do
     if [ "$e" = tiervec ]; then so="$tiervec" p="$tv"; else so="$fa" p="$fs"; fi
     rm -rf "$out/work" "$out/$e.lib.jsonl"; mkdir -p "$out/work"
-    "$lib" run "${same[@]}" --truth "$out/lib-truth.bin" --adapter "$so" --params "$p" --threads 2 --effort "$effort" --label "$e" \
+    "$lib" run "${same[@]}" "${ranges[@]}" --truth "$out/lib-truth.bin" --adapter "$so" --params "$p" --threads 2 --effort "$effort" --label "$e" \
       --work "$out/work" --out "$out/$e.lib.jsonl" > "$out/$e.lib.log" 2>&1
   done
   for e in tiervec-own tiervec-common faiss; do

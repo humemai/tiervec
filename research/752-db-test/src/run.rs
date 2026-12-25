@@ -6,7 +6,7 @@ use crate::memstat::size_under;
 use crate::meter::{self, Meter};
 use crate::truth::{FILTER_SIZES, aging_spec, filter_spec, share};
 use bakeoff_stream::Res;
-use bakeoff_stream::aging::{Aging, read_truth_aging};
+use bakeoff_stream::aging::Aging;
 use bakeoff_stream::data::{Bin, K, NCK, Op, Workload, read_queries, read_truth};
 use bakeoff_stream::filter::{Answers, read_truth_filter, user_of};
 use bakeoff_stream::pace::Pacer;
@@ -434,7 +434,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let tune_qs: Vec<Vec<f32>> = qs[qs.len() - tune_truth.len()..].to_vec();
     let (truth, mut stream, ck_ops): (_, Stream, Vec<usize>) = if aging {
         let spec = aging_spec(a)?;
-        let (settle_ops, truth) = read_truth_aging(&path("truth.bin"), n, ops)?;
+        let (settle_ops, truth) = crate::truth::read_aging(&path("truth.bin"))?;
         let spec = bakeoff_stream::aging::AgingSpec { settle_ops, ..spec };
         let w = Aging::new(spec, Aging::layout(spec).ordered);
         (

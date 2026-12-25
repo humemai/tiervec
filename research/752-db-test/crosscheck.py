@@ -29,7 +29,7 @@ def main():
     out, limit, cmd = sys.argv[1], sys.argv[2], sys.argv[3:]
     scope = ["systemd-run", "--user", "--scope", "-q", "-p", f"MemoryMax={limit}", "-p", "MemorySwapMax=0"]
     # "-": stay in the caller's group (a host's job has its own group and limits, which a new scope would leave)
-    child = subprocess.Popen(cmd if limit == "-" else scope + cmd, stdout=subprocess.DEVNULL)  # --scope execs: child.pid is the run
+    child = subprocess.Popen(cmd if limit == "-" else scope + cmd, stdout=subprocess.DEVNULL if limit != "-" else None)  # --scope execs: child.pid is the run
     own, group, cpu = "" if limit == "-" else read("/proc/self/cgroup"), "", 0.0
     samples, written = [], 0
     while child.poll() is None:

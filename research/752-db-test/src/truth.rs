@@ -2,8 +2,8 @@
 //! files of the bake-off), the filtered ones (write mix), and those of the tuning queries over the initial rows.
 use crate::Args;
 use bakeoff_stream::Res;
-use bakeoff_stream::aging::{Aging, AgingSpec, ROWS_PER_CLUSTER, build_pool, write_truth_aging};
-use bakeoff_stream::data::{Bin, TruthSpec, Workload, exact, read_queries, write_truth};
+use bakeoff_stream::aging::{Aging, AgingSpec, ROWS_PER_CLUSTER, build_pool};
+use bakeoff_stream::data::{Bin, K, NCK, TruthSpec, Workload, exact, read_queries, write_truth};
 use bakeoff_stream::filter::{
     FilterSpec, SIZES, Spread, exact_filtered, read_truth_filter, write_truth_filter,
 };
@@ -60,7 +60,7 @@ pub fn gen_cmd(a: &Args) -> Res<()> {
     let mut filtered_tune = Vec::new();
     if mix == "aging" {
         let spec = aging_spec(a)?;
-        write_truth_aging(&pool, &queries, spec, l2, &path("truth.bin"))?;
+        write_aging(&pool, &queries, spec, l2, &path("truth.bin"))?;
         initial = Aging::new(spec, Aging::layout(spec).ordered)
             .initial()
             .into_iter()
@@ -100,7 +100,56 @@ pub fn aging_pool_cmd(a: &Args) -> Res<()> {
         &a.req("out")?,
         aging_spec(a)?,
         a.num("rows-per-cluster", ROWS_PER_CLUSTER)?,
+        0,
     )?;
     eprintln!("{r:?}");
     Ok(())
+}
+
+/// The exact answers of the aging stream at the load and at each of its checkpoints: `settle_ops`, then `NCK * K` ids for each.
+fn write_aging(pool: &str, queries: &str, spec: AgingSpec, l2: bool, out: &str) -> Res<()> {
+    spec.validate()?;
+    let bin = Bin::open(pool)?;
+    let qs = read_queries(queries, 5000)?;
+    let mut w = Aging::new(spec, Aging::layout(spec).ordered);
+    let mut bytes = (spec.settle_ops as u32).to_le_bytes().to_vec();
+    let mut answers = |live: &HashMap<u32, usize>| {
+        for q in exact(&bin, &qs[..NCK], live, l2) {
+            for i in 0..K {
+                bytes.extend(q.get(i).copied().unwrap_or(0).to_le_bytes());
+            }
+        }
+    };
+    answers(&w.map);
+    let checkpoints = spec.checkpoints();
+    let mut next = 0;
+    for i in 1..=spec.ops {
+        w.next_op();
+        if checkpoints.get(next).is_some_and(|c| c.0 == i) {
+            answers(&w.map);
+            next += 1;
+        }
+    }
+    std::fs::write(out, bytes)?;
+    Ok(())
+}
+
+/// `settle_ops` and the answers of a file of [`write_aging`].
+pub fn read_aging(path: &str) -> Res<(usize, Vec<Vec<Vec<u32>>>)> {
+    let b = std::fs::read(path)?;
+    let (head, body) = b.split_at_checked(4).ok_or("an empty truth file")?;
+    if !body.len().is_multiple_of(NCK * K * 4) {
+        return Err("not a truth file of the aging stream".into());
+    }
+    let ids: Vec<u32> = body
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|x| u32::from_le_bytes(*x))
+        .collect();
+    let lists = ids
+        .chunks(NCK * K)
+        .map(|c| c.chunks(K).map(<[u32]>::to_vec).collect())
+        .collect();
+    Ok((u32::from_le_bytes(head.try_into()?) as usize, lists))
 }

@@ -33,7 +33,10 @@ one() { # engine mix out [extra arguments of dbtest run]
     engine_args "$e"
     common "$mix"
     local rc=0
-    "$BIN" run "${ARGS_MIX[@]}" --engine "$e" --dir "$w" --out "$out" "${ARGS[@]}" "$@" >> "$R/console.txt" 2>&1 || rc=$?
+    local run=("$BIN" run "${ARGS_MIX[@]}" --engine "$e" --dir "$w" --out "$out" "${ARGS[@]}" "$@")
+    # the smoke compares the figures from outside, staying in the job's own control group ("-")
+    [ "$OUT" != smoke ] || run=(uv run --no-project python "$SRC/crosscheck.py" "$out" - "${run[@]}")
+    "${run[@]}" >> "$R/console.txt" 2>&1 || rc=$?
     rm -rf "$w"
     return "$rc"
 }

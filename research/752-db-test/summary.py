@@ -65,6 +65,9 @@ def merge(runs):
             out[k] = "; ".join(v)
             continue
         out[k] = f"{n[len(n) // 2]:g} ({n[0]:g} to {n[-1]:g})"
+        if all("(+" in x for x in v):  # what the index adds: its own median
+            added = sorted(float(x.split("(+")[1].rstrip(")")) for x in v)
+            out[k] += f" +{added[len(added) // 2]:g}"
         if "/" in v[0]:  # p50/p99/max: each part on its own
             parts = [sorted(float(x.split("/")[i]) for x in v) for i in range(len(v[0].split("/")))]
             out[k] = "/".join(f"{p[len(p) // 2]:g}" for p in parts)
@@ -77,22 +80,31 @@ def main(paths):
     if len(groups) != 1:
         sys.exit("refused: lines of different versions or groups: " + "; ".join(str(dict(zip(GROUP, g))) for g in groups))
     print(dict(zip(GROUP, next(iter(groups)))))
-    baseline = next((r for r in rows if r["mode"] == "none"), None)
+    # one adapter build and one set of params for all runs of an engine
+    for e in {r["engine"] for r in rows}:
+        if len({(r["params"], r.get("adapter_hash")) for r in rows if r["engine"] == e}) != 1:
+            sys.exit(f"refused: the runs of {e} differ in params or adapter build")
+    # what an index adds is counted against the median of all baseline runs
+    baselines = [r for r in rows if r["mode"] == "none"]
     base = None
-    if baseline:
-        own = baseline["driver"]["rss_mb"]
-        ph = baseline["stream"]["phase"]
-        base = {
-            "rest MB": rss(baseline["rest"]) - own,
-            "build peak MB": baseline["build"]["phase"]["rss_peak_mb"] - own,
-            "writes peak MB": ph["rss_peak_mb"] - own,
-            "CPU user+sys s": ph["cpu_user_s"] + ph["cpu_system_s"] - ph["cpu_checks_s"],
-            "disk MB": baseline["size"]["disk_total_bytes"] / 1e6,
-            "written MB": ph["write_bytes"] / 1e6,
-        }
+    if baselines:
+
+        def figures(r):
+            own, ph = r["driver"]["rss_mb"], r["stream"]["phase"]
+            return {
+                "rest MB": rss(r["rest"]) - own,
+                "build peak MB": r["build"]["phase"]["rss_peak_mb"] - own,
+                "writes peak MB": ph["rss_peak_mb"] - own,
+                "CPU user+sys s": ph["cpu_user_s"] + ph["cpu_system_s"] - ph["cpu_checks_s"],
+                "disk MB": r["size"]["disk_total_bytes"] / 1e6,
+                "written MB": ph["write_bytes"] / 1e6,
+            }
+
+        each = [figures(r) for r in baselines]
+        base = {k: sorted(f[k] for f in each)[len(each) // 2] for k in each[0]}
     runs = {}
     for r in rows:
-        runs.setdefault(r["engine"], []).append(row(r, None if r is baseline else base))
+        runs.setdefault(r["engine"], []).append(row(r, None if r["mode"] == "none" else base))
     table = [merge(v) for v in runs.values()]
     print("\n| measure | " + " | ".join(f"{e} (n={len(v)})" for e, v in runs.items()) + " |")
     print("|---" * (len(runs) + 1) + "|")

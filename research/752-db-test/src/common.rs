@@ -116,7 +116,8 @@ fn metric(m: &str) -> Res<i32> {
 
 fn new_index(a: &Arc<Adapter>, cfg: &Config, rows: usize) -> Res<Index> {
     let mut p: Value = serde_json::from_str(&cfg.params)?;
-    p["capacity_hint"] = json!(rows * 2 + 10_000);
+    // room for the stream's growth and the rows added during a rebuild; the library test gives 1.05 of the most live rows
+    p["capacity_hint"] = json!(rows + (rows / 4).max(10_000));
     Ok(a.open(
         cfg.dim as u32,
         metric(&cfg.metric)?,

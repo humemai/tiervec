@@ -34,6 +34,8 @@ ONE = [
     ("search p50 ms (built)", "built.search.search.p50_ms", 1, 3),
     ("search p99 ms (built)", "built.search.search.p99_ms", 1, 3),
     ("recall (built)", "built.search.recall", 1, 3),
+    ("search p50 ms (grown from empty)", "from_empty.search.search.p50_ms", 1, 3),
+    ("recall (grown from empty)", "from_empty.search.recall", 1, 3),
     ("search p50 ms (grown after 10%)", "seeded.search.search.p50_ms", 1, 3),
     ("recall (grown after 10%)", "seeded.search.recall", 1, 3),
     ("rows in a graph (where the library says)", "built.stats.indexed_vectors", 1, 0),
@@ -63,6 +65,16 @@ MANY = [
     ("add p99 ms", "open.adds.add.p99_ms", 1, 3),
     ("maintain after adds ms", "open.adds.maintain_ms", 1, 0),
 ]
+
+
+def missed(r, path):
+    """Whether the search behind a search time ended the effort grid below the recall target."""
+    if path.startswith("open.search"):
+        return at(r, "open.target_met") is False
+    for tail in (".search.p50_ms", ".search.p99_ms"):
+        if path.endswith(tail):
+            return at(r, path.removesuffix(tail) + ".target_met") is False
+    return False
 
 
 def rows_of(path):
@@ -129,7 +141,8 @@ def table(results):
         runs[(test, core, name)].append(r)
         notes |= {(name, test, w, str(e)) for w, e in errors(r)}
     print("# Many small indexes: medians over the runs\n")
-    print("A dash: the library does not do that step (see the list below), or the figure was not measured.\n")
+    print("A dash: the library does not do that step (see the list below), or the figure was not measured.")
+    print("A star: that search did not reach the recall target at the largest effort, so its time does not compare with the others.\n")
     for test, core in sorted({(t, c) for t, c, _ in runs}):
         cols = ONE if test.startswith("one") else MANY
         names = sorted(n for t, c, n in runs if (t, c) == (test, core))
@@ -141,7 +154,8 @@ def table(results):
             for n in names:
                 v = [at(r, path) for r in runs[(test, core, n)]]
                 v = [x for x in v if isinstance(x, (int, float))]
-                cells.append(f"{statistics.median(v) * scale:.{digits}f}" if v else "-")
+                star = "*" if any(missed(r, path) for r in runs[(test, core, n)]) else ""
+                cells.append(f"{statistics.median(v) * scale:.{digits}f}{star}" if v else "-")
             print(f"| {title} | " + " | ".join(cells) + " |")
         print()
     if notes:

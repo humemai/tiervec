@@ -92,6 +92,7 @@ case "$OUT" in
     build)
         exec 9> "$WORK/build.lock"; flock -n 9 || fail "another build is going" 4
         export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
+        rm -f "$SRC/BUILT" # a build that fails leaves nothing that a run would take
         [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || fail "SHA is 40 hex digits" 2
         [ -d "$SRC/.git" ] || git clone -q "$REPO" "$SRC" || fail "cannot clone $REPO" 4
         git -C "$SRC" cat-file -e "$SHA^{commit}" 2> /dev/null || git -C "$SRC" fetch -q origin "$SHA" || fail "commit $SHA is not on $REPO" 4
@@ -144,6 +145,7 @@ case "$OUT" in
         claim "$core" "$mem"; env_start
         : > "$R/result.jsonl"; rc=0; lines=1
         w="$WORK/run/$OUT"; rm -rf "${w:?}"; mkdir -p "$w"
+        said=$(stat -c %s "$R/console.txt" 2> /dev/null || echo 0) # this attempt's output starts here
         case "$test" in
             one1k | one10k)
                 rows=1000; [ "$test" = one1k ] || rows=10000
@@ -158,7 +160,9 @@ case "$OUT" in
         oom="$(sed -n 's/^oom_kill //p' "$cg/memory.events" 2> /dev/null || true)"
         case "$rc" in 129 | 130 | 143) fail "killed from outside: not counted, run it again" 4 ;; 2) fail "the driver refused its arguments" 4 ;; esac
         [ "$rc" != 137 ] || [ "${oom:-0}" != 0 ] || fail "killed from outside: not counted, run it again" 4
-        if [ "$rc" != 0 ] && grep -E 'No space left on device|Disk quota exceeded|Input/output error' "$R/console.txt" > /dev/null; then
+        # the driver records a refused step and goes on, so a full or failing disk can be in the result of a run that exited 0
+        disk='No space left on device|Disk quota exceeded|Input/output error'
+        if grep -E "$disk" "$R/result.jsonl" > /dev/null || { [ "$rc" != 0 ] && tail -c "+$((said + 1))" "$R/console.txt" | grep -E "$disk" > /dev/null; }; then
             fail "the disk failed, not the library: not counted, run it again" 4
         fi
         # a crash of the program is the result of that run: counted, named by the summary, not repeated

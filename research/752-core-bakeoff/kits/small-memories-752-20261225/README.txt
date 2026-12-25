@@ -16,7 +16,7 @@ ONE INDEX (one1k, one10k): create empty 50 times; adds one by one from empty; ad
 library has); a bulk build of all rows; search on each of the three; save; bytes on disk (allocated); 20 cold reopens (every file synced and dropped from
 the page cache) with the first search, and recall after open.
 MANY (n100, n1000): first one process builds, saves, and closes each index of 1,000 rows. Then a fresh process drops the files from the page cache and
-opens all of them: own memory per index, threads and open files, time to open all, searches going round (two passes), then adds going round (100 to each
+opens all of them: own memory per index, threads and open files, time to open all, searches going round (two passes; the first pass figure is the first search of each index that the effort choice did not touch), then adds going round (100 to each
 of 100 indexes, 10 to each of 1,000), and an added row must be found by its own vector.
 
 WHAT EACH FIGURE COUNTS. Own memory: anonymous memory of the process plus resident pages of the files under the run's work folder (the indexes' own
@@ -41,4 +41,5 @@ LABELS. build, data, smoke (in this order), then <name>-<test>-<p|e>-r1..r3 in a
 tiervec-<version of versions.tsv>, or exact. Claims: cpu 2, one core type, memory_gb as MEM_<test> in config.env (a qdrant name: MEM_<test>_qdrant for n100 and n1000). The final kit's work folder must stay
 until the last run here (nothing in it is written).
 
-FILES. run_ab.sh, config.env, summary.py, settings.tsv, versions.tsv, README.txt (all in SHA256SUMS).
+FILES. run_ab.sh, config.env, summary.py, settings.tsv, README.txt (in SHA256SUMS), and versions.tsv (not in it: a new version may be added before its
+first run; OUT=build again records its adapter; a changed line needs a new name).

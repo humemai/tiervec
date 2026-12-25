@@ -49,7 +49,7 @@ for (metric, n, mix, arm), rs in sorted(groups.items()):
     if sl > 1_000_000: fails.append("slowest op")
     verdict = "misses: " + ", ".join(fails) if fails else "meets all"
     if no_rate:
-        verdict = "no fixed rate; " + verdict if fails else "no fixed rate (no other limit missed)"
+        verdict = "no fixed rate, not judged against 200/s" + ("; " + verdict if fails else "")
     print(f"| {metric} | {n} | {mix} | {arm} | {len(rs)} | {done} | {ops:.0f} | {"-" if rmin is None else f"{rmin:.3f}"} | {"-" if rend is None else f"{rend:.3f}"} | {ms(sp50)} / {ms(sp99)} | {ms(svp50)} / {ms(svp99)} | {ms(sl)} / {ms(sv)} | {verdict} |")
 
 print("\n## Per operation (service time, ms), cost and size\n")

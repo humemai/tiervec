@@ -18,8 +18,12 @@ pub(crate) fn range<T>(data: &[T], start: usize, len: usize) {
     {
         use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
         let bytes = len.saturating_mul(size_of::<T>());
-        let lines = bytes.div_ceil(LINE).clamp(1, MAX_LINES);
         let first = data.as_ptr().wrapping_add(start).cast::<i8>();
+        // the lines from the one of the first byte to the one of the last: a row that does not start on a line reaches into one more
+        // than its bytes alone would fill
+        let lines = (first.addr() % LINE + bytes)
+            .div_ceil(LINE)
+            .clamp(1, MAX_LINES);
         for l in 0..lines {
             // SAFETY: a prefetch is a hint, it reads no byte and faults on no address; sse is part of the x86-64 baseline
             unsafe { _mm_prefetch::<_MM_HINT_T0>(first.wrapping_add(l * LINE)) };

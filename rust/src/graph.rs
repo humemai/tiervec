@@ -485,6 +485,34 @@ pub mod walk_counts {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static TOTAL: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+    /// marks read by `passes`, and pushes onto the heap of candidates
+    static MORE: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+    static TRACING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static TRACE: std::sync::Mutex<Vec<(u8, u32)>> = std::sync::Mutex::new(Vec::new());
+
+    pub(crate) fn more(at: usize) {
+        MORE[at].fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// marks read by `passes` and pushes of candidates since the last call
+    pub fn take_more() -> [u64; 2] {
+        std::array::from_fn(|i| MORE[i].swap(0, Ordering::Relaxed))
+    }
+
+    /// records the rows that walks expand (kind 0), estimate on 1-bit records (1) and score on 8-bit codes (2)
+    pub fn trace(on: bool) -> Vec<(u8, u32)> {
+        TRACING.store(on, Ordering::Relaxed);
+        std::mem::take(&mut TRACE.lock().unwrap())
+    }
+
+    pub(crate) fn rows(kind: u8, rows: &[u32]) {
+        if TRACING.load(Ordering::Relaxed) {
+            TRACE
+                .lock()
+                .unwrap()
+                .extend(rows.iter().map(|&r| (kind, r)));
+        }
+    }
 
     pub(crate) fn add(at: usize, n: usize) {
         TOTAL[at].fetch_add(n as u64, Ordering::Relaxed);
@@ -494,6 +522,18 @@ pub mod walk_counts {
     pub fn take() -> [u64; 4] {
         std::array::from_fn(|i| TOTAL[i].swap(0, Ordering::Relaxed))
     }
+}
+
+#[inline(always)]
+fn count_more(_at: usize) {
+    #[cfg(feature = "walk-count")]
+    walk_counts::more(_at);
+}
+
+#[inline(always)]
+fn trace_rows(_kind: u8, _rows: &[u32]) {
+    #[cfg(feature = "walk-count")]
+    walk_counts::rows(_kind, _rows);
 }
 
 #[inline(always)]
@@ -561,8 +601,10 @@ impl Search<'_> {
     }
 
     fn passes(&self, row: usize) -> bool {
-        self.hidden.is_none_or(|h| !h.is_hidden(row))
-            && self.filter.is_none_or(|f| f.allows(self.seg.ids[row]))
+        self.hidden.is_none_or(|h| {
+            count_more(0);
+            !h.is_hidden(row)
+        }) && self.filter.is_none_or(|f| f.allows(self.seg.ids[row]))
     }
 
     /// the fp32 distance; smaller is nearer
@@ -881,6 +923,8 @@ impl Search<'_> {
             visited += pick.len();
             count_walk(0, 1);
             count_walk(2, pick.len());
+            trace_rows(0, &[c as u32]);
+            trace_rows(2, &pick);
             self.score_rows(&s.query, &pick, &mut dist);
             for (&x, &d) in pick.iter().zip(&dist) {
                 if s.results.len() < ef || s.results.top().is_some_and(|(key, _)| d < -key) {
@@ -965,6 +1009,8 @@ impl Search<'_> {
             visited += pick.len();
             count_walk(0, 1);
             count_walk(2, pick.len());
+            trace_rows(0, &[c as u32]);
+            trace_rows(2, &pick);
             self.score_rows(&s.query, &pick, &mut dist);
             for (&x, &d) in pick.iter().zip(&dist) {
                 sorted.insert(d, x);
@@ -1037,6 +1083,8 @@ impl Search<'_> {
             visited += pick.len();
             count_walk(0, 1);
             count_walk(2, pick.len());
+            trace_rows(0, &[c as u32]);
+            trace_rows(2, &pick);
             self.score_rows(&s.query, &pick, &mut dist);
             for (&x, &d) in pick.iter().zip(&dist) {
                 if s.results.len() < ef || s.results.top().is_some_and(|(key, _)| d < -key) {

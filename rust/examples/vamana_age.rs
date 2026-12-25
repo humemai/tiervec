@@ -192,7 +192,7 @@ impl Round {
     fn add(&mut self, t: &TieredIndex, id: i64, v: &[f32]) {
         t.add(id, v).unwrap();
         self.added += 1;
-        if self.added % 500 == 0 {
+        if self.added.is_multiple_of(500) {
             self.maintain(t);
         }
     }

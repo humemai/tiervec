@@ -90,6 +90,73 @@ impl TieredIndex {
             .sum()
     }
 
+    /// Research only: what a recorded walk (`walk_counts::trace`) touched in the largest segment: rows and dead rows per kind, the
+    /// length of the lists it expanded, and the distinct cache lines, 4 KiB pages and 2 MiB pages of the links, records and codes.
+    #[cfg(feature = "walk-count")]
+    #[doc(hidden)]
+    pub fn walk_shape(&self, trace: &[(u8, u32)]) -> String {
+        let w = lock(&self.write);
+        let p = w.segs.iter().max_by_key(|p| p.rows()).unwrap();
+        let seg = &p.segment;
+        let hidden = p.hidden_bits();
+        let one = seg.one_bit.load().as_ref().clone();
+        let (mut n, mut dead, mut listed) = ([0u64; 3], [0u64; 3], 0u64);
+        // links, 1-bit records, codes: lines, pages, huge pages
+        let mut touched: [[std::collections::HashSet<usize>; 3]; 3] = Default::default();
+        let mut mark = |what: usize, at: *const u8, len: usize| {
+            for (i, shift) in [6, 12, 21].into_iter().enumerate() {
+                for unit in at as usize >> shift..=(at as usize + len.max(1) - 1) >> shift {
+                    touched[what][i].insert(unit);
+                }
+            }
+        };
+        for &(kind, row) in trace {
+            let (k, r) = (kind as usize, row as usize);
+            n[k] += 1;
+            dead[k] += hidden[r >> 6] >> (r & 63) & 1;
+            if k == 0 {
+                let list = seg.links0(r);
+                listed += list.len() as u64;
+                mark(0, list.as_ptr().cast(), 4 * list.len());
+            } else if k == 1 {
+                if let Some(one) = one.as_ref() {
+                    let rec = one.rows.row(r);
+                    mark(1, rec.as_ptr(), rec.len());
+                }
+            } else if let Some(sq8) = seg.sq8.as_ref() {
+                mark(2, sq8.codes.row(r).as_ptr(), seg.info.dim);
+            }
+        }
+        let t: Vec<usize> = touched.iter().flatten().map(|s| s.len()).collect();
+        let rows: usize = w.segs.iter().map(|p| p.rows()).sum();
+        let gone = hidden
+            .iter()
+            .map(|x| x.count_ones() as usize)
+            .sum::<usize>();
+        format!(
+            "expanded {} dead_expanded {} list_len {:.2} est {} dead_est {} q8 {} dead_q8 {} link_lines {} link_pages {} link_huge {} rec_lines {} rec_pages {} rec_huge {} code_lines {} code_pages {} code_huge {} segments {} seg_rows {rows} big_rows {} big_dead {gone} grown {}",
+            n[0],
+            dead[0],
+            listed as f64 / n[0].max(1) as f64,
+            n[1],
+            dead[1],
+            n[2],
+            dead[2],
+            t[0],
+            t[1],
+            t[2],
+            t[3],
+            t[4],
+            t[5],
+            t[6],
+            t[7],
+            t[8],
+            w.segs.len(),
+            p.rows(),
+            u8::from(seg.grown.is_some()),
+        )
+    }
+
     /// The seal by growth, under the work lock. False when this seal cannot grow a graph, and then nothing was done.
     pub(super) fn seal_grown<V: RowVector>(
         &self,

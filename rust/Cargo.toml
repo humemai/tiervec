@@ -75,6 +75,8 @@ shuttle = "0.9.11"
 
 [dev-dependencies]
 proptest = "1.12.0"
+# research only (examples/vamana_slow.rs): the aging stream of the bake-off
+bakeoff-stream = { path = "../research/stream-common" }
 
 # the resting-memory driver of issue #164 (examples/mem164.rs): it opens a SQLite database, so it needs the adapter
 [[example]]
@@ -133,4 +135,8 @@ required-features = ["dist-count", "walk-count"]
 # research (tiervec#752): one graph over a long stream of replaced rows
 [[example]]
 name = "vamana_age"
+required-features = ["dist-count", "walk-count"]
+
+[[example]]
+name = "vamana_slow"
 required-features = ["dist-count", "walk-count"]

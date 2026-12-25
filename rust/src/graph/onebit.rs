@@ -186,6 +186,8 @@ impl Search<'_> {
             visited += pick.len();
             count_walk(0, 1);
             count_walk(1, pick.len());
+            trace_rows(0, &[c as u32]);
+            trace_rows(1, pick);
             if ask {
                 for &x in pick.iter() {
                     one.prefetch(x as usize);
@@ -220,6 +222,7 @@ impl Search<'_> {
                     need.push(x);
                 }
                 if candidate {
+                    count_more(1);
                     s.candidates.push(estimate, x);
                     asked += 1;
                     if passes {
@@ -240,6 +243,7 @@ impl Search<'_> {
                 }
             }
             count_walk(2, need.len());
+            trace_rows(2, need);
             if !need.is_empty() {
                 let mut dist = std::mem::take(&mut s.dist);
                 self.score_rows(&s.query, need, &mut dist);

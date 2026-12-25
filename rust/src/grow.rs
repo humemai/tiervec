@@ -8,6 +8,8 @@
 //! a normal segment file. The layer 0 links that led to the old vector are dropped; the upper layers keep theirs, which only guide the
 //! descent.
 
+pub(crate) mod delta;
+
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 
@@ -338,6 +340,103 @@ impl Segment {
         }
     }
 
+    /// This segment with room for `end` rows, as a growth and the replay of one (`delta.rs`) start: layer 0 in slots, the codes and the slots
+    /// in chunks that are shared until they are written, the new rows zero but for their levels, and `by_id` of the old rows only
+    /// (`index_new_rows` follows, once the new rows have their ids).
+    fn extended(&self, end: usize) -> Result<Segment, Error> {
+        let Some(q) = self.sq8.as_ref() else {
+            return Err(Error::Argument(
+                "a segment without codes cannot grow".into(),
+            ));
+        };
+        let n = self.info.n;
+        let mut links = self.slots();
+        let mut codes = q.codes.clone();
+        codes.own_last();
+        links.own_last();
+        let mut info = self.info.clone();
+        info.n = end;
+        let mut ids = Vec::with_capacity(end);
+        ids.extend_from_slice(&self.ids);
+        ids.resize(end, 0);
+        let mut versions = Vec::with_capacity(end);
+        versions.extend_from_slice(self.versions.as_deref().unwrap_or_default());
+        versions.resize(end, 0);
+        let mut level = Vec::with_capacity(end);
+        level.extend_from_slice(&self.level);
+        let mut up_idx = Vec::with_capacity(end);
+        up_idx.extend_from_slice(&self.up_idx);
+        let mut up_off = self.up_off.clone();
+        let up_edges = self.up_edges.clone();
+        let grown = |from: &[f32]| {
+            let mut to = Vec::with_capacity(end);
+            to.extend_from_slice(from);
+            to.resize(end, 0.0);
+            to
+        };
+        let (base, delta, norm) = (grown(&q.base), grown(&q.delta), grown(&q.norm));
+        for r in n..end {
+            let lv = level_of(info.seed, r as u64, info.m);
+            level.push(lv as u8);
+            if lv == 0 {
+                up_idx.push(-1);
+            } else {
+                up_idx.push(up_off.len() as i32);
+                up_off.extend(std::iter::repeat_n(up_edges.len() as u32, lv + 1));
+            }
+            codes.push_zeroed();
+            links.push_zeroed();
+        }
+        Ok(Segment {
+            info,
+            kernel: self.kernel,
+            ids,
+            versions: Some(versions),
+            by_id: self.by_id.clone(),
+            vectors: crate::mapped::Vectors::Codes,
+            level,
+            off0: Vec::new(),
+            edges0: Vec::new(),
+            up_idx,
+            up_off,
+            up_edges,
+            sq8: Some(Sq8 {
+                codes,
+                base,
+                delta,
+                norm,
+                mean: q.mean.clone(),
+            }),
+            rabitq: None,
+            one_bit: Cell::new(Arc::new(None)),
+            dropped_code_bytes: self.dropped_code_bytes,
+            grown: Some(links),
+        })
+    }
+
+    /// merges the rows from `n` on into the order by id
+    fn index_new_rows(&mut self, n: usize) {
+        let ids = &self.ids;
+        let mut new: Vec<u32> = (n as u32..self.info.n as u32).collect();
+        new.sort_unstable_by_key(|&r| ids[r as usize]);
+        let mut by_id = Vec::with_capacity(self.info.n);
+        let mut from = 0;
+        for r in new {
+            let to =
+                from + self.by_id[from..].partition_point(|&o| ids[o as usize] < ids[r as usize]);
+            by_id.extend_from_slice(&self.by_id[from..to]);
+            by_id.push(r);
+            from = to;
+        }
+        by_id.extend_from_slice(&self.by_id[from..]);
+        self.by_id = by_id;
+    }
+
+    /// the words of one slot of layer 0 of a grown segment
+    fn slot_width(&self) -> usize {
+        self.grown.as_ref().map_or(0, Rows::width)
+    }
+
     /// Gives every row that is not hidden and that no layer 0 list leads to a link from a near row: a pruned or a replaced list can have held
     /// the last one. The near row gives up its farthest link whose target keeps another, when its list is full (`GraphBuilder::force_into`).
     fn link_orphans(
@@ -451,90 +550,20 @@ impl Segment {
                 }
             }
         }
-        let mut links = self.slots();
-        let mut codes = q.codes.clone();
-        codes.own_last();
-        links.own_last();
-        let mut info = self.info.clone();
-        info.n = end;
-        let mut ids = Vec::with_capacity(end);
-        ids.extend_from_slice(&self.ids);
-        ids.resize(end, 0);
-        let mut versions = Vec::with_capacity(end);
-        versions.extend_from_slice(self.versions.as_deref().unwrap_or_default());
-        versions.resize(end, 0);
-        let mut level = Vec::with_capacity(end);
-        level.extend_from_slice(&self.level);
-        let mut up_idx = Vec::with_capacity(end);
-        up_idx.extend_from_slice(&self.up_idx);
-        let mut up_off = self.up_off.clone();
-        let up_edges = self.up_edges.clone();
-        let grown = |from: &[f32]| {
-            let mut to = Vec::with_capacity(end);
-            to.extend_from_slice(from);
-            to.resize(end, 0.0);
-            to
-        };
-        let (mut base, mut delta, mut norm) = (grown(&q.base), grown(&q.delta), grown(&q.norm));
-        for r in n..end {
-            let lv = level_of(info.seed, r as u64, info.m);
-            level.push(lv as u8);
-            if lv == 0 {
-                up_idx.push(-1);
-            } else {
-                up_idx.push(up_off.len() as i32);
-                up_off.extend(std::iter::repeat_n(up_edges.len() as u32, lv + 1));
-            }
-            codes.push_zeroed();
-            links.push_zeroed();
-        }
+        let mut out = self.extended(end)?;
+        let q_out = out.sq8.as_mut().expect("takes");
         for (&(id, ver, v), &r) in added.iter().zip(&at) {
             let r = r as usize;
-            let (b, d, nn) = quantize_about(&q.mean, info.metric, v, codes.row_mut(r));
-            (base[r], delta[r], norm[r]) = (b, d, nn);
-            ids[r] = id;
-            versions[r] = ver as i64;
-            info.ver_min = info.ver_min.min(ver as i64);
-            info.ver_max = info.ver_max.max(ver as i64);
+            let (b, d, nn) = quantize_about(&q.mean, out.info.metric, v, q_out.codes.row_mut(r));
+            (q_out.base[r], q_out.delta[r], q_out.norm[r]) = (b, d, nn);
+            out.ids[r] = id;
+            if let Some(versions) = &mut out.versions {
+                versions[r] = ver as i64;
+            }
+            out.info.ver_min = out.info.ver_min.min(ver as i64);
+            out.info.ver_max = out.info.ver_max.max(ver as i64);
         }
-        // the order by id, with the new rows merged into it
-        let mut new: Vec<u32> = (n as u32..end as u32).collect();
-        new.sort_unstable_by_key(|&r| ids[r as usize]);
-        let mut by_id = Vec::with_capacity(end);
-        let mut from = 0;
-        for r in new {
-            let to =
-                from + self.by_id[from..].partition_point(|&o| ids[o as usize] < ids[r as usize]);
-            by_id.extend_from_slice(&self.by_id[from..to]);
-            by_id.push(r);
-            from = to;
-        }
-        by_id.extend_from_slice(&self.by_id[from..]);
-        let mut out = Segment {
-            info,
-            kernel: self.kernel,
-            ids,
-            versions: Some(versions),
-            by_id,
-            vectors: crate::mapped::Vectors::Codes,
-            level,
-            off0: Vec::new(),
-            edges0: Vec::new(),
-            up_idx,
-            up_off,
-            up_edges,
-            sq8: Some(Sq8 {
-                codes,
-                base,
-                delta,
-                norm,
-                mean: q.mean.clone(),
-            }),
-            rabitq: None,
-            one_bit: Cell::new(Arc::new(None)),
-            dropped_code_bytes: self.dropped_code_bytes,
-            grown: Some(links),
-        };
+        out.index_new_rows(n);
         // the records of the base, with those of the rows that are written: the walks below then take them, as a search does
         if let (Some(records), Some(q)) = (records, &out.sq8) {
             let mut changed = reused.clone();

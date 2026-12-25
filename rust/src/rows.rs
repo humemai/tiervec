@@ -107,6 +107,17 @@ impl<T: Copy + Default> Rows<T> {
         (0..self.len).map(|r| self.row(r))
     }
 
+    /// the elements of one row
+    pub(crate) fn width(&self) -> usize {
+        self.width
+    }
+
+    /// whether `row` lies in one chunk that the two arrays share, so that it holds the same in both
+    pub(crate) fn shares_row(&self, other: &Rows<T>, row: usize) -> bool {
+        let (a, b) = (self.slot_of(row), other.slot_of(row));
+        a == b && Arc::ptr_eq(&self.chunks[a >> SHIFT], &other.chunks[b >> SHIFT])
+    }
+
     /// the bytes that the array holds: its chunks, with the removed rows that they still store, and the table of the slots
     pub(crate) fn held_bytes(&self) -> usize {
         debug_assert_eq!(self.elements, self.count_elements());

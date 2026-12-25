@@ -198,8 +198,13 @@ pub(crate) fn pick(segs: &[Shape], force: bool, cap: usize, cfg: &Config) -> Opt
 }
 
 /// `pick` for the in-memory tier, which under `MergeMode::Grow` keeps one graph: a segment beside the large one, which a seal during a
-/// compaction left, is folded into it at once. The SQLite adapter, which grows no graph, asks `pick`.
-fn pick_in_tier(segs: &[Shape], force: bool, cap: usize, cfg: &Config) -> Option<Vec<usize>> {
+/// compaction left, is folded into it at once. The SQLite adapter, which grows the graph of a segment in the same way, asks this too.
+pub(crate) fn pick_in_tier(
+    segs: &[Shape],
+    force: bool,
+    cap: usize,
+    cfg: &Config,
+) -> Option<Vec<usize>> {
     let fits = || segs.iter().map(Shape::live).sum::<usize>() <= cap;
     if !force && cfg.grows() && segs.len() >= 2 && fits() {
         return Some((0..segs.len()).collect());

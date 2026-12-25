@@ -540,3 +540,66 @@ fn a_checkpoint_of_a_grown_graph_fails_at_any_operation_and_keeps_a_generation()
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&copy);
 }
+
+#[test]
+fn a_delta_replays_its_growth_and_refuses_a_cut_or_changed_one() {
+    use crate::grow::delta::{apply, encode};
+    let t = TieredIndex::create_with(DIM, Metric::Cosine, config(), SumOrder::Scalar).unwrap();
+    for id in 0..600 {
+        t.add(id, &vector(id as u64)).unwrap();
+    }
+    t.seal_now().unwrap();
+    let part = lock(&t.write).segs[0].clone();
+    let base = &part.segment;
+    let image = |s: &crate::segment::Segment| {
+        let mut out = Vec::new();
+        s.emit_image::<()>(|b| {
+            out.extend_from_slice(b);
+            Ok(())
+        })
+        .unwrap();
+        out
+    };
+    // the rows of 20 ids are hidden and come back with new vectors, and 100 new rows come
+    let mut dead = vec![0u64; base.info().n.div_ceil(64)];
+    for id in 0..20 {
+        let r = base.row_of(id * 7).unwrap();
+        dead[r >> 6] |= 1 << (r & 63);
+    }
+    let rows: Vec<(i64, Vec<f32>)> = (0..20)
+        .map(|id| id * 7)
+        .chain(600..700)
+        .map(|id| (id, vector(5_000 + id as u64)))
+        .collect();
+    let added: Vec<crate::grow::Added<'_>> =
+        rows.iter().map(|(id, v)| (*id, 9, v.as_slice())).collect();
+    let (grown, taken) = base.grow(&added, &dead, 64, None, &|_| Ok(())).unwrap();
+    let delta = encode(base, &grown, &taken).unwrap();
+    let again = apply(base, &delta).unwrap();
+    assert!(
+        image(&again) == image(&grown),
+        "the replay gives another segment"
+    );
+    // a second growth, from the slots, and its replay on the replayed one
+    let added: Vec<crate::grow::Added<'_>> = (700..760)
+        .map(|id| (id, vector(id as u64)))
+        .collect::<Vec<_>>()
+        .leak()
+        .iter()
+        .map(|(id, v)| (*id, 10, v.as_slice()))
+        .collect();
+    let (second, taken) = grown.grow(&added, &[], 64, None, &|_| Ok(())).unwrap();
+    let next = encode(&grown, &second, &taken).unwrap();
+    assert!(image(&apply(&again, &next).unwrap()) == image(&second));
+    // cut, changed, and of another segment
+    for cut in [0, 3, 40, delta.len() / 2, delta.len() - 1] {
+        assert!(apply(base, &delta[..cut]).is_err(), "cut to {cut}");
+    }
+    for at in (0..delta.len()).step_by(97) {
+        let mut changed = delta.clone();
+        changed[at] ^= 4;
+        assert!(apply(base, &changed).is_err(), "changed at {at}");
+    }
+    assert!(apply(&grown, &delta).is_err());
+    assert!(apply(base, &next).is_err());
+}

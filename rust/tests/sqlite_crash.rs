@@ -40,6 +40,16 @@ fn config() -> Config {
     c
 }
 
+/// the loop's configuration, or the same with one graph that grows (`MergeMode::Grow`, which needs codes alone)
+fn loop_config(grow: bool) -> Config {
+    let mut c = config();
+    if grow {
+        (c.graph.sq8, c.graph.sq8_only) = (true, true);
+        c.merge_mode = tiervec::MergeMode::Grow;
+    }
+    c
+}
+
 fn open_db(path: &PathBuf) -> Connection {
     let c = Connection::open(path).unwrap();
     c.pragma_update(None, "journal_mode", "WAL").unwrap();
@@ -70,10 +80,11 @@ fn child_loops() {
         .parse()
         .unwrap();
     let mut c = open_db(&path);
+    let config = loop_config(std::env::var_os("TIERVEC_CHILD_GROW").is_some());
     let ix = if first == 0 {
-        SqliteIndex::create(&c, "v", DIM, Metric::L2, config()).unwrap()
+        SqliteIndex::create(&c, "v", DIM, Metric::L2, config).unwrap()
     } else {
-        SqliteIndex::open(&c, "v", config()).unwrap()
+        SqliteIndex::open(&c, "v", config).unwrap()
     };
     for s in first..i64::MAX {
         let tx = c.transaction().unwrap();
@@ -94,13 +105,13 @@ fn child_loops() {
     }
 }
 
-fn check(path: &PathBuf, reported: i64) -> i64 {
+fn check(path: &PathBuf, reported: i64, grow: bool) -> i64 {
     let c = open_db(path);
     let check: String = c
         .query_row("PRAGMA integrity_check", [], |r| r.get(0))
         .unwrap();
     assert_eq!(check, "ok");
-    let ix = SqliteIndex::open(&c, "v", config()).unwrap();
+    let ix = SqliteIndex::open(&c, "v", loop_config(grow)).unwrap();
     let len = ix.len(&c).unwrap();
     // step `reported` was committed (its line is printed after the commit); step `reported + 1` may be, when the kill came after its commit
     let steps = [reported + 1, reported + 2]
@@ -111,9 +122,22 @@ fn check(path: &PathBuf, reported: i64) -> i64 {
         });
     let live = expected(steps);
     let segments = ix.segment_count(&c).unwrap();
+    // a segment that has grown names its image in `_tv_base`, under an id of its own once it was written anew
+    let grown: bool = c
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'v_tv_base')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let image_of = if grown {
+        "coalesce((SELECT img FROM v_tv_base WHERE seg = s.id), s.id)"
+    } else {
+        "s.id"
+    };
     let images: i64 = c
         .query_row(
-            "SELECT count(DISTINCT seg) FROM v_tv_img WHERE seg IN (SELECT id FROM v_tv_seg)",
+            &format!("SELECT count(*) FROM v_tv_seg AS s WHERE EXISTS (SELECT 1 FROM v_tv_img WHERE seg = {image_of})"),
             [],
             |r| r.get(0),
         )
@@ -147,7 +171,20 @@ fn check(path: &PathBuf, reported: i64) -> i64 {
 #[test]
 #[cfg_attr(miri, ignore = "starts a process")]
 fn kills_leave_a_database_that_a_commit_or_nothing_host_would_hold() {
-    let path = std::env::temp_dir().join(format!("tiervec-sqlite-crash-{}.db", std::process::id()));
+    kill_loop(false);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "starts a process")]
+fn kills_leave_a_database_of_a_grown_graph_that_a_commit_or_nothing_host_would_hold() {
+    kill_loop(true);
+}
+
+fn kill_loop(grow: bool) {
+    let path = std::env::temp_dir().join(format!(
+        "tiervec-sqlite-crash-{}-{grow}.db",
+        std::process::id()
+    ));
     let clean = || {
         for suffix in ["", "-wal", "-shm", "-journal"] {
             let mut p = path.clone().into_os_string();
@@ -160,7 +197,11 @@ fn kills_leave_a_database_that_a_commit_or_nothing_host_would_hold() {
     let mut steps = 0;
     // after how many reported steps each kill falls, and a pause (ms) after the last line, so the kill lands in different phases
     for (after, pause) in [(1, 0), (4, 3), (7, 1), (6, 7), (9, 0), (5, 2)] {
-        let mut child = Command::new(&exe)
+        let mut command = Command::new(&exe);
+        if grow {
+            command.env("TIERVEC_CHILD_GROW", "1");
+        }
+        let mut child = command
             .args(["--exact", "child_loops", "--ignored", "--nocapture"])
             .env("TIERVEC_CHILD_DB", &path)
             .env("TIERVEC_CHILD_FIRST", steps.to_string())
@@ -184,7 +225,16 @@ fn kills_leave_a_database_that_a_commit_or_nothing_host_would_hold() {
                 reported = n.parse().unwrap();
             }
         }
-        steps = check(&path, reported);
+        steps = check(&path, reported, grow);
+    }
+    if grow {
+        assert!(
+            open_db(&path)
+                .query_row("SELECT count(*) FROM v_tv_base", [], |r| r.get::<_, i64>(0))
+                .unwrap()
+                > 0,
+            "the loop grew no graph"
+        );
     }
     clean();
 }

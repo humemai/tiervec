@@ -67,6 +67,11 @@
 //! reads (any snapshot) and builds, and [`SqliteIndex::publish`] writes the segment in one short step that is refused when the manifest
 //! `version` is no longer the one that the plan read.
 //!
+//! # `MergeMode::Grow`
+//!
+//! A seal links the tail into the graph of a segment and writes a delta of what changed, in two tables of its own, and `maintain` writes the
+//! segment as a new image when the deltas reach their share of it (`src/sqlite_grow.rs`).
+//!
 //! # The publish holds the write lock for a short time (issue #735)
 //!
 //! A segment image is large (a merge makes images of tens of megabytes), and a write transaction that carries it holds the write lock for as
@@ -152,8 +157,10 @@ use crate::segment::{Metric, Segment, f32_to_f16};
 use crate::source::VectorSource;
 use crate::sq8mean::{MeanSum, quantize_about};
 use crate::tail::{Scan, TailRef, TailWriter};
-use crate::tiered::merge::{Reuse, Shape, largest_of, pick, same_graph};
+use crate::tiered::merge::{Reuse, Shape, largest_of, pick_in_tier, same_graph};
+
 use crate::view::{normalize, stored_form};
+use grown::{Cached, DELTAS_MARK, Growth};
 
 /// The time of the parts of a search, for the test of tiervec#735 (feature `search-profile`; no host enables it). Each search adds its parts
 /// to a record; `report` prints, for the searches at or below the median and for the slowest 1%, the mean of each part.
@@ -719,6 +726,8 @@ pub struct SealPlan {
     segment: Arc<Segment>,
     /// set by `stage_seal`: the image is in the database already, and the publish hands `segment` to the handle (issue #745)
     staged: Option<Staged>,
+    /// set when `segment` is a segment of the index that was grown (`MergeMode::Grow`): its publish writes the delta and no image
+    growth: Option<Growth>,
 }
 
 impl SealPlan {
@@ -951,6 +960,7 @@ type Loaded = Vec<(i64, Arc<Segment>)>;
 /// A tiervec index stored in the tables of a SQLite database. The handle holds no connection and no lock: the segments that it has read
 /// are cached by id and `uid` (a segment is immutable), and every call checks the cache against the table of the connection that it is given.
 pub struct SqliteIndex {
+    name: String,
     t_manifest: String,
     t_seg: String,
     t_img: String,
@@ -968,7 +978,7 @@ pub struct SqliteIndex {
     /// the manifest has the column `stamp` and the triggers bump it: a search may keep what it read (see `Tag`). False for an index that
     /// was made before the stamp: it reads the tail again at every search
     stamped: bool,
-    cache: Mutex<HashMap<i64, (i64, Arc<Segment>)>>,
+    cache: Mutex<HashMap<i64, Cached>>,
     /// see [`SqliteIndex::set_insert_limit`]
     insert_limit: f64,
     /// what the last search of a stamped index read, with the tag of the snapshot it read it in (see `search`)
@@ -1217,6 +1227,7 @@ impl SqliteIndex {
         let [t_manifest, t_seg, t_img, t_del, t_vec] = table_names(name)?;
         let order = SumOrder::jvm_default();
         Ok(SqliteIndex {
+            name: name.to_string(),
             t_manifest,
             t_seg,
             t_img,
@@ -1758,7 +1769,7 @@ impl SqliteIndex {
         let mut cfg = cfg;
         cfg.graph.sq8_centered = Some(cfg.graph.decide_centered(metric, Some(held)));
         let wanted = cfg.fingerprint(dim, metric)?;
-        if wanted.text != stored {
+        if wanted.text != stored.strip_suffix(DELTAS_MARK).unwrap_or(&stored) {
             return Err(Error::Mismatch(format!(
                 "the index `{name}` was made with `{stored}`, not `{}`",
                 wanted.text
@@ -1918,6 +1929,11 @@ impl SqliteIndex {
                     ))
                     .into());
                 }
+            }
+            for table in ["base", "delta"] {
+                conn.execute_batch(&format!(
+                    "DROP TABLE IF EXISTS \"main\".\"{name}_tv_{table}\""
+                ))?;
             }
             for t in tables.iter().rev() {
                 conn.execute_batch(&format!("DROP TABLE IF EXISTS {t}"))?;
@@ -2173,9 +2189,12 @@ impl SqliteIndex {
         // the snapshot is read and released first: the graph is built with no read lock held, so a writer is not kept waiting (rollback-journal
         // mode); the publish check refuses a plan that a later write made stale
         let cache_before = cache_used(conn);
-        let read = reading(conn, || {
+        let (base, read) = reading(conn, || {
             self.check_instance(conn)?;
-            self.read_tail(conn)
+            let base = self.growth_base(conn)?;
+            // a growth takes the rows as floats: they are the tail, which is small
+            let read = self.read_tail(conn, base.is_some())?;
+            Ok((base, read))
         })?;
         // as in a merge: the page cache is not left to hold a second copy of the rows beside the build (issue #734)
         let scanned = read.as_ref().map_or(0, |t| t.rows.len() * self.dim * 4);
@@ -2192,6 +2211,32 @@ impl SqliteIndex {
         else {
             return Ok(None);
         };
+        let new_watermark = rows
+            .iter()
+            .map(|r| r.0)
+            .filter(|&id| id > watermark)
+            .max()
+            .unwrap_or(watermark);
+        let plan = |segment, growth| SealPlan {
+            source: self.t_vec.clone(),
+            instance,
+            version,
+            rows: rows.clone(),
+            hashes: hashes.clone(),
+            watermark,
+            new_watermark,
+            segment,
+            staged: None,
+            growth,
+        };
+        if let Some(base) = base
+            && codes.is_none()
+            && base.segment.info().n + rows.len() <= self.row_cap()
+        {
+            let (segment, growth) = self.plan_growth(base, &rows, &stored, during_build)?;
+            crate::trim::give_back_freed();
+            return Ok(Some(plan(segment, Some(growth))));
+        }
         let graph = self.cfg.graph;
         let mut builder =
             GraphBuilder::new(self.dim, self.metric, self.kernel, &self.build_graph())?;
@@ -2253,27 +2298,11 @@ impl SqliteIndex {
             )?
         };
         crate::trim::give_back_freed();
-        let new_watermark = rows
-            .iter()
-            .map(|r| r.0)
-            .filter(|&id| id > watermark)
-            .max()
-            .unwrap_or(watermark);
-        Ok(Some(SealPlan {
-            source: self.t_vec.clone(),
-            instance,
-            version,
-            rows,
-            hashes,
-            watermark,
-            new_watermark,
-            segment: Arc::new(segment),
-            staged: None,
-        }))
+        Ok(Some(plan(Arc::new(segment), None)))
     }
 
     /// the manifest and the tail rows as of the connection's snapshot, as owned values; `None` when the tail is empty
-    fn read_tail(&self, conn: &Connection) -> Result<Option<Tail>> {
+    fn read_tail(&self, conn: &Connection, floats: bool) -> Result<Option<Tail>> {
         let (version, watermark, instance): (i64, i64, i64) = conn.query_row(
             &format!(
                 "SELECT version, watermark, instance FROM {} WHERE k = 1",
@@ -2317,7 +2346,7 @@ impl SqliteIndex {
         };
         // a large tail: the page cache is let go of before the array of the rows is made, so that the cache and the array are not held
         // together (issue #734); the scan below then brings in a few megabytes at a time
-        let on_codes = self.codes_on_read();
+        let on_codes = self.codes_on_read() && !floats;
         release_for_array(conn, count * self.dim * if on_codes { 1 } else { 4 });
         let mut rows = Vec::with_capacity(count);
         let mut hashes = Vec::with_capacity(count);
@@ -2451,7 +2480,18 @@ impl SqliteIndex {
                 }
                 gone = self.refresh_changed(conn, plan)?;
             }
+            if let Some(growth) = &plan.growth
+                && !self.growth_current(conn, growth)?
+            {
+                return Ok(false);
+            }
             let seg: i64 = match &plan.staged {
+                _ if plan.growth.is_some() => {
+                    if !self.bump_version(conn)? {
+                        return Ok(false);
+                    }
+                    plan.growth.as_ref().map_or(0, |g| g.seg)
+                }
                 Some(staged) => {
                     // the image was written before this transaction: it must all be there (a cleanup of another handle may have taken it)
                     if !self.staged_intact(conn, staged)? {
@@ -2474,31 +2514,36 @@ impl SqliteIndex {
             };
             kill_point!("seal.bumped");
             if self.host.is_some() {
-                self.absorb_marks(conn, plan)?;
+                self.absorb_marks(conn, plan, plan.growth.as_ref().map(|g| g.seg))?;
                 self.new_marks_token(conn)?;
                 kill_point!("seal.marks_settled");
             }
+            // a statement that a host trigger turned into a no-op (`RAISE(IGNORE)`) changed no row: the publish is refused and rolled back
+            let uid: Option<i64> = match &plan.growth {
+                Some(growth) => {
+                    self.write_growth(conn, growth, &plan.rows, plan.segment.info().n)?
+                }
+                None => conn
+                    .query_row(
+                        &format!(
+                            "INSERT INTO {} (id, uid, n) VALUES (?1, random(), ?2) RETURNING uid",
+                            self.t_seg
+                        ),
+                        params![seg, plan.rows.len() as i64],
+                        |r| r.get(0),
+                    )
+                    .optional()?,
+            };
+            let Some(uid) = uid else {
+                return Ok(false);
+            };
             // a planned row that the host no longer has (an insert that was rolled back) is not in the segment's answer
             for &id in &gone {
                 self.hide(conn, seg, id)?;
             }
-            // a statement that a host trigger turned into a no-op (`RAISE(IGNORE)`) changed no row: the publish is refused and rolled back
-            let uid: Option<i64> = conn
-                .query_row(
-                    &format!(
-                        "INSERT INTO {} (id, uid, n) VALUES (?1, random(), ?2) RETURNING uid",
-                        self.t_seg
-                    ),
-                    params![seg, plan.rows.len() as i64],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            let Some(uid) = uid else {
-                return Ok(false);
-            };
             made = Some((seg, uid));
             kill_point!("seal.segment_row");
-            if plan.staged.is_none() {
+            if plan.staged.is_none() && plan.growth.is_none() {
                 self.write_image(conn, seg, &plan.segment, "seal")?;
             }
             if self.host.is_some() {
@@ -2525,7 +2570,7 @@ impl SqliteIndex {
         })?;
         // a publish that wrote the image itself leaves the segment to be read from the database
         if published
-            && plan.staged.is_some()
+            && (plan.staged.is_some() || plan.growth.is_some())
             && let Some((id, uid)) = made
         {
             self.hand_over(false, vec![(id, uid, Arc::clone(&plan.segment))]);
@@ -2621,7 +2666,7 @@ impl SqliteIndex {
     /// absorbed by the new segment, so they become marks on the older segments that hold a stale copy. A mark of a row that changed after the
     /// plan read it stays: it hides every segment, the new one included, and the tail scans the row from the host. A mark above the old
     /// watermark whose row is not in the plan belongs to a row that no segment holds, and goes.
-    fn absorb_marks(&self, conn: &Connection, plan: &SealPlan) -> Result<()> {
+    fn absorb_marks(&self, conn: &Connection, plan: &SealPlan, grows: Option<i64>) -> Result<()> {
         let planned: HashMap<i64, i64> = plan.rows.iter().copied().collect();
         let marks: HashMap<i64, i64> = {
             let mut st =
@@ -2644,8 +2689,9 @@ impl SqliteIndex {
             let old_segments = self.segments(conn, &mut || false)?.unwrap_or_default();
             for id in moved {
                 // only a segment that holds a copy needs the mark
+                // the segment that grows gives the row of the id its new vector: no mark there
                 for (s, segment) in &old_segments {
-                    if segment.row_of(id).is_some() {
+                    if grows != Some(*s) && segment.row_of(id).is_some() {
                         self.hide(conn, *s, id)?;
                     }
                 }
@@ -2940,14 +2986,14 @@ impl SqliteIndex {
     fn drop_unnamed_images(&self, conn: &Connection, below: i64, live: &[i64]) -> Result<()> {
         let live: Vec<String> = live.iter().map(i64::to_string).collect();
         let sql = format!(
-            "DELETE FROM {i} WHERE rowid IN (SELECT rowid FROM {i} WHERE seg NOT IN (SELECT id FROM {s}) AND seg NOT IN ({live}) AND seg < ?1 LIMIT 4) AND (SELECT instance FROM {m} WHERE k = 1) = ?2",
+            "DELETE FROM {i} WHERE rowid IN (SELECT rowid FROM {i} WHERE {unnamed} AND seg NOT IN ({live}) AND seg < ?1 LIMIT 4) AND (SELECT instance FROM {m} WHERE k = 1) = ?2",
+            unnamed = self.unnamed_image(conn)?,
             live = live.join(","),
             i = self.t_img,
-            s = self.t_seg,
             m = self.t_manifest
         );
         while conn.execute(&sql, params![below, self.instance])? > 0 {}
-        Ok(())
+        self.drop_deltas(conn)
     }
 
     /// Writes the image of `plan` to the database now, before `publish`, in transactions of at most `STAGE_BYTES` each, so that the publish
@@ -2963,7 +3009,8 @@ impl SqliteIndex {
                 Error::Argument("this plan was not built by this index handle".into()).into(),
             );
         }
-        if plan.staged.is_some() {
+        // a growth is published as its delta, which is small: there is no image to stage
+        if plan.staged.is_some() || plan.growth.is_some() {
             return Ok(true);
         }
         if !conn.is_autocommit() {
@@ -3074,7 +3121,7 @@ impl SqliteIndex {
         list.clear();
         list.extend(
             made.into_iter()
-                .filter(|(id, uid, _)| cache.get(id).is_none_or(|c| c.0 != *uid))
+                .filter(|(id, uid, _)| cache.get(id).is_none_or(|c| c.uid != *uid))
                 .take(HANDED_MAX),
         );
     }
@@ -3091,10 +3138,12 @@ impl SqliteIndex {
             return;
         }
         let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+        let Ok(unnamed) = self.unnamed_image(conn) else {
+            return;
+        };
         let sql = format!(
-            "DELETE FROM {i} WHERE rowid IN (SELECT rowid FROM {i} WHERE seg IN ({list}) AND seg NOT IN (SELECT id FROM {s}) LIMIT 4) AND (SELECT instance FROM {m} WHERE k = 1) = ?1",
+            "DELETE FROM {i} WHERE rowid IN (SELECT rowid FROM {i} WHERE seg IN ({list}) AND {unnamed} LIMIT 4) AND (SELECT instance FROM {m} WHERE k = 1) = ?1",
             i = self.t_img,
-            s = self.t_seg,
             m = self.t_manifest
         );
         let _guard = NoAutoCheckpoint::new(conn).ok().flatten();
@@ -3209,27 +3258,13 @@ impl SqliteIndex {
                 .collect::<std::result::Result<_, _>>()?
         };
         let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
-        cache.retain(|id, (uid, _)| ids.contains(&(*id, *uid)));
+        cache.retain(|id, _| ids.iter().any(|i| i.0 == *id));
         let mut out = Vec::with_capacity(ids.len());
         for (id, uid) in ids {
-            let segment = match cache.get(&id) {
-                Some((_, s)) => Arc::clone(s),
-                None => {
-                    if stop() {
-                        return Ok(None);
-                    }
-                    let s = match self.take_handed(id, uid) {
-                        Some(s) => s,
-                        None => {
-                            self.image_reads.fetch_add(1, Ordering::Relaxed);
-                            let image = self.read_image(conn, id)?;
-                            self.parse_image(id, image)?
-                        }
-                    };
-                    cache.insert(id, (uid, Arc::clone(&s)));
-                    s
-                }
-            };
+            if cache.get(&id).is_none_or(|c| c.uid != uid) && stop() {
+                return Ok(None);
+            }
+            let segment = self.load_segment(conn, &mut cache, id, uid)?;
             out.push((id, segment));
         }
         Ok(Some(out))
@@ -4536,7 +4571,7 @@ impl SqliteIndex {
             })
             .collect();
         // the whole selection of the file tier is taken: its rows are cut into segments of at most the cap afterwards
-        let Some(mut idx) = pick(&shapes, force, self.row_cap(), &self.cfg) else {
+        let Some(mut idx) = pick_in_tier(&shapes, force, self.row_cap(), &self.cfg) else {
             return Ok(None);
         };
         if idx.is_empty() {
@@ -4718,7 +4753,13 @@ impl SqliteIndex {
             same_graph: same_graph(segment, &self.cfg.graph),
             base_churn: self.churn_of(conn, *seg)?,
         };
-        let Some(churn) = reuse.churn(self.cfg.dead_fraction, self.insert_limit) else {
+        // under `Grow` a merge that is due copies the graph, whatever its hidden share: that is its compaction
+        let (dead_fraction, limit) = if self.cfg.grows() {
+            (1.0, f64::INFINITY)
+        } else {
+            (self.cfg.dead_fraction, self.insert_limit)
+        };
+        let Some(churn) = reuse.churn(dead_fraction, limit) else {
             return Ok(None);
         };
         Ok(Some(InsertBase {
@@ -4958,6 +4999,8 @@ impl SqliteIndex {
         let no_checkpoint = NoAutoCheckpoint::new(conn)?;
         // `(id, uid, segment)` of the outputs that carry their segment: handed to the handle when the publish has succeeded
         let mut handoff: Vec<(i64, i64, Arc<Segment>)> = Vec::new();
+        // the images under which the inputs that have grown lie
+        let mut images: Vec<i64> = plan.inputs.iter().map(|i| i.0).collect();
         let published = atomically_unless(conn, || {
             self.check_instance(conn)?;
             self.require_merge_columns(conn)?;
@@ -5043,6 +5086,9 @@ impl SqliteIndex {
                 &format!("DELETE FROM {} WHERE seg IN ({list})", self.t_del),
                 [],
             )?;
+            if self.has_deltas(conn)? {
+                images.extend(self.forget_bases(conn, &list)?);
+            }
             kill_point!("merge.inputs_removed");
             // the plan says what the merge did, not the mode of this handle: another handle may have made the plan or the inputs
             conn.execute(
@@ -5148,8 +5194,9 @@ impl SqliteIndex {
         // on an idle connection the inputs' images are deleted now, in small transactions; inside the host's transaction nothing is
         // deleted (a rollback would bring the segments back), and the next staging does it
         if conn.is_autocommit() {
-            let ids: Vec<i64> = plan.inputs.iter().map(|i| i.0).collect();
-            self.drop_images(conn, &ids);
+            self.drop_images(conn, &images);
+            // best effort, as the images: the next staging deletes what is left
+            let _ = self.drop_deltas(conn);
         }
         Ok(true)
     }
@@ -5209,12 +5256,21 @@ impl SqliteIndex {
         if self.settle_due(conn)? && self.settle(conn)? {
             done.settled += 1;
         }
+        // deltas that have grown to their share of the image are folded into a new one (counted as a merge: the hosts go on until
+        // nothing is done)
+        if self.compact_deltas(conn)? {
+            done.merged += 1;
+        }
         if done.sealed + done.merged + done.settled > 0 {
             self.checkpoint_wal(conn)?;
         }
         Ok(done)
     }
 }
+
+// after `kill_point!`, which it uses
+#[path = "sqlite_grow.rs"]
+mod grown;
 
 #[cfg(all(test, unix))]
 #[path = "sqlite_diag.rs"]

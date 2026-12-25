@@ -1,0 +1,669 @@
+//! `MergeMode::Grow` in the SQLite adapter: a seal grows the graph of a segment and writes a delta of what it changed. What is checked: the
+//! answers are those of the live rows, also from a handle that opens the database anew; an older snapshot keeps its own vectors; a delta
+//! that is cut, changed or gone is an error; the image is written anew when the deltas reach their share; and an index changes between the
+//! modes without a step of its own.
+#![cfg(feature = "sqlite")]
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use rusqlite::Connection;
+use tiervec::{Config, MergeMode, Metric, Scratch, SearchParams, SqliteIndex};
+
+const DIM: usize = 24;
+
+fn vector(i: u64) -> Vec<f32> {
+    let mut x = i.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xD1B5_4A32_D192_ED03;
+    (0..DIM)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            ((x >> 40) as f32 / (1u64 << 24) as f32) - 0.5
+        })
+        .collect()
+}
+
+fn blob(v: &[f32]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+
+fn config(mode: MergeMode) -> Config {
+    let mut c = Config::defaults();
+    c.graph.sq8 = true;
+    c.graph.sq8_only = true;
+    c.graph.m = 8;
+    c.graph.ef_construction = 64;
+    c.build_threads = 1;
+    c.tail_limit = 50;
+    c.merge_mode = mode;
+    c
+}
+
+struct Db(PathBuf);
+
+impl Db {
+    fn new(name: &str) -> Db {
+        let db = Db(std::env::temp_dir().join(format!(
+            "tiervec-sqlite-grow-{name}-{}.db",
+            std::process::id()
+        )));
+        db.remove();
+        db
+    }
+
+    fn open(&self) -> Connection {
+        let c = Connection::open(&self.0).unwrap();
+        c.pragma_update(None, "journal_mode", "WAL").unwrap();
+        c.pragma_update(None, "synchronous", "NORMAL").unwrap();
+        c.busy_timeout(std::time::Duration::from_secs(30)).unwrap();
+        c
+    }
+
+    fn remove(&self) {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let mut p = self.0.clone().into_os_string();
+            p.push(suffix);
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+impl Drop for Db {
+    fn drop(&mut self) {
+        self.remove();
+    }
+}
+
+struct World {
+    hosted: bool,
+    db: Db,
+    conn: Connection,
+    ix: SqliteIndex,
+    /// id and the number its vector was made from
+    live: BTreeMap<i64, u64>,
+    /// the state of the stream of changes: no two writes of a run get the same vector
+    x: u64,
+}
+
+impl World {
+    fn new(name: &str, hosted: bool, mode: MergeMode) -> World {
+        let db = Db::new(&format!("{name}-{hosted}"));
+        let conn = db.open();
+        let ix = if hosted {
+            conn.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)")
+                .unwrap();
+            SqliteIndex::create_over(&conn, "x", "h", "v", DIM, Metric::Cosine, config(mode))
+                .unwrap()
+        } else {
+            SqliteIndex::create(&conn, "x", DIM, Metric::Cosine, config(mode)).unwrap()
+        };
+        World {
+            hosted,
+            db,
+            conn,
+            ix,
+            live: BTreeMap::new(),
+            x: 7,
+        }
+    }
+
+    fn put(&mut self, id: i64, seed: u64) {
+        let v = vector(seed);
+        if self.hosted {
+            self.conn
+                .execute(
+                    "INSERT INTO h (id, v) VALUES (?1, ?2) ON CONFLICT (id) DO UPDATE SET v = excluded.v",
+                    rusqlite::params![id, blob(&v)],
+                )
+                .unwrap();
+        } else {
+            self.ix.add(&self.conn, id, &v).unwrap();
+        }
+        self.live.insert(id, seed);
+    }
+
+    fn remove(&mut self, id: i64) {
+        if self.hosted {
+            self.conn
+                .execute("DELETE FROM h WHERE id = ?1", [id])
+                .unwrap();
+        } else {
+            assert!(self.ix.delete(&self.conn, id).unwrap());
+        }
+        assert!(self.live.remove(&id).is_some());
+    }
+
+    /// `rounds` of `writes` changes each (new rows, updates, deletes, and ids that come back), `maintain` after each
+    fn churn(&mut self, rounds: u64, writes: u64, check_every: u64) {
+        let mut next = self.live.keys().last().map_or(0, |&k| k + 1);
+        for round in 0..rounds {
+            for _ in 0..writes {
+                self.x = self.x.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let x = self.x;
+                let held = self
+                    .live
+                    .keys()
+                    .nth((x >> 33) as usize % self.live.len().max(1));
+                match (x % 10, held.copied()) {
+                    (0..=2, Some(id)) => self.put(id, x >> 8),
+                    (3, Some(id)) => self.remove(id),
+                    // deleted and written again before any seal: it takes its row back
+                    (4, Some(id)) => {
+                        self.remove(id);
+                        self.put(id, x >> 8);
+                    }
+                    _ => {
+                        self.put(next, x >> 8);
+                        next += 1;
+                    }
+                }
+            }
+            self.ix.maintain(&self.conn).unwrap();
+            if round % check_every == 0 {
+                self.check(&self.conn, &self.ix);
+            }
+        }
+    }
+
+    /// the live rows are found by their own vectors, with the score of the vector that they hold now, and no other row is returned
+    fn check(&self, conn: &Connection, ix: &SqliteIndex) {
+        let mut scratch = Scratch::new();
+        let (mut found, mut asked) = (0, 0);
+        for (&id, &seed) in self.live.iter().step_by(3) {
+            let hits = ix
+                .search(
+                    conn,
+                    &vector(seed),
+                    &SearchParams::new(5, 400).compact_ef(400),
+                    &mut scratch,
+                )
+                .unwrap();
+            assert!(
+                hits.iter().all(|h| self.live.contains_key(&h.id)),
+                "a row that is gone"
+            );
+            asked += 1;
+            found += usize::from(hits.first().is_some_and(|h| h.id == id && h.score > 0.99));
+        }
+        assert!(
+            found * 100 >= asked * 98,
+            "{found} of {asked} rows found by their vectors"
+        );
+        assert_eq!(ix.len(conn).unwrap(), self.live.len());
+    }
+
+    fn scalar(&self, sql: &str) -> i64 {
+        self.conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    fn fingerprint(&self) -> String {
+        self.conn
+            .query_row("SELECT fingerprint FROM x_tv_manifest", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn filled(name: &str, hosted: bool, mode: MergeMode, rows: i64) -> World {
+        let mut w = World::new(name, hosted, mode);
+        for id in 0..rows {
+            w.put(id, id as u64);
+        }
+        assert!(w.ix.seal(&w.conn).unwrap());
+        w
+    }
+}
+
+#[test]
+fn a_graph_grows_under_writes_and_a_new_handle_reads_it() {
+    for hosted in [true, false] {
+        let mut w = World::filled("model", hosted, MergeMode::Grow, 600);
+        let image_parts = w.scalar("SELECT count(*) FROM x_tv_img");
+        let before = w.fingerprint();
+        w.put(1000, 1000);
+        for id in 1001..1060 {
+            w.put(id, id as u64);
+        }
+        w.ix.maintain(&w.conn).unwrap();
+        // the growth wrote a delta and no image
+        assert_eq!(w.ix.segment_count(&w.conn).unwrap(), 1);
+        assert_eq!(w.scalar("SELECT count(*) FROM x_tv_img"), image_parts);
+        assert_eq!(w.scalar("SELECT count(DISTINCT seq) FROM x_tv_delta"), 1);
+        assert!(w.fingerprint().starts_with(&before) && w.fingerprint().contains(";deltas="));
+        w.check(&w.conn, &w.ix);
+        let reader = w.db.open();
+        let second = SqliteIndex::open(&reader, "x", config(MergeMode::Grow)).unwrap();
+        w.check(&reader, &second);
+        // the second handle holds a segment now and takes the deltas that follow
+        let reads = second.image_reads();
+        w.churn(12, 60, 3);
+        w.check(&reader, &second);
+        let third = SqliteIndex::open(&reader, "x", config(MergeMode::Grow)).unwrap();
+        w.check(&reader, &third);
+        assert!(
+            second.image_reads() <= reads + w.scalar("SELECT next_seg FROM x_tv_manifest") as u64
+        );
+        SqliteIndex::drop_index(&w.conn, "x").unwrap();
+        assert_eq!(
+            w.scalar("SELECT count(*) FROM sqlite_master WHERE name LIKE 'x_tv_%'"),
+            0
+        );
+    }
+}
+
+#[test]
+fn deltas_that_reach_their_share_are_folded_into_a_new_image() {
+    for hosted in [true, false] {
+        let mut w = World::filled("fold", hosted, MergeMode::Grow, 500);
+        let mut folded = false;
+        for round in 0..40 {
+            w.churn(1, 60, 100);
+            folded = w
+                .scalar("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'x_tv_base')")
+                == 1
+                && w.scalar("SELECT count(*) FROM x_tv_base WHERE img <> seg") > 0;
+            if folded {
+                assert!(round > 0);
+                break;
+            }
+        }
+        assert!(folded, "no image was written anew");
+        // nothing that no one names is left
+        assert_eq!(
+            w.scalar("SELECT count(*) FROM x_tv_img WHERE seg NOT IN (SELECT img FROM x_tv_base) AND (seg NOT IN (SELECT id FROM x_tv_seg) OR seg IN (SELECT seg FROM x_tv_base))"),
+            0
+        );
+        assert_eq!(
+            w.scalar("SELECT count(*) FROM x_tv_delta AS d WHERE d.seg NOT IN (SELECT id FROM x_tv_seg) OR d.seq <= (SELECT seq FROM x_tv_base AS b WHERE b.seg = d.seg)"),
+            0
+        );
+        let reader = w.db.open();
+        let second = SqliteIndex::open(&reader, "x", config(MergeMode::Grow)).unwrap();
+        w.check(&reader, &second);
+        w.churn(6, 60, 2);
+        w.check(&reader, &second);
+    }
+}
+
+/// The id of row 7 gets a new vector, and the growth puts it in the row that the old one had. A search on a snapshot from before, on the
+/// handle that grew the graph or on one that is opened under that snapshot, scores the old vector.
+#[test]
+fn an_older_snapshot_keeps_the_old_vector_of_a_row_that_is_taken_again() {
+    for hosted in [true, false] {
+        let mut w = World::filled("snapshot", hosted, MergeMode::Grow, 400);
+        // a delta before the snapshot, so that the snapshot holds one too
+        for id in 400..460 {
+            w.put(id, id as u64);
+        }
+        w.ix.maintain(&w.conn).unwrap();
+        let params = SearchParams::new(1, 400).compact_ef(400);
+        let score = |conn: &Connection, ix: &SqliteIndex, seed: u64| {
+            let hits = ix
+                .search(conn, &vector(seed), &params, &mut Scratch::new())
+                .unwrap();
+            (hits[0].id, hits[0].score.to_bits())
+        };
+        let old = w.db.open();
+        old.execute_batch("BEGIN").unwrap();
+        let before = score(&old, &w.ix, 7);
+        assert_eq!(before.0, 7);
+        let after_seed = 90_000;
+        w.put(7, after_seed);
+        for id in 460..520 {
+            w.put(id, id as u64);
+        }
+        let segments = w.ix.segment_count(&w.conn).unwrap();
+        w.ix.maintain(&w.conn).unwrap();
+        assert_eq!(w.ix.segment_count(&w.conn).unwrap(), segments);
+        let new = score(&w.conn, &w.ix, after_seed);
+        assert_eq!(new.0, 7);
+        assert_eq!(score(&old, &w.ix, 7), before, "the handle that grew");
+        let reopened = SqliteIndex::open(&old, "x", config(MergeMode::Grow)).unwrap();
+        assert_eq!(score(&old, &reopened, 7), before, "a reopened handle");
+        assert_ne!(score(&old, &reopened, after_seed).0, 7);
+        assert_eq!(score(&w.conn, &reopened, after_seed), new);
+        assert_eq!(score(&w.conn, &w.ix, after_seed), new);
+        assert_eq!(score(&old, &reopened, 7), before);
+        old.execute_batch("COMMIT").unwrap();
+        assert_eq!(score(&old, &reopened, after_seed), new);
+    }
+}
+
+#[test]
+fn a_delta_that_is_cut_changed_or_gone_is_an_error() {
+    let mut w = World::filled("damage", true, MergeMode::Grow, 400);
+    for round in 0..3 {
+        for id in 0..60 {
+            w.put(1000 * (round + 1) + id, (1000 * (round + 1) + id) as u64);
+        }
+        // a seal and not `maintain`, which would fold the deltas away
+        assert!(w.ix.seal(&w.conn).unwrap());
+    }
+    assert_eq!(w.scalar("SELECT count(DISTINCT seq) FROM x_tv_delta"), 3);
+    let damaged = |sql: &str, says: &str| {
+        w.conn.execute_batch("BEGIN").unwrap();
+        assert!(w.conn.execute(sql, []).unwrap() > 0, "{sql}");
+        let fresh = SqliteIndex::open(&w.conn, "x", config(MergeMode::Grow)).unwrap();
+        let e = fresh
+            .search(
+                &w.conn,
+                &vector(1),
+                &SearchParams::new(5, 100),
+                &mut Scratch::new(),
+            )
+            .expect_err(sql)
+            .to_string();
+        assert!(e.contains(says), "{sql}: {e}");
+        w.conn.execute_batch("ROLLBACK").unwrap();
+    };
+    damaged(
+        "UPDATE x_tv_delta SET bytes = substr(bytes, 1, length(bytes) - 5) WHERE seq = 2",
+        "checksum",
+    );
+    damaged(
+        "UPDATE x_tv_delta SET bytes = CAST(substr(bytes, 1, 100) || x'00' || substr(bytes, 102) AS BLOB) WHERE seq = 1 AND substr(bytes, 101, 1) <> x'00'",
+        "checksum",
+    );
+    damaged("DELETE FROM x_tv_delta WHERE seq = 1", "missing");
+    damaged("DELETE FROM x_tv_delta WHERE seq = 2", "missing");
+    damaged("DELETE FROM x_tv_delta WHERE seq = 3", "do not reach");
+    w.check(&w.conn, &w.ix);
+}
+
+#[test]
+fn an_index_changes_between_the_modes() {
+    for hosted in [true, false] {
+        // made and filled under INSERT: the tables and the fingerprint of the other modes
+        let mut w = World::filled("modes", hosted, MergeMode::Insert, 500);
+        let before = w.fingerprint();
+        w.churn(3, 60, 1);
+        assert_eq!(w.fingerprint(), before);
+        assert_eq!(
+            w.scalar(
+                "SELECT count(*) FROM sqlite_master WHERE name IN ('x_tv_delta', 'x_tv_base')"
+            ),
+            0
+        );
+        w.ix = SqliteIndex::open(&w.conn, "x", config(MergeMode::Grow)).unwrap();
+        w.churn(8, 60, 2);
+        assert!(w.fingerprint().contains(";deltas="));
+        w.ix = SqliteIndex::open(&w.conn, "x", config(MergeMode::Insert)).unwrap();
+        w.check(&w.conn, &w.ix);
+        w.churn(12, 60, 3);
+        w.ix.merge_now(&w.conn).unwrap();
+        w.check(&w.conn, &w.ix);
+        w.ix = SqliteIndex::open(&w.conn, "x", config(MergeMode::Grow)).unwrap();
+        w.churn(6, 60, 2);
+    }
+}
+
+#[test]
+fn a_growth_that_is_rolled_back_leaves_the_index_as_it_was() {
+    for hosted in [true, false] {
+        let mut w = World::filled("rollback", hosted, MergeMode::Grow, 400);
+        for id in 400..460 {
+            w.put(id, id as u64);
+        }
+        w.ix.maintain(&w.conn).unwrap();
+        for id in 0..60 {
+            w.put(id, 5000 + id as u64);
+        }
+        w.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(w.ix.seal(&w.conn).unwrap());
+        w.check(&w.conn, &w.ix);
+        w.conn.execute_batch("ROLLBACK").unwrap();
+        w.check(&w.conn, &w.ix);
+        w.ix.maintain(&w.conn).unwrap();
+        w.check(&w.conn, &w.ix);
+    }
+}
+
+#[test]
+fn searches_and_writes_go_on_beside_growths_and_folds() {
+    let w = World::filled("beside", true, MergeMode::Grow, 500);
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let ix = &w.ix;
+    let db = &w.db;
+    std::thread::scope(|s| {
+        for _ in 0..2 {
+            s.spawn(|| {
+                let c = db.open();
+                let mut scratch = Scratch::new();
+                let mut q = 0;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    q = (q + 1) % 200;
+                    // the first 200 rows are never written: each is found by its vector in every snapshot
+                    let hits = ix
+                        .search(
+                            &c,
+                            &vector(q),
+                            &SearchParams::new(3, 300).compact_ef(300),
+                            &mut scratch,
+                        )
+                        .unwrap();
+                    assert_eq!(hits[0].id, q as i64);
+                }
+            });
+        }
+        s.spawn(|| {
+            let c = db.open();
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                ix.maintain(&c).unwrap();
+            }
+        });
+        let c = db.open();
+        for i in 0..6000i64 {
+            let id = 200 + i % 900;
+            c.execute(
+                "INSERT INTO h (id, v) VALUES (?1, ?2) ON CONFLICT (id) DO UPDATE SET v = excluded.v",
+                rusqlite::params![id, blob(&vector((10_000 + i) as u64))],
+            )
+            .unwrap();
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    w.ix.maintain(&w.conn).unwrap();
+}
+
+/// A process that is killed inside a growth or a compaction (the harness of `tests/sqlite_crash.rs`): the reopened database answers as it
+/// did before the call, or, after the commit, as the call that ran to its end, and the same call then runs.
+#[cfg(all(feature = "kill-points", unix))]
+mod steps {
+    use super::*;
+    use rusqlite::limits::Limit;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{Command, Stdio};
+
+    /// values of at most 2048 bytes, so that an image and a delta are several parts
+    fn small(db: &Db) -> Connection {
+        let c = db.open();
+        c.set_limit(Limit::SQLITE_LIMIT_LENGTH, 2048).unwrap();
+        c
+    }
+
+    /// a segment of 300 rows and 40 changes in the tail; with `deltas`, growths first until the deltas have passed their share of the image
+    fn setup(name: &str, hosted: bool, deltas: bool) -> World {
+        let mut w = World::new(name, hosted, MergeMode::Grow);
+        w.conn = small(&w.db);
+        for id in 0..300 {
+            w.put(id, id as u64);
+        }
+        assert!(w.ix.seal(&w.conn).unwrap());
+        let mut next = 300;
+        let mut more = |w: &mut World| {
+            for _ in 0..38 {
+                w.put(next, next as u64);
+                next += 1;
+            }
+            w.put(next % 290, 90_000 + next as u64);
+            w.remove(next % 280 + 1);
+        };
+        if deltas {
+            for _ in 0..5 {
+                more(&mut w);
+                assert!(w.ix.seal(&w.conn).unwrap());
+            }
+        }
+        more(&mut w);
+        w
+    }
+
+    #[test]
+    #[ignore = "run by the test that starts a child process"]
+    fn child() {
+        let path = PathBuf::from(std::env::var("TIERVEC_CHILD_DB").unwrap());
+        let op = std::env::var("TIERVEC_CHILD_OP").unwrap();
+        let db = std::mem::ManuallyDrop::new(Db(path));
+        let mut c = small(&db);
+        let ix = SqliteIndex::open(&c, "x", config(MergeMode::Grow)).unwrap();
+        match op.as_str() {
+            "grow" => assert!(ix.seal(&c).unwrap()),
+            "grow_in_transaction" => {
+                let tx = c.transaction().unwrap();
+                assert!(ix.seal(&tx).unwrap());
+                tx.commit().unwrap();
+            }
+            "compact" => assert!(ix.compact_deltas(&c).unwrap()),
+            other => panic!("{other}"),
+        }
+    }
+
+    fn kill_at(db: &Db, op: &str, point: &str) -> bool {
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "steps::child", "--ignored", "--nocapture"])
+            .env("TIERVEC_CHILD_DB", &db.0)
+            .env("TIERVEC_CHILD_OP", op)
+            .env("TIERVEC_KILL_AT", point)
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .status()
+            .unwrap();
+        match status.signal() {
+            Some(libc::SIGKILL) => true,
+            Some(s) => panic!("{op} at {point}: killed by signal {s}"),
+            None => {
+                assert!(
+                    status.success(),
+                    "{op} at {point}: the child failed: {status}"
+                );
+                false
+            }
+        }
+    }
+
+    /// what a new handle reads: the number of rows, the tail, and the answers with their scores
+    fn state(db: &Db) -> String {
+        let c = small(db);
+        let ok: String = c
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ok, "ok");
+        let ix = SqliteIndex::open(&c, "x", config(MergeMode::Grow)).unwrap();
+        let mut scratch = Scratch::new();
+        let answers: Vec<String> = (0..100u64)
+            .map(|q| {
+                let hits = ix
+                    .search(
+                        &c,
+                        &vector(q * 5),
+                        &SearchParams::new(5, 400).compact_ef(400),
+                        &mut scratch,
+                    )
+                    .unwrap();
+                format!(
+                    "{:?}",
+                    hits.iter()
+                        .map(|h| (h.id, h.score.to_bits()))
+                        .collect::<Vec<_>>()
+                )
+            })
+            .collect();
+        format!(
+            "len {} tail {} {}",
+            ix.len(&c).unwrap(),
+            ix.tail_rows(&c).unwrap(),
+            answers.join(";")
+        )
+    }
+
+    fn check_after(w: &World) {
+        let c = small(&w.db);
+        let ix = SqliteIndex::open(&c, "x", config(MergeMode::Grow)).unwrap();
+        w.check(&c, &ix);
+    }
+
+    #[test]
+    fn a_kill_at_each_step_of_a_growth_leaves_the_state_before_the_call() {
+        for hosted in [true, false] {
+            for op in ["grow", "grow_in_transaction"] {
+                // the first growth of an index also makes the tables of the deltas; a later one finds them
+                for deltas in [false, true] {
+                    let w = setup(&format!("kill-{op}-{deltas}"), hosted, deltas);
+                    let before = state(&w.db);
+                    let mut points = vec!["seal.bumped", "seal.end"];
+                    if hosted {
+                        points.push("seal.marks_settled");
+                    }
+                    points.extend([
+                        "grow.delta_part.0",
+                        "grow.delta_part.1",
+                        "grow.delta_part.2",
+                    ]);
+                    for point in points {
+                        assert!(
+                            kill_at(&w.db, op, point),
+                            "{op} (hosted {hosted}) never reached {point}"
+                        );
+                        assert_eq!(state(&w.db), before, "{op} (hosted {hosted}) at {point}");
+                    }
+                    assert!(!kill_at(&w.db, op, "none"));
+                    assert_ne!(state(&w.db), before);
+                    check_after(&w);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_kill_at_each_step_of_a_compaction_changes_no_answer() {
+        for hosted in [true, false] {
+            let w = setup("kill-compact", hosted, true);
+            // the tail stays a tail: a compaction folds what the segment holds
+            let before = state(&w.db);
+            let images = |w: &World| {
+                w.scalar("SELECT count(*) FROM x_tv_img WHERE seg NOT IN (SELECT img FROM x_tv_base) AND seg NOT IN (SELECT id FROM x_tv_seg)")
+            };
+            for point in [
+                "rebase.reserved",
+                "rebase.image_part.0",
+                "rebase.image_part.3",
+                "rebase.staged",
+                "rebase.repointed",
+                "rebase.published",
+            ] {
+                assert!(
+                    kill_at(&w.db, "compact", point),
+                    "(hosted {hosted}) never reached {point}"
+                );
+                assert_eq!(state(&w.db), before, "(hosted {hosted}) at {point}");
+                if point == "rebase.published" {
+                    break;
+                }
+                assert_eq!(
+                    w.scalar("SELECT count(*) FROM x_tv_base WHERE img <> seg"),
+                    0
+                );
+            }
+            assert_eq!(
+                w.scalar("SELECT count(*) FROM x_tv_base WHERE img <> seg"),
+                1
+            );
+            // what the kills left behind goes with the next staging
+            assert!(w.ix.seal(&w.conn).unwrap());
+            w.ix.maintain(&w.conn).unwrap();
+            let mut w = w;
+            w.churn(8, 60, 2);
+            assert_eq!(images(&w), 0, "staged rows that no one names");
+            check_after(&w);
+        }
+    }
+}

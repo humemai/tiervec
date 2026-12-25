@@ -5,7 +5,8 @@
 //! ```text
 //! cargo run --release --features sqlite-bundled --example loadmem747 -- --op prepare --base B.bin --queries Q.bin --rows 100000 --db X.db
 //! ... --op load --db X.db [--threads 4]
-//! ... --op rebuild --db X.db      (deletes 1 row in 20, then merges)
+//! ... --op rebuild --db X.db      (deletes 1 row in 20, then merges; `--insert 1` merges by insert, not by a new build)
+//! ... `--cap N` on `load` and `rebuild` caps the rows of a segment
 //! ... --op held --db X.db         (what a new handle holds after 100 searches)
 //! ... --op intx --db X.db --cache MIB   (times a publish inside a host transaction, then rolls it back)
 //! ... --op oneshot --base B.bin --rows 300000 --cache MIB --db Y.db

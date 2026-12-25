@@ -2825,14 +2825,16 @@ impl SqliteIndex {
                     None => return Ok(false),
                 };
             }
+            // the image was written before this transaction: it must all be there (a cleanup of another handle may have taken it)
+            if let Some(staged) = &plan.staged
+                && !self.staged_intact(conn, staged)?
+            {
+                return Ok(false);
+            }
             // before the manifest changes: a new `stamp` says that what was read ahead no longer holds
             let gone_marks = self.gone_now(conn, gone_ahead)?;
             let seg: i64 = match &plan.staged {
                 Some(staged) => {
-                    // the image was written before this transaction: it must all be there (a cleanup of another handle may have taken it)
-                    if !self.staged_intact(conn, staged)? {
-                        return Ok(false);
-                    }
                     if !self.bump_version(conn)? {
                         return Ok(false);
                     }
@@ -3421,8 +3423,18 @@ impl SqliteIndex {
             return all();
         };
         let mut gone = std::mem::take(&mut ahead.suspects);
-        let Some(logged) = self.changed_since(conn, &ahead)? else {
-            return all();
+        let logged = match self.changed_since(conn, &ahead) {
+            Ok(Some(logged)) => logged,
+            Ok(None) => return all(),
+            // an authorizer that hides or denies the id of the log: this read needs none of it
+            Err(SqliteError::Sqlite(rusqlite::Error::InvalidColumnType(..))) => return all(),
+            Err(SqliteError::Sqlite(e))
+                if e.sqlite_error_code()
+                    == Some(rusqlite::ErrorCode::AuthorizationForStatementDenied) =>
+            {
+                return all();
+            }
+            Err(e) => return Err(e),
         };
         self.require_host_key(conn)?;
         gone.retain(|id| !logged.contains(id));
@@ -4125,13 +4137,14 @@ impl SqliteIndex {
 
     /// how many segment images this handle has read from the database: a test of the handover of a new segment reads it
     #[doc(hidden)]
-    pub fn gone_read_locked(&self) -> u64 {
-        self.gone_read_locked.load(Ordering::Relaxed)
-    }
-
-    #[doc(hidden)]
     pub fn image_reads(&self) -> u64 {
         self.image_reads.load(Ordering::Relaxed)
+    }
+
+    /// how often this handle has read every mark of gone rows under the write lock: a test of the read ahead of them reads it
+    #[doc(hidden)]
+    pub fn gone_read_locked(&self) -> u64 {
+        self.gone_read_locked.load(Ordering::Relaxed)
     }
 
     /// the longest statement of a cleanup of images, in nanoseconds, since the last call (a test and the measurement read it)
@@ -5979,8 +5992,6 @@ impl SqliteIndex {
         let published = self.noted(conn, || atomically_unless(conn, || {
             self.check_instance(conn)?;
             self.require_merge_columns(conn)?;
-            // before the manifest changes: a new `stamp` says that what was read ahead no longer holds
-            let gone = self.gone_now(conn, ahead)?;
             for &(id, uid) in &plan.inputs {
                 let found: i64 = conn.query_row(
                     &format!(
@@ -6015,6 +6026,8 @@ impl SqliteIndex {
                     }
                 }
             }
+            // before the manifest changes: a new `stamp` says that what was read ahead no longer holds
+            let gone = self.gone_now(conn, ahead)?;
             let made = plan.outputs.len() as i64;
             let first_seg: i64 = match plan.staged_first() {
                 Some(first) => {

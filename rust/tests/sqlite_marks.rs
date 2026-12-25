@@ -610,8 +610,10 @@ fn a_search_needs_no_right_to_read_the_token() {
 /// still counts: a deleted key that is inserted again keeps its mark (the new row is found), and a row deleted only then is settled too.
 #[test]
 fn a_row_changed_after_the_read_ahead_is_settled_as_it_is_now() {
-    for merge in [false, true] {
-        let db = Db::new(if merge { "ahead-merge" } else { "ahead-settle" });
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    // "masked": a merge on a connection that cannot read the id of the change log, so it reads every mark under the lock
+    for case in ["settle", "merge", "seal", "masked"] {
+        let db = Db::new(&format!("ahead-{case}"));
         let c = db.open();
         c.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)")
             .unwrap();
@@ -628,7 +630,21 @@ fn a_row_changed_after_the_read_ahead_is_settled_as_it_is_now() {
         }
         assert!(ix.seal(&c).unwrap());
         c.execute_batch("DELETE FROM h WHERE id < 50").unwrap();
-        let plan = merge.then(|| ix.prepare_merge(&c, true).unwrap().unwrap());
+        let last = if case == "seal" { 260 } else { 200 };
+        for id in 200..last {
+            c.execute(
+                "INSERT INTO h VALUES (?1, ?2)",
+                params![id, blob(&vector(id as u64))],
+            )
+            .unwrap();
+        }
+        let merge = matches!(case, "merge" | "masked")
+            .then(|| ix.prepare_merge(&c, true).unwrap().unwrap());
+        let seal = (case == "seal").then(|| {
+            let mut plan = ix.prepare_seal(&c).unwrap().expect("a tail to seal");
+            ix.stage_seal(&c, &mut plan).unwrap();
+            plan
+        });
 
         let path = db.0.clone();
         let ran = Arc::new(AtomicBool::new(false));
@@ -642,13 +658,26 @@ fn a_row_changed_after_the_read_ahead_is_settled_as_it_is_now() {
                 other.execute("DELETE FROM h WHERE id = 120", []).unwrap();
             }
         });
-        match &plan {
-            Some(plan) => assert!(ix.publish_merge(&c, plan).unwrap()),
-            None => assert!(ix.settle(&c).unwrap()),
+        if case == "masked" {
+            c.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+                AuthAction::Read {
+                    table_name: "ix_tv_log",
+                    column_name: "id",
+                } => Authorization::Ignore,
+                _ => Authorization::Allow,
+            }))
+            .unwrap();
         }
+        match (&merge, &seal) {
+            (Some(plan), _) => assert!(ix.publish_merge(&c, plan).unwrap(), "{case}"),
+            (_, Some(plan)) => assert!(ix.publish(&c, plan).unwrap(), "{case}"),
+            _ => assert!(ix.settle(&c).unwrap(), "{case}"),
+        }
+        c.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+            .unwrap();
         assert!(ran.load(Ordering::Relaxed), "the hook did not run");
         // the marks that were read ahead were used: they were not all read again under the lock
-        assert_eq!(ix.gone_read_locked(), 0, "merge {merge}");
+        assert_eq!(ix.gone_read_locked(), u64::from(case == "masked"), "{case}");
 
         let marks: Vec<i64> = c
             .prepare("SELECT id FROM ix_tv_del WHERE seg = 0 ORDER BY id")
@@ -657,9 +686,9 @@ fn a_row_changed_after_the_read_ahead_is_settled_as_it_is_now() {
             .unwrap()
             .collect::<rusqlite::Result<_>>()
             .unwrap();
-        assert_eq!(marks, [7], "merge {merge}");
+        assert_eq!(marks, [7], "{case}");
         let mut scratch = Scratch::new();
-        let params = SearchParams::new(200, 400);
+        let params = SearchParams::new(300, 600);
         let found: BTreeSet<i64> = ix
             .search(&c, &vector(1007), &params, &mut scratch)
             .unwrap()
@@ -667,8 +696,8 @@ fn a_row_changed_after_the_read_ahead_is_settled_as_it_is_now() {
             .map(|h| h.id)
             .collect();
         let live: BTreeSet<i64> = std::iter::once(7)
-            .chain((50..200).filter(|&id| id != 120))
+            .chain((50..last).filter(|&id| id != 120))
             .collect();
-        assert_eq!(found, live, "merge {merge}");
+        assert_eq!(found, live, "{case}");
     }
 }

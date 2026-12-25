@@ -88,3 +88,13 @@ def test_heat_up_to_five_percent_counts_and_is_shown_above_one(tmp_path):
         "package throttled in the measured time: 2.0 s of 80.0 s (2.50%)\n"
     )
     assert summary.heat(tmp_path, "a", "100k", "write") == "2.5%"
+
+
+def test_runs_of_different_lines_are_not_mixed_and_trials_are_left_out(tmp_path):
+    for i, line in ((1, "a x"), (2, "a y")):
+        run(tmp_path, f"a-100k-write-r{i}", row())
+        (tmp_path / f"a-100k-write-r{i}" / "LINE").write_text(line)
+    assert "not comparable" in summary.table(tmp_path, ["a"], "100k", "write")[0]
+    (tmp_path / "a-100k-write-r2" / "env.txt").write_text("KIT overrides: KIT_ANY_MEM \n")
+    text, due = summary.table(tmp_path, ["a"], "100k", "write")
+    assert "not comparable" not in text and due == ["a-100k-write-r2 a-100k-write-r3"]

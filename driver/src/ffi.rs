@@ -256,6 +256,7 @@ impl Adapter {
         // SAFETY: valid pointers for the duration of the call
         let rc = unsafe { (self.f.open)(dim, metric, p.as_ptr(), threads, &mut h) };
         self.check(std::ptr::null_mut(), rc)?;
+        LIBRARY_AT_WORK.store(true, std::sync::atomic::Ordering::Relaxed);
         Ok(Index {
             a: self.clone(),
             h,
@@ -314,6 +315,10 @@ unsafe fn cstr(p: *const c_char) -> String {
 }
 
 /// One handle. The rules of the header decide who may call what from which thread; the driver keeps to them, so the handle is Send and Sync.
+/// Set once a library has opened an index: before that, a failed `run` is an error of the setup, not of the library.
+pub static LIBRARY_AT_WORK: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 pub struct Index {
     a: Arc<Adapter>,
     h: Handle,

@@ -4,8 +4,7 @@
 # ("library_simd": FAISS, VSAG, RaBitQ-Library) must have chosen an AVX form. Above v3 at run time is the library's own business.
 # "cpu_features" is the adapter's own translation unit or crate; that FAISS and VSAG were built at the same level is checked by their
 # Makefiles (CMakeCache.txt), and RaBitQ-Library is built by its Makefile. Every library's flags are in the build log.
-# It is for the libraries that are compared (DiskANN3, Qdrant, FAISS, VSAG, RaBitQ-Library). The other adapters (hnswlib, usearch,
-# ScaNN, NGT, SVS, Lance, jVector, Lucene) are not built at this level and report nothing: it refuses them.
+# The kit runs it on every library it builds. An adapter that reports no "cpu_features" is refused.
 set -euo pipefail
 driver=$1; shift
 [ "$(uname -m)" = x86_64 ] || exit 0

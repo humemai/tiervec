@@ -319,3 +319,9 @@ fn another_users_row_is_caught_by_conformance_and_counted_by_filtered() {
     assert!(r["violations_other_user_returned"].as_u64().unwrap() > 0);
     assert_eq!(r["meets_limits"], false);
 }
+
+#[test]
+fn a_run_that_cannot_start_ends_with_the_setup_code() {
+    let out = churn_bench(&["run", "--adapter", "/nonexistent/libbk_none.so"]);
+    assert_eq!(out.status.code(), Some(2));
+}

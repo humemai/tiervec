@@ -18,7 +18,7 @@ At 100,000 vectors the rows are replaced about three times over. At 1,000,000 ve
 
 ## The search effort
 
-After the load, the driver tries the values of one effort grid on queries that are not scored and takes the lowest that reaches recall@10 of 0.97. If none does, it takes the lowest within 0.002 of the best, when the best is at least 0.95. The effort then stays the same for the whole stream. Scored queries and effort queries are separate ranges.
+After the load, the driver tries the values of one effort grid on queries that are not scored and takes the lowest that reaches recall@10 of 0.97. If none does, it takes the lowest within 0.002 of the best, when the best is at least 0.95. The effort then stays the same for the whole stream. The grid is the same for every library whose effort is a search beam width; a library with another kind of effort has its own grid, given in `kit/settings.tsv` (NGT: 1 plus epsilon; ScaNN: the number of partitions searched). Scored queries and effort queries are separate ranges.
 
 ## What is measured
 
@@ -56,8 +56,8 @@ OUT=truth-100k bash run_ab.sh
 OUT=smoke bash run_ab.sh
 OUT=order bash run_ab.sh
 OUT=keep-100k bash run_ab.sh &
-systemd-run --user --scope -p CPUQuota=200% -p MemoryMax=8G env OUT=hnswlib-100k-write-r1 bash run_ab.sh
+systemd-run --user --scope -p CPUQuota=200% -p MemoryMax=8G -p MemorySwapMax=0 env OUT=hnswlib-100k-write-r1 bash run_ab.sh
 OUT=summary bash run_ab.sh
 ```
 
-A timed run refuses to start unless its control group limits it to 2 CPUs and to the memory of its size and test. On a processor with performance and efficiency cores, write runs go on the first kind and aging runs on the second (`AllowedCPUs=` of systemd, or empty `CORE_write` and `CORE_aging` in the config to switch the check off).
+A timed run refuses to start unless its control group limits it to 2 CPUs and to the memory of its size and test, with no swap (`memory.swap.max` of 0 on a machine that has swap). On a processor with performance and efficiency cores, write runs go on the first kind and aging runs on the second (`AllowedCPUs=` of systemd, or empty `CORE_write` and `CORE_aging` in the config to switch the check off).

@@ -32,10 +32,11 @@ cg="/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)"
 [[ "$COMMIT" == local || "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || refuse "config.env: COMMIT is not set (or set KIT_SRC)" 2
 BUILD="$WORK/build-$COMMIT"; SRC="${KIT_SRC:-$BUILD/src}"
 D="$BUILD/target/churn-bench/release/churn-bench"
-TRUTHS="$WORK/truth-$COMMIT"
+# the exact answers are named after the sources that decide their bytes (written by build), so a new commit that changes only adapters keeps them
+TRUTHS="$WORK/truth-$(cat "$BUILD/truth-key" 2> /dev/null || echo unbuilt)"
 
 # --- the libraries: settings.tsv (KIT_SETTINGS names another file, for a trial; env.txt records it) ---
-declare -A ADAPTER=() PARAMS=() THREADS_OF=() SO_OF=()
+declare -A ADAPTER=() PARAMS=() THREADS_OF=() SO_OF=() GRID_OF=()
 NAME='[a-z0-9]+(-[a-z0-9]+)*'
 LIBS=()
 while IFS=$'\t' read -r lib adapter params flags || [ -n "$lib" ]; do
@@ -43,6 +44,7 @@ while IFS=$'\t' read -r lib adapter params flags || [ -n "$lib" ]; do
     [[ "$lib" =~ ^$NAME$ && "$adapter" =~ ^$NAME$ && ( "$params" == TODO || "$params" == \{*\} ) ]] || refuse "settings: bad line of '$lib' (library, adapter, JSON; one tab between)" 2
     [ -z "${ADAPTER[$lib]:-}" ] || refuse "settings: $lib is there twice" 2
     [[ ",${flags:-}," != *,so=* ]] || { t="${flags##*so=}"; SO_OF[$adapter]="${t%%,*}"; }
+    GRID_OF[$lib]="$EFFORT_GRID"; [[ ",${flags:-}," != *,grid=* ]] || { t="${flags##*grid=}"; t="${t%%,*}"; GRID_OF[$lib]="${t//:/,}"; }
     LIBS+=("$lib"); ADAPTER[$lib]="$adapter"; PARAMS[$lib]="$params"; THREADS_OF[$lib]="$THREADS"; [[ ",${flags:-}," != *,threads=* ]] || { t="${flags##*threads=}"; THREADS_OF[$lib]="${t%%,*}"; }
 done < "${KIT_SETTINGS:-settings.tsv}"
 [ "${#LIBS[@]}" -ge 1 ] || refuse "settings: no library" 2
@@ -81,11 +83,14 @@ run_one() { # library rate mix n ops pool truth out extra... : one run
     local l="$1" rate="$2" mix="$3" n="$4" ops="$5" p="$6" t="$7" o="$8" w rc=0; shift 8
     w="$WORK/run/$OUT-$l"; rm -rf "${w:?}"; mkdir -p "$w"
     TMPDIR="$w" "$D" run --adapter "$(so_of "${ADAPTER[$l]}")" --pool "$p" --queries "$QUERIES_SOURCE" --truth "$t" --n "$n" ${ops:+--ops "$ops"} --seed "$SEED" --mix "$mix" \
-        --metric cos --rate "$rate" --threads "${THREADS_OF[$l]}" --effort-grid "$EFFORT_GRID" --label "$OUT" --params "${PARAMS[$l]}" --work "$w" --out "$o" \
+        --metric cos --rate "$rate" --threads "${THREADS_OF[$l]}" --effort-grid "${GRID_OF[$l]}" --label "$OUT" --params "${PARAMS[$l]}" --work "$w" --out "$o" \
         "${RANGES[@]}" "$@" >> "$R/console.txt" 2>&1 || rc=$?
     rm -rf "${w:?}"; return "$rc"
 }
 deleted_back() { grep -q '"violations_deleted_returned":[1-9]' "$1"; }
+
+# a library may be measured only when the very file that build checked (conformance, CPU level) is the one that runs
+passed() { [ "$(cat "$BUILD/passed/$1" 2> /dev/null)" = "$(sha256sum 2> /dev/null < "$(so_of "${ADAPTER[$1]}")")" ]; }
 
 # --- the claim: the job's control group must limit it to CLAIM_CPU cpus and the memory of its size and test (README: how to start a run) ---
 claim() { # memory_gb core(p|e|empty)
@@ -96,6 +101,9 @@ claim() { # memory_gb core(p|e|empty)
     fi
     if [ -z "${KIT_ANY_MEM:-}" ]; then
         [ "$max" = "$(awk -v g="$1" 'BEGIN{printf "%.0f", g*1024*1024*1024}')" ] || refuse "the control group's memory.max is $max, not $1 GiB" 5
+        # with swap, a library over its memory limit would be swapped and timed instead of killed
+        [ "$(awk '/^SwapTotal:/{print $2}' /proc/meminfo)" = 0 ] || [ "$(cat "$cg/memory.swap.max" 2> /dev/null)" = 0 ] ||
+            refuse "the machine has swap and the control group's memory.swap.max is not 0" 5
     fi
     if [ -n "${KIT_ANY_CPUS:-}" ] || [ -z "$2" ]; then return 0; fi
     type_file=/sys/devices/cpu_core/cpus; [ "$2" = p ] || type_file=/sys/devices/cpu_atom/cpus
@@ -115,8 +123,9 @@ watch_load() { # one line a minute: seconds, cores busy with other work, loadavg
 }
 
 timed() { # line library mix n ops pool truth span : a counted run
-    local line="$1" l="$2" mix="$3" span="$8" rc=0 a b mon
-    [ ! -f "$R/RAN" ] || [ "$(cat "$R/LINE")" != "$line" ] || refuse "$OUT has a counted run already"
+    local line="$1" l="$2" mix="$3" span="$8" rc=0 a b mon from=()
+    [ "$mix" != write ] || from=(--first-row "$NEW_START") # the aging pool starts at its own row 0
+    [ ! -f "$R/RAN" ] || [ "$(cat "$R/LINE")" != "$line" ] || grep -q 'KIT_ANY_' "$R/env.txt" || refuse "$OUT has a counted run already"
     exec 9> "$R/lock"; flock -n 9 || refuse "$OUT is running already"
     local heat_file="${KIT_HEAT_FILE:-/sys/devices/system/cpu/cpu0/thermal_throttle/package_throttle_total_time_ms}"
     heat() { local v; v="$(cat "$heat_file" 2> /dev/null)" && [[ "$v" =~ ^[0-9]+$ ]] && printf '%s\t%s\n' "$(date +%s.%N)" "$v"; }
@@ -140,7 +149,7 @@ timed() { # line library mix n ops pool truth span : a counted run
     local oom kills said; oom="$(events oom)"; kills="$(events oom_kill)"; said=$(stat -c %s "$R/console.txt" 2> /dev/null || echo 0)
     # after an out-of-memory kill a service manager may stop the whole job: caught, so that the run is still recorded
     trap : TERM
-    run_one "$l" "$RATE" "$mix" "$4" "$5" "$6" "$7" "$R/result.jsonl" --cpus "$allowed" 8>&- 9>&- || rc=$?
+    run_one "$l" "$RATE" "$mix" "$4" "$5" "$6" "$7" "$R/result.jsonl" "${from[@]}" --cpus "$allowed" 8>&- 9>&- || rc=$?
     trap '' TERM
     b="$(snap)"; kill "$mon" "$heat_watch" 2> /dev/null || true; wait "$mon" "$heat_watch" 2> /dev/null || true
     exec 8>&- || true
@@ -152,7 +161,7 @@ timed() { # line library mix n ops pool truth span : a counted run
       echo "driver exit $rc; memory.events: $(tr '\n' ' ' < "$cg/memory.events" 2> /dev/null)"; } >> "$R/env.txt"
     if [ "$(events oom)" -gt "$oom" ] && [ "$(events oom_kill)" -gt "$kills" ]; then echo "killed by the memory limit" > "$R/RAN"; fail "$l: killed by the memory limit: its own result, counted"; fi
     trap - TERM
-    case "$rc" in 129 | 130 | 137 | 143) fail "$l: killed from outside: not counted, run it again" 4 ;; 2) fail "$l: the driver refused its arguments: not counted" 4 ;; esac
+    case "$rc" in 129 | 130 | 137 | 143) fail "$l: killed from outside: not counted, run it again" 4 ;; 2) fail "$l: the run could not start (arguments, files, or opening the adapter): not counted" 4 ;; esac
     if [ "$rc" != 0 ] && tail -c "+$((said + 1))" "$R/console.txt" | grep -E 'No space left on device|Disk quota exceeded|Input/output error' > /dev/null; then fail "$l: the disk failed: not counted, run it again" 4; fi
     if [ "$rc" != 0 ] || [ "$(wc -l < "$R/result.jsonl")" != 1 ]; then echo "program failed" > "$R/RAN"; fail "$l: no result row (exit $rc)"; fi
     ! deleted_back "$R/result.jsonl" || { echo "a deleted row came back" > "$R/RAN"; fail "$l: a deleted row came back"; }
@@ -169,6 +178,8 @@ case "$OUT" in
     build)
         exec 9> "$WORK/build.lock"; flock -n 9 || refuse "another build is going"
         export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" JOBS="${JOBS:-4}"
+        # the build files set the CPU level; flags of the calling shell would override them
+        unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS CFLAGS CXXFLAGS CPPFLAGS LDFLAGS ARCH MARCH
         # the Java libraries are built with this JDK (KIT_JDK, else JAVA_HOME)
         jdk="${KIT_JDK:-${JAVA_HOME:-}}"; [ -z "$jdk" ] || export JAVA_HOME="$jdk" JAVA_HOME_="$jdk" BK_JDK="$jdk" PATH="$jdk/bin:$PATH"
         if [ -z "${KIT_SRC:-}" ] && [ ! -d "$SRC" ]; then
@@ -176,9 +187,10 @@ case "$OUT" in
             git -C "$BUILD/clone" fetch -q origin "$COMMIT" || fail "commit $COMMIT is not in $REPO"
             rm -rf "${SRC:?}.new"; mkdir -p "$SRC.new"; git -C "$BUILD/clone" archive "$COMMIT" | tar -x -C "$SRC.new"; mv "$SRC.new" "$SRC"
         fi
-        mkdir -p "$BUILD/target" "$BUILD/fake" "$WORK/third"; : > "$R/build.log"
+        rm -rf "${BUILD:?}/passed"; mkdir -p "$BUILD/target" "$BUILD/fake" "$BUILD/passed" "$WORK/third"; : > "$R/build.log"
+        (cd "$SRC/driver" && cat src/truth.rs stream-common/src/{aging,data,filter,lib}.rs) | sha256sum | cut -c1-16 > "$BUILD/truth-key"
         (cd "$SRC/driver" && CARGO_TARGET_DIR="$BUILD/target/churn-bench" cargo build --release --locked) >> "$R/build.log" 2>&1 || { tail -n 30 "$R/build.log"; fail "build of the driver"; }
-        bad=(); built=()
+        bad=(); built=(); : > "$R/cpu.txt"
         for l in "${LIBS[@]}"; do
             built+=("lib=$l:${ADAPTER[$l]}")
             a="${ADAPTER[$l]}"; dir="$SRC/adapters/$a"; so="$(so_of "$a")"
@@ -198,8 +210,10 @@ case "$OUT" in
                      { [ ! -f "$dir/build-deps.sh" ] || bash "$dir/build-deps.sh"; } &&
                      make -C "$dir") >> "$R/build.log" 2>&1
             fi || { bad+=("$l"); echo "build of $l FAILED" | tee -a "$R/console.txt"; continue; }
-            [ "$a" != fake ] || continue # the test adapter takes 8 dimensions only; the driver's tests cover it
-            "$D" conformance --adapter "$so" --work "$WORK/tmp" --params "$params" > "$R/conformance-$l.txt" 2>&1 || { bad+=("$l"); mv "$so" "$so.failed-conformance"; echo "conformance of $l FAILED: it is not run" | tee -a "$R/console.txt"; }
+            if [ "$a" = fake ]; then sha256sum < "$so" > "$BUILD/passed/$l"; continue; fi # the test adapter takes 8 dimensions only; the driver's tests cover it
+            bash "$SRC/adapters/check-cpu.sh" "$D" "$so" >> "$R/cpu.txt" 2>&1 || { bad+=("$l"); echo "CPU level of $l REFUSED: it is not run" | tee -a "$R/console.txt"; continue; }
+            "$D" conformance --adapter "$so" --work "$WORK/tmp" --params "$params" > "$R/conformance-$l.txt" 2>&1 || { bad+=("$l"); echo "conformance of $l FAILED: it is not run" | tee -a "$R/console.txt"; continue; }
+            sha256sum < "$so" > "$BUILD/passed/$l"
         done
         uv run --no-project python -I -B "$HERE/machine.py" collect "$R/machine.json" "$SRC" "$WORK" "${built[@]}" >> "$R/console.txt" 2>&1 || fail "machine facts"
         [ "${#bad[@]}" = 0 ] || fail "not ready: ${bad[*]}" ;;
@@ -222,14 +236,15 @@ case "$OUT" in
         [ -x "$D" ] || refuse "run OUT=build first"
         t="$WORK/tmp/smoke-write.bin"; p="$WORK/tmp/smoke-pool.bin"; ta="$WORK/tmp/smoke-aging.bin"
         rm -f "$t" "$p" "$ta"
-        gen "$POOL_SOURCE" "$SMOKE_N" "$SMOKE_OPS" write "$t" "${RANGES[@]}" || fail "truth of the write stream"
-        aging_pool "$POOL_SOURCE" "$SMOKE_N" "$SMOKE_AGING_OPS" "$SMOKE_SETTLE_OPS" "$p" || fail "aging pool"
+        gen "$POOL_SOURCE" "$SMOKE_N" "$SMOKE_OPS" write "$t" --first-row "$SMOKE_START" "${RANGES[@]}" || fail "truth of the write stream"
+        aging_pool "$POOL_SOURCE" "$SMOKE_N" "$SMOKE_AGING_OPS" "$SMOKE_SETTLE_OPS" "$p" --first-row "$SMOKE_START" || fail "aging pool"
         gen "$p" "$SMOKE_N" "$SMOKE_AGING_OPS" aging "$ta" --settle-ops "$SMOKE_SETTLE_OPS" "${RANGES[@]}" || fail "truth of the aging stream"
         bad=()
         for l in "${LIBS[@]}"; do
             filled "$l"
             out="$R/$l.jsonl"; rm -f "$out"
-            if run_one "$l" "$SMOKE_RATE" write "$SMOKE_N" "$SMOKE_OPS" "$POOL_SOURCE" "$t" "$out" &&
+            passed "$l" || { bad+=("$l"); echo "smoke $l FAILED: build did not pass it" | tee -a "$R/console.txt"; continue; }
+            if run_one "$l" "$SMOKE_RATE" write "$SMOKE_N" "$SMOKE_OPS" "$POOL_SOURCE" "$t" "$out" --first-row "$SMOKE_START" &&
                 run_one "$l" "$SMOKE_RATE" aging "$SMOKE_N" "$SMOKE_AGING_OPS" "$p" "$ta" "$out" && [ "$(wc -l < "$out")" = 2 ] && ! deleted_back "$out"; then
                 echo "smoke $l passed" | tee -a "$R/console.txt"
             else
@@ -249,7 +264,7 @@ case "$OUT" in
         l="${BASH_REMATCH[1]}"; size="${BASH_REMATCH[2]}"; mix="${BASH_REMATCH[3]}"
         [ -n "${ADAPTER[$l]:-}" ] || refuse "no library $l" 2
         filled "$l"
-        [ -x "$D" ] && [ -s "$(so_of "${ADAPTER[$l]}")" ] || refuse "$l is not built: run OUT=build"
+        [ -x "$D" ] && passed "$l" || refuse "$l is not built, or did not pass the CPU check or conformance: run OUT=build"
         size_vars "$size"
         if [ "$mix" = write ]; then truth="$TRUTH_WRITE"; pool="$POOL_SOURCE"; ops="$WRITE_OPS"; else truth="$TRUTH_AGING"; pool="$AGING_POOL"; ops="$AGING_OPS"; fi
         [ -s "$truth" ] && [ -s "$truth.tune" ] && [ -s "$pool" ] || refuse "run OUT=truth-$size first"
@@ -257,7 +272,7 @@ case "$OUT" in
         v="MEM_${size}_$mix"; c="CORE_$mix"
         claim "${!v}" "${!c}"
         warmth check "$span" >> "$R/console.txt" 2>&1 || refuse "the rows of this run are not in memory: run OUT=keep-$size beside the runs"
-        line="$l ${PARAMS[$l]} adapter ${ADAPTER[$l]} commit $COMMIT size $size n $N ops ${ops:-default} settle $SETTLE rate $RATE seed $SEED threads ${THREADS_OF[$l]} core ${!c:-any} memory_gb ${!v} rows $NEW_START+$NEW_ROWS scored $SCORED_FIRST+$SCORED effort $EFFORT_FIRST+$EFFORT"
+        line="$l ${PARAMS[$l]} adapter ${ADAPTER[$l]} commit $COMMIT size $size n $N ops ${ops:-default} settle $SETTLE rate $RATE seed $SEED threads ${THREADS_OF[$l]} grid ${GRID_OF[$l]} core ${!c:-any} memory_gb ${!v} rows $NEW_START+$NEW_ROWS scored $SCORED_FIRST+$SCORED effort $EFFORT_FIRST+$EFFORT"
         timed "$line" "$l" "$mix" "$N" "$ops" "$pool" "$truth" "$span" ;;
 esac
 echo "KIT PASS $OUT" | tee -a "$R/console.txt"

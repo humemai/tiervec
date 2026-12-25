@@ -31,4 +31,4 @@ cd driver && cargo build --release
 ./target/release/churn-bench conformance --adapter /path/to/libbk_name.so --work /path/to/scratch
 ```
 
-Then add the line to `kit/settings.tsv` with the library's own default values and their source, run `bash kit/sums.sh`, and run `OUT=smoke`.
+Then add the line to `kit/settings.tsv` with the library's own default values and their source, and run `bash kit/sums.sh`. The kit builds the pinned `COMMIT`, which does not have your adapter yet, so point it at your checkout: set `KIT_SRC=<checkout>`, run `OUT=build` and `OUT=data`, then `OUT=smoke`. A library whose effort is not a search beam width needs its own `grid=` flag.

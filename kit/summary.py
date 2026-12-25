@@ -73,20 +73,22 @@ def missed(r):
 
 
 def read(results, lib, size, test):
-    """(result lines, what happened to the runs that have none, run numbers that are counted)."""
-    rows, events, done = [], [], []
+    """(result lines, what happened to the runs that have none, run numbers that are counted, the lines they ran with). A run with a KIT_ANY_ override
+    (a trial outside the limits) is left out."""
+    rows, events, done, ran_with = [], [], [], set()
     for i in range(1, MORE_RUNS + 1):
         d = results / f"{lib}-{size}-{test}-r{i}"
-        if not (d / "RAN").is_file():
+        if not (d / "RAN").is_file() or ((d / "env.txt").is_file() and "KIT_ANY_" in (d / "env.txt").read_text()):
             continue
         done.append(i)
+        ran_with.add((d / "LINE").read_text() if (d / "LINE").is_file() else "")
         what = (d / "RAN").read_text().strip()
         lines = (d / "result.jsonl").read_text().splitlines() if (d / "result.jsonl").is_file() else []
         if lines:
             rows.append(json.loads(lines[-1]))
         if what != "result":
             events.append(what)
-    return rows, events, done
+    return rows, events, done, ran_with
 
 
 def cell(values, digits):
@@ -124,8 +126,10 @@ def table(results, libs, size, test, reference=()):
     lines = ["| " + " | ".join(head) + " |", "|" + " --- |" * len(head)]
     due = []
     for lib in libs:
-        rows, events, done = read(results, lib, size, test)
+        rows, events, done, ran_with = read(results, lib, size, test)
         bad = sorted({*events, *(m for r in rows for m in missed(r))})
+        if len(ran_with) > 1:  # different settings or builds: no median over them
+            rows, bad = [], ["not comparable: the runs differ in settings or build"]
         cells = [cell(map(get, rows), digits) if rows else "no result" for _, get, digits, _ in COLUMNS]
         lines.append(
             "| "

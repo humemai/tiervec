@@ -128,6 +128,16 @@ fn main() {
         .map(|c| (c[0].trim_start_matches("--").to_string(), c[1].clone()))
         .collect();
     let a = Args(kv);
+    // `run` ends with 2 for an error of the setup (files, arguments, an adapter that does not open), and with 1 once the library is at work
+    let run = v[1] == "run";
+    let setup = move || run && !ffi::LIBRARY_AT_WORK.load(std::sync::atomic::Ordering::Relaxed);
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |p| {
+        usual(p);
+        if setup() {
+            std::process::exit(2);
+        }
+    }));
     let r = match v[1].as_str() {
         "gen" => gen_cmd(&a),
         "aging-pool" => aging_pool_cmd(&a),
@@ -142,6 +152,6 @@ fn main() {
     };
     if let Err(e) = r {
         eprintln!("FAILED: {e}");
-        std::process::exit(1);
+        std::process::exit(if setup() { 2 } else { 1 });
     }
 }

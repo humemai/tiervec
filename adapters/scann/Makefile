@@ -16,7 +16,7 @@ check-pin:
 
 build/libbk_scann.so: check-pin
 	mkdir -p build $(PKG)
-	cp adapter.cpp ../../include/bakeoff.h $(PKG)/
+	cp adapter.cpp ../../include/bakeoff.h ../common/cpu.h $(PKG)/
 	cp BUILD.adapter $(PKG)/BUILD.bazel
 	SCANN_ROOT=$(SCANN_ROOT) JOBS=$(JOBS) bash bazel.sh build --per_file_copt='bk_adapter/.*@-DSCANN_COMMIT="$(SCANN_COMMIT)"' //bk_adapter:libbk_scann.so
 	install -m 755 $(SCANN_ROOT)/google-research/scann/bazel-bin/bk_adapter/libbk_scann.so build/libbk_scann.so.new

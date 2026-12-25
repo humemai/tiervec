@@ -5,11 +5,11 @@
 //! (André et al., VLDB 2015), as in FAISS and RaBitQ-Library. The code is written for this file; nothing is copied.
 //!
 //! `ivf_proto truth --data DIR`: `DIR/base.bin` (two u32, then fp32 rows, counted by the length of the file); `--queries FILE` the same
-//! form. Writes `DIR/gt.bin`: for the tune queries, then the report queries, 10 ids each.
+//! form. Writes `DIR/ivf_gt.bin` (no header): for the tune queries, then the report queries, 10 ids each.
 //! `ivf_proto run --data DIR --graph INDEX --queries FILE --nlists a,b [--spill 1|2]`.
 #![allow(clippy::needless_range_loop, clippy::chunks_exact_to_as_chunks)]
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(unix, target_arch = "x86_64"))]
 mod x {
     use std::arch::x86_64::*;
     use std::collections::BTreeMap;
@@ -58,6 +58,11 @@ mod x {
         let mut h = [0u8; 8];
         f.read_exact(&mut h).unwrap();
         let d = u32::from_le_bytes(h[4..8].try_into().unwrap()) as usize;
+        // the kernels take 32 bytes at a time, and above 1024 dimensions a block's 16-bit sums can wrap
+        assert!(
+            d.is_multiple_of(32) && d <= 1024,
+            "{file}: {d} dimensions; a multiple of 32 up to 1024 is needed"
+        );
         let n = count.unwrap_or((len - 8) / (4 * d) - first);
         f.seek(SeekFrom::Start((8 + first * d * 4) as u64)).unwrap();
         let mut out = vec![0f32; n * d];
@@ -129,7 +134,8 @@ mod x {
     pub fn truth() {
         let data = arg("--data", "");
         let (base, d) = load(&format!("{data}/base.bin"), 0, None);
-        let (q, _) = load(&arg("--queries", ""), 0, None);
+        let (q, qd) = load(&arg("--queries", ""), 0, None);
+        assert_eq!(qd, d, "the queries and the rows differ in dimension");
         let qs = queries();
         let n = base.len() / d;
         // blocks of rows outside, so that a block is read from memory once for all queries of a thread
@@ -162,7 +168,7 @@ mod x {
                 .collect()
         };
         let bytes: Vec<u8> = res.iter().flatten().flat_map(|x| x.to_le_bytes()).collect();
-        std::fs::write(format!("{data}/gt.bin"), bytes).unwrap();
+        std::fs::write(format!("{data}/ivf_gt.bin"), bytes).unwrap();
         println!("truth: {n} rows, {} queries", qs.len());
     }
 
@@ -807,7 +813,7 @@ mod x {
     pub fn run() {
         let data = arg("--data", "");
         let (queries, d) = load(&arg("--queries", ""), 0, None);
-        let gt: Vec<u32> = std::fs::read(format!("{data}/gt.bin"))
+        let gt: Vec<u32> = std::fs::read(format!("{data}/ivf_gt.bin"))
             .unwrap()
             .as_chunks::<4>()
             .0
@@ -828,8 +834,14 @@ mod x {
         let n;
         let mut ivfs = Vec::new();
         {
-            let (base, _) = load(&format!("{data}/base.bin"), 0, None);
+            let (base, bd) = load(&format!("{data}/base.bin"), 0, None);
+            assert_eq!(bd, d, "the queries and the rows differ in dimension");
             n = base.len() / d;
+            assert_eq!(
+                t.segments_measured().iter().map(|x| x.0).sum::<usize>(),
+                n,
+                "the graph does not hold the rows of base.bin"
+            );
             println!(
                 "rows {n} dim {d}; graph: segments {}, bytes_held per row {:.0}",
                 t.segment_count(),
@@ -856,7 +868,7 @@ mod x {
             (found as f64 / (K * set.len()) as f64, us)
         };
 
-        // the cheapest setting of each list count that reaches the target on the tune queries, both ways of choosing lists
+        // the cheapest setting of each list count that reaches the target on the tune queries (lists chosen in float below 1,024 lists, else by 1-bit codes)
         let targets = [0.96, 0.98];
         let mut chosen: Vec<Vec<Arm>> = vec![Vec::new(); targets.len()];
         for v in 0..ivfs.len() {
@@ -977,6 +989,13 @@ mod x {
                     }
                 }
                 let graph_at = graph_eval(ef, &mut s);
+                if graph_at < recall {
+                    println!(
+                        "ivf nlist {} target {}: the graph does not reach recall {recall:.4}",
+                        ivfs[a.ivf].nlist, targets[g]
+                    );
+                    continue;
+                }
                 let params = t.default_params(K).compact_ef(ef);
                 let blocks: Vec<&[usize]> = report.chunks(100).collect();
                 let mut times: [Vec<f64>; 2] = Default::default();
@@ -1029,7 +1048,7 @@ mod x {
 }
 
 fn main() {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(unix, target_arch = "x86_64"))]
     {
         assert!(is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma"));
         match std::env::args().nth(1).as_deref() {

@@ -96,7 +96,7 @@ fn check_open(o: &Value, what: &str, floor: f64) {
     assert!(lost * 50 <= asked, "{what}: {o}");
 }
 
-fn whole_run(name: &str, engine: &[&str]) {
+fn whole_run(name: &str, engine: &[&str]) -> Data {
     // DiskANN3 on 8-bit codes with no second ranking tops out near 0.8 on this synthetic data; the test is about lost changes
     let floor = if name.ends_with("diskann3") { 0.7 } else { 0.9 };
     let d = Data::new(name);
@@ -124,6 +124,7 @@ fn whole_run(name: &str, engine: &[&str]) {
     for k in kills {
         check_open(k, "after kill -9", floor);
     }
+    d
 }
 
 fn adapter(var: &str) -> Option<String> {
@@ -172,6 +173,71 @@ fn common_way_survives_kills() {
             &["--mode", "common", "--adapter", &p, "--params", params],
         );
     }
+}
+
+/// The tables of the index against the table of rows: every row is in exactly one of the two places, no node holds an id without a row, and
+/// the graph reaches the nodes that hold rows.
+fn check_tables(d: &Data) {
+    let c = rusqlite::Connection::open(d.dir.join("db/test.db")).unwrap();
+    let p: String = c
+        .query_row("SELECT v FROM meta WHERE k = 'index'", [], |r| r.get(0))
+        .unwrap();
+    let count = |sql: &str| -> i64 {
+        c.query_row(&sql.replace('#', &p), [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(
+        count(
+            "SELECT count(*) FROM items i WHERE (SELECT count(*) FROM #_code c WHERE c.id = i.id) \
+             + (SELECT count(*) FROM #_new n WHERE n.id = i.id) != 1"
+        ),
+        0,
+        "rows that are not in one place"
+    );
+    assert_eq!(
+        count(
+            "SELECT count(*) FROM #_code WHERE id IS NOT NULL AND id NOT IN (SELECT id FROM items)"
+        ),
+        0,
+        "ids without a row"
+    );
+    let links: std::collections::HashMap<u32, Vec<u8>> = c
+        .prepare(&format!("SELECT slot, links FROM {p}_link"))
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let mut seen = std::collections::HashSet::from([0u32]);
+    let mut todo = vec![0u32];
+    while let Some(s) = todo.pop() {
+        for w in links.get(&s).into_iter().flat_map(|l| l.as_chunks::<4>().0) {
+            let n = u32::from_le_bytes(*w);
+            if seen.insert(n) {
+                todo.push(n);
+            }
+        }
+    }
+    let held: Vec<u32> = c
+        .prepare(&format!("SELECT slot FROM {p}_code WHERE id IS NOT NULL"))
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let lost = held.iter().filter(|s| !seen.contains(s)).count();
+    println!("{lost} of {} rows of the graph are not reached", held.len());
+    assert!(
+        lost * 100 <= held.len(),
+        "{lost} of {} not reached",
+        held.len()
+    );
+}
+
+#[test]
+fn diskann3_own_way_survives_kills() {
+    let d = whole_run("own-diskann3", &["--mode", "own-diskann3"]);
+    check_tables(&d);
 }
 
 #[test]

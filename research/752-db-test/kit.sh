@@ -90,8 +90,16 @@ parity() {
     "$bin" run "${same[@]}" --truth-dir "$out/truth" --effort "$effort" --first-build no --rebuild no --engine "$e" --dir "$out/db" \
       --out "$out/$e.jsonl" "${mode[@]}" > "$out/$e.log" 2>&1
   done
+  # DiskANN3's native way against our provider as a library, same params
+  p="$(awk -F '\t' '$1 == "diskann3-own" { print $2 }' "$here/engines.tsv")"
+  rm -rf "$out/work" "$out/db" "$out/diskann3.lib.jsonl" "$out/diskann3-own.jsonl"; mkdir -p "$out/work"
+  "$lib" run "${same[@]}" "${ranges[@]}" --truth "$out/lib-truth.bin" --adapter "$CARGO_TARGET_DIR/adapter/release/libbk_diskann3_store.so" \
+    --params "$p" --threads 2 \
+    --effort "$effort" --label diskann3 --work "$out/work" --out "$out/diskann3.lib.jsonl" > "$out/diskann3.lib.log" 2>&1
+  "$bin" run "${same[@]}" --truth-dir "$out/truth" --effort "$effort" --first-build no --rebuild no --engine diskann3-own --dir "$out/db" \
+    --out "$out/diskann3-own.jsonl" --mode own-diskann3 --params "$p" > "$out/diskann3-own.log" 2>&1
   rm -rf "$out/db" "$out/work" "$out/aging-pool.bin"
-  uv run --no-project python "$here/parity.py" "$out" tiervec-own=tiervec tiervec-common=tiervec faiss=faiss $([ "$mix" != aging ] || echo --aging) | tee "$out/parity.md"
+  uv run --no-project python "$here/parity.py" "$out" diskann3-own=diskann3 tiervec-own=tiervec tiervec-common=tiervec faiss=faiss $([ "$mix" != aging ] || echo --aging) | tee "$out/parity.md"
 }
 case "${1:-}" in
   build) build ;;

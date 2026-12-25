@@ -20,7 +20,26 @@ Main runs take rows from 5,000,000 of the 10M prefix on. Queries 3000 to 3999 ar
 |---|---|
 | `common` | The same code for every library. Index in memory. Triggers name each changed row in `ix_log` in the row's transaction. The index is changed after the commit, so a rolled back transaction never reaches it. A save every `--save-every` changed rows (default a tenth of n) and at a clean close: written to a temporary directory, synced, renamed to `save-<last log entry>`, then the log is cut. Open: newest save whose checksums match, loaded from a private copy (a library may write into what it loads; the copy is part of the open time), then replay. No usable save, or a library without one (DiskANN3): build from the table, and the result says so. A save is never newer than the table: before one is published, a commit with `synchronous=FULL` makes every change it holds durable, and at open a save beyond the log's last entry is not used. Working copies that a killed process left behind are removed at open. |
 | `own` | The engine's native storage in the file. Only tiervec's SQLite adapter (codes and graph in tables, its own triggers, maintenance on a second thread). Another native store is one more module behind the `Engine` trait. |
+| `own-diskann3` | DiskANN3 (MIT, the pinned commit of the bake-off) with a native store, written for this test ([`src/dann`](src/dann)): codes and neighbour lists as rows, triggers, maintenance on a second thread, one memory copy per process. See [DiskANN3's own way](#diskann3s-own-way). |
 | `vec1` | The reference: what HumemDB ships today, `vec1` with a flat index (exact); its trained index (`{"index":"ivf"}`) can be run by hand. Not a candidate and not tuned. |
+
+## DiskANN3's own way
+
+| part | how |
+|---|---|
+| Tables | `dann_code(slot, id, code)` (`id` NULL: the row is gone, the node waits for repair), `dann_link(slot, links)`, `dann_new` (rows not yet in the graph), `dann_log`, `dann_meta` (quantizer, start point) |
+| A user's write | the row, and in its transaction the triggers' notes: no graph work. Commit, rollback, and `kill -9` need no save |
+| Search | the log is read, the new rows are scanned exactly on their 8-bit codes (no float32 in memory), the graph is walked by DiskANN3; a connection with an open transaction sees its own changes |
+| Maintenance | takes `batch` (32) deleted or new rows: in-place delete of DiskANN3, or insert on 2 threads, outside the write transaction; then the write lock, a check that the rows are unchanged, and the changed slots. A writer that finds more than `tail_limit` (500) new rows moves a batch itself |
+| Open | the two tables are read into memory: no graph search, no rebuild |
+| Growth | chunks of 65,536 slots |
+| Parameters | the library test's pick for DiskANN3 (`diskann3-own` in [`engines.tsv`](engines.tsv)); the quantizer trains on 25,000 rows spread over the table, as `diskann3-store` does at `9f35d177` |
+
+Filtered searches: `post`, and `tag` (the owners held in memory) and `set` (the ids that SQL allows) inside the walk, by DiskANN3's inline filtered search with its adaptive list size; the new rows are filtered in their scan.
+
+The owners of `tag` are read once and then kept by this handle's writes, as in `own`. A maintenance step that fails ends the run: the memory copy is not loaded again.
+
+Against tiervec's native adapter it still lacks: an exact scan of a small allowed set in place of the walk; another handle that follows a rebuild (reopen it), and a second process that may open the file during one (its open drops the unfinished index, as in `own`); a build that survives a kill (an unfinished first build starts again); several processes maintaining one index (a step that finds another's work is thrown away and the memory loaded again, which is not tested); and tiervec's tuning. The build holds the whole graph in memory and writes it at the end, in short transactions.
 
 ## What one `run` measures
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compares recall at the same effort: the library driver's result lines against this harness's, checkpoint by checkpoint.
 
-For the common way the two must agree within 0.005. For tiervec's own way the harness must not be more than 0.005 below. In the aging stream
+For the common way the two must agree within 0.005. For an engine's own way the harness must not be more than 0.005 below. In the aging stream
 (`--aging`) an index is rebuilt at a moment that depends on timing, so single checkpoints differ both ways: the mean over the checkpoints is judged."""
 
 import json
@@ -25,8 +25,8 @@ def main(out, pairs, aging):
         a, b = recalls(f"{out}/{library}.lib.jsonl"), recalls(f"{out}/{name}.jsonl")
         diffs = [x - y for x, y in zip(a, b, strict=True)]
         gap = abs(sum(diffs) / len(diffs)) if aging else max(map(abs, diffs))
-        # the own way is another index build (segments in tables, not the adapter's): it may only not fall short of the library
-        if name.startswith("tiervec-own"):
+        # an own way is another index build (in tables, not the adapter's): it may only not fall short of the library
+        if "-own" in name:
             gap = max(sum(diffs) / len(diffs) if aging else max(diffs), 0.0)
         bad |= gap > LIMIT
         print(f"| {name} | {a[0]:.4f}, {min(a):.4f} | {b[0]:.4f}, {min(b):.4f} | {gap:.4f}{' FAILED' if gap > LIMIT else ''} |")

@@ -2,13 +2,11 @@
 fn main() {
     // one version for every engine of a table: a hash of the harness's sources, carried by each result line
     println!("cargo:rerun-if-changed=src");
-    let mut files: Vec<_> = std::fs::read_dir("src")
-        .expect("src")
-        .map(|e| e.expect("src").path())
-        .collect();
-    files.extend(["build.rs", "Cargo.lock"].map(Into::into));
-    // and everything compiled in from outside src/: the engine, the stream and scorer, the loader and /proc readings, vec1
-    let outside = [
+    let mut files: Vec<std::path::PathBuf> = ["build.rs", "Cargo.lock"].map(Into::into).into();
+    // the harness's sources with their folders, and everything compiled in from outside src/: the engine, the stream and scorer, the loader
+    // and /proc readings, vec1
+    let walked = [
+        "src",
         "../../rust/src",
         "../../rust/Cargo.toml",
         "Cargo.toml",
@@ -18,10 +16,10 @@ fn main() {
         "../752-core-bakeoff/include/bakeoff.h",
         "vendor",
     ];
-    for p in outside.iter().chain(&["Cargo.lock"]) {
+    for p in walked.iter().skip(1).chain(&["Cargo.lock"]) {
         println!("cargo:rerun-if-changed={p}");
     }
-    let mut todo: Vec<std::path::PathBuf> = outside.map(Into::into).to_vec();
+    let mut todo: Vec<std::path::PathBuf> = walked.map(Into::into).to_vec();
     while let Some(p) = todo.pop() {
         if p.is_dir() {
             todo.extend(

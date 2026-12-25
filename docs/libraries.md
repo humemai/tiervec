@@ -7,7 +7,7 @@ The version pins are in each adapter's `PIN` file or `Cargo.toml`. Settings and 
 | DiskANN3 (my store around the core crate) | commit `b503045` | 8-bit scalar codes | Library's insert | Delete and add | Library's in-place graph repair | Slots reused after a maintenance call |
 | FAISS (HNSW) | 1.16.1 | 8-bit scalar | Library's add | Mark dead and add | No delete in FAISS HNSW: marked and filtered at search | Adapter rebuilds at a tenth dead |
 | hnswlib | commit `ca42672` | float32 (only form) | Library's add | Library's in-place update | `markDelete` | A later add reuses a dead slot |
-| JVector | 4.1.0-rc.2 | float32 in the graph | Library's add | Remove and add as the adapter calls it | Marked | Library's `cleanup()` |
+| JVector | 4.1.0-rc.2 | float32 in the graph | Library's add | Remove and add: the library has no update call | Marked | Library's `cleanup()`; writes wait for it, as the library requires |
 | Lance | 15.0.0 | 8-bit scalar codes in an HNSW index | New fragment | `merge_insert` | Deletion file | Library's compaction and index update |
 | Lucene | 10.6.1 | 8-bit scalar | New documents, visible after a refresh | Library's update by id | Marked | Segment merges |
 | NGT | 2.9.3 | 8-bit integers | Library's insert | Remove and add | Library's remove with repair | None needed |
@@ -16,8 +16,8 @@ The version pins are in each adapter's `PIN` file or `Cargo.toml`. Settings and 
 | ScaNN | commit `b58316b` | int8 reorder over 4-bit hashing | Library's upsert | Library's upsert | Library's delete | None |
 | SVS | 0.5.1 | 8-bit scalar (plain index) | Library's add | Remove and add | Marked | Library's consolidate |
 | USearch | 2.26.6 | 16-bit floats | Library's add | Remove and add | Library's remove | None |
-| VSAG | 1.1.0 | 8-bit scalar codes | Library's add | See the adapter | Marked, then force-removed in batches | The force remove |
-| zvec | 0.9.0 | 8-bit integers | Library's upsert | Library's upsert | Delete by id | `optimize()` at a tenth dead |
+| VSAG | 1.1.0 | 8-bit scalar codes | Library's add | Remove and add: the library's `UpdateVector` does not repair the graph around the changed row | Marked, then force-removed in batches | The force remove |
+| zvec | 0.9.0 | 8-bit integers | Library's upsert | Library's upsert | Delete by id | `optimize()` at a tenth dead, beside searches and writes |
 | FAISS exact scan (reference) | 1.16.1 | 8-bit scalar | Library's add | Remove and add | Library's remove | None |
 
 USearch also has an 8-bit form. It stays below the recall limit from the first checkpoint on, before any delete, so the next wider form is used, as the rule for vector forms says.

@@ -1,4 +1,4 @@
-// ScaNN's C++ core behind the C interface of bakeoff.h (humemai/tiervec#752). Apache-2.0 library (google-research/scann), pinned in PIN, built by
+// ScaNN's C++ core behind the C interface of bakeoff.h. Apache-2.0 library (google-research/scann), pinned in PIN, built by
 // the Makefile from the fetched source with Bazel (not vendored). No Python and no TensorFlow: the adapter links `ScannInterface`
 // (scann/scann_ops/cc/scann.h), the C++ class under the released Python package, and calls the same mutator that package's `upsert` and `delete`
 // call (scann/scann_ops/cc/scann_npy.cc).

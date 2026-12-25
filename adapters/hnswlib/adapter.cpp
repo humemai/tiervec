@@ -1,4 +1,4 @@
-// hnswlib behind the C interface of bakeoff.h (humemai/tiervec#752). Reference adapter, C++.
+// hnswlib behind the C interface of bakeoff.h. Reference adapter, C++.
 //
 // Deletes: hnswlib marks a row deleted (markDelete) and leaves it in the graph for navigation; a later add with replace_deleted=true
 // reuses the slot of one deleted row (the graph edges of the old row stay and are repaired by hnswlib's update step). Updates: addPoint on a live

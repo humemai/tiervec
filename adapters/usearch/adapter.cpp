@@ -1,4 +1,4 @@
-// usearch behind the C interface of bakeoff.h (humemai/tiervec#752). Library: usearch 2.26.6 (commit in PIN), C++ header API (index_dense_t), SIMD
+// usearch behind the C interface of bakeoff.h. Library: usearch 2.26.6 (commit in PIN), C++ header API (index_dense_t), SIMD
 // kernels from NumKong with run-time CPU dispatch. The `main` branch of usearch is a 3.0 rewrite without delete: not used.
 //
 // Index: HNSW (one graph, vectors stored beside it). Stored scalar kind by params: "dtype": "f32" (default), "f16" or "i8". f16 is what usearch's own

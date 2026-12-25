@@ -1,4 +1,4 @@
-# Lucene adapter for the core bake-off (tiervec#752). `bash fetch.sh` once (JDK and jar, pinned), then `make` builds build/libbk_lucene.so and
+# Lucene adapter for the benchmark. `bash fetch.sh` once (JDK and jar, pinned), then `make` builds build/libbk_lucene.so and
 # build/jars/ (the shim jar and the Lucene jar, found by the library through dladdr). The C half is ../jvm-bridge/bridge.c, shared with other JVM adapters.
 LUCENE_DIR ?= $(HOME)/build-scratch/bakeoff-third/lucene
 JAVA_HOME_ ?= $(LUCENE_DIR)/jdk

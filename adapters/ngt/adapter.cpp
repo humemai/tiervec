@@ -1,4 +1,4 @@
-// NGT behind the C interface of bakeoff.h (humemai/tiervec#752). C++ adapter over NGT's C++ API at the release in PIN (Apache-2.0); the source is fetched by
+// NGT behind the C interface of bakeoff.h. C++ adapter over NGT's C++ API at the release in PIN (Apache-2.0); the source is fetched by
 // fetch.sh and built by build-deps.sh, never copied here.
 //
 // Index: an ANNG graph with NGT's vantage-point tree for the start nodes (NGT::Index, GraphAndTree, in memory). QG is not used: it is a conversion of a

@@ -1,4 +1,4 @@
-# usearch adapter for the core bake-off (tiervec#752). `make` builds build/libbk_usearch.so; the library source and NumKong (its SIMD kernels, run-time
+# usearch adapter for the benchmark. `make` builds build/libbk_usearch.so; the library source and NumKong (its SIMD kernels, run-time
 # dispatch) are fetched at their pinned commits by fetch.sh (not vendored). usearch is a header-only C++ library: the adapter uses index_dense_t
 # directly, because the C header (usearch.h) has no compact, no isolate and no thread control.
 USEARCH_DIR ?= $(HOME)/build-scratch/bakeoff-third/usearch

@@ -1,4 +1,4 @@
-# zvec adapter for the core bake-off (tiervec#752). Run fetch.sh and build-deps.sh first; `make` then builds build/libbk_zvec.so.
+# zvec adapter for the benchmark. Run fetch.sh and build-deps.sh first; `make` then builds build/libbk_zvec.so.
 ZVEC_ROOT ?= $(HOME)/build-scratch/bakeoff-third/zvec
 ZVEC_COMMIT := $(shell cat PIN)
 CXX ?= g++

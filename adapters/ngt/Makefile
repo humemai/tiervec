@@ -1,4 +1,4 @@
-# NGT adapter for the core bake-off (tiervec#752). Run fetch.sh and build-deps.sh first (they put NGT and its static library under NGT_ROOT, no root needed); `make` then builds build/libbk_ngt.so.
+# NGT adapter for the benchmark. Run fetch.sh and build-deps.sh first (they put NGT and its static library under NGT_ROOT, no root needed); `make` then builds build/libbk_ngt.so.
 NGT_ROOT ?= $(HOME)/build-scratch/bakeoff-third/ngt-adapter
 include PIN
 CXX ?= g++

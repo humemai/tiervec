@@ -1,5 +1,5 @@
 /*
- * JVector 4.1.0-rc.2 behind the C interface of include/bakeoff.h (humemai/tiervec#752), through adapters/jvm-bridge. The choices are written in
+ * JVector 4.1.0-rc.2 behind the C interface of include/bakeoff.h, through adapters/jvm-bridge. The choices are written in
  * research/752-core-bakeoff/README.md ("The JVector adapter"); in short: the in-memory graph (GraphIndexBuilder) walking the float32 vectors, PQ codes
  * or ASH codes with a float32 rerank, chosen by params; delete by markNodeDeleted, removed by cleanup() on the maintenance thread, which writes wait
  * for and searches do not; an update is a new ordinal and a delete; fixed heap in the bridge and JIT warm-up here.

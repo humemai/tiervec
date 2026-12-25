@@ -1,4 +1,4 @@
-// zvec (github.com/alibaba/zvec v0.9.0) behind the C interface of bakeoff.h (humemai/tiervec#752), over zvec's own C API (zvec/c_api.h).
+// zvec (github.com/alibaba/zvec v0.9.0) behind the C interface of bakeoff.h, over zvec's own C API (zvec/c_api.h).
 //
 // One handle = one zvec collection (string primary key = the id, one FP32 vector field with an HNSW index) in a temporary directory that
 // bk_close destroys. M and ef_construction are zvec's defaults, 50 and 500 (src/include/zvec/core/interface/constants.h lines 38 and 39).

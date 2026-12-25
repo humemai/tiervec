@@ -1,4 +1,4 @@
-# JVector adapter for the core bake-off (tiervec#752). `bash fetch.sh` once (JDK and jars, pinned), then `make` builds build/libbk_jvector.so and
+# JVector adapter for the benchmark. `bash fetch.sh` once (JDK and jars, pinned), then `make` builds build/libbk_jvector.so and
 # build/jars/ (the shim jar and the library jars, found by the library through dladdr). The C half is ../jvm-bridge/bridge.c, shared with other JVM adapters.
 JVECTOR_DIR ?= $(HOME)/build-scratch/bakeoff-third/jvector
 JAVA_HOME_ ?= $(JVECTOR_DIR)/jdk

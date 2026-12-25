@@ -1,5 +1,5 @@
 /*
- * Lucene 10.6.1 behind the C interface of include/bakeoff.h (humemai/tiervec#752), through adapters/jvm-bridge. The choices are written in
+ * Lucene 10.6.1 behind the C interface of include/bakeoff.h, through adapters/jvm-bridge. The choices are written in
  * research/752-core-bakeoff/README.md ("The Lucene adapter"); in short: HNSW float32 (Lucene99HnswVectorsFormat) or the scalar quantized format
  * (Lucene104HnswScalarQuantizedVectorsFormat, 8/4/2/1 bit, float32 rescore) chosen by params; delete and update by the id term; a near-real-time
  * refresh after every write (a write is visible when the call returns); merges by Lucene's own ConcurrentMergeScheduler, with bk_maintain asking

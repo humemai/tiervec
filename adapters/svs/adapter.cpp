@@ -1,4 +1,4 @@
-// Intel Scalable Vector Search (SVS) behind the C interface of bakeoff.h (humemai/tiervec#752). C++ adapter over SVS's header-only C++ API at the
+// Intel Scalable Vector Search (SVS) behind the C interface of bakeoff.h. C++ adapter over SVS's header-only C++ API at the
 // release in PIN (Apache-2.0); the sources are fetched by fetch.sh and never copied here.
 //
 // Two builds of this one file (see the Makefile), because "maintain_concurrent" is one static fact per library file:

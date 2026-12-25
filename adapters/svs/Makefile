@@ -1,4 +1,4 @@
-# SVS adapters for the core bake-off (tiervec#752). `bash fetch.sh && make -j2` builds build/libbk_svs.so (the concurrent index) and
+# SVS adapters for the benchmark. `bash fetch.sh && make -j2` builds build/libbk_svs.so (the concurrent index) and
 # build/libbk_svs_plain.so (the plain index, which also has the 8-bit scalar quantizer). SVS is header-only C++20; it is built the way its own CMake builds
 # it: -march=native for the host that runs it, and two distance-kernel objects (AVX2 for haswell, AVX-512 for cascadelake) that it selects between at run time.
 # Build on the machine that runs the adapter. One library takes a few minutes and about 2 GB of memory.

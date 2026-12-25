@@ -1,4 +1,4 @@
-//! Lance (Apache-2.0, the version in `PIN`) behind the C interface of include/bakeoff.h (humemai/tiervec#752). The index is IVF-HNSW-SQ (the HNSW graph
+//! Lance (Apache-2.0, the version in `PIN`) behind the C interface of include/bakeoff.h. The index is IVF-HNSW-SQ (the HNSW graph
 //! with 8-bit scalar codes) over a Lance dataset in a local directory, with a B-tree index on `id`. Only the library's public calls.
 //!
 //! How the library stores writes: every write commits a new version of the dataset. `bk_add` appends a fragment of one row, `bk_update` is a

@@ -1,4 +1,4 @@
-# ScaNN adapter for the core bake-off (tiervec#752). Run fetch.sh first; `make` then builds build/libbk_scann.so with the pinned Bazel: the adapter
+# ScaNN adapter for the benchmark. Run fetch.sh first; `make` then builds build/libbk_scann.so with the pinned Bazel: the adapter
 # becomes a package of the fetched ScaNN tree and links the library's C++ targets statically (no Python package, no TensorFlow). Needs gcc (for libstdc++ and the linker),
 # git, curl, and a python3 with its headers (the system one or one from uv python install); everything Bazel writes stays under $SCANN_ROOT. The first build takes several minutes.
 SCANN_ROOT ?= $(HOME)/build-scratch/bakeoff-third/scann

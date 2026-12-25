@@ -1,6 +1,8 @@
 //! `close` from another thread while a build runs (#689): the directory stays locked until the build has stopped. The bindings call `close`
 //! before they join their worker thread, so this is what they rely on.
 
+#![cfg(not(any(loom, shuttle)))]
+
 use std::sync::mpsc::channel;
 use std::time::Duration;
 

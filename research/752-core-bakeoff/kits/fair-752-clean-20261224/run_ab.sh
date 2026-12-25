@@ -24,6 +24,7 @@
 # Nothing is refused for other programs: load.tsv keeps what ran beside each run, env.txt the quota and the KIT_ overrides. A label with a counted
 # run (RAN) made with the present pins is never run again. A run that was killed or stopped from outside writes no RAN: run the label again.
 # A run of the same label made with other pins or another line is moved to results/old/ before the new one starts.
+# A timed run whose CPU package was throttled by heat for more than 1% of its measured time is not counted (exit 4): run it again (heat.py).
 # A crash of the program, or a kill by the claim's memory limit, is the library's result: it is counted and not repeated. The kit reads result lines of
 # result_version 3 only.
 # Results: results/$OUT/{result.jsonl, console.txt, env.txt, load.tsv, LINE, HOST, RAN}. Exit: 0 ran, 2 usage, SHA256SUMS, or a bad list, 3 the
@@ -321,6 +322,10 @@ timed() { # line name params threads seed mix n ops pool queries truth : a count
     local line="$1" s="$2" rc=0 a b mon; shift
     [ ! -f "$R/RAN" ] || [ "$(cat "$R/LINE")" != "$line" ] || refuse "$OUT has a counted run already"
     exec 9> "$R/lock"; flock -n 9 || refuse "$OUT is running already"
+    # the heat rule needs this counter; a host without it runs nothing timed (never read as zero)
+    local heat_file="${KIT_HEAT_FILE:-/sys/devices/system/cpu/cpu0/thermal_throttle/package_throttle_total_time_ms}"
+    heat() { local v; v="$(cat "$heat_file" 2> /dev/null)" && [[ "$v" =~ ^[0-9]+$ ]] && printf '%s\t%s\n' "$(date +%s.%N)" "$v"; }
+    heat > /dev/null || refuse "cannot read the heat counter $heat_file" 4
     if [ -f "$R/RAN" ]; then # made with other pins or another line: kept, beside the results that are read
         local old; old="$HERE/results/old/$OUT-$(sha256sum < "$R/LINE" | cut -c1-8)"; mkdir -p "$old"
         local f; for f in result.jsonl env.txt load.tsv LINE HOST RAN; do [ ! -f "$R/$f" ] || mv "$R/$f" "$old/$f"; done
@@ -336,6 +341,8 @@ timed() { # line name params threads seed mix n ops pool queries truth : a count
     local said; said=$(stat -c %s "$R/console.txt" 2> /dev/null || echo 0) # this attempt's output starts here
     held() { echo "quota $1: $(grep -E '^(nr_periods|nr_throttled|throttled_usec) ' "$cg/cpu.stat" 2> /dev/null | tr '\n' ' ')" >> "$R/env.txt"; }
     held "before the run"; a="$(snap)"
+    heat > "$R/heat.tsv"
+    (while sleep 5; do heat || :; done) >> "$R/heat.tsv" 9>&- & local warm_watch=$!
     events() { awk -v k="$1" '$1==k{n=$2} END{print n+0}' "$cg/memory.events" 2> /dev/null || echo 0; }
     local oom kills; oom="$(events oom)"; kills="$(events oom_kill)"
     # after an out-of-memory kill the service manager stops the whole job (SIGTERM): caught, so that the run is still recorded. A trapped signal is
@@ -344,6 +351,8 @@ timed() { # line name params threads seed mix n ops pool queries truth : a count
     LABEL="$OUT" run_one "$@" "$R/result.jsonl" --cpus "$allowed" "${EXTRA[@]}" 9>&- || rc=$?
     trap '' TERM # from here to the verdict, what is started ignores the stop too: a late one must not empty a reading
     b="$(snap)"; held "after the run"; kill "$mon" 2> /dev/null || true; wait "$mon" 2> /dev/null || true
+    kill "$warm_watch" 2> /dev/null || true; wait "$warm_watch" 2> /dev/null || true
+    heat >> "$R/heat.tsv" || :
     # the rows that a main run reads must still be in memory at its end: a row that was not there was read from disk inside a timed add
     if [ -n "${SPAN:-}" ]; then
         local state=stayed; warmth check "$SPAN" > "$R/pool-end.txt" 2>&1 || state=LEFT
@@ -360,6 +369,10 @@ timed() { # line name params threads seed mix n ops pool queries truth : a count
     if [ "$rc" != 0 ] || [ "$(wc -l < "$R/result.jsonl")" != 1 ]; then echo "program failed" > "$R/RAN"; fail "$s: no result row (exit $rc)"; fi
     version_3 "$R/result.jsonl" || refuse "$s: the result line is not result_version 3: the pinned driver is not the one this kit reads" 2
     ! deleted_back "$R/result.jsonl" || { echo "a deleted row came back" > "$R/RAN"; fail "$s: a deleted row came back"; }
+    # decided on the counter alone, whatever the figures are
+    local hot=0 said_heat; said_heat="$(uv run --no-project python -I -B "$HERE/heat.py" "$R/heat.tsv" "$R/result.jsonl")" || hot=$?
+    echo "$said_heat" >> "$R/env.txt"
+    if [ "$hot" != 0 ] && [ -z "${KIT_ANY_HEAT:-}" ]; then fail "$s: $said_heat: not counted, run it again" 4; fi
     echo "result" > "$R/RAN"
 }
 # a truth file that is there is kept (its bytes do not change with the driver): only its tuning answers are made, after the driver checked its header
@@ -501,7 +514,7 @@ case "$KIND_OF_OUT" in
         # a copy of the kit with a work folder and results of its own; the builds are the kit's, read only, through links. No main run reads any of it
         exec 8> "$WORK/rehearsal.lock"; flock -n 8 || refuse "another rehearsal is going"
         d="$WORK/rehearsal"; rm -rf "${d:?}"; mkdir -p "$d/kit/results/build" "$d/work"
-        cp README.txt config.env run_ab.sh data.py order.py pick.py pins.sh summary.py warm.py "$d/kit/"
+        cp README.txt config.env run_ab.sh data.py heat.py order.py pick.py pins.sh summary.py warm.py "$d/kit/"
         cp "$HERE/results/build/cpu.txt" "$d/kit/results/build/"
         for x in "$TREE" "$ADAPTERS" "$THIRD"; do [ ! -e "$x" ] || ln -s "$x" "$d/work/$(basename "$x")"; done
         # one setting of each library, two versions of tiervec, and version-test figures that are made up: the choice means nothing here
@@ -515,9 +528,9 @@ case "$KIND_OF_OUT" in
             awk -F'\t' '!/^#/ && NF {print $1}' "$d/kit/settings.tsv"
             awk -F'\t' '!/^#/ && ($2 == "qdrant" || $2 == "rabitq") {print $1 "-t1"}' "$d/kit/settings.tsv"
         } > "$d/kit/second.tsv"
-        (cd "$d/kit" && sha256sum README.txt config.env run_ab.sh data.py order.py pick.py pins.sh second.tsv settings.tsv summary.py warm.py > SHA256SUMS)
+        (cd "$d/kit" && sha256sum README.txt config.env run_ab.sh data.py heat.py order.py pick.py pins.sh second.tsv settings.tsv summary.py warm.py > SHA256SUMS)
         first="$REHEARSAL_FIRST_ROW"; end=$((first + REHEARSAL_ROWS))
-        under=(env "KIT_WORK=$d/work" KIT_ANY_MEM=1 KIT_ANY_CPUS=1 "KIT_PICK_HOST=$HOST_LABEL" KIT_1M_EARLY=1 "KIT_HOST_100k=$HOST_LABEL" "KIT_HOST_1m=$HOST_LABEL"
+        under=(env "KIT_WORK=$d/work" KIT_ANY_HEAT=1 KIT_ANY_MEM=1 KIT_ANY_CPUS=1 "KIT_PICK_HOST=$HOST_LABEL" KIT_1M_EARLY=1 "KIT_HOST_100k=$HOST_LABEL" "KIT_HOST_1m=$HOST_LABEL"
             "KIT_NEW_START=$first" "KIT_NEW_ROWS=$REHEARSAL_ROWS" "KIT_USED_RANGES=$end:$((end + 1))"
             "KIT_SCORED_FIRST=$DEV_SCORED_FIRST" "KIT_EFFORT_FIRST=$DEV_EFFORT_FIRST" KIT_USED_QUERIES=0:500
             "KIT_TUNE_N=$REHEARSAL_TUNE_N" "KIT_N_100k=$REHEARSAL_N_100k" "KIT_AGING_OPS_100k=$REHEARSAL_AGING_OPS_100k" "KIT_SETTLE_100k=$REHEARSAL_SETTLE_100k"

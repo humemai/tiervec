@@ -261,14 +261,18 @@ def test_memory_and_save():
     assert "| diskann3 | cannot save | cannot save | cannot save | cannot save |" in out
 
 
-def timed_run(oom, oom_kill, rc, stop=False, older=False):
+def timed_run(oom, oom_kill, rc, stop=False, older=False, throttle_ms=0, counter=True):
     """timed() of run_ab.sh, its own text, around a made-up run that raises memory.events by these counts and ends with rc. Returns (exit, RAN)."""
     function = re.search(r"^timed\(\) \{.*?^\}$", (HERE / "run_ab.sh").read_text(), re.M | re.S).group(0)
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
+        (d / "heat.py").write_bytes((HERE / "heat.py").read_bytes())
+        if counter:
+            (d / "heat").write_text("100\n")
         (d / "cg").mkdir()
         (d / "cg" / "memory.events").write_text("low 0\nhigh 0\nmax 0\noom 1\noom_kill 1\n")  # counts from before the run do not count
         (d / "run.sh").write_text(f"""set -euo pipefail
+KIT_HEAT_FILE={tmp}/heat
 R={tmp} HERE={tmp} cg={tmp}/cg OUT=x HOST_LABEL=h DRIVER_SHA=d ADAPTERS_SHA=a allowed=0 CORE=p WORK={tmp} D=/dev/null EXTRA=()
 refuse() {{ echo "$1" >&2; exit "${{2:-4}}"; }}
 fail() {{ refuse "$1" "${{2:-3}}"; }}
@@ -276,7 +280,9 @@ so_of() {{ echo /dev/null; }}; version_3() {{ :; }}; in_work() {{ :; }}; watch_l
 run_one() {{
     printf 'oom %s\\noom_kill %s\\n' {1 + oom} {1 + oom_kill} > {tmp}/cg/memory.events
     {'kill -TERM $$' if stop else ':'}
-    echo '{{}}' >> {tmp}/result.jsonl
+    printf '{{"stream_start_unix_s":%s}}\\n' "$(date +%s.%N)" >> {tmp}/result.jsonl
+    sleep 1
+    [ ! -f {tmp}/heat ] || echo $((100 + {throttle_ms})) > {tmp}/heat
     return {rc}
 }}
 {function}
@@ -291,7 +297,7 @@ timed line name params 2
         ran = (d / "RAN").read_text().strip() if (d / "RAN").exists() else None
         if older:
             kept = list((d / "results" / "old").glob("x-*/result.jsonl"))
-            assert len(kept) == 1 and kept[0].read_text() == "older\n" and (d / "result.jsonl").read_text() == "{}\n", (done, kept)
+            assert len(kept) == 1 and kept[0].read_text() == "older\n" and "stream_start" in (d / "result.jsonl").read_text(), (done, kept)
         return done.returncode, ran
 
 
@@ -303,7 +309,7 @@ def data_step(peer=None, peer_run=False, local_run=False, after=False, pool_rows
     with tempfile.TemporaryDirectory(dir=disk if disk.is_dir() else "/var/tmp") as tmp:
         kit = Path(tmp) / "kit"
         kit.mkdir()
-        files = ["README.txt", "config.env", "run_ab.sh", "data.py", "order.py", "pick.py", "pins.sh", "second.tsv", "settings.tsv", "summary.py", "warm.py"]
+        files = ["README.txt", "config.env", "run_ab.sh", "data.py", "heat.py", "order.py", "pick.py", "pins.sh", "second.tsv", "settings.tsv", "summary.py", "warm.py"]
         for f in [*files, "versions.tsv", "tiervec-aging.tsv", "tiervec-1m.tsv"]:
             (kit / f).write_bytes((HERE / f).read_bytes())
         (kit / "data.py").write_text("print('checked')\n")
@@ -494,6 +500,26 @@ def test_equal_resources_allows_what_the_rules_say():
 def test_the_save_line_is_the_drivers():
     said = re.search(r'"(saved after the load: \{\} bytes[^"]*)"', (HERE.parents[1] / "src" / "driver.rs").read_text()).group(1)
     assert said == "saved after the load: {} bytes in {save_s:.1}s", said
+
+
+def test_the_heat_rule():
+    # about 1 s of measured time: 0 ms counts, 5 ms is under 1%, 200 ms is over it and the run is not counted
+    assert timed_run(0, 0, 0, throttle_ms=5) == (0, "result")
+    assert timed_run(0, 0, 0, throttle_ms=200) == (4, None)
+    assert timed_run(0, 0, 0, counter=False) == (4, None), "no counter: refused before the run, never zero"
+    spec = importlib.util.spec_from_file_location("heat", HERE / "heat.py")
+    heat = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(heat)
+    # the counter between samples: half of the step before the stream started is not the run's
+    assert heat.measured([(0, 0), (10, 1000), (110, 1000)], 5) == (0.5, 105)
+    cells = {"faiss": {"env": {"a": ("r", 0, 0.0, 0.0, 0.0)}, "heat": {"a": summary.package_heat("package throttled in the measured time: 3.5 s of 400.0 s (0.88%)")}}}
+    import contextlib
+    import io
+
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        summary.neighbourhood(cells, ["faiss"])
+    assert "| 3.5 |" in out.getvalue()
 
 
 def test_memory_kill():

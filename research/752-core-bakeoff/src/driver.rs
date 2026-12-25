@@ -807,6 +807,10 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let cpu0 = cpu_s();
     // the control group's counters around the stream, to say how long the CPU quota held the run back in it
     let cgroup_stream_start = memstat::cgroup();
+    // when the measured part starts, for what a kit reads from outside (the host's heat)
+    let stream_start_unix_s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64());
     let mut pace = Pacer::start(rate);
     let (mut aborted, mut done) = (0usize, 0usize);
     let mut rss_max = status("VmRSS:");
@@ -1199,6 +1203,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         },
         "cgroup_end": cgroup_end,
         "cgroup_stream": {"start": cgroup_stream_start, "end": cgroup_stream_end},
+        "stream_start_unix_s": stream_start_unix_s,
         "equal_recall_end": equal_recall_end,
         "loadavg_start": load1.trim(), "loadavg_end": load2.trim(), "cpus_allowed": cpus_allowed, "cpus_requested": cpus_req,
         "disk_io": {

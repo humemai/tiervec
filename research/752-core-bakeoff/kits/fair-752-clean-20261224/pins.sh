@@ -28,5 +28,5 @@ grep -q "^base$(printf '\t')" versions.tsv || refuse "versions.tsv: no version b
 [ "$versions" -ge 1 ] && [ "$versions" -le 30 ] || refuse "versions.tsv: 1 to 30 versions, found $versions"
 ! grep -q '@[A-Z_]*@' README.txt || refuse "README.txt: fill in $(grep -o '@[A-Z_]*@' README.txt | tr '\n' ' ')"
 sed -i "s/^DRIVER_SHA=.*/DRIVER_SHA=$sha/; s/^ADAPTERS_SHA=.*/ADAPTERS_SHA=$sha/" config.env
-sha256sum README.txt config.env run_ab.sh data.py order.py pick.py pins.sh second.tsv settings.tsv summary.py warm.py > SHA256SUMS
+sha256sum README.txt config.env run_ab.sh data.py heat.py order.py pick.py pins.sh second.tsv settings.tsv summary.py warm.py > SHA256SUMS
 echo "pins: DRIVER_SHA and ADAPTERS_SHA are $sha; SHA256SUMS written. Commit config.env and SHA256SUMS."

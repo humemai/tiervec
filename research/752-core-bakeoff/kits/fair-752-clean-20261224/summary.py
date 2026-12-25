@@ -293,6 +293,12 @@ def run_env(env):
     return (res[-1] if res else "not recorded", delta("nr_throttled"), None if usec is None else usec / 1e6, float(others[-1]) if others else None)
 
 
+def package_heat(env):
+    """Seconds that heat throttled the CPU package in the measured time of a run, as the kit recorded it (a run above 1% is not counted), or None."""
+    said = re.findall(r"^package throttled in the measured time: ([0-9.]+) s", env, re.M)
+    return float(said[-1]) if said else None
+
+
 def neighbourhood(cells, names):
     """Whether the runs of a table had the same resources, and what each one ran into."""
     runs = {label: v for n in names if n in cells for label, v in cells[n]["env"].items()}
@@ -314,9 +320,11 @@ def neighbourhood(cells, names):
               + (f" With 1 thread, as picked: {', '.join(one)}." if one else "") + "\n")
     else:
         print("Equal resources: **NO**: " + " / ".join(sorted({v[0] for v in runs.values()})) + "\n")
-    print("| run | times held back by the 2-core limit | seconds held back, whole run | seconds held back in the stream | other programs, mean cores |\n|---|---|---|---|---|")
+    hot = {label: v for n in names if n in cells for label, v in cells[n].get("heat", {}).items()}
+    print("| run | times held back by the 2-core limit | seconds held back, whole run | seconds held back in the stream | other programs, mean cores | package throttled by heat, seconds |\n|---|---|---|---|---|---|")
     for label, (_, times, secs, others, in_the_stream) in runs.items():
         shown = ["not measured" if x is None else f"{x:.{d}f}" for x, d in ((times, 0), (secs, 1), (in_the_stream, 1), (others, 2))]
+        shown.append("not measured" if hot.get(label) is None else f"{hot[label]:.1f}")
         print(f"| {label} | " + " | ".join(shown) + " |")
     print()
 
@@ -349,6 +357,7 @@ def read(kit, names):
         host = (d / "HOST").read_text().strip()
         cell = groups.setdefault((size, test, host, core), {}).setdefault(name, {"runs": [], "stopped": 0, "failed": [], "env": {}})
         state = (d / "RAN").read_text().strip()
+        cell.setdefault("heat", {})[d.name] = package_heat((d / "env.txt").read_text())
         cell["env"][d.name] = (*run_env((d / "env.txt").read_text()), None)
         first_three = cell.setdefault("first", {})  # label -> result of rounds 1 to 3, None for one without a result
         if d.name.endswith(("-r1", "-r2", "-r3")):

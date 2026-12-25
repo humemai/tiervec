@@ -131,6 +131,8 @@ summary)
         [ ! -f "${f[0]}" ] || echo "failed and never counted: $(basename "$d") (${#f[@]} attempts)" | tee -a "$R/summary.md"
         t=("$d"result.throttled-*)
         [ ! -f "${t[0]}" ] || echo "throttled by heat and never counted: $(basename "$d") (${#t[@]} attempts)" | tee -a "$R/summary.md"
+        # stopped or killed before the kit could say why
+        [ -f "${f[0]}" ] || [ -f "${t[0]}" ] || [ ! -f "$d/HOST" ] || echo "not finished, not counted: $(basename "$d")" | tee -a "$R/summary.md"
     done
     ;;
 *)

@@ -85,7 +85,7 @@ Limits as in the clean kit: recall at least 0.95, search p99 at most 100 ms, no 
 
 ## Not measured
 
-Power cuts (only process kills; a save newer than the table is tested by renaming one). A cold page cache (the open times are with the file cache warm). Several writing processes, and searches from several threads at once. The first build and the rebuild use one write mix at the stream's rate (200 operations a second for the write mix, 300 for aging), not the full stream; the rows it adds are held to a twentieth of the table. The filtered test uses one condition (an owner column) and no filtered search after a rebuild. No filtered search in the `aging` stream. Kill moments are random, not placed at each step of a save.
+Power cuts (only process kills; a save newer than the table is tested by renaming one). A cold page cache (the open times are with the file cache warm). Several writing processes, and searches from several threads at once. The first build and the rebuild use one write mix at the stream's rate (200 operations a second for the write mix, 300 for aging), not the full stream; at most a twentieth of the table (1,000 rows at least) of the rows it adds are live at once: from there on a new add is a delete instead, the same for every engine, and the result line says `added_rows_held`. The filtered test uses one condition (an owner column) and no filtered search after a rebuild. No filtered search in the `aging` stream. Kill moments are random, not placed at each step of a save.
 
 ## Run
 

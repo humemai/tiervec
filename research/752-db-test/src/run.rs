@@ -111,7 +111,8 @@ struct Searches<'a> {
 
 /// An index is built beside the stream's write mix (and searches, when there is a current index to search): half the writes add a new row
 /// (they wait for the build), three in ten rewrite a live row with its own vector, two in ten delete an added one. The live rows that the
-/// checkpoints know are unchanged, and the added rows are deleted again at the end.
+/// checkpoints know are unchanged, and the added rows are deleted again at the end. At most a twentieth of the table (1,000 rows at least) of
+/// added rows are live at once: from there a new add is a delete.
 fn build_under_load(
     e: &mut dyn Engine,
     data: &Data,
@@ -124,7 +125,7 @@ fn build_under_load(
     let phase = Meter::start();
     let (mut writes, mut found) = (Vec::new(), Vec::new());
     let (mut temps, mut added, mut rng) = (VecDeque::new(), 0u64, 0x2545_F491_4F6C_DD1Du64);
-    let (mut pending_max, mut i) = (0u64, 0usize);
+    let (mut pending_max, mut i, mut held) = (0u64, 0usize, false);
     // the added rows are held to a twentieth of the table: however long a build takes, it stays inside the room an engine was told
     let most_temps = (live.len() / 20).max(1000);
     let t0 = Instant::now();
@@ -146,6 +147,7 @@ fn build_under_load(
             }
             _ => {
                 let w = (rng >> 40) % 100;
+                held |= temps.len() >= most_temps;
                 if (w >= 80 || temps.len() >= most_temps && w < 50) && !temps.is_empty() {
                     let id = temps.pop_front().ok_or("no temp row")?;
                     e.write(&[Change::Delete { id }])?;
@@ -160,7 +162,8 @@ fn build_under_load(
                     e.write(&[Change::Add {
                         id,
                         owner: 0,
-                        v: data.vec(spare + added as usize),
+                        v: data
+                            .vec(spare + added as usize % data.rows.saturating_sub(spare).max(1)),
                     }])?;
                     temps.push_back(id);
                     added += 1;
@@ -198,7 +201,9 @@ fn build_under_load(
     }
     e.settle()?;
     Ok(
-        json!({"build_s": build_s, "writes": lat_json(&mut writes), "searches": lat_json(&mut found), "rows_added": added,
+        json!({"build_s": build_s, "writes": lat_json(&mut writes), "searches": lat_json(&mut found), "rows_added": added, "added_rows_live_at_most": most_temps,
+              // true when that many were live, from where the writes hold more deletes and fewer adds
+              "added_rows_held": added > most_temps as u64 && held,
               "waiting_max": (!own).then_some(pending_max), "phase": phase.end(0.0)}),
     )
 }

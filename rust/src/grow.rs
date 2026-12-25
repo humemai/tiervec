@@ -907,6 +907,7 @@ impl Segment {
     /// throttled seal. `records` are the 1-bit records of this segment:
     /// those of the new rows are coded before the rows are linked, the walks of the growth take them as a search does, and the grown segment
     /// holds them. The caller sets the measured effort.
+    #[allow(clippy::too_many_arguments)] // the parts of one growth, each needed once
     pub(crate) fn grow(
         &self,
         added: &[Added<'_>],

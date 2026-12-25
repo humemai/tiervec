@@ -611,23 +611,32 @@ fn a_build_from_all_rows_shares_the_codes_until_the_mean_moves() {
         w.check();
     }
 
-    let mut w = World::with_mode(Kind::HostCodes, 1, MergeMode::Rebuild);
-    for id in 0..600 {
-        w.put(id, id as u64);
+    // the threshold decides: rows around another point, near enough and too far (their share of the spread is about 0.015 and 0.09), and
+    // codes that have no mean are shared however far the rows move
+    for (kind, shift, threshold, shared) in [
+        (Kind::HostCodes, 0.1f32, 0.04, true),
+        (Kind::HostCodes, 0.5, 0.04, false),
+        (Kind::Host, 0.5, 0.0, true),
+    ] {
+        let mut w = World::with_mode(kind, 1, MergeMode::Rebuild);
+        w.ix.set_remean_share(threshold);
+        for id in 0..200 {
+            w.put(id, id as u64);
+        }
+        assert!(w.ix.seal(&w.conn).unwrap());
+        for id in 200..300i64 {
+            let v: Vec<f32> = vector(id as u64).iter().map(|x| x + shift).collect();
+            w.conn
+                .execute(
+                    "INSERT INTO h (id, v) VALUES (?1, ?2)",
+                    rusqlite::params![id, blob(&v)],
+                )
+                .unwrap();
+        }
+        assert!(w.ix.seal(&w.conn).unwrap());
+        let plan = w.ix.prepare_merge(&w.conn, true).unwrap().unwrap();
+        let share = plan.mean_share();
+        assert_eq!(plan.shared_codes(), shared, "{kind:?} {shift}: {share}");
+        assert!(w.ix.publish_merge(&w.conn, &plan).unwrap());
     }
-    assert!(w.ix.seal(&w.conn).unwrap());
-    // a stream that moved: every new row lies around another point
-    for id in 600..900i64 {
-        let v: Vec<f32> = vector(id as u64).iter().map(|x| x + 1.0).collect();
-        w.conn
-            .execute(
-                "INSERT INTO h (id, v) VALUES (?1, ?2)",
-                rusqlite::params![id, blob(&v)],
-            )
-            .unwrap();
-    }
-    assert!(w.ix.seal(&w.conn).unwrap());
-    let plan = w.ix.prepare_merge(&w.conn, true).unwrap().unwrap();
-    assert!(!plan.shared_codes(), "the mean moved");
-    assert!(w.ix.publish_merge(&w.conn, &plan).unwrap());
 }

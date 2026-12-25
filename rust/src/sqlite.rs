@@ -5165,6 +5165,8 @@ pub struct MergePlan {
     insert: Option<InsertStats>,
     /// set when the output was built over the codes of an input
     shared_codes: bool,
+    /// what `mean_moved` gave, 0 when no codes were to be shared
+    mean_share: f64,
 }
 
 impl MergePlan {
@@ -5172,6 +5174,12 @@ impl MergePlan {
     #[doc(hidden)]
     pub fn shared_codes(&self) -> bool {
         self.shared_codes
+    }
+
+    /// the share that decided it (`REMEAN_SHARE`), 0 when no codes were to be shared or they have no mean
+    #[doc(hidden)]
+    pub fn mean_share(&self) -> f64 {
+        self.mean_share
     }
 
     /// what the insert merge did, `None` for a build from all rows
@@ -5214,7 +5222,7 @@ pub const DEFAULT_INSERT_LIMIT: f64 = 1.0;
 /// when the mean of the rows of the result has moved away from that mean by more than this share of the spread of the rows: `|d|^2 >
 /// REMEAN_SHARE * E|x - m|^2`, with `m` the kept mean, `d` the mean of `x - m`, both estimated from the codes. That share of the spread is
 /// what a new mean would take off the values that are quantized.
-const REMEAN_SHARE: f64 = 0.05;
+const REMEAN_SHARE: f64 = 0.1;
 
 /// The share of the spread of the rows about the mean of `seg` that their own mean accounts for (see `REMEAN_SHARE`): the rows of `seg`
 /// that `hidden` does not mark and the `added` rows, from their codes. 0 without centering.
@@ -5291,6 +5299,8 @@ pub struct SegmentStats {
 
 /// what `prepare_merge` reads of one snapshot
 struct MergeRead {
+    /// see `MergePlan::mean_share`
+    mean_share: f64,
     /// set when the merge copies the graph of one input; `stored` then holds the rows of `added` only
     insert: Option<InsertBase>,
     /// the segments that the pick took, with their `uid` and hidden rows
@@ -5450,6 +5460,7 @@ impl SqliteIndex {
             rows,
             mut stored,
             inherited,
+            mean_share,
         } = read;
         if let Some(base) = insert {
             let shared_codes = base.fresh;
@@ -5462,6 +5473,7 @@ impl SqliteIndex {
                 outputs: vec![out],
                 insert: stats,
                 shared_codes,
+                mean_share,
             }));
         }
         let cap = self.row_cap();
@@ -5612,6 +5624,7 @@ impl SqliteIndex {
             outputs,
             insert: None,
             shared_codes: false,
+            mean_share,
         }))
     }
 
@@ -5905,10 +5918,13 @@ impl SqliteIndex {
             }
         };
         // the rows have moved away from the mean of the shared codes: every row is read again, and coded about their own mean
-        if let (Some(base), MergeRows::Codes(added)) = (&insert, &stored)
-            && base.fresh
-            && mean_moved(&base.segment, &base.hidden, added, self.dim) > self.remean_share
-        {
+        let mean_share = match (&insert, &stored) {
+            (Some(base), MergeRows::Codes(added)) if base.fresh => {
+                mean_moved(&base.segment, &base.hidden, added, self.dim)
+            }
+            _ => 0.0,
+        };
+        if mean_share > self.remean_share {
             insert = None;
             let means = self.piece_means(conn, &mut read, &rows, prec, 1)?;
             stored = self.scan_codes(conn, &mut read, &rows, prec, means)?;
@@ -5919,6 +5935,7 @@ impl SqliteIndex {
             .max()
             .unwrap_or(0);
         Ok(Some(MergeRead {
+            mean_share,
             insert,
             inputs,
             seen,

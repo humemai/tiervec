@@ -8,8 +8,10 @@
 //! ... --op rebuild --db X.db      (deletes 1 row in 20, then merges; `--insert 1` merges by insert, not by a new build)
 //! ... `--cap N` on `load` and `rebuild` caps the rows of a segment
 //! ... --op held --db X.db         (what a new handle holds after 100 searches)
-//! ... --op drift --base B.bin --queries Q.bin --rows 100000 --db Y.db [--remean X]
-//!     (half of the rows of one topic are sealed, the rows that move away from it follow; one forced merge; recall)
+//! ... --op shift --base B.bin --rows 5000 --shift 2.0 --db Y.db [--remean X]
+//! ... --op stream --base B.bin --rows 100000 --db Y.db [--remean X]
+//!     (rows that move away from the mean that the codes of the first ones were made with: what a build from all rows does with them, and
+//!     recall; `--remean` is the share of `set_remean_share`, `TV_CODES=1` the codes-only setting)
 //! ... --op intx --db X.db --cache MIB   (times a publish inside a host transaction, then rolls it back)
 //! ... --op oneshot --base B.bin --rows 300000 --cache MIB --db Y.db
 //!     (inserts and indexes in one process, as a host does; Y.db is removed before and after)
@@ -162,10 +164,17 @@ fn open(db: &str) -> Res<Connection> {
     Ok(conn)
 }
 
+/// `TV_CODES=1` gives the setting that HumemDB is to ship: codes only (centered under cosine), `tailLimit` 500, `efConstruction` 140
 fn config(threads: u32) -> Config {
     let mut cfg = Config::defaults();
     cfg.graph.sq8 = true;
     cfg.build_threads = threads;
+    cfg.tail_limit = 2000;
+    if std::env::var("TV_CODES").is_ok_and(|v| v == "1") {
+        cfg.graph.sq8_only = true;
+        cfg.graph.ef_construction = 140;
+        cfg.tail_limit = 500;
+    }
     cfg
 }
 
@@ -341,7 +350,6 @@ fn measure(o: &HashMap<String, String>, rebuild: bool) -> Res<()> {
     let threads = o.get("threads").map_or(Ok(4), |t| t.parse())?;
     let conn = open(&db)?;
     let mut cfg = config(threads);
-    cfg.tail_limit = 2000;
     // for the rebuild design: a merge that keeps the graph, and segments of at most `--cap` rows
     if o.get("insert").is_some_and(|v| v == "1") {
         cfg.merge_mode = tiervec::MergeMode::Insert;
@@ -408,6 +416,8 @@ fn measure(o: &HashMap<String, String>, rebuild: bool) -> Res<()> {
                 eprintln!("PHASE stage");
                 ix.stage_merge(&conn, &mut plan)?;
                 eprintln!("PHASE publish");
+                println!("SHARED_CODES {}", plan.shared_codes()); // NEW-API
+                println!("SHARE {:.4}", plan.mean_share()); // NEW-API
                 println!("MERGED {}", ix.publish_merge(&conn, &plan)?);
                 eprintln!("PHASE done");
                 Ok::<(), tiervec::SqliteError>(())
@@ -567,61 +577,80 @@ fn oneshot(o: &HashMap<String, String>) -> Res<()> {
     Ok(())
 }
 
-/// A stream that moves to new topics: the rows are taken in the order of their cosine to the first one. The nearer half is sealed, the
-/// farther half follows, and one forced merge makes the segment that is measured, with shared codes and the kept mean unless `--remean`
-/// (the share of `set_remean_share`) says otherwise.
-fn drift(o: &HashMap<String, String>) -> Res<()> {
-    let db = o["db"].clone();
-    let rows: usize = o["rows"].parse()?;
+/// an index over a new host table, with the threshold of `--remean` when given
+fn moving(o: &HashMap<String, String>, dim: usize) -> Res<(Connection, SqliteIndex)> {
+    let db = &o["db"];
     for suffix in ["", "-wal", "-shm"] {
         let _ = fs::remove_file(format!("{db}{suffix}"));
     }
-    let mut base = fbin(&o["base"])?;
-    let dim = base.dim;
-    let mut bytes = Vec::new();
-    let mut all: Vec<Vec<f32>> = (0..rows)
-        .map(|_| base.row(&mut bytes))
-        .collect::<Res<_>>()?;
-    let first = unit(&all[0]);
-    all.sort_by_cached_key(|v| std::cmp::Reverse((dot(&unit(v), &first) * 1e6) as i64));
-    let conn = open(&db)?;
+    let conn = open(db)?;
     conn.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)")?;
-    let mut cfg = config(4);
-    cfg.tail_limit = 2000;
-    let mut ix = SqliteIndex::create_over(&conn, "x", "h", "v", dim, Metric::Cosine, cfg)?;
-    if let Some(share) = o.get("remean") {
-        ix.set_remean_share(share.parse()?);
+    #[allow(unused_mut)]
+    let mut ix = SqliteIndex::create_over(&conn, "x", "h", "v", dim, Metric::Cosine, config(4))?;
+    if let Some(_share) = o.get("remean") {
+        ix.set_remean_share(_share.parse()?); // NEW-API
     }
-    for (from, to) in [(0, rows / 2), (rows / 2, rows)] {
-        conn.execute_batch("BEGIN")?;
-        for (id, v) in all.iter().enumerate().take(to).skip(from) {
-            let blob: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
-            conn.execute(
-                "INSERT INTO h VALUES (?1, ?2)",
-                rusqlite::params![id as i64, blob],
-            )?;
-        }
-        conn.execute_batch("COMMIT")?;
-        ix.seal(&conn)?;
+    Ok((conn, ix))
+}
+
+/// the first `--rows` unit vectors of `--base`
+fn units(o: &HashMap<String, String>) -> Res<Vec<Vec<f32>>> {
+    let rows: usize = o["rows"].parse()?;
+    let mut base = fbin(&o["base"])?;
+    let mut bytes = Vec::new();
+    (0..rows)
+        .map(|_| Ok(unit(&base.row(&mut bytes)?)))
+        .collect()
+}
+
+/// inserts the rows `from..to` and seals them
+fn add_and_seal(
+    conn: &Connection,
+    ix: &SqliteIndex,
+    all: &[Vec<f32>],
+    from: usize,
+    to: usize,
+) -> Res<()> {
+    conn.execute_batch("BEGIN")?;
+    for (id, v) in all.iter().enumerate().take(to).skip(from) {
+        let blob: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
+        conn.execute(
+            "INSERT INTO h VALUES (?1, ?2)",
+            rusqlite::params![id as i64, blob],
+        )?;
     }
-    let plan = ix.prepare_merge(&conn, true)?.ok_or("nothing to merge")?;
-    println!("SHARED_CODES {}", plan.shared_codes());
-    ix.publish_merge(&conn, &plan)?;
-    // half of the queries are rows of the new topics, each without itself among the answers
+    conn.execute_batch("COMMIT")?;
+    ix.seal(conn)?;
+    Ok(())
+}
+
+/// one forced merge: whether it shared codes, and the share of the mean that decided it
+fn merge_once(conn: &Connection, ix: &SqliteIndex) -> Res<(bool, f64)> {
+    let plan = ix.prepare_merge(conn, true)?.ok_or("nothing to merge")?;
+    #[allow(unused_mut, unused_assignments)]
+    let mut says = (false, 0.0);
+    says = (plan.shared_codes(), plan.mean_share()); // NEW-API
+    ix.publish_merge(conn, &plan)?;
+    Ok(says)
+}
+
+/// recall@10 of 500 rows from `from` on as queries, each without itself among the answers
+fn moved_recall(conn: &Connection, ix: &SqliteIndex, all: &[Vec<f32>], from: usize) -> Res<()> {
     let mut scratch = Scratch::new();
-    let units: Vec<Vec<f32>> = all.iter().map(|v| unit(v)).collect();
-    let asked: Vec<usize> = (0..500).map(|k| rows / 2 + k * (rows / 2) / 500).collect();
+    let asked: Vec<usize> = (0..500)
+        .map(|k| from + k * (all.len() - from) / 500)
+        .collect();
     for ef in [40, 80, 160] {
         let mut hit = 0;
         for &q in &asked {
-            let mut exact: Vec<(f32, usize)> = units
+            let mut exact: Vec<(f32, usize)> = all
                 .iter()
                 .enumerate()
                 .filter(|&(i, _)| i != q)
-                .map(|(i, v)| (dot(v, &units[q]), i))
+                .map(|(i, v)| (dot(v, &all[q]), i))
                 .collect();
             exact.select_nth_unstable_by(9, |a, b| b.0.total_cmp(&a.0));
-            let got = ix.search(&conn, &all[q], &SearchParams::new(11, ef), &mut scratch)?;
+            let got = ix.search(conn, &all[q], &SearchParams::new(11, ef), &mut scratch)?;
             hit += got
                 .iter()
                 .filter(|h| h.id != q as i64)
@@ -632,6 +661,85 @@ fn drift(o: &HashMap<String, String>) -> Res<()> {
         println!("RECALL10_EF{ef} {:.4}", hit as f64 / 5000.0);
     }
     Ok(())
+}
+
+/// Two thirds of the rows are sealed as they are, the last third shifted by `--shift` along the all-ones direction, then one forced merge.
+fn shift(o: &HashMap<String, String>) -> Res<()> {
+    let mut all = units(o)?;
+    let old = all.len() * 2 / 3;
+    let by: f32 = o["shift"].parse()?;
+    for v in &mut all[old..] {
+        let each = by / (v.len() as f32).sqrt();
+        *v = unit(&v.iter().map(|x| x + each).collect::<Vec<_>>());
+    }
+    let (conn, ix) = moving(o, all[0].len())?;
+    add_and_seal(&conn, &ix, &all, 0, old)?;
+    add_and_seal(&conn, &ix, &all, old, all.len())?;
+    let (shared, share) = merge_once(&conn, &ix)?;
+    println!("SHARE {share:.4}");
+    println!("SHARED_CODES {shared}");
+    moved_recall(&conn, &ix, &all, old)
+}
+
+/// A stream that starts in one topic: the tenth of the rows nearest to a seed row (of 32 seeds, the one whose tenth lies farthest from the
+/// mean of all rows) is sealed first, the rest follow in 10 batches with a forced merge after each.
+fn stream(o: &HashMap<String, String>) -> Res<()> {
+    let all = units(o)?;
+    let (n, dim) = (all.len(), all[0].len());
+    let tenth = n / 10;
+    let mean_of = |rows: &mut dyn Iterator<Item = usize>| -> Vec<f32> {
+        let mut sum = vec![0f32; dim];
+        let mut k = 0;
+        for r in rows {
+            sum.iter_mut().zip(&all[r]).for_each(|(s, x)| *s += x);
+            k += 1;
+        }
+        sum.iter().map(|s| s / k as f32).collect()
+    };
+    let whole = mean_of(&mut (0..n));
+    let nearest = |seed: usize| -> Vec<usize> {
+        let mut by: Vec<(f32, usize)> = (0..n).map(|i| (dot(&all[i], &all[seed]), i)).collect();
+        by.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        by.into_iter().take(tenth).map(|x| x.1).collect()
+    };
+    let far = |rows: &[usize]| -> f32 {
+        let m = mean_of(&mut rows.iter().copied());
+        m.iter().zip(&whole).map(|(a, b)| (a - b) * (a - b)).sum()
+    };
+    let topic = (0..32)
+        .map(|k| nearest(k * n / 32))
+        .map(|rows| (far(&rows), rows))
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .ok_or("no seed")?
+        .1;
+    let mut first = vec![false; n];
+    topic.iter().for_each(|&i| first[i] = true);
+    let order: Vec<Vec<f32>> = topic
+        .iter()
+        .copied()
+        .chain((0..n).filter(|&i| !first[i]))
+        .map(|i| all[i].clone())
+        .collect();
+    let (conn, ix) = moving(o, dim)?;
+    add_and_seal(&conn, &ix, &order, 0, tenth)?;
+    let (mut shared_merges, mut shared, mut share, mut most) = (0, false, 0.0, 0f64);
+    for k in 0..10 {
+        add_and_seal(
+            &conn,
+            &ix,
+            &order,
+            tenth + (n - tenth) * k / 10,
+            tenth + (n - tenth) * (k + 1) / 10,
+        )?;
+        (shared, share) = merge_once(&conn, &ix)?;
+        shared_merges += usize::from(shared);
+        most = most.max(share);
+    }
+    println!("SHARE {share:.4}");
+    println!("SHARE_MAX {most:.4}");
+    println!("SHARED_CODES {shared}");
+    println!("SHARED_MERGES {shared_merges}");
+    moved_recall(&conn, &ix, &order, tenth)
 }
 
 fn main() -> Res<()> {
@@ -650,7 +758,8 @@ fn main() -> Res<()> {
         Some("held") => held(&o),
         Some("oneshot") => oneshot(&o),
         Some("intx") => intx(&o),
-        Some("drift") => drift(&o),
-        _ => Err("--op prepare|load|rebuild|held|oneshot|intx|drift".into()),
+        Some("shift") => shift(&o),
+        Some("stream") => stream(&o),
+        _ => Err("--op prepare|load|rebuild|held|oneshot|intx|shift|stream".into()),
     }
 }

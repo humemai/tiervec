@@ -169,7 +169,6 @@ fn config(threads: u32) -> Config {
     let mut cfg = Config::defaults();
     cfg.graph.sq8 = true;
     cfg.build_threads = threads;
-    cfg.tail_limit = 2000;
     if std::env::var("TV_CODES").is_ok_and(|v| v == "1") {
         cfg.graph.sq8_only = true;
         cfg.graph.ef_construction = 140;
@@ -350,6 +349,9 @@ fn measure(o: &HashMap<String, String>, rebuild: bool) -> Res<()> {
     let threads = o.get("threads").map_or(Ok(4), |t| t.parse())?;
     let conn = open(&db)?;
     let mut cfg = config(threads);
+    if std::env::var("TV_CODES").is_err() {
+        cfg.tail_limit = 2000;
+    }
     // for the rebuild design: a merge that keeps the graph, and segments of at most `--cap` rows
     if o.get("insert").is_some_and(|v| v == "1") {
         cfg.merge_mode = tiervec::MergeMode::Insert;

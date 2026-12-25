@@ -582,6 +582,28 @@ fn an_insert_merge_of_a_codes_only_index_measures_its_effort() {
     assert_eq!(hits[0].id, 52_500);
 }
 
+/// every row of the inputs deleted: the merge drops them and makes no segment, so there is nothing left for another merge
+#[test]
+fn a_merge_of_deleted_rows_only_makes_no_segment() {
+    for kind in [Kind::Host, Kind::HostCodes] {
+        for mode in [MergeMode::Rebuild, MergeMode::Insert] {
+            let mut w = World::with_mode(kind, 1, mode);
+            for id in 0..600 {
+                w.put(id, id as u64);
+            }
+            assert!(w.ix.seal(&w.conn).unwrap());
+            for id in 0..600 {
+                w.remove(id);
+            }
+            let plan = w.ix.prepare_merge(&w.conn, true).unwrap().unwrap();
+            assert_eq!(plan.outputs(), 0, "{kind:?} {mode:?}");
+            assert!(w.ix.publish_merge(&w.conn, &plan).unwrap());
+            assert_eq!(w.ix.segment_count(&w.conn).unwrap(), 0, "{kind:?} {mode:?}");
+            assert!(w.ix.prepare_merge(&w.conn, true).unwrap().is_none());
+        }
+    }
+}
+
 /// A build from all rows over a host column shares the codes of the largest input and keeps their mean, so that the codes are never held
 /// twice (issue #747). Rows that moved away from that mean send the merge to a read of all rows and new means.
 #[test]

@@ -5917,11 +5917,6 @@ impl SqliteIndex {
                 None => MergeRows::F32(self.scan_f32(conn, &mut read, read_rows, prec)?),
             }
         };
-        // shared codes take nothing from the host for the kept rows: they are read all the same, one at a time, so that a row that is gone or
-        // short with no mark refuses the merge as it does when every row is coded again
-        if let Some(base) = insert.as_ref().filter(|base| base.fresh) {
-            self.check_readable(conn, &mut read, &rows, &base.added, prec)?;
-        }
         // the rows have moved away from the mean of the shared codes: every row is read again, and coded about their own mean
         let mean_share = match (&insert, &stored) {
             (Some(base), MergeRows::Codes(added)) if base.fresh => {
@@ -5931,8 +5926,14 @@ impl SqliteIndex {
         };
         if mean_share > self.remean_share {
             insert = None;
+            // the codes of the added rows are let go of before those of every row are made
+            stored = MergeRows::F32(Vec::new());
             let means = self.piece_means(conn, &mut read, &rows, prec, 1)?;
             stored = self.scan_codes(conn, &mut read, &rows, prec, means)?;
+        } else if let Some(base) = insert.as_ref().filter(|base| base.fresh) {
+            // shared codes take nothing from the host for the kept rows: they are read all the same, one at a time, so that a row that is
+            // gone or short with no mark refuses the merge as it does when every row is coded again
+            self.check_readable(conn, &mut read, &rows, &base.added, prec)?;
         }
         let inherited = idx
             .iter()
@@ -6020,6 +6021,7 @@ impl SqliteIndex {
         };
         // else a build from all rows, over the codes of the base when its result is one segment whose codes are of the configured kind
         let share = self.host.is_some()
+            && !rows.is_empty()
             && rows.len() <= self.row_cap()
             && segment
                 .sq8

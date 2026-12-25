@@ -2,7 +2,8 @@
 //! rows that only lead to each other stay lost though lists name them, so to count the links to a row does not find them, and a walk over all
 //! rows at every growth costs more the larger the graph is. Instead each row names a parent, a row whose list holds it, and the chain of
 //! parents ends at the root, the entry. A list that drops a child leaves it lost, and the growth gives each lost row a parent again before it
-//! ends. The first growth of a segment that has no tree (built, or read from a file) makes it with one walk.
+//! ends. The first growth of a segment that has no tree (built, or read from a file) makes it with one walk. The tree also counts the links
+//! to each row, which says when the last link to a row that is taken again is found (`Segment::unlink`).
 //!
 //! A hidden row has a parent too: searches walk through it, and it can be the only way to its children.
 
@@ -18,6 +19,8 @@ pub(crate) struct Tree {
     root: u32,
     /// the rows that lost their parent and the new ones; some of them can have one again
     lost: Vec<u32>,
+    /// the layer 0 links that lead to each row
+    links_in: Vec<u32>,
 }
 
 impl Tree {
@@ -43,18 +46,36 @@ impl Tree {
         let lost = (0..n as u32)
             .filter(|&r| parent[r as usize] == NONE)
             .collect();
-        Box::new(Tree { parent, root, lost })
+        let mut links_in = vec![0; n];
+        for x in (0..n).flat_map(|r| seg.links0(r)) {
+            links_in[*x as usize] += 1;
+        }
+        Box::new(Tree {
+            parent,
+            root,
+            lost,
+            links_in,
+        })
     }
 
     pub(super) fn extend_to(&mut self, end: usize) {
         let n = self.parent.len() as u32;
         self.parent.resize(end, NONE);
         self.lost.extend(n..end as u32);
+        self.links_in.resize(end, 0);
+    }
+
+    pub(super) fn links_to(&self, row: u32) -> u32 {
+        self.links_in[row as usize]
     }
 
     /// the list of `r` changes from `old` to `new`
     pub(super) fn relist(&mut self, r: u32, old: &[u32], new: &[u32]) {
+        for &x in new {
+            self.links_in[x as usize] += 1;
+        }
         for &x in old {
+            self.links_in[x as usize] -= 1;
             if x != self.root && self.parent[x as usize] == r && !new.contains(&x) {
                 self.parent[x as usize] = NONE;
                 self.lost.push(x);
@@ -63,7 +84,20 @@ impl Tree {
     }
 
     pub(crate) fn held_bytes(&self) -> usize {
-        4 * (self.parent.len() + self.lost.len())
+        4 * (self.parent.len() + self.lost.len() + self.links_in.len())
+    }
+
+    /// what the tree says of `seg` is so: each parent holds its child, every chain ends at the entry, and the links to each row are counted
+    #[cfg(all(test, not(any(loom, shuttle))))]
+    pub(crate) fn check(&self, seg: &Segment) {
+        assert_eq!(self.root as usize, seg.info.entry_row);
+        let mut known = vec![0u64; seg.info.n.div_ceil(64)];
+        for r in 0..seg.info.n as u32 {
+            let p = self.parent[r as usize];
+            assert!(r == self.root || seg.links0(p as usize).contains(&r));
+            assert!(self.attached(r, &mut known), "row {r}");
+        }
+        assert_eq!(self.links_in, Tree::walked(seg).links_in);
     }
 
     /// Whether the chain of `y` ends at the root. A chain that does is noted in `known`, a bit a row, so that a growth steps over each row of
@@ -88,7 +122,7 @@ impl Tree {
 }
 
 impl Segment {
-    fn tree(&mut self) -> &mut Tree {
+    pub(super) fn tree(&mut self) -> &mut Tree {
         self.tree.as_mut().expect("a growth keeps a tree")
     }
 

@@ -5,8 +5,8 @@
 //! #796), as the codes and the 1-bit records are. A chunk is copied when the first of its rows is written. The other arrays are copied.
 //!
 //! An id that comes back takes the row that it left (the row is hidden, its id is not), so a segment never holds an id twice and its file is
-//! a normal segment file. The layer 0 links that led to the old vector are dropped; the upper layers keep theirs, which only guide the
-//! descent.
+//! a normal segment file. The layer 0 links that led to the old vector are dropped, but for a few that lie far from it (`unlink`); the upper
+//! layers keep theirs, which only guide the descent.
 
 // the SQLite adapter stores a growth as a delta; without it only the tests read one
 #[cfg(any(feature = "sqlite", all(test, not(any(loom, shuttle)))))]
@@ -374,18 +374,31 @@ impl Segment {
         self.set_list(x, l, &list);
     }
 
-    /// Takes the layer 0 links to the rows of `gone`, one bit a row, out of the lists of the other rows. Their own lists stay until their turn.
-    fn unlink(&mut self, gone: &[u64]) {
+    /// Takes the layer 0 links to the rows of `taken` (also in `gone`, one bit a row) out of the lists of the other rows. The lists that hold
+    /// one lie near the row, so those within two links of it are read, and only while the count of the links to it says that one is left: to
+    /// read all lists costs more the larger the graph is. A list farther away can keep its link, which then leads to the new vector of the row
+    /// until that list is pruned. The lists of the taken rows stay until their turn.
+    fn unlink(&mut self, taken: &[u32], gone: &[u64]) {
         let is = |x: u32| gone[x as usize >> 6] >> (x & 63) & 1 != 0;
-        for r in 0..self.info.n as u32 {
-            if !is(r) && self.links0(r as usize).iter().any(|&x| is(x)) {
-                let list: Vec<u32> = self
-                    .links0(r as usize)
-                    .iter()
-                    .copied()
-                    .filter(|&x| !is(x))
-                    .collect();
-                self.set_links0(r, &list);
+        let clear = |seg: &mut Segment, r: u32| {
+            let list = seg.links0(r as usize);
+            if !is(r) && list.iter().any(|&x| is(x)) {
+                let list: Vec<u32> = list.iter().copied().filter(|&x| !is(x)).collect();
+                seg.set_links0(r, &list);
+            }
+        };
+        for &t in taken {
+            let near = self.links0(t as usize).to_vec();
+            for &r in &near {
+                clear(self, r);
+            }
+            for &r in &near {
+                if self.tree().links_to(t) == 0 {
+                    break;
+                }
+                for x in self.links0(r as usize).to_vec() {
+                    clear(self, x);
+                }
             }
         }
     }
@@ -668,8 +681,8 @@ impl Segment {
         for &r in &reused {
             hidden[r as usize >> 6] &= !(1 << (r & 63));
         }
-        // No list leads to a taken row from here on. Its own list stays until its turn: the upper lists of others still lead to it, and a walk
-        // that ends on it has to get on from it, or it finds that row alone and scans every row
+        // Hardly a list leads to a taken row from here on. Its own list stays until its turn: the upper lists of others and a few far ones
+        // still lead to it, and a walk that ends on it has to get on from it, or it finds that row alone and scans every row
         if !reused.is_empty() {
             let mut gone = vec![0u64; end.div_ceil(64)];
             // the links of the entry of a flat graph, before this growth takes any away
@@ -680,7 +693,7 @@ impl Segment {
             for &r in &reused {
                 gone[r as usize >> 6] |= 1 << (r & 63);
             }
-            out.unlink(&gone);
+            out.unlink(&reused, &gone);
             if out.info.flat {
                 let taken = |r: usize| gone[r >> 6] >> (r & 63) & 1 != 0;
                 out.info.entry_row = out

@@ -749,6 +749,9 @@ fn a_growth_leaves_no_row_that_a_walk_does_not_reach() {
             for part in w.segs.iter() {
                 let lost = crate::grow::unreached(&part.segment, &part.hidden_bits());
                 assert_eq!(lost[2], 0, "flat {flat}, seed {seed}, {i} writes: {lost:?}");
+                if let Some(tree) = &part.segment.tree {
+                    tree.check(&part.segment);
+                }
             }
         }
     }

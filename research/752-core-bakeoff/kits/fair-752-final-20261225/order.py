@@ -1,4 +1,4 @@
-"""The labels of one test, three rounds one after the other, each name with a similar mix of neighbours: uv run --no-project python -I order.py [--first a,b] [--use name=other,...] <lanes> <size-test> <p|e> <name>...
+"""The labels of one test, its rounds (five at 100k, three at 1m) one after the other, each name with a similar mix of neighbours: uv run --no-project python -I order.py [--first a,b] [--use name=other,...] <lanes> <size-test> <p|e> <name>...
 
 --first: names that run in round 1 only. --use: a name that stands for another from round 2 on (and, without --first, from round 1).
 
@@ -12,7 +12,8 @@ import random
 import sys
 from itertools import combinations
 
-ROUNDS = 3
+# 100k: five from the start, so that the lanes stay full to the end and every median is over the same number of runs
+ROUNDS = {"100k-write": 5, "100k-aging": 5}
 
 
 def groups(order, lanes):
@@ -58,8 +59,8 @@ def main():
     lanes, test, core, names = int(args[0]), args[1], args[2], args[3:]
     first = [x for x in opts.get("--first", "").split(",") if x]
     use = dict(x.split("=") for x in opts.get("--use", "").split(",") if x)
-    rnd = random.Random(752)
-    sets = [[*names, *first] if r == 1 else [use.get(n, n) for n in names] for r in range(1, ROUNDS + 1)]
+    rnd, count = random.Random(752), ROUNDS.get(test, 3)
+    sets = [[*names, *first] if r == 1 else [use.get(n, n) for n in names] for r in range(1, count + 1)]
     if not first:
         sets[0] = sets[1]
     apart = bool(first)
@@ -69,7 +70,7 @@ def main():
     rounds = [[(n, r) for n in rnd.sample(s, len(s))] for r, s in enumerate(sets, 1)]
     best = cost(rounds, lanes, everyone, apart)
     for _ in range(40000):
-        round_ = rounds[rnd.randrange(ROUNDS)]
+        round_ = rounds[rnd.randrange(count)]
         if len(round_) < 2:
             continue
         i, j = rnd.sample(range(len(round_)), 2)

@@ -7,7 +7,7 @@ THE TWO SIZES
 - Before OUT=order for the 1m blocks, write into dropped-100k.txt the names that summary lists as dropped at 100k, one a line (not in SHA256SUMS; a name as at 100k; its list leaves out a lead whose limits do not put it out, even when the drop table says dropped). An empty file means none. Without the file OUT=order prints the 100k rounds alone (on a host with 1m blocks only it refuses) and OUT=pick-1m refuses, except with KIT_1M_EARLY=1, for runs that start before 100k has its result. The order leaves the names out of the 1m blocks and says which, or "none".
 
 THE REPEAT RULE, written before any run
-- Every candidate gets 3 valid runs of each test (r1, r2, r3).
+- Every candidate gets 3 valid runs of each test (r1, r2, r3). At 100k every candidate gets all 5 from the start (r1 to r5), whatever the spread: decided on 25 December 2026 before the first main run, because three rounds of eight do not fill the lanes to the end and the load would fall during the last ones. Every median of 100k is then over the same number of runs; summary's repeat rule still shows the spread, and asks for more only at 1m.
 - If max/min - 1 over the three is above 5% for back-to-back search p50, back-to-back search p99, add p50, update p50, build s, CPU s per 1,000 operations, or peak own memory, it gets r4 and r5. In the aging test the in-stream search p50 (below) takes the place of the two back-to-back figures. For times under 0.1 ms the 5% rule does not apply when the difference is under 0.01 ms.
 - The slowest operation does not ask for more runs (it is one event). The table shows its median and its worst value.
 - Stop at 5. A figure that is still spread is shown as the median with the lowest and highest run, and marked "varies".

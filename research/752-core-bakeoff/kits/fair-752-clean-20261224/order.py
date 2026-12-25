@@ -86,6 +86,8 @@ def main():
     print(f"{test} on {core} cores, {lanes} lanes, in this order (est_hours {hours or 'unknown'} a run{total}):")
     if apart is True:
         print(" all of round 1 (labels -r1) before round 2")
+    if apart == "each":
+        print(f" a round at a time, {max(map(len, every))} side by side: each round finishes before the next starts")
     for number, group in enumerate(every, 1):
         print(f"  group {number}: " + " ".join(f"{n}-{test}-{core}-r{r}" for n, r in group))
     print(f"  a pair of names shares {min(pairs.values(), default=0)} to {max(pairs.values(), default=0)} groups; a name has {min(beside.values(), default=0)} to {max(beside.values(), default=0)} neighbours in all")

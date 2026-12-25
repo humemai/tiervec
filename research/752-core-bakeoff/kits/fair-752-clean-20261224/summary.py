@@ -430,7 +430,7 @@ ORDER_RULE = (
     "stream. CPU: the geometric mean of the CPU per 1,000 operations of both tests. Peak memory: the highest of normal use after aging, build peak, and aging "
     "peak. A database that uses a library has to hold the vectors that the library makes its caller keep, so they are added to the peak memory, and that view "
     "decides the places; the view without them is printed for information. For each place all candidates within 10% of the best one left count as equal, and the one with the lowest peak memory gets it. At most two are "
-    "versions of tiervec. The lead and the first other library always have a place while their limits do not put them out. 100k fills 4 places, 1m fills 3."
+    "versions of tiervec. The lead and the first other library always have a place while their limits do not put them out, also when the drop rule drops them (the library: when it leaves no other library in). 100k fills 4 places, 1m fills 3."
 )
 SAFETY_RULE = (
     "Safety rule of the 1m aging test (4,050,000 operations): a candidate of which at least two of the first three runs are still getting worse at the "
@@ -616,6 +616,17 @@ def pooled(groups, size, test, name):
     return out
 
 
+def spared(groups, size, names, dropped):
+    """The dropped names that stay in all the same, because the lead and the first other library always have a place while their limits do not put them
+    out: the lead, and, when the drop rule has left no other library in, the best of them by the order."""
+    out = {n for n in dropped if is_lead(n) and not out_by_limits(groups, size, n)}
+    libraries = [n for n in names if not is_tiervec(n)]
+    scores = scored(order_parts(groups, size, names), True)
+    if not any(n in scores and n not in dropped for n in libraries):
+        out |= {n for n, _ in places({n: scores[n] for n in libraries if n in scores}, 1)}
+    return out
+
+
 def judge(groups, names, chosen):
     """size -> (the names of the size, what is said of those outside the drop rule, the drop rule's verdicts, the names dropped at 100k).
 
@@ -636,7 +647,8 @@ def judge(groups, names, chosen):
         judged = drop(size, groups, [n for n in here if n not in said])
         out[size] = (here, said, judged, before)
         if size == "100k":
-            gone = {n for n, v in judged.items() if "**dropped**" in v[0] and not (is_lead(n) and not out_by_limits(groups, size, n))}
+            dropped = {n for n, v in judged.items() if "**dropped**" in v[0]}
+            gone = dropped - spared(groups, size, list(judged), dropped)
     return out
 
 
@@ -770,8 +782,9 @@ def order_section(groups, size, judgement):
     names = [n for n in here if n not in said]
     dropped = {n for n, v in judged.items() if "**dropped**" in v[0]}
     parts = order_parts(groups, size, names)
-    for n in dropped:
-        if isinstance(parts[n], dict) and not is_lead(n):
+    stay = spared(groups, size, names, dropped)
+    for n in dropped - stay:
+        if isinstance(parts[n], dict):
             parts[n] = f"dropped at {size} by the drop rule"
     count = PLACES[size]
     print(f"### Places in the database test from {size} ({count} places)\n")
@@ -796,10 +809,11 @@ def order_section(groups, size, judgement):
     out = [marked(n, gone) for n in here if base_name(n) in gone] + [f"{n}: {why}" for n, why in parts.items() if isinstance(why, str)]
     if out:
         print("Not in the order: " + "; ".join(out) + ".\n")
-    if any(is_lead(n) for n in dropped) and any(is_lead(n) for n in scores[0]):
-        print("The drop rule drops the lead; it stays in the order, because its limits do not put it out and then it always has a place.\n")
+    for n in sorted(stay):
+        who = "lead" if is_lead(n) else "first other library"
+        print(f"The drop rule drops {n}; it stays in the order as the {who}, which always has a place while its limits do not put it out.\n")
     if size == "100k":
-        lost = [n for n in names if n in dropped and not (is_lead(n) and isinstance(parts[n], dict))]
+        lost = [n for n in names if n in dropped - stay]
         print(f"Dropped at 100k, one a line in `dropped-100k.txt` once this is final: {', '.join(lost) or 'none'}.\n")
     lead = next((n for n in names if is_lead(n)), None)
     if lead and (why := out_by_limits(groups, size, lead)):

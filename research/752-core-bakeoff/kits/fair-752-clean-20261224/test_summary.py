@@ -172,7 +172,7 @@ def test_the_limits_threshold():
                 assert who not in placed_line and f"{who}: {why}" in places, (title, who, places)
                 assert f"| {who} | **dropped**: {why} |" in drops, (title, who, drops)
                 assert ("**The lead fails a limit**" in places) == (who == "tiervec"), (title, who, places)
-                assert f"Dropped at 100k, one a line in `dropped-100k.txt` once this is final: " in places and who in places.split("once this is final: ")[1].split("\n")[0]
+                assert "Dropped at 100k, one a line in `dropped-100k.txt` once this is final: " in places and who in places.split("once this is final: ")[1].split("\n")[0]
 
 
 def test_a_miss_drops_nobody():
@@ -180,6 +180,16 @@ def test_a_miss_drops_nobody():
     ok, miss = row(), row(meets=False)
     out = say({("faiss", "100k"): {"write": [miss, ok, ok], "aging": ok}, ("vsag", "100k"): both(search_ms=3, cpu=3, mib=3000)})
     assert "| vsag | stays |" in part(out, "### Drop rule at 100k"), out
+
+
+def test_a_library_always_has_a_place():
+    # the lead beats every library in every measure
+    cases = {("tiervec", "100k"): both(search_ms=0.1, cpu=0.1, mib=100), ("faiss", "100k"): both(), ("vsag", "100k"): both(search_ms=3, mib=3000)}
+    out = say(cases)
+    places = part(out, "### Places in the database test from 100k")
+    assert "| faiss | **dropped**" in part(out, "### Drop rule at 100k")
+    assert "**Places: tiervec, faiss.**" in places and "stays in the order as the first other library" in places, places
+    assert "once this is final: vsag." in places, places
 
 
 def test_1m_is_not_final_while_100k_runs_are_due():

@@ -297,7 +297,7 @@ type_word() { if [ "$1" = p ]; then echo performance; else echo efficiency; fi; 
 host_of() { local v="HOST_$1"; echo "${!v}"; } # size
 check_settings() { uv run --no-project python -I -B "$HERE/pick.py" check settings.tsv >> "$R/console.txt" 2>&1 || { tail -n 3 "$R/console.txt"; refuse "settings.tsv is refused" 2; }; }
 main_runs() { # a counted run of the main rounds (not a repeat of a settings run)
-    local s; for s in $SIZES; do ! compgen -G "$HERE/results/*-$s-*-r[1-5]/RAN" > /dev/null || return 0; done; return 1; }
+    local s; for s in $SIZES; do ! { compgen -G "$HERE/results/*-$s-*-r[1-5]/RAN" || compgen -G "$HERE/peers/*/*-$s-*-r[1-5]/RAN"; } > /dev/null || return 0; done; return 1; }
 
 EXTRA=()
 [[ "$OUT" != smoke && "$OUT" != *-write && ! "$OUT" =~ -r[1-5]$ ]] || [ ! -f "$TREE/IMPORTING" ] || refuse "the last build-import did not finish: run OUT=build-import again"
@@ -691,7 +691,9 @@ case "$KIND_OF_OUT" in
         done
         } | tee "$R/order.txt"
         [ -s "$R/order.txt" ] || refuse "PLAN has no block for host $HOST_LABEL" 2
-        [ "${#extra[@]}" = 0 ] || [ "${#CHOSEN[@]}" != 0 ] || echo "1m: ${extra[*]} run round 1 of the write test beside their base setting; then OUT=pick-1m, and OUT=order again. Until then no other 1m run of these libraries starts." | tee -a "$R/order.txt" ;;
+        unchosen=() # pairs of build efforts that pick-1m has not decided
+        for n in "${extra[@]}"; do [ -n "${CHOSEN[${n%b200}]:-}" ] || unchosen+=("$n"); done
+        [ -z "$has_1m" ] || [ "${#unchosen[@]}" = 0 ] || echo "1m: ${unchosen[*]} run round 1 of the write test beside their base setting; then OUT=pick-1m, and OUT=order again. Until then no other 1m run of these libraries starts." | tee -a "$R/order.txt" ;;
     summary)
         [ -s "$HERE/results/build/cpu.txt" ] || refuse "run OUT=build first: no record of the CPU level"
         picked_is_current || refuse "run OUT=pick first (or copy results/pick of $PICK_HOST here)"

@@ -8,6 +8,7 @@
 //! A hidden row has a parent too: searches walk through it, and it can be the only way to its children.
 
 use super::{Decoded, Segment, ranked};
+use crate::error::Error;
 use crate::graph::{self, Scratch, SearchParams};
 
 const NONE: u32 = u32::MAX;
@@ -159,14 +160,15 @@ impl Segment {
         true
     }
 
-    /// gives every lost row a parent again, and makes the entry the root
+    /// Gives every lost row a parent again, and makes the entry the root. `tick` is asked every 32 rows and ends it with its error.
     pub(super) fn reattach(
         &mut self,
         cache: &mut Decoded,
         hidden: &[u64],
         scratch: &mut Scratch,
         params: &SearchParams<'_>,
-    ) {
+        tick: &dyn Fn() -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let entry = self.info.entry_row as u32;
         let old = self.tree().root;
         if entry != old {
@@ -177,7 +179,12 @@ impl Segment {
             self.force_child(cache, entry, old, true);
         }
         let mut known = vec![0u64; self.info.n.div_ceil(64)];
+        let mut seen = 0;
         while let Some(x) = self.tree().lost.pop() {
+            seen += 1;
+            if seen % 32 == 0 {
+                tick()?;
+            }
             cache.trim();
             let tree = self.tree.as_ref().expect("a growth keeps a tree");
             if tree.parent[x as usize] != NONE {
@@ -221,5 +228,6 @@ impl Segment {
                 }
             }
         }
+        Ok(())
     }
 }

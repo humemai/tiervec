@@ -432,7 +432,7 @@ impl Segment {
             .filter(|&x| x != row)
             .collect();
         for &x in self.links0(row as usize) {
-            if !near.contains(&x) {
+            if hidden[x as usize >> 6] >> (x & 63) & 1 == 0 && !near.contains(&x) {
                 near.push(x);
             }
         }
@@ -891,7 +891,10 @@ impl Segment {
         // A growth that takes many rows takes most neighbors of some that it does not take. Such a row is reached, but by one or two links from
         // rows that are not near it, and a search for its own vector ends before it comes there.
         let degree = if pruned > 0 { pruned.min(2 * m) } else { 2 * m };
-        for (r, holed) in shorter {
+        for (i, (r, holed)) in shorter.into_iter().enumerate() {
+            if i % 32 == 31 {
+                tick(added.len() as u64)?;
+            }
             let is_hidden = hidden[r as usize >> 6] >> (r & 63) & 1 != 0;
             if !is_hidden && (holed || out.links0(r as usize).len() < degree / THIN) {
                 cache.trim();
@@ -907,7 +910,9 @@ impl Segment {
         if out.info.flat && !keeps {
             out.pick_entry(&mut cache, &hidden);
         }
-        out.reattach(&mut cache, &hidden, &mut scratch, &params);
+        out.reattach(&mut cache, &hidden, &mut scratch, &params, &|| {
+            tick(added.len() as u64)
+        })?;
         tick(added.len() as u64)?;
         // the length of the file, which sizes a permit: nothing reads it as the length of a file that exists
         out.info.file_length =

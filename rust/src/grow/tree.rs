@@ -60,6 +60,9 @@ impl Tree {
 
     pub(super) fn extend_to(&mut self, end: usize) {
         let n = self.parent.len() as u32;
+        // to the row, as the other arrays of a value a row: `resize` alone makes room for twice as many
+        self.parent.reserve_exact(end - n as usize);
+        self.links_in.reserve_exact(end - n as usize);
         self.parent.resize(end, NONE);
         self.lost.extend(n..end as u32);
         self.links_in.resize(end, 0);

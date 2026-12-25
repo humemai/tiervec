@@ -95,6 +95,11 @@ impl Decoded {
     }
 }
 
+/// A row that a growth does not take is linked again when the growth takes this share of its links (percent), or leaves it with less than one
+/// part in `THIN` of the degree. The graph that is changed in place has the same rule.
+const HOLED: usize = 34;
+const THIN: usize = 8;
+
 fn distance(seg: &Segment, a: &[f32], b: &[f32]) -> f32 {
     counted(1);
     match seg.info.metric {
@@ -377,14 +382,19 @@ impl Segment {
     /// Takes the layer 0 links to the rows of `taken` (also in `gone`, one bit a row) out of the lists of the other rows. The lists that hold
     /// one lie near the row, so those within two links of it are read, and only while the count of the links to it says that one is left: to
     /// read all lists costs more the larger the graph is. A list farther away can keep its link, which then leads to the new vector of the row
-    /// until that list is pruned. The lists of the taken rows stay until their turn.
-    fn unlink(&mut self, taken: &[u32], gone: &[u64]) {
+    /// until that list is pruned. The lists of the taken rows stay until their turn. Gives the rows whose lists got shorter, and whether each
+    /// lost `HOLED` percent of its links.
+    fn unlink(&mut self, taken: &[u32], gone: &[u64]) -> Vec<(u32, bool)> {
         let is = |x: u32| gone[x as usize >> 6] >> (x & 63) & 1 != 0;
-        let clear = |seg: &mut Segment, r: u32| {
+        let mut shorter = Vec::new();
+        // all the links that a list loses go at once, so a row comes here once
+        let mut clear = |seg: &mut Segment, r: u32| {
             let list = seg.links0(r as usize);
+            let before = list.len();
             if !is(r) && list.iter().any(|&x| is(x)) {
                 let list: Vec<u32> = list.iter().copied().filter(|&x| !is(x)).collect();
                 seg.set_links0(r, &list);
+                shorter.push((r, (before - list.len()) * 100 >= before * HOLED));
             }
         };
         for &t in taken {
@@ -400,6 +410,39 @@ impl Segment {
                     clear(self, x);
                 }
             }
+        }
+        shorter
+    }
+
+    /// Links `row` again as a new row is linked, from what a search for its vector finds and from the links that it has.
+    fn relink(
+        &mut self,
+        cache: &mut Decoded,
+        row: u32,
+        hidden: &[u64],
+        scratch: &mut Scratch,
+        params: &SearchParams<'_>,
+        pruned: usize,
+    ) {
+        let v = cache.get(self, row);
+        let bits = Some(graph::Hidden::Bits(hidden));
+        let hits = graph::search(self, &v, params, params.k, bits, scratch);
+        let mut near: Vec<u32> = (hits.iter().filter_map(|h| self.row_of(h.id)))
+            .map(|x| x as u32)
+            .filter(|&x| x != row)
+            .collect();
+        for &x in self.links0(row as usize) {
+            if !near.contains(&x) {
+                near.push(x);
+            }
+        }
+        let near = ranked(self, cache, &v, &near);
+        let m = self.info.m as usize;
+        let most = if pruned > 0 { pruned.min(2 * m) } else { m };
+        let chosen = select(self, cache, &near, most, false);
+        self.set_links0(row, &chosen);
+        for x in chosen {
+            self.add_link(cache, x, 0, row, pruned);
         }
     }
 
@@ -683,6 +726,7 @@ impl Segment {
         }
         // Hardly a list leads to a taken row from here on. Its own list stays until its turn: the upper lists of others and a few far ones
         // still lead to it, and a walk that ends on it has to get on from it, or it finds that row alone and scans every row
+        let mut shorter = Vec::new();
         if !reused.is_empty() {
             let mut gone = vec![0u64; end.div_ceil(64)];
             // the links of the entry of a flat graph, before this growth takes any away
@@ -693,7 +737,7 @@ impl Segment {
             for &r in &reused {
                 gone[r as usize >> 6] |= 1 << (r & 63);
             }
-            out.unlink(&reused, &gone);
+            shorter = out.unlink(&reused, &gone);
             if out.info.flat {
                 let taken = |r: usize| gone[r >> 6] >> (r & 63) & 1 != 0;
                 out.info.entry_row = out
@@ -842,6 +886,16 @@ impl Segment {
             if lv > top {
                 out.info.max_level = lv;
                 out.info.entry_row = row as usize;
+            }
+        }
+        // A growth that takes many rows takes most neighbors of some that it does not take. Such a row is reached, but by one or two links from
+        // rows that are not near it, and a search for its own vector ends before it comes there.
+        let degree = if pruned > 0 { pruned.min(2 * m) } else { 2 * m };
+        for (r, holed) in shorter {
+            let is_hidden = hidden[r as usize >> 6] >> (r & 63) & 1 != 0;
+            if !is_hidden && (holed || out.links0(r as usize).len() < degree / THIN) {
+                cache.trim();
+                out.relink(&mut cache, r, &hidden, &mut scratch, &params, pruned);
             }
         }
         // to pick the entry takes passes over all rows, so it stays while it is not hidden, was not taken, and leads on

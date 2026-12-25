@@ -136,7 +136,7 @@ def main():
         save()
     a.call("bk_close", h)
     os.sync()
-    child = subprocess.run([sys.executable, __file__, "--open", args.adapter, str(path), args.queries, params], capture_output=True, check=True, text=True)
+    child = subprocess.run([sys.executable, __file__, "--open", args.adapter, str(path), args.queries, params], stdout=subprocess.PIPE, check=True, text=True)
     opened = json.loads(child.stdout)
     equal = sum(x == y for x, y in zip(before, opened.pop("answers")))
     size = path.stat().st_size

@@ -238,12 +238,14 @@ impl Backend for Index {
         threads: usize,
     ) -> R<(Self, Vec<u64>)> {
         let ix = Self::open(dim, cosine, params, threads)?;
-        let loaded = persist::load(path, dim, cosine, ix.options.capacity.unwrap_or(0)).map_err(
-            |e| match e {
-                LoadError::Io(e) => (E_IO, format!("{}: {e}", path.display())),
-                LoadError::Other(m) => (E_ARG, m),
-            },
-        )?;
+        let mut capacity = ix.options.capacity.unwrap_or(0);
+        if ix.options.log {
+            capacity = capacity.max(log::slots_of(path).saturating_sub(1));
+        }
+        let loaded = persist::load(path, dim, cosine, capacity).map_err(|e| match e {
+            LoadError::Io(e) => (E_IO, format!("{}: {e}", path.display())),
+            LoadError::Other(m) => (E_ARG, m),
+        })?;
         let mut graph = assemble(loaded.store, loaded.coder, &ix.options, loaded.settings)?;
         let mut map = loaded.ids;
         if ix.options.log {
@@ -334,7 +336,7 @@ impl Backend for Index {
 
     fn stats(&self) -> serde_json::Value {
         let mut v = serde_json::json!({
-            "code_bits": 8, "degree": self.options.settings.degree, "threads": self.threads,
+            "code_bits": 8, "degree": self.graph.get().map_or(self.options.settings.degree, |(_, s)| s.degree), "threads": self.threads,
             "reclaimed": self.reclaimed.load(Ordering::Relaxed), "saved_full_vector_bytes": 0,
         });
         if let Some((g, _)) = self.graph.get() {
@@ -360,7 +362,7 @@ impl Backend for Index {
         persist::save(graph, *settings, path).map_err(io)?;
         if self.options.log {
             // from here on every write is in the log of this file
-            *graph.log.lock() = Some(log::Log::create(path).map_err(io)?);
+            *graph.log.lock() = Some(log::Log::create(path, graph.store.slots).map_err(io)?);
         }
         Ok(())
     }
@@ -443,6 +445,43 @@ mod tests {
             assert_eq!(other.err().map(|e| e.0), Some(E_ARG));
             std::fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    #[test]
+    fn a_full_index_takes_a_row_in_place_of_a_removed_one() {
+        let params: Params = serde_json::from_str(r#"{"capacity":1000}"#).unwrap();
+        let ix = Index::open(DIM, true, &params, 1).unwrap();
+        let ids: Vec<u64> = (0..1000).collect();
+        let vectors: Vec<f32> = ids.iter().flat_map(|&i| row(i)).collect();
+        ix.build(&ids, &vectors).unwrap();
+        for i in 0..100 {
+            ix.remove(i).unwrap();
+            ix.add(10_000 + i, &row(10_000 + i)).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_log_from_a_larger_capacity_replays_and_zeros_end_it() {
+        let dir = scratch("larger");
+        let path = dir.join("index");
+        let with = |capacity: usize| -> Params {
+            serde_json::from_str(&format!(r#"{{"log":true,"capacity":{capacity}}}"#)).unwrap()
+        };
+        churned(true).save(&path).unwrap();
+        let (ix, ids) = Index::load(&path, DIM, true, &with(20_000), 1).unwrap();
+        // more rows than the saved capacity (1000 built, none hinted) holds
+        for i in 0..3000 {
+            ix.add(50_000 + i, &row(50_000 + i)).unwrap();
+        }
+        drop(ix);
+        let log = log::path_of(&path);
+        let mut bytes = std::fs::read(&log).unwrap();
+        bytes.extend_from_slice(&[0; 64]);
+        std::fs::write(&log, bytes).unwrap();
+        let small: Params = serde_json::from_str(r#"{"log":true}"#).unwrap();
+        let (_, after) = Index::load(&path, DIM, true, &small, 1).unwrap();
+        assert_eq!(after.len(), ids.len() + 3000);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

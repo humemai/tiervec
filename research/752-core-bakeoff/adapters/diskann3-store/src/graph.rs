@@ -153,9 +153,15 @@ impl Graph {
     }
 
     fn logged(&self, slot: u32, id: u64, add: bool) -> ANNResult<()> {
-        if let Some(l) = self.log.lock().as_mut() {
+        let mut log = self.log.lock();
+        if let Some(l) = log.as_mut() {
             let code = add.then(|| self.store.code(slot)).flatten();
-            l.append(&self.store, slot, id, code).map_err(err)?;
+            let done = l.append(&self.store, slot, id, code);
+            if done.is_err() {
+                // nothing may follow a gap: the log stays what it was before this operation
+                *log = None;
+            }
+            done.map_err(err)?;
         }
         Ok(())
     }
@@ -163,10 +169,11 @@ impl Graph {
     /// `v` is prepared (unit length for cosine). The caller has checked that `id` is not live. `Ok(false)`: the index is full.
     pub fn insert(&self, id: u64, v: &[f32]) -> ANNResult<bool> {
         let _w = self.writes.read();
-        let _g = self.store.epochs.enter();
+        // before the guard: our own reader count would keep `acquire` from advancing the epoch to free the slots just retired
         let Some(slot) = self.store.acquire() else {
             return Ok(false);
         };
+        let _g = self.store.epochs.enter();
         let done = (|| {
             // SAFETY: the slot came from `acquire` and is not published yet
             self.coder.encode(unsafe { self.store.code_mut(slot) }, v)?;

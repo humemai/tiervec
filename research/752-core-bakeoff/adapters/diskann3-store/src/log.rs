@@ -1,7 +1,7 @@
 //! The redo log beside a saved file (`"log": true` in `params`): what each add and delete changed (the code, and every adjacency list that is not
 //! what it was), so that an open applies the changes to the memory instead of running the graph search and prune again.
 //!
-//! `<saved file>.log`: `magic, CRC of the saved file it follows`, then one record per operation: `length, CRC-32 of the payload, payload`. A
+//! `<saved file>.log`: `magic, CRC of the saved file it follows, slots of the store that wrote it`, then one record per operation: `length, CRC-32 of the payload, payload`. A
 //! record that is cut short or does not match its CRC ends the log (a crash while appending): the operations before it stand.
 //!
 //! What it is not: the log is not synced to disk per operation (a database has its own log as the truth, and replays what this one lacks).
@@ -13,7 +13,7 @@ use std::io::{self, BufReader, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8; 8] = b"BKDANNL\0";
-const HEADER: u64 = 12;
+const HEADER: u64 = 16;
 const ADD: u8 = 1;
 const DELETE: u8 = 2;
 
@@ -32,6 +32,20 @@ pub fn crc_of(saved: &Path) -> io::Result<u32> {
     Ok(u32::from_le_bytes(b))
 }
 
+/// The slots of the store that wrote the log of this saved file; 0 without such a log. A load needs at least as many to replay it.
+pub fn slots_of(saved: &Path) -> usize {
+    let mut head = [0; HEADER as usize];
+    let read = File::open(path_of(saved)).and_then(|mut f| f.read_exact(&mut head));
+    let ours = read.is_ok()
+        && &head[..8] == MAGIC
+        && crc_of(saved).is_ok_and(|c| head[8..12] == c.to_le_bytes());
+    if ours {
+        u32::from_le_bytes([head[12], head[13], head[14], head[15]]) as usize
+    } else {
+        0
+    }
+}
+
 pub struct Log {
     file: File,
     /// the slots whose list the running operation has changed
@@ -43,10 +57,11 @@ pub struct Log {
 
 impl Log {
     /// A new, empty log for the file that was just saved.
-    pub fn create(saved: &Path) -> io::Result<Self> {
+    pub fn create(saved: &Path, slots: usize) -> io::Result<Self> {
         let mut file = File::create(path_of(saved))?;
         file.write_all(MAGIC)?;
         file.write_all(&crc_of(saved)?.to_le_bytes())?;
+        file.write_all(&(slots as u32).to_le_bytes())?;
         Ok(Self::on(file))
     }
 
@@ -164,18 +179,18 @@ pub fn replay(saved: &Path, store: &Store, ids: &mut HashMap<u64, u32>) -> io::R
     let path = path_of(saved);
     let file = match File::options().read(true).write(true).open(&path) {
         Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Log::create(saved),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Log::create(saved, store.slots),
         Err(e) => return Err(e),
     };
     let len = file.metadata()?.len();
     let mut r = BufReader::with_capacity(1 << 20, &file);
     let mut head = [0; HEADER as usize];
     if len < HEADER {
-        return Log::create(saved);
+        return Log::create(saved, store.slots);
     }
     r.read_exact(&mut head)?;
-    if &head[..8] != MAGIC || head[8..] != crc_of(saved)?.to_le_bytes() {
-        return Log::create(saved);
+    if &head[..8] != MAGIC || head[8..12] != crc_of(saved)?.to_le_bytes() {
+        return Log::create(saved, store.slots);
     }
     let mut end = HEADER;
     let mut records = 0;
@@ -185,7 +200,8 @@ pub fn replay(saved: &Path, store: &Store, ids: &mut HashMap<u64, u32>) -> io::R
         let mut h = [0; 8];
         r.read_exact(&mut h)?;
         let n = u64::from(u32::from_le_bytes([h[0], h[1], h[2], h[3]]));
-        if n > len - end - 8 {
+        // a length of 0 is not a record: a crash can leave zeros at the end of a file, and they pass the CRC
+        if n == 0 || n > len - end - 8 {
             break;
         }
         payload.resize(n as usize, 0);

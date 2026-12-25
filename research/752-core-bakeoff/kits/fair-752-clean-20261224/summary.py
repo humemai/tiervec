@@ -768,7 +768,7 @@ def places(scores, count):
         versions = [i for i, (n, _) in enumerate(taken) if is_tiervec(n)]
         only_library_last = len(versions) == len(taken) - 1 and not is_tiervec(taken[-1][0])
         at = versions[-1] if versions and (len(versions) >= VERSIONS_PLACED or only_library_last) else len(taken) - 1
-        taken[at] = (lead, "the lead always has a place while it meets the limits")
+        taken[at] = (lead, "the lead always has a place while its limits do not put it out")
     return taken
 
 

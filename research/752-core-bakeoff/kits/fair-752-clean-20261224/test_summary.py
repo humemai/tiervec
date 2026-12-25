@@ -242,6 +242,54 @@ timed line name params 2
         return done.returncode, ran
 
 
+def data_step(peer_ok=None, peer_run=False, local_run=False):
+    """OUT=data of a copy of the kit, with data.py replaced by one that checks nothing. peer_ok: f(this host's data line) -> peers/mini/data/OK.
+    Returns (exit, results/data/OK or None, what it printed)."""
+    home = Path.home() / "build-scratch"  # WORK may not be in memory, where /tmp often is
+    with tempfile.TemporaryDirectory(dir=home if home.is_dir() else None) as tmp:
+        kit = Path(tmp) / "kit"
+        kit.mkdir()
+        files = ["README.txt", "config.env", "run_ab.sh", "data.py", "order.py", "pick.py", "pins.sh", "settings.tsv", "summary.py"]
+        for f in [*files, "versions.tsv", "tiervec-aging.tsv", "tiervec-1m.tsv"]:
+            (kit / f).write_bytes((HERE / f).read_bytes())
+        (kit / "data.py").write_text("print('checked')\n")
+        sums = subprocess.run(["sha256sum", *files], cwd=kit, capture_output=True, text=True, check=True).stdout
+        (kit / "SHA256SUMS").write_text(sums)
+        env = {k: v for k, v in summary.os.environ.items() if not k.startswith("KIT_")}
+        env |= {"OUT": "data", "KIT_WORK": str(Path(tmp) / "work")}
+
+        def run():
+            done = subprocess.run(["bash", str(kit / "run_ab.sh")], capture_output=True, text=True, env=env)
+            ok = kit / "results" / "data" / "OK"
+            return done.returncode, ok.read_text() if ok.exists() else None, done.stdout + done.stderr
+
+        if peer_ok:
+            first = run()
+            assert first[0] == 0, first
+            (kit / "peers" / "mini" / "data").mkdir(parents=True)
+            (kit / "peers" / "mini" / "data" / "OK").write_text(peer_ok(first[1]))
+            (kit / "results" / "data" / "OK").unlink()
+        for wanted, folder in ((peer_run, "peers/mini"), (local_run, "results")):
+            if wanted:
+                (kit / folder / "faiss-100k-write-p-r1").mkdir(parents=True)
+                (kit / folder / "faiss-100k-write-p-r1" / "RAN").write_text("result\n")
+        return run()
+
+
+def test_data_after_another_hosts_runs():
+    def elsewhere(line):  # the same files in another host's folder
+        return re.sub(r"(pool|queries) \S*/", r"\1 /home/other/data/", line)
+
+    for kw in ({}, {"peer_run": True}, {"peer_run": True, "peer_ok": elsewhere}):
+        code, ok, said = data_step(**kw)
+        assert code == 0 and ok, (kw, said)
+    for change in (lambda x: elsewhere(x).replace("rows 5000000+", "rows 6000000+"), lambda x: x.replace("wikipedia_query.bin", "other_query.bin")):
+        code, ok, said = data_step(peer_run=True, peer_ok=change)
+        assert code == 4 and ok is None and "the data differ from those of another host (peers/mini/data/OK)" in said, said
+    code, ok, said = data_step(local_run=True)
+    assert code == 4 and ok is None and "main runs exist" in said, said
+
+
 def test_memory_kill():
     killed = "killed by the memory limit"
     assert timed_run(1, 1, 137) == (3, killed), timed_run(1, 1, 137)  # the library's own failure, like a crash

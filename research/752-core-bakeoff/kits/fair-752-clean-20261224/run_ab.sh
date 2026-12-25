@@ -129,7 +129,7 @@ read_dropped() {
         [[ " ${NAMES[*]} " == *" $n "* && "$n" != *b200 ]] || refuse "dropped-100k.txt: no name $n at 100k" 2
         dropped+="$n "
     done < dropped-100k.txt
-    [[ "$dropped" != *" tiervec "* ]] || echo "WARNING: dropped-100k.txt has the lead: right only if it fails a limit; a lead that meets the limits keeps its place" | tee -a "$R/console.txt"
+    [[ "$dropped" != *" tiervec "* ]] || echo "WARNING: dropped-100k.txt has the lead: right only if it fails a limit; a lead keeps its place while its limits do not put it out" | tee -a "$R/console.txt"
 }
 NAMES=() # after the pick: up to TIERVEC_ENTER versions of tiervec (the lead is `tiervec`, the others tiervec-<version>) and the five libraries
 if picked_is_current; then
@@ -296,8 +296,12 @@ room_rows() {
 type_word() { if [ "$1" = p ]; then echo performance; else echo efficiency; fi; }
 host_of() { local v="HOST_$1"; echo "${!v}"; } # size
 check_settings() { uv run --no-project python -I -B "$HERE/pick.py" check settings.tsv >> "$R/console.txt" 2>&1 || { tail -n 3 "$R/console.txt"; refuse "settings.tsv is refused" 2; }; }
-main_runs() { # a counted run of the main rounds (not a repeat of a settings run)
-    local s; for s in $SIZES; do ! { compgen -G "$HERE/results/*-$s-*-r[1-5]/RAN" || compgen -G "$HERE/peers/*/*-$s-*-r[1-5]/RAN"; } > /dev/null || return 0; done; return 1; }
+local_runs() { # a counted run of the main rounds on this host (not a repeat of a settings run)
+    local s; for s in $SIZES; do ! compgen -G "$HERE/results/*-$s-*-r[1-5]/RAN" > /dev/null || return 0; done; return 1; }
+main_runs() { # one on this host or, copied to peers/, on another
+    local s; ! local_runs || return 0; for s in $SIZES; do ! compgen -G "$HERE/peers/*/*-$s-*-r[1-5]/RAN" > /dev/null || return 0; done; return 1; }
+# the data line without the folders of the pool and the queries: they differ by host, the files and everything else may not
+data_anywhere() { sed -E 's#^pool ([^ ]*/)?([^ ]+) queries ([^ ]*/)?([^ ]+) #pool \2 queries \4 #'; }
 
 EXTRA=()
 [[ "$OUT" != smoke && "$OUT" != *-write && ! "$OUT" =~ -r[1-5]$ ]] || [ ! -f "$TREE/IMPORTING" ] || refuse "the last build-import did not finish: run OUT=build-import again"
@@ -470,7 +474,7 @@ case "$KIND_OF_OUT" in
         (cd "$p" && sha256sum --quiet -c programs.sha256) || fail "a file of the archive differs from its checksum"
         [ "$(cut -c67- "$p/programs.sha256")" = "$(cat "$p/files")" ] || fail "the archive's lists of files differ"
         while IFS= read -r f; do
-            [ ! -f "$WORK/$f" ] || cmp -s "$p/$f" "$WORK/$f" || ! main_runs || fail "$f differs from the one that the runs here used"
+            [ ! -f "$WORK/$f" ] || cmp -s "$p/$f" "$WORK/$f" || ! local_runs || fail "$f differs from the one that the runs here used"
         done < "$p/files"
         mkdir -p "$TREE"; : > "$TREE/IMPORTING" # until every check below has passed
         rm -f "${ADAPTERS:?}"/*.BUILT "${TREE:?}"/versions/*/BUILT
@@ -505,7 +509,12 @@ case "$KIND_OF_OUT" in
         rm -f "${TREE:?}/IMPORTING"
         rm -rf "${p:?}"; cat "$HERE/results/build/cpu.txt" ;;
     data)
-        ! main_runs || refuse "main runs exist: the data does not change under them"
+        # the first check of a host is allowed after another host's main runs: it must be the check that those ran on
+        ! local_runs || refuse "main runs exist: the data does not change under them"
+        for f in "$HERE"/peers/*/data/OK; do
+            [ ! -f "$f" ] || [ "$(data_anywhere < "$f")" = "$(data_line | data_anywhere)" ] ||
+                refuse "the data differ from those of another host (${f#"$HERE"/}): there '$(data_anywhere < "$f")', here '$(data_line | data_anywhere)'"
+        done
         rm -f "${R:?}/OK"
         uv run --no-project python -I -B "$HERE/data.py" --pool "$POOL_SOURCE" --queries "$QUERIES_SOURCE" --start "$NEW_START" --rows "$NEW_ROWS" \
             --used "$USED_RANGES" --scored "$SCORED_FIRST:$((SCORED_FIRST + SCORED))" --effort "$EFFORT_FIRST:$((EFFORT_FIRST + EFFORT))" \

@@ -33,6 +33,9 @@ need() { [ -f "$1" ] || { say "missing $1: run the label $2 first"; exit 4; }; }
 THROTTLE="${KIT_THROTTLE_FILE:-/sys/devices/system/cpu/cpu0/thermal_throttle/package_throttle_total_time_ms}"
 need_throttle() { [ -r "$THROTTLE" ] || { say "MISSING $THROTTLE: heat throttling cannot be read on this host, so nothing here can be counted"; exit 4; }; }
 
+# engines.tsv holds the library test's picks: a difference stops the label
+picks() { uv run --no-project python -I "$SRC/picks.py" check "$ENGINES_FILE" 2>&1 | tee -a "$R/console.txt" || { say "engines.tsv is not the library test's picks"; exit 4; }; }
+
 common() { # mix
     if [ "$1" = write ]; then
         ARGS_MIX=(--pool "$DATA/write-pool.bin" --queries "$DATA/queries.bin" --truth-dir "$DATA/write" --n "$N" --ops "$WRITE_OPS" --seed "$SEED" --mix write)
@@ -98,6 +101,7 @@ build)
     [ -d "$WORK/src-$SHA/.git" ] || git clone -q "$REPO" "$WORK/src-$SHA"
     git -C "$WORK/src-$SHA" checkout -q "$SHA"
     FAISS_ROOT="$WORK/faiss" bash "$SRC/kit.sh" build >> "$R/console.txt" 2>&1
+    picks
     ;;
 data)
     need "$BIN" build
@@ -122,6 +126,7 @@ keep)
 smoke)
     need "$DONE" data
     need_throttle
+    picks
     # small streams on rows of the first 1,000,000, every engine, the sampler outside the program comparing its figures
     N=5000 WRITE_OPS=4000 AGING_OPS=20000 SETTLE=3000 FIRST_ROW=0 DATA="$SMOKE_DATA"
     [ "$REUSE_AFTER" = 0 ] || REUSE_AFTER=1000
@@ -171,6 +176,7 @@ summary)
     [ ! -f "$R/RAN" ] || { say "$OUT has a counted run already"; exit 2; }
     need "$DONE" data
     need_throttle
+    picks
     # the label's core type is the claim's: on a host with two types, every allowed CPU is of it
     kind=core
     [ "${BASH_REMATCH[3]}" = p ] || kind=atom

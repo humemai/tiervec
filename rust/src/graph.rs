@@ -98,10 +98,6 @@ pub struct SearchParams<'a> {
     pub(crate) measured: bool,
     /// a smaller segment of codes alone walks with a narrower beam (`small_segment_beam`)
     pub(crate) small_beam: bool,
-    /// a walk on 1-bit records also goes down the upper layers on their estimates (`one_bit_descent`)
-    pub(crate) one_bit_descent: bool,
-    /// the walk asks for the visited marks of a neighbor list before it reads them (`early_marks`)
-    pub(crate) early_marks: bool,
     /// rows that a step of the walk on 1-bit records expands (`expand`)
     pub(crate) expand: u8,
     /// a scan of the tail's codes takes their dots in integers (`integer_tail`)
@@ -124,8 +120,6 @@ impl<'a> SearchParams<'a> {
             ef_compact: None,
             measured: false,
             small_beam: true,
-            one_bit_descent: false,
-            early_marks: false,
             expand: EXPAND,
             integer_tail: true,
             scan_below: DEFAULT_BELOW,
@@ -172,23 +166,6 @@ impl<'a> SearchParams<'a> {
     /// set only.
     pub fn small_segment_beam(mut self, on: bool) -> Self {
         self.small_beam = on;
-        self
-    }
-
-    /// Research switch, off by default. When on, a segment that walks on 1-bit records also goes down the upper layers of its graph on their
-    /// estimates: each step is one estimate a neighbor instead of one 8-bit distance, and the walk of layer 0 starts where the estimates
-    /// lead. It changes no file and no memory.
-    #[doc(hidden)]
-    pub fn one_bit_descent(mut self, on: bool) -> Self {
-        self.one_bit_descent = on;
-        self
-    }
-
-    /// Research switch, off by default. When on, the walk asks the cache for the visited marks of a whole neighbor list before it reads
-    /// them: they are at random places of an array of 2 bytes a row. The hits are the same.
-    #[doc(hidden)]
-    pub fn early_marks(mut self, on: bool) -> Self {
-        self.early_marks = on;
         self
     }
 
@@ -370,8 +347,6 @@ pub struct Scratch {
     /// set by `set_prefetch` (a timing switch; the hits are the same): `None` is the automatic choice, `Some(false)` never asks for the rows of
     /// the neighbors before the walk scores them, `Some(true)` always does, for the rows that the walk reads
     prefetch: Option<bool>,
-    /// `SearchParams::early_marks` of the search in progress
-    early_marks: bool,
     /// `SearchParams::expand` of the search in progress; 0: the default
     expand: u8,
     /// the unvisited neighbors of the candidate that the walk looks at, and their distances (issue #722: scored four at a time, then accepted in
@@ -810,11 +785,6 @@ impl Search<'_> {
     /// Appends the unvisited rows of `list` to `pick`, in list order: asks the context before each, and marks each as seen. True when the
     /// context said stop (the rows before that one are in `pick`, and the walk scores them as it did one by one).
     fn gather(&self, s: &mut Scratch, list: &[u32], pick: &mut Vec<u32>) -> bool {
-        if s.early_marks {
-            for &x in list {
-                prefetch::range(&s.stamp, x as usize, 1);
-            }
-        }
         for &x in list {
             let row = x as usize;
             if s.stamp[row] == s.walk {
@@ -1705,7 +1675,6 @@ pub(crate) fn search_found(
         params.vectors,
         s,
     );
-    s.early_marks = params.early_marks;
     s.expand = params.expand;
     let found = search_with(&search, seg, params, ef, s, defer);
     s.fp32 = search.fp32.get();
@@ -1732,16 +1701,10 @@ fn search_with(
         return Found::Hits(Vec::new());
     }
     let mut current = seg.info.entry_row;
-    // the records of the segment, for both parts of the walk; only a walk on the codes can have records
+    // the records of the segment; only a walk on the codes can have records
     let guard = search.q8.then(|| seg.one_bit.guard());
     let records = guard.as_ref().and_then(|g| one_bit_of(g));
-    let coarse = records
-        .filter(|_| params.one_bit_descent)
-        .map(|one| (one, RabitqQuery::new(&one.rq, &s.query)));
-    let mut current_distance = match &coarse {
-        Some((one, q)) => one.estimate(q, current).0,
-        None => search.distance(&s.query, current),
-    };
+    let mut current_distance = search.distance(&s.query, current);
     for level in (1..=seg.info.max_level).rev() {
         loop {
             let mut moved = false;
@@ -1768,16 +1731,8 @@ fn search_with(
                 }
                 pick.push(x);
             }
-            match &coarse {
-                Some((one, q)) => {
-                    dist.clear();
-                    dist.extend(pick.iter().map(|&x| one.estimate(q, x as usize).0));
-                }
-                None => {
-                    search.score_rows(&s.query, &pick, &mut dist);
-                    count_walk(3, pick.len());
-                }
-            }
+            search.score_rows(&s.query, &pick, &mut dist);
+            count_walk(3, pick.len());
             for (&x, &d) in pick.iter().zip(&dist) {
                 if d < current_distance {
                     current_distance = d;
@@ -1793,9 +1748,6 @@ fn search_with(
                 break;
             }
         }
-    }
-    if coarse.is_some() {
-        current_distance = search.distance(&s.query, current);
     }
     s.start_walk(n);
     // walk first (issue #298, the default): the sample and the scan wait for a walk that has not ended

@@ -179,8 +179,6 @@ fn run() {
     let all = |_: i64| true;
     for &ef in &efs {
         let mut params = t.default_params(10).compact_ef(ef);
-        params = params.one_bit_descent(std::env::args().any(|a| a == "--upper1bit"));
-        params = params.early_marks(std::env::args().any(|a| a == "--marks"));
         params = params.expand(arg("--wide", "2").parse().unwrap());
         params = params.integer_tail(!std::env::args().any(|a| a == "--tail-float"));
         // `--scan`: no walk, an exact scan on the codes; what the codes alone can reach
@@ -253,12 +251,10 @@ fn ab() {
         // `--a-wide N` and `--b wideN`: the rows a step of each side
         let a = t.default_params(10).compact_ef(ef.parse().unwrap());
         let a = a.expand(arg("--a-wide", "2").parse().unwrap());
-        let b = match arg("--b", "marks").as_str() {
+        let b = match arg("--b", "same").as_str() {
             "wide2" => a.expand(2),
             "wide3" => a.expand(3),
             "wide4" => a.expand(4),
-            "upper1bit" => a.one_bit_descent(true),
-            "marks" => a.early_marks(true),
             "tailfloat" => a.integer_tail(false),
             "same" => a,
             other => panic!("--b {other}"),

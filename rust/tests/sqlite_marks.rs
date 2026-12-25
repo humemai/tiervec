@@ -611,8 +611,9 @@ fn a_search_needs_no_right_to_read_the_token() {
 #[test]
 fn a_row_changed_after_the_read_ahead_is_settled_as_it_is_now() {
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
-    // "masked": a merge on a connection that cannot read the id of the change log, so it reads every mark under the lock
-    for case in ["settle", "merge", "seal", "masked"] {
+    // "masked": a merge on a connection that cannot read the id of the change log, so it reads every mark under the lock; "masked-seal":
+    // a seal there is refused by the message that names the column, not by a column type error
+    for case in ["settle", "merge", "seal", "masked", "masked-seal"] {
         let db = Db::new(&format!("ahead-{case}"));
         let mut c = db.open();
         c.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)")
@@ -630,7 +631,8 @@ fn a_row_changed_after_the_read_ahead_is_settled_as_it_is_now() {
         }
         assert!(ix.seal(&c).unwrap());
         c.execute_batch("DELETE FROM h WHERE id < 50").unwrap();
-        let last = if case == "seal" { 260 } else { 200 };
+        let sealing = matches!(case, "seal" | "masked-seal");
+        let last = if sealing { 260 } else { 200 };
         for id in 200..last {
             c.execute(
                 "INSERT INTO h VALUES (?1, ?2)",
@@ -640,7 +642,7 @@ fn a_row_changed_after_the_read_ahead_is_settled_as_it_is_now() {
         }
         let merge = matches!(case, "merge" | "masked")
             .then(|| ix.prepare_merge(&c, true).unwrap().unwrap());
-        let seal = (case == "seal").then(|| {
+        let seal = sealing.then(|| {
             let mut plan = ix.prepare_seal(&c).unwrap().expect("a tail to seal");
             ix.stage_seal(&c, &mut plan).unwrap();
             plan
@@ -658,7 +660,7 @@ fn a_row_changed_after_the_read_ahead_is_settled_as_it_is_now() {
                 other.execute("DELETE FROM h WHERE id = 120", []).unwrap();
             }
         });
-        if case == "masked" {
+        if case.starts_with("masked") {
             c.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
                 AuthAction::Read {
                     table_name: "ix_tv_log",
@@ -667,6 +669,11 @@ fn a_row_changed_after_the_read_ahead_is_settled_as_it_is_now() {
                 _ => Authorization::Allow,
             }))
             .unwrap();
+        }
+        if case == "masked-seal" {
+            let refused = ix.publish(&c, seal.as_ref().unwrap()).unwrap_err();
+            assert!(refused.to_string().contains("ix_tv_log"), "{refused}");
+            continue;
         }
         match (&merge, &seal) {
             (Some(plan), _) => assert!(ix.publish_merge(&c, plan).unwrap(), "{case}"),
@@ -699,5 +706,101 @@ fn a_row_changed_after_the_read_ahead_is_settled_as_it_is_now() {
             .chain((50..last).filter(|&id| id != 120))
             .collect();
         assert_eq!(found, live, "{case}");
+    }
+}
+
+/// With a rollback journal a long read before the lock would keep new readers out once a writer waits to commit, so nothing is read ahead
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_rollback_journal_reads_the_marks_under_the_lock() {
+    let db = Db::new("journal");
+    let c = db.open();
+    c.pragma_update(None, "journal_mode", "DELETE").unwrap();
+    c.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)")
+        .unwrap();
+    let ix =
+        SqliteIndex::create_over(&c, "ix", "h", "v", DIM, Metric::Cosine, config(1000)).unwrap();
+    for id in 0..200i64 {
+        c.execute(
+            "INSERT INTO h VALUES (?1, ?2)",
+            params![id, blob(&vector(id as u64))],
+        )
+        .unwrap();
+    }
+    assert!(ix.seal(&c).unwrap());
+    c.execute_batch("DELETE FROM h WHERE id < 50").unwrap();
+    let before = ix.gone_read_locked();
+    assert!(ix.settle(&c).unwrap());
+    assert_eq!(ix.gone_read_locked(), before + 1);
+}
+
+/// A cut of the change log keeps the last entry of each tail row as it was, both when the log is dropped and written again (few tail rows)
+/// and when it is cut in place (more than 10,000).
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_cut_of_the_log_keeps_the_last_entry_of_each_tail_row() {
+    for rows in [200i64, 10_500] {
+        let db = Db::new(&format!("cut-{rows}"));
+        let c = db.open();
+        c.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)")
+            .unwrap();
+        let ix = SqliteIndex::create_over(&c, "ix", "h", "v", DIM, Metric::Cosine, config(20_000))
+            .unwrap();
+        let insert = |from: i64, to: i64| {
+            c.execute_batch("BEGIN").unwrap();
+            for id in from..to {
+                c.execute(
+                    "INSERT INTO h VALUES (?1, ?2)",
+                    params![id, blob(&vector(id as u64))],
+                )
+                .unwrap();
+            }
+            c.execute_batch("COMMIT").unwrap();
+        };
+        insert(0, rows);
+        // the small index has a segment below its watermark, the large one is all tail
+        let small = rows == 200;
+        if small {
+            assert!(ix.seal(&c).unwrap());
+            insert(200, 210);
+        }
+        for id in [60i64, 61, 61] {
+            c.execute(
+                "UPDATE h SET v = ?2 WHERE id = ?1",
+                params![id, blob(&vector(1_000 + id as u64))],
+            )
+            .unwrap();
+        }
+        c.execute_batch("DELETE FROM h WHERE id < 50").unwrap();
+
+        let log = || -> Vec<(i64, i64, i64)> {
+            c.prepare("SELECT seq, id, token FROM ix_tv_log ORDER BY seq")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        let tail = |id: i64| {
+            if small {
+                id == 60 || id == 61 || id >= 200
+            } else {
+                id >= 50
+            }
+        };
+        let before = log();
+        let want: Vec<(i64, i64, i64)> = before
+            .iter()
+            .enumerate()
+            .filter(|&(at, e)| tail(e.1) && !before[at + 1..].iter().any(|later| later.1 == e.1))
+            .map(|(_, &e)| e)
+            .collect();
+        c.execute("INSERT INTO h VALUES (?1, NULL)", [1_000_000])
+            .unwrap();
+        c.execute("DELETE FROM h WHERE id = 1000000", []).unwrap();
+        let rowid = c.last_insert_rowid();
+        assert!(ix.settle(&c).unwrap());
+        assert_eq!(c.last_insert_rowid(), rowid);
+        assert_eq!(log(), want, "{rows} rows");
     }
 }

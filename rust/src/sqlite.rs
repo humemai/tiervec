@@ -3103,6 +3103,25 @@ impl SqliteIndex {
     /// The ids that may differ from what `check_ahead` saw: its suspects and the ids of the log entries after its last one. None when the
     /// log no longer goes on from that entry (another publish or a settle came, or the entry was cut): then everything is read again.
     fn changed_since(&self, conn: &Connection, checked: &Checked) -> Result<Option<BTreeSet<i64>>> {
+        match self.ids_logged_since(conn, checked) {
+            // an authorizer that hides or denies a column of the log: everything is read again
+            Err(SqliteError::Sqlite(rusqlite::Error::InvalidColumnType(..))) => Ok(None),
+            Err(SqliteError::Sqlite(e))
+                if e.sqlite_error_code()
+                    == Some(rusqlite::ErrorCode::AuthorizationForStatementDenied) =>
+            {
+                Ok(None)
+            }
+            other => other,
+        }
+    }
+
+    /// `changed_since`, with the errors of a log that cannot be read
+    fn ids_logged_since(
+        &self,
+        conn: &Connection,
+        checked: &Checked,
+    ) -> Result<Option<BTreeSet<i64>>> {
         let stamp: Option<i64> = conn.query_row(
             &format!("SELECT stamp FROM {} WHERE k = 1", self.t_manifest),
             [],
@@ -3443,6 +3462,18 @@ impl SqliteIndex {
         if self.host.is_none() || !conn.is_autocommit() {
             return Ok(None);
         }
+        // With a rollback journal a long read transaction would keep new readers out as soon as a writer waits to commit, which the lookups
+        // under the write lock do not do until then: read ahead in WAL mode only
+        match conn.query_row("PRAGMA main.journal_mode", [], |r| r.get::<_, String>(0)) {
+            Ok(mode) if mode.eq_ignore_ascii_case("wal") => {}
+            Ok(_) => return Ok(None),
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::AuthorizationForStatementDenied =>
+            {
+                return Ok(None);
+            }
+            Err(e) => return Err(e.into()),
+        }
         // a key that cannot be read is refused under the lock, by the call's own checks; an error of SQLite itself (an interrupt) ends the
         // call here
         match self.require_host_key(conn) {
@@ -3510,18 +3541,8 @@ impl SqliteIndex {
             return all();
         };
         let mut gone = std::mem::take(&mut ahead.suspects);
-        let logged = match self.changed_since(conn, &ahead) {
-            Ok(Some(logged)) => logged,
-            Ok(None) => return all(),
-            // an authorizer that hides or denies the id of the log: this read needs none of it
-            Err(SqliteError::Sqlite(rusqlite::Error::InvalidColumnType(..))) => return all(),
-            Err(SqliteError::Sqlite(e))
-                if e.sqlite_error_code()
-                    == Some(rusqlite::ErrorCode::AuthorizationForStatementDenied) =>
-            {
-                return all();
-            }
-            Err(e) => return Err(e),
+        let Some(logged) = self.changed_since(conn, &ahead)? else {
+            return all();
         };
         // one lookup an id: when more ids were logged than there are marks (a bulk insert), reading the marks costs less
         if logged.len() > 1000 {

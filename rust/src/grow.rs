@@ -34,16 +34,16 @@ pub(crate) const EXPANDED: usize = 64;
 
 /// Research only (tiervec#752): how a repair picks, read once from the environment.
 pub(crate) struct RepairKnobs {
-    /// replacements that an in-neighbor takes for each deleted row in its list (`TIERVEC_REPAIR_IN`, 3 as DiskANN3)
+    /// replacements that an in-neighbor takes for each deleted row in its list (`TIERVEC_REPAIR_IN`, 1; DiskANN3 takes 3)
     pub(crate) per_in: usize,
-    /// the rows that get a link to each out-neighbor of a deleted row (`TIERVEC_REPAIR_OUT`, 3 as DiskANN3)
+    /// the rows that get a link to each out-neighbor of a deleted row (`TIERVEC_REPAIR_OUT`, 0; DiskANN3 takes 3)
     pub(crate) per_out: usize,
     /// candidates from a walk through the deleted rows and not from one hop (`TIERVEC_HEAL`, as Qdrant's healer)
     pub(crate) heal: bool,
     /// `near` (the nearest), `rule` (the neighbor rule over the candidates, one for each lost link) or `full` (the neighbor rule over the
     /// kept links and the candidates) (`TIERVEC_REPAIR_PICK`)
     pub(crate) pick: u8,
-    /// the links of a deleted row, nearest first, that an in-neighbor chooses from (`TIERVEC_REPAIR_SCAN`, all)
+    /// the links of a deleted row, nearest first, that an in-neighbor chooses from (`TIERVEC_REPAIR_SCAN`, 8)
     pub(crate) scan: usize,
     /// only a list that the delete leaves with fewer links than this takes replacements (`TIERVEC_REPAIR_MIN`, every list)
     pub(crate) min: usize,
@@ -63,10 +63,10 @@ pub(crate) fn repair_knobs() -> &'static RepairKnobs {
                 .unwrap_or(d)
         };
         RepairKnobs {
-            scan: n("TIERVEC_REPAIR_SCAN", usize::MAX),
+            scan: n("TIERVEC_REPAIR_SCAN", 8),
             min: n("TIERVEC_REPAIR_MIN", usize::MAX),
-            per_in: n("TIERVEC_REPAIR_IN", 3),
-            per_out: n("TIERVEC_REPAIR_OUT", 3),
+            per_in: n("TIERVEC_REPAIR_IN", 1),
+            per_out: n("TIERVEC_REPAIR_OUT", 0),
             heal: n("TIERVEC_HEAL", 0) != 0,
             pick: match std::env::var("TIERVEC_REPAIR_PICK").as_deref() {
                 Ok("rule") => PICK_RULE,
@@ -499,7 +499,7 @@ impl Segment {
             let mut list: Vec<u32> = old.iter().copied().filter(|&x| !is(x)).collect();
             let from = cache.get(self, a);
             let lost: Vec<u32> = old.iter().copied().filter(|&x| is(x)).collect();
-            if list.len() >= knobs.min {
+            if list.len() >= knobs.min || knobs.per_in == 0 {
                 // it keeps enough links
             } else if knobs.pick == PICK_NEAR && !knobs.heal {
                 for d in &lost {

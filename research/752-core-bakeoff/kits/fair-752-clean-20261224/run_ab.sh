@@ -92,7 +92,8 @@ for v in "${VERSIONS[@]}"; do SETTING[tiervec-$v]="${PARAMS[$v]}"; SETLIB[tierve
 for s in "${!SETTING[@]}"; do
     [ "${SETLIB[$s]}" != diskann3 ] || { SETTING[$s-store]="${SETTING[$s]}"; SETLIB[$s-store]=diskann3; STORE_OF[$s-store]=1; }
 done
-# the second settings pass: the names whose runs the pick reads, one a line in second.tsv; <setting>-t1 is the setting with 1 thread
+# the second settings pass, the names whose runs the pick reads: every version of versions.tsv (tiervec-<version>, so a version's commit changes there
+# alone) and the libraries' settings, one a line in second.tsv; <setting>-t1 is the setting with 1 thread
 SECOND=()
 while IFS=$'\t' read -r name _ || [ -n "$name" ]; do
     case "$name" in '' | '#'*) continue ;; esac
@@ -105,6 +106,7 @@ while IFS=$'\t' read -r name _ || [ -n "$name" ]; do
     [[ " ${SECOND[*]} " != *" $name "* ]] || refuse "second.tsv: $name is there twice" 2
     SECOND+=("$name")
 done < second.tsv
+for v in "${VERSIONS[@]}"; do [[ " ${SECOND[*]} " == *" tiervec-$v "* ]] || SECOND+=("tiervec-$v"); done
 has_setting() { local s; for s in "${SECOND[@]}"; do [ "${SETLIB[$s]}" != "$1" ] || return 0; done; return 1; } # library : in the second pass
 # what a run's line records beside its params: 1 thread, and the DiskANN3 adapter when it is not the plain one
 line_extra() { # name library
@@ -512,7 +514,6 @@ case "$KIND_OF_OUT" in
         {
             awk -F'\t' '!/^#/ && NF {print $1}' "$d/kit/settings.tsv"
             awk -F'\t' '!/^#/ && ($2 == "qdrant" || $2 == "rabitq") {print $1 "-t1"}' "$d/kit/settings.tsv"
-            for v in "${two[@]}"; do echo "tiervec-$v"; done
         } > "$d/kit/second.tsv"
         (cd "$d/kit" && sha256sum README.txt config.env run_ab.sh data.py order.py pick.py pins.sh second.tsv settings.tsv summary.py warm.py > SHA256SUMS)
         first="$REHEARSAL_FIRST_ROW"; end=$((first + REHEARSAL_ROWS))
@@ -523,6 +524,7 @@ case "$KIND_OF_OUT" in
             "KIT_N_1m=$REHEARSAL_N_1m" "KIT_AGING_OPS_1m=$REHEARSAL_AGING_OPS_1m" "KIT_AGING_LONG_OPS_1m=$REHEARSAL_AGING_LONG_OPS_1m" "KIT_SETTLE_1m=$REHEARSAL_SETTLE_1m")
         labels=(data truth-dev truth-dev-aging)
         while IFS= read -r name; do labels+=("$name-write"); done < "$d/kit/second.tsv"
+        for v in "${two[@]}"; do labels+=("tiervec-$v-write"); done
         s1="$(awk -F'\t' '!/^#/ && NF {print $1; exit}' "$d/kit/settings.tsv")"
         ds="$(awk -F'\t' '!/^#/ && $2 == "diskann3" {print $1; exit}' "$d/kit/settings.tsv")"
         [ -z "$ds" ] || labels+=("$ds-store-write") # the other DiskANN3 adapter

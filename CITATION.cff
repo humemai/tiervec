@@ -1,0 +1,15 @@
+cff-version: 1.2.0
+title: "vector-churn-bench: embeddable vector search libraries while their vectors change"
+message: If you use this benchmark, please cite it using this file and name the commit that you used.
+type: software
+authors:
+  - given-names: Taewoon
+    family-names: Kim
+    orcid: "https://orcid.org/0000-0003-2892-0194"
+    affiliation: HumemAI
+license: Apache-2.0
+keywords:
+  - vector search
+  - approximate nearest neighbor search
+  - benchmark
+  - updates and deletes

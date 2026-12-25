@@ -1,0 +1,22 @@
+# Fairness
+
+## What is equal
+
+- The same rows and the same stream of operations, at the same pace of 300 operations per second.
+- The same 2 CPUs and 2 threads, and one memory limit for every library of a test and size.
+- The same recall target, and the same grid of search efforts when it is not reached.
+- Each library is built with its own default settings. The source of every value is in the comment above its line in `kit/settings.tsv`. Nothing is tuned.
+- Only the search effort is chosen, by the same rule, on queries that are separate from the scored ones.
+- Three runs each, up to five when they differ by more than 5%.
+- A library that misses a limit is shown with the limit it missed.
+
+## What is not equal
+
+- **Vector form.** 8-bit codes where the library has them, else 16-bit, else 32-bit floats. A form changes both memory and recall. See [libraries](libraries.md).
+- **The adapters are mine.** Every library is called through an adapter written for this benchmark. A library's authors might call it better.
+- **Clean-up.** For libraries that mark deletes and have no clean-up of their own (FAISS HNSW and RaBitQ-Library), the adapter rebuilds the index when a tenth of the rows are dead. SVS, VSAG, and others have their own calls, and the adapter decides when to make them.
+- **A shared machine.** The runs of a test start together: a whole round at 100,000 vectors, half a round at 1,000,000. Each has its own CPUs and memory limit, but they share caches, memory bandwidth, and the disk.
+- **Runtimes.** Lucene and JVector run on a Java virtual machine inside the process, with its own memory handling.
+- **Threads.** The threads of an operation are the library's business within the 2 CPUs.
+
+The adapters are checked by one conformance test before anything is measured (results against exact search, deleted rows never returned, errors instead of crashes).

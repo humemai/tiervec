@@ -1,0 +1,30 @@
+# Libraries
+
+The version pins are in each adapter's `PIN` file or `Cargo.toml`. Settings and their sources are in `kit/settings.tsv`.
+
+| Library | Version | Vector form | Add | Update | Delete | Clean-up |
+| --- | --- | --- | --- | --- | --- | --- |
+| DiskANN3 (my store around the core crate) | commit `b503045` | 8-bit scalar codes | Library's insert | Delete and add | Library's in-place graph repair | Slots reused after a maintenance call |
+| FAISS (HNSW) | 1.16.1 | 8-bit scalar | Library's add | Mark dead and add | No delete in FAISS HNSW: marked and filtered at search | Adapter rebuilds at a tenth dead |
+| hnswlib | commit `ca42672` | float32 (only form) | Library's add | Library's in-place update | `markDelete` | A later add reuses a dead slot |
+| JVector | 4.1.0-rc.2 | float32 in the graph | Library's add | Remove and add as the adapter calls it | Marked | Library's `cleanup()` |
+| Lance | 15.0.0 | 8-bit scalar codes in an HNSW index | New fragment | `merge_insert` | Deletion file | Library's compaction and index update |
+| Lucene | 10.6.1 | 8-bit scalar | New documents, visible after a refresh | Library's update by id | Marked | Segment merges |
+| NGT | 2.9.3 | 8-bit integers | Library's insert | Remove and add | Library's remove with repair | None needed |
+| Qdrant Edge | 0.10.0 | TurboQuant 8-bit | Appendable segment | New version of the point | Marked | Library's optimizer |
+| RaBitQ-Library | 0.10.1 | 8-bit RaBitQ codes | Library's add | Mark dead and add | Marked | Adapter rebuilds at a tenth dead |
+| ScaNN | commit `b58316b` | int8 reorder over 4-bit hashing | Library's upsert | Library's upsert | Library's delete | None |
+| SVS | 0.5.1 | 8-bit scalar (plain index) | Library's add | Remove and add | Marked | Library's consolidate |
+| USearch | 2.26.6 | 8-bit integers | Library's add | Remove and add | Library's remove | None |
+| VSAG | 1.1.0 | 8-bit scalar codes | Library's add | See the adapter | Marked, then force-removed in batches | The force remove |
+| zvec | 0.9.0 | 8-bit integers | Library's upsert | Library's upsert | Delete by id | `optimize()` at a tenth dead |
+| FAISS exact scan (reference) | 1.16.1 | 8-bit scalar | Library's add | Remove and add | Library's remove | None |
+
+## Not in the test, and why
+
+- **Annoy**: no items can be added after `build` ([README](https://github.com/spotify/annoy)).
+- **NMSLIB**: its manual says that only static data sets are supported, with an exception for one graph type ([manual](https://github.com/nmslib/nmslib/blob/master/manual/README.md)).
+- Other indexes that cannot change after the build are left out for the same reason.
+- **sqlite-vec, Chroma, and Milvus Lite**: databases or database extensions, not libraries.
+- **turbovec**: codes of 2 and 4 bits only ([README](https://github.com/RyanCodrai/turbovec)).
+- **Voyager**: built on hnswlib, which is in the test.

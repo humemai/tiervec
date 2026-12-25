@@ -1,12 +1,12 @@
 # Contributing to tiervec
 
-tiervec is a Rust library of vector-index algorithms that is meant to run inside a database engine. It is experimental: the first release is `0.1.0` and the API is not stable yet (see [docs/STATUS.md](docs/STATUS.md)). Small, focused contributions are welcome.
+tiervec is a Rust library of vector-index algorithms that is meant to run inside a database engine. It is experimental: the API is not stable, and the Rust build has no release yet (`0.1.0` and `0.1.1` were the removed Java build). See [docs/STATUS.md](docs/STATUS.md). Small, focused contributions are welcome.
 
 ## Licence
 
 tiervec is licensed under the [Apache License 2.0](LICENSE). When you submit a contribution, you agree that it is licensed under the same terms (Section 5 of the licence). You keep your copyright. There is no separate contributor agreement.
 
-Do not copy code or text into the repository unless its licence is compatible with Apache 2.0. Papers and libraries that the work builds on are listed in [THIRD_PARTY.md](THIRD_PARTY.md). The library has no run-time dependencies, and a new one needs a strong reason.
+Do not copy code or text into the repository unless its licence is compatible with Apache 2.0. Papers and libraries that the work builds on are listed in [THIRD_PARTY.md](THIRD_PARTY.md). The library has few run-time dependencies (`memmap2`, `sha2`, `arc-swap`, `libc` on Unix, `windows-sys` on Windows, and `rusqlite` with the `sqlite` feature), and a new one needs a strong reason.
 
 ## Before you start
 
@@ -42,8 +42,8 @@ The build fails on a link that points nowhere. The workflow `deploy-docs.yml` pu
 1. Fork the repository and branch from `main`.
 2. Keep the change small. One pull request does one thing.
 3. Add a test. A test for a bug fix must fail on the old code and pass on the new. Say in the pull request how you checked that.
-4. Run the fast tests. A change in a kernel must keep the scalar twin and the Vector API form in agreement (see `KernDiffTest`).
-5. Update the documentation that your change makes wrong: the README, the files in `docs/`, and the Javadoc.
+4. Run the fast tests. A change in a kernel must keep every SIMD form in agreement with the portable form (tests beside the kernels in `rust/src/kernel.rs`, `rust/src/quantkernel.rs`, `rust/src/rabitq.rs`, and `rust/src/rabitq/records.rs`).
+5. Update the documentation that your change makes wrong: the README, the files in `docs/`, and the doc comments.
 6. Open a pull request. Say what changed and why, and write `Closes #N` for the issue it fixes.
 
 Commit messages start with the area, then a short summary and the issue number, for example `Tests: replace absolute throughput floors in concurrency tests with an overlap proof (#59)`.
@@ -60,7 +60,7 @@ Every action in `.github/workflows/` is pinned to a full commit SHA, with the ve
 
 ### Measurements
 
-Do not put a performance number in a pull request or in the documentation unless you can say how it was measured: the hardware, the JDK, the data, the number of runs. Timing numbers from the shared GitHub runners are useful as ratios between two things measured in the same run. They are not absolute speed.
+Do not put a performance number in a pull request or in the documentation unless you can say how it was measured: the hardware, the toolchain, the data, the number of runs. Timing numbers from the shared GitHub runners are useful as ratios between two things measured in the same run. They are not absolute speed.
 
 Every study or screen records its rules before the run, and puts its result files in [`results/`](results/) in the same pull request that records the result. This holds for a failed idea too, and the record names the commit of any code that was removed. The files of a screen run go into [`results/screen/`](results/screen/README.md#add-a-run).
 

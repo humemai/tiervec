@@ -9,6 +9,12 @@
 //! or on the number of threads: the sample is a function of the segment's seed and size, and the recall of each beam is a sum over the
 //! sample.
 //!
+//! A walk that ends with fewer than 10 hits without having seen every row is answered by a scan in a real search, and is scored by that same
+//! scan here (issue #750). The scan on codes is not exact: it ranks the rows on the codes, keeps the best 100 (at least `k`), and a tier
+//! rescores as many of those in fp32 as its beam, so it gets no full credit. No beam above 100 changes what it returns, so a segment that no
+//! beam brings to `TARGET` takes the first beam with the most recall and not the last. The measurement has no filter; a filtered search has
+//! the same scan over the rows that pass.
+//!
 //! The number in a footer is not always from a measurement of that segment: a merge that copies a graph carries the number of the graph's
 //! segment over until more than `REMEASURE_SHARE` of the rows have changed (`Carried`, issue #810), and a merge whose measurement cannot
 //! be made takes the largest number of its inputs.
@@ -17,7 +23,7 @@ use crate::build::Built;
 use crate::config::GraphParams;
 use crate::crc32c::crc32c;
 use crate::error::Error;
-use crate::graph::{Hidden, Scratch, candidates_leaving_out, search_leaving_out};
+use crate::graph::{Hidden, SCAN_RESCORE, Scratch, candidates_leaving_out, search_leaving_out};
 use crate::kernel::{Kernel, SumOrder};
 use crate::mapped::HalfWords;
 use crate::rows::Rows as Chunked;
@@ -27,6 +33,7 @@ use crate::sq8mean::unit_scale;
 #[cfg(test)]
 use crate::writer::built_image_with;
 use std::path::Path;
+use std::sync::OnceLock;
 
 /// A segment with fewer rows keeps the default: the measurement is not worth its cost, and at 100,000 rows 80 was enough on every set tried.
 pub const MEASURE_MIN_ROWS: usize = 50_000;
@@ -36,7 +43,7 @@ pub const MEASURE_MIN_ROWS: usize = 50_000;
 /// between 80 and 320 without direction (`results/effort-810`). No share failed there; half is the most growth that was tested, since a
 /// segment then at most doubles between two measurements, and a larger segment can need a larger effort.
 pub const REMEASURE_SHARE: f64 = 0.5;
-/// The beams that are tried, in order. A segment that none of them satisfies takes the last.
+/// The beams that are tried, in order. A segment that none of them satisfies takes the first with the most recall.
 pub const EFFORTS: [usize; 7] = [80, 120, 160, 240, 320, 480, 640];
 /// The recall@10 that a beam must reach on the sample: the aim is 0.95, and the margin is for the difference between a left-out row and a
 /// new query. That difference goes both ways (the estimate was above the recall of real queries on some data and below it on other data), so
@@ -294,6 +301,27 @@ fn truth(
         .collect()
 }
 
+/// The hits of one query at beam `ef` (`hits`), kept in `short` when the walk ended short and the scan answered. Such a walk has run through
+/// all that it can reach, at every beam, and every beam of `SCAN_RESCORE` or more rescores all the rows of the scan, so those share one scan
+/// (issue #750).
+fn scan_once(
+    short: &OnceLock<usize>,
+    ef: usize,
+    s: &mut Scratch,
+    hits: impl FnOnce(&mut Scratch) -> usize,
+) -> usize {
+    let all = ef >= SCAN_RESCORE;
+    if let Some(&kept) = short.get().filter(|_| all) {
+        return kept;
+    }
+    let found = hits(s);
+    // the walk of this query started at 0 scans (`graph::prepare`)
+    if s.scans > 0 && all {
+        let _ = short.set(found);
+    }
+    found
+}
+
 /// the recall@10 of the left-out walks at beam `ef`: the mean over the sample of the share of the exact top 10 that the walk returned
 #[allow(clippy::too_many_arguments)]
 fn recall_at(
@@ -305,25 +333,24 @@ fn recall_at(
     source: Option<&(dyn VectorSource + Sync)>,
     threads: usize,
     stop: Stop<'_>,
+    short: &[OnceLock<usize>],
 ) -> f64 {
     recall_over(sample.len(), threads, |qi, s| {
         if stop() {
             return 0; // the caller drops the measurement
         }
-        let ids = search_leaving_out(
-            seg,
-            &queries[qi],
-            sample[qi],
-            K,
-            ef,
-            source.map(|x| x as &dyn VectorSource),
-            s,
-        );
-        // None: a real search would scan here, and the exact answer is all of the truth
-        match ids {
-            Some(ids) => ids.iter().filter(|id| truth[qi].contains(id)).count(),
-            None => truth[qi].len(),
-        }
+        scan_once(&short[qi], ef, s, |s| {
+            let ids = search_leaving_out(
+                seg,
+                &queries[qi],
+                sample[qi],
+                K,
+                ef,
+                source.map(|x| x as &dyn VectorSource),
+                s,
+            );
+            ids.iter().filter(|id| truth[qi].contains(id)).count()
+        })
     })
 }
 
@@ -380,8 +407,11 @@ fn measure(
         .map(|&r| rows.row(r, &mut buf).to_vec())
         .collect();
     let truth = truth(seg, rows, &sample, &queries, threads, stop);
+    let short = vec![OnceLock::new(); sample.len()];
     pick(all, |ef| {
-        recall_at(seg, &sample, &queries, &truth, ef, source, threads, stop)
+        recall_at(
+            seg, &sample, &queries, &truth, ef, source, threads, stop, &short,
+        )
     })
 }
 
@@ -399,7 +429,13 @@ fn pick(all: bool, mut recall: impl FnMut(usize) -> f64) -> Measured {
             }
         }
     }
-    let chosen = chosen.unwrap_or(EFFORTS[EFFORTS.len() - 1]);
+    // none reaches the target: the first beam that gives the most that any gave, since a larger one then only costs time. Walks that end
+    // short gain nothing from a beam above `SCAN_RESCORE`, so they alone can keep a segment under the target (issue #750)
+    let chosen = chosen.unwrap_or_else(|| {
+        let most = recalls.iter().fold(0.0, |most, &(_, r)| f64::max(most, r));
+        let first = recalls.iter().find(|&&(_, r)| r >= most);
+        first.map_or(EFFORTS[EFFORTS.len() - 1], |&(ef, _)| ef)
+    });
     Measured { recalls, chosen }
 }
 
@@ -551,15 +587,16 @@ fn measure_codes(
     let top = exact.finish();
     let (sample, queries) = (&exact.sample, &exact.queries);
     let hidden = (!exact.hidden.is_empty()).then_some(Hidden::Bits(exact.hidden.as_slice()));
+    let short = vec![OnceLock::new(); sample.len()];
     pick(all, |ef| {
         recall_over(sample.len(), threads, |qi, s| {
             if stop() {
                 return 0; // the caller drops the measurement
             }
-            match candidates_leaving_out(seg, &queries[qi], sample[qi], K, ef, hidden, s) {
-                Some(rows) => top[qi].iter().filter(|r| rows.contains(r)).count(),
-                None => top[qi].len(),
-            }
+            scan_once(&short[qi], ef, s, |s| {
+                let rows = candidates_leaving_out(seg, &queries[qi], sample[qi], K, ef, hidden, s);
+                top[qi].iter().filter(|r| rows.contains(r)).count()
+            })
         })
     })
 }
@@ -983,6 +1020,7 @@ mod tests {
     use crate::build::{GraphBuilder, Pace};
     use crate::graph::SearchParams;
     use crate::kernel::Kernel;
+    use crate::rabitq::records::OneBit;
 
     const DIM: usize = 8;
 
@@ -1783,13 +1821,253 @@ mod tests {
         for q in [5usize, 101, 2000] {
             let query = v[q * DIM..(q + 1) * DIM].to_vec();
             let rows =
-                candidates_leaving_out(&seg, &query, q, K, 80, Some(Hidden::Bits(&bits)), &mut s)
-                    .unwrap();
+                candidates_leaving_out(&seg, &query, q, K, 80, Some(Hidden::Bits(&bits)), &mut s);
             assert!(rows.len() >= K);
             assert!(rows.iter().all(|&r| !hide(r as usize) && r as usize != q));
             // the beam holds as many visible rows as it does with nothing hidden, so a hidden row does not shorten the walk
-            let plain = candidates_leaving_out(&seg, &query, q, K, 80, None, &mut s).unwrap();
+            let plain = candidates_leaving_out(&seg, &query, q, K, 80, None, &mut s);
             assert_eq!(rows.len(), plain.len());
         }
+    }
+
+    /// Rows of which the SQ8 codes keep little: the first value is +1000 or -1000 (by the parity of the row), so a step of a row's codes is
+    /// about 4 and every other value, which lies in [-0.5, 0.5), falls on one of two codes.
+    fn coarse_rows(n: usize) -> Vec<f32> {
+        let mut v = rows(n);
+        for (i, row) in v.as_chunks_mut::<DIM>().0.iter_mut().enumerate() {
+            row[0] = if i.is_multiple_of(2) { 1000.0 } else { -1000.0 };
+        }
+        v
+    }
+
+    /// no row has a link, so every walk ends with one row and every search is answered by the scan
+    fn cut_links(seg: &mut Segment) {
+        seg.off0 = vec![0; seg.info.n + 1];
+        seg.edges0 = Vec::new();
+    }
+
+    /// the recall at beam `ef` of the searches that a tier makes of `seg` for the sampled rows, each without its own row (and without the
+    /// hidden ones), against `top`
+    fn real_recall(
+        seg: &Segment,
+        ef: usize,
+        sample: &[usize],
+        queries: &[Vec<f32>],
+        top: &[Vec<i64>],
+        source: Option<&dyn VectorSource>,
+        hidden: Option<Hidden<'_>>,
+    ) -> f64 {
+        let mut s = Scratch::new();
+        let mut found = 0;
+        for (qi, q) in queries.iter().enumerate() {
+            let own = seg.ids[sample[qi]];
+            let others = |id: i64| id != own;
+            let mut p = SearchParams::new(K, ef).compact_ef(ef).filter(&others);
+            if let Some(source) = source {
+                p = p.vectors(source);
+            }
+            let one = [crate::index::Source {
+                segment: seg,
+                hidden,
+                ef,
+                live: seg.info().n,
+            }];
+            let mut lists = Vec::new();
+            let out = crate::index::search_sources(&one, q, &p, ef, &mut s, &mut lists);
+            assert_eq!(out.scans, 1, "a real search scans here");
+            let hits = lists.iter().flatten();
+            found += hits.filter(|h| top[qi].contains(&h.id)).count();
+        }
+        found as f64 / (queries.len() * K) as f64
+    }
+
+    /// the recalls of a measurement of walks that all end short are those of the searches of a tier, and the beam is the first with the most
+    fn assert_as_searched(
+        got: &Measured,
+        metric: Metric,
+        mut want: impl FnMut(usize) -> f64,
+        about: &str,
+    ) {
+        // normalized for cosine some fp32 distances of these rows tie, and the measurement and a tier may then take another of the tied
+        // rows, a few hits of the 2,000 either way
+        let ties = if metric == Metric::Cosine { 0.005 } else { 0.0 };
+        let mut most = (0, 0.0);
+        for &(ef, r) in &got.recalls {
+            let w = want(ef);
+            assert!((r - w).abs() <= ties, "{about} beam {ef}: {r} against {w}");
+            if r > most.1 {
+                most = (ef, r);
+            }
+        }
+        // no beam reaches the target, and none above the second (120, more than `SCAN_RESCORE`) does better
+        assert_eq!(got.recalls.len(), EFFORTS.len(), "{about}");
+        assert_eq!(got.chosen, most.0, "{about}");
+        assert!(got.chosen <= EFFORTS[1], "{about}: {}", got.chosen);
+    }
+
+    /// issue #750: a walk that ends short is scored by the scan of a real search, which rescores a bounded shortlist of the codes, and not
+    /// as if it found the exact answer. On every code form: fp32 rows, the fp16 copy, codes alone, rows at the host, centred codes, and
+    /// the 1-bit records.
+    #[test]
+    #[cfg_attr(miri, ignore = "builds graphs")]
+    fn a_walk_that_ends_short_has_the_recall_of_the_scan_of_a_real_search() {
+        // (fp16 copy, codes alone, centred codes, rows at the host, 1-bit records)
+        let forms = [
+            (false, false, false, false, false),
+            (true, false, false, false, false),
+            (false, false, false, true, false),
+            (false, false, true, false, false),
+            (false, false, true, true, false),
+            (false, true, false, false, false),
+            (false, true, true, false, false),
+            (false, true, false, false, true),
+        ];
+        let n = 3000;
+        let v = coarse_rows(n);
+        for metric in [Metric::L2, Metric::Cosine] {
+            for form in forms {
+                let (fp16, codes_only, centred, external, one_bit) = form;
+                let (mut b, mut p) = built(&v, metric);
+                (p.fp16, p.sq8_only) = (fp16, codes_only);
+                if centred {
+                    // the build has coded about no mean: code the rows again about their own
+                    p.sq8_centered = Some(true);
+                    let mut g =
+                        GraphBuilder::new(DIM, metric, Kernel::of(SumOrder::Scalar), &p).unwrap();
+                    let row = |i| (i as i64, &v[i * DIM..(i + 1) * DIM]);
+                    g.add_many(n, &row, false, 1, &mut Pace::new(), &|_, _| Ok(()))
+                        .unwrap();
+                    b = g.finish();
+                    assert!(!b.sq8.as_ref().unwrap().mean.is_empty());
+                }
+                let kept = external.then(|| Kept::F32(std::mem::take(&mut b.vectors)));
+                let mut seg =
+                    Segment::from_built(b, DIM, metric, p, &vec![0; n], external, SumOrder::Scalar)
+                        .unwrap();
+                cut_links(&mut seg);
+                if one_bit {
+                    let plan = crate::rabitq::records::OneBitPlan {
+                        threads: 1,
+                        base: None,
+                    };
+                    let q8 = seg.sq8.as_ref().unwrap();
+                    let records = OneBit::make(q8, DIM, metric, plan, &|| false).unwrap();
+                    seg.one_bit
+                        .store(crate::sync::Arc::new(Some(crate::sync::Arc::new(records))));
+                }
+                let host = kept.as_ref().map(|kept| BuildRows { seg: &seg, kept });
+                let own = OwnRows(&seg);
+                let held: &dyn Rows = match &host {
+                    Some(h) => h,
+                    None => &own,
+                };
+                let source = host.as_ref().map(|h| h as &(dyn VectorSource + Sync));
+                let got = measure(&seg, held, source, 1, true, NEVER);
+                let sample = sample_rows(seg.info.seed, n, SAMPLE);
+                let mut buf = Vec::new();
+                let queries: Vec<Vec<f32>> = sample
+                    .iter()
+                    .map(|&r| held.row(r, &mut buf).to_vec())
+                    .collect();
+                let top = truth(&seg, held, &sample, &queries, 1, NEVER);
+                let want = |ef| {
+                    let source = source.map(|x| x as &dyn VectorSource);
+                    real_recall(&seg, ef, &sample, &queries, &top, source, None)
+                };
+                // with codes alone the truth is over the decoded rows, which the scan on codes ranks by: it finds them. Normalized for
+                // cosine these rows decode to the same vector by parity, so which of them is returned is a tie and nothing is compared
+                if codes_only && metric == Metric::Cosine {
+                    continue;
+                }
+                if codes_only {
+                    for &(ef, r) in &got.recalls {
+                        assert_eq!(r, want(ef), "{metric:?} {form:?} beam {ef}");
+                    }
+                } else {
+                    assert!(want(640) < TARGET, "{metric:?} {form:?}");
+                    assert_as_searched(&got, metric, want, &format!("{metric:?} {form:?}"));
+                }
+            }
+        }
+    }
+
+    /// the same for a build on codes that keeps no rows (`measure_codes`), with nothing hidden and with rows that are left out as hidden:
+    /// the scan is the one of a search of a segment with marks
+    #[test]
+    #[cfg_attr(miri, ignore = "builds graphs")]
+    fn a_short_walk_of_a_measurement_on_codes_has_the_recall_of_the_scan_of_a_real_search() {
+        let n = 3000;
+        let v = coarse_rows(n);
+        for metric in [Metric::L2, Metric::Cosine] {
+            for hide in [false, true] {
+                let (bytes, kept, again) = on_codes(&v, metric);
+                let mut seg =
+                    Segment::from_image_ref(&bytes, Path::new("<test>"), SumOrder::Scalar, true)
+                        .unwrap();
+                cut_links(&mut seg);
+                let held = BuildRows {
+                    seg: &seg,
+                    kept: &kept,
+                };
+                let out = |r: usize| hide && r % 3 == 1;
+                let mut sample = sample_rows(seg.info.seed, n, SAMPLE);
+                sample.retain(|&r| !out(r));
+                let queries: Vec<Vec<f32>> = sample
+                    .iter()
+                    .map(|&r| again[r * DIM..(r + 1) * DIM].to_vec())
+                    .collect();
+                let mut exact = Exact::new(sample.clone(), queries.clone(), seg.kernel, metric, 1);
+                for (r, row) in again.as_chunks::<DIM>().0.iter().enumerate() {
+                    if out(r) {
+                        exact.skip(n);
+                    } else {
+                        exact.push(row);
+                    }
+                }
+                let bits = exact.hidden.clone();
+                let got = measure_codes(&seg, exact, 1, true, NEVER);
+                // the exact answer over the rows that are not left out
+                let kernel = seg.kernel;
+                let top: Vec<Vec<i64>> = sample
+                    .iter()
+                    .zip(&queries)
+                    .map(|(&own, q)| {
+                        let mut best = Vec::new();
+                        for (r, row) in again.as_chunks::<DIM>().0.iter().enumerate() {
+                            if r != own && !out(r) {
+                                offer(&mut best, distance(&kernel, metric, q, row), r as u32);
+                            }
+                        }
+                        best.iter().map(|&(_, r)| seg.ids[r as usize]).collect()
+                    })
+                    .collect();
+                let hidden = hide.then(|| Hidden::Bits(&bits));
+                let want = |ef| real_recall(&seg, ef, &sample, &queries, &top, Some(&held), hidden);
+                assert!(want(640) < TARGET, "{metric:?} {hide}");
+                assert_as_searched(&got, metric, want, &format!("{metric:?} {hide}"));
+            }
+        }
+    }
+
+    /// issue #750: with the scan of the short walks counted as it is, the other walks have to make up for it, and full credit would pick a
+    /// beam that is too small. When no beam can, the first beam with the most recall is chosen.
+    #[test]
+    fn short_walks_that_miss_rows_ask_for_a_larger_beam_only_where_it_helps() {
+        // one query in ten ends short; `walked` is the recall of the others at each beam
+        let mixed = |walked: [f64; 7], scan: f64| {
+            pick(false, |ef| {
+                let at = EFFORTS.iter().position(|&e| e == ef).unwrap();
+                0.9 * walked[at] + 0.1 * scan
+            })
+            .chosen
+        };
+        let walked = [0.985, 0.995, 0.999, 1.0, 1.0, 1.0, 1.0];
+        assert_eq!(mixed(walked, 1.0), 80, "full credit");
+        assert_eq!(mixed(walked, 0.9), 120, "the scan misses a tenth");
+        // the scan misses so much that no beam reaches the target
+        assert_eq!(mixed(walked, 0.5), 240);
+        assert_eq!(mixed([1.0; 7], 0.5), 80);
+        let rising = [0.90, 0.91, 0.92, 0.93, 0.94, 0.95, 0.96];
+        assert_eq!(mixed(rising, 1.0), 640);
     }
 }

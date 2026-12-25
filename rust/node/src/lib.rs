@@ -620,7 +620,7 @@ impl TieredIndex {
         self.inner.merge_now().map_err(err)
     }
 
-    /// Writes a generation to `path` that the Java build can open.
+    /// Writes a generation to `path`.
     #[napi]
     pub fn checkpoint(&self, path: String) -> Result<()> {
         not_in_filter(&self.inner)?;
@@ -701,11 +701,12 @@ impl TieredIndex {
     #[napi]
     pub fn close(&self) -> Result<()> {
         not_in_filter(&self.inner)?;
-        // the worker stops first: a build that runs finishes while the tier still holds the lock of its directory. The worker lock is held
-        // across both, so a second call waits for the first. A worker that stops on purpose is not a failure of the tier.
+        // the tier closes first: that sets the close flag, so a build that runs stops at its next look at it instead of running to its end, and
+        // releases the lock of the directory only when the build has stopped. The worker is joined after. The worker lock is held across both,
+        // so a second call waits for the first. A worker that stops on purpose is not a failure of the tier.
         let mut worker = self.worker.lock().unwrap_or_else(|e| e.into_inner());
-        drop(worker.take());
         self.inner.close();
+        drop(worker.take());
         Ok(())
     }
 }

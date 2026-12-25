@@ -450,7 +450,10 @@ pub mod distances {
 #[inline]
 pub(crate) fn counted(_n: u64) {
     #[cfg(feature = "dist-count")]
-    distances::add(_n);
+    {
+        distances::add(_n);
+        crate::phase::count(1, _n);
+    }
 }
 
 /// no row: an empty outside slot

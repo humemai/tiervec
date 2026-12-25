@@ -1186,6 +1186,7 @@ impl TieredIndex {
     /// Adds a vector. An id that is live already is replaced: every visible copy of it is hidden at the version of this write, and a search
     /// that starts after the call sees the new vector only.
     pub fn add(&self, id: i64, v: &[f32]) -> Result<(), Error> {
+        let _part = crate::phase::enter(crate::phase::Part::Add);
         self.check_dim(v)?;
         let stored = stored_form(&self.kernel, self.metric, v);
         self.await_backpressure(); // a writer waits, outside the lock, while the seal makes room
@@ -1204,6 +1205,7 @@ impl TieredIndex {
 
     /// Deletes an id; true when it was live. A delete of an absent id changes nothing and publishes nothing.
     pub fn delete(&self, id: i64) -> Result<bool, Error> {
+        let _part = crate::phase::enter(crate::phase::Part::Delete);
         let mut w = lock(&self.write);
         self.check_open()?;
         let was = w.delete(id);
@@ -1278,6 +1280,7 @@ impl TieredIndex {
         params: &SearchParams<'_>,
         scratch: &mut Scratch,
     ) -> Result<Vec<Hit>, Error> {
+        let _part = crate::phase::enter(crate::phase::Part::Search);
         self.view()?.search(query, params, scratch)
     }
 
@@ -1329,6 +1332,7 @@ impl TieredIndex {
     /// the step looks at: a seal that is no longer due, or that an inline caller's wait has passed, starts nothing. An explicit seal and the
     /// retry of a frozen tail are always admitted.
     pub(super) fn seal_gated(&self, turn: Turn<'_>, automatic: bool) -> Result<Sealed, Error> {
+        let _part = crate::phase::enter(crate::phase::Part::Freeze);
         let started = std::time::Instant::now();
         let (sealed, rows, permit) = self.seal_inner(automatic, false)?;
         drop(turn); // the counters go to a sink of the host, which may call the tier: not under the work lock

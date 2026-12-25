@@ -1,4 +1,5 @@
 //! Research only (tiervec#752): distances per search, per inserted row, per replace and per bulk build of one graph form.
+//! `--set k=v` (any number) sets more settings, `--sorted` loads the rows in order of their cluster (a load sorted by topic).
 //! `vamana_count --data D --name N [--flat] [--pruned R] [--m M] [--efc E] [--alpha A] [--n N] [--more K] [--replace K] [--bulk]`
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
@@ -51,6 +52,11 @@ fn config() -> Config {
     ] {
         map.insert(k.to_string(), v);
     }
+    let args: Vec<String> = std::env::args().collect();
+    for w in args.windows(2).filter(|w| w[0] == "--set") {
+        let (k, v) = w[1].split_once('=').expect("--set key=value");
+        map.insert(k.to_string(), v.to_string());
+    }
     Config::from_map(map).unwrap()
 }
 
@@ -63,6 +69,44 @@ fn take() -> (u64, u64) {
     *last = now;
     let w = tiervec::walk_counts::take();
     (built + w[2] + w[3], w[1])
+}
+
+/// instructions of the calling thread since the last call, in thousands a row of `rows`
+fn kilo_instructions(rows: usize) -> f64 {
+    tiervec::take_parts().iter().map(|p| p.1[0]).sum::<u64>() as f64 / rows as f64 / 1000.0
+}
+
+/// the first `n` rows of the pool grouped by the nearest of 64 rows taken as centers, after four rounds of k-means
+fn by_topic(pool: &mut [f32], n: usize) {
+    let mut centers: Vec<Vec<f32>> = (0..64)
+        .map(|c| pool[c * (n / 64) * DIM..(c * (n / 64) + 1) * DIM].to_vec())
+        .collect();
+    let mut of = vec![0usize; n];
+    for _ in 0..4 {
+        for (i, o) in of.iter_mut().enumerate() {
+            let v = &pool[i * DIM..(i + 1) * DIM];
+            *o = (0..64)
+                .max_by(|&a, &b| dot(v, &centers[a]).total_cmp(&dot(v, &centers[b])))
+                .unwrap();
+        }
+        for (c, center) in centers.iter_mut().enumerate() {
+            center.fill(0.0);
+            for i in (0..n).filter(|&i| of[i] == c) {
+                center
+                    .iter_mut()
+                    .zip(&pool[i * DIM..])
+                    .for_each(|(a, b)| *a += b);
+            }
+            let len = dot(center, center).sqrt().max(1e-20);
+            center.iter_mut().for_each(|x| *x /= len);
+        }
+    }
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by_key(|&i| (of[i], i));
+    let old = pool[..n * DIM].to_vec();
+    for (at, &i) in order.iter().enumerate() {
+        pool[at * DIM..(at + 1) * DIM].copy_from_slice(&old[i * DIM..(i + 1) * DIM]);
+    }
 }
 
 fn dot(a: &[f32], b: &[f32]) -> f32 {
@@ -167,10 +211,15 @@ fn main() {
         let len = dot(v, v).sqrt().max(1e-20);
         v.iter_mut().for_each(|x| *x /= len);
     }
+    let sorted = std::env::args().any(|a| a == "--sorted");
+    if sorted {
+        by_topic(&mut pool, n);
+    }
     // queries 1500..2499: none of the ranges that are held back
     let queries = read(&format!("{data}/q.bin"), 1500, 1000);
     let t = TieredIndex::create(DIM, Metric::Cosine, config()).unwrap();
     take();
+    kilo_instructions(1);
     if std::env::args().any(|a| a == "--bulk") {
         t.rebuild_from((0..n).map(|i| IdVector {
             id: i as i64,
@@ -187,23 +236,34 @@ fn main() {
         write(&t, (0..n).map(|i| (i as i64, i)), &pool);
         let (d, est) = take();
         println!(
-            "WORK {name} load {n} {:.1} {:.1}",
+            "WORK {name} load {n} {:.1} {:.1} kinstr {:.1}",
             d as f64 / n as f64,
-            est as f64 / n as f64
+            est as f64 / n as f64,
+            kilo_instructions(n)
         );
     }
     let mut live: BTreeMap<i64, usize> = (0..n).map(|i| (i as i64, i)).collect();
     held(&t, &name, "load");
-    let want = truth(&pool, &queries, &live, &format!("{data}/truth-{n}.txt"));
+    let want = truth(
+        &pool,
+        &queries,
+        &live,
+        &format!(
+            "{data}/truth-{n}{}.txt",
+            if sorted { "-sorted" } else { "" }
+        ),
+    );
     search(&t, &queries, &want, &name, "load");
     if more > 0 {
         take();
+        kilo_instructions(1);
         write(&t, (n..n + more).map(|i| (i as i64, i)), &pool);
         let (d, est) = take();
         println!(
-            "WORK {name} insert {more} {:.1} {:.1}",
+            "WORK {name} insert {more} {:.1} {:.1} kinstr {:.1}",
             d as f64 / more as f64,
-            est as f64 / more as f64
+            est as f64 / more as f64,
+            kilo_instructions(more)
         );
         live.extend((n..n + more).map(|i| (i as i64, i)));
     }
@@ -213,16 +273,21 @@ fn main() {
             .map(|i| (((i * 7) % n) as i64, n + more + i))
             .collect();
         take();
+        kilo_instructions(1);
         write(&t, new.iter().copied(), &pool);
         let (d, est) = take();
         println!(
-            "WORK {name} replace {replace} {:.1} {:.1}",
+            "WORK {name} replace {replace} {:.1} {:.1} kinstr {:.1}",
             d as f64 / replace as f64,
-            est as f64 / replace as f64
+            est as f64 / replace as f64,
+            kilo_instructions(replace)
         );
         live.extend(new);
         held(&t, &name, "churn");
-        let cache = format!("{data}/truth-{n}-{more}-{replace}.txt");
+        let cache = format!(
+            "{data}/truth-{n}-{more}-{replace}{}.txt",
+            if sorted { "-sorted" } else { "" }
+        );
         let want = truth(&pool, &queries, &live, &cache);
         search(&t, &queries, &want, &name, "churn");
     }

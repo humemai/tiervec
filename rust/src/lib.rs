@@ -58,6 +58,8 @@ mod graph;
 mod grow;
 #[cfg(feature = "walk-count")]
 pub use graph::walk_counts;
+#[cfg(feature = "dist-count")]
+pub use phase::take as take_parts;
 mod heap_share;
 mod host;
 mod index;
@@ -69,6 +71,8 @@ mod lock;
 mod manifest;
 mod mapped;
 mod pending;
+#[cfg_attr(not(feature = "dist-count"), allow(dead_code))]
+mod phase;
 mod prefetch;
 mod quantkernel;
 mod rabitq;

@@ -498,6 +498,11 @@ pub mod walk_counts {
 
 #[inline(always)]
 fn count_walk(_at: usize, _n: usize) {
+    // 1: 1-bit estimates; 2 and 3: int8 distances of layer 0 and of the upper layers
+    #[cfg(feature = "walk-count")]
+    if _at > 0 {
+        crate::phase::count(if _at == 1 { 3 } else { 2 }, _n as u64);
+    }
     #[cfg(feature = "walk-count")]
     walk_counts::add(_at, _n);
 }

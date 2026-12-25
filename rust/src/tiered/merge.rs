@@ -265,6 +265,7 @@ impl TieredIndex {
 
     /// Merges when the rules of the settings say a merge is due (the check that the worker of Java makes after a seal); returns whether one ran.
     pub fn merge_if_due(&self) -> Result<bool, Error> {
+        let _part = crate::phase::enter(crate::phase::Part::Compact);
         Ok(self.merge(false)? == MergeOutcome::Ran)
     }
 

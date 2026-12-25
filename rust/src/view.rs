@@ -357,7 +357,9 @@ impl View {
                     return Err(index::cancelled(lists, params));
                 }
                 tail_scanned += tail.rows();
+                let part = crate::phase::enter(crate::phase::Part::Tail);
                 let hits = tail.search(&scan, &q, k, scratch);
+                drop(part);
                 if scratch.poll_stopped() {
                     return Err(index::cancelled(lists, params));
                 }

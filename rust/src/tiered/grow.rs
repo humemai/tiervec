@@ -106,6 +106,7 @@ impl TieredIndex {
             cfg.graph.pruned() as usize,
             &|linked| self.batch_done(started, linked, rate),
         )?;
+        let part = crate::phase::enter(crate::phase::Part::Effort);
         grown_effort(
             &mut segment,
             base.segment.info(),
@@ -113,6 +114,8 @@ impl TieredIndex {
             cfg.build_threads as usize,
             &closed,
         )?;
+        drop(part);
+        let _part = crate::phase::enter(crate::phase::Part::Publish);
         if let Some(hook) = self.seal_hook_pair().0 {
             hook(); // the segment is grown and not yet published
         }

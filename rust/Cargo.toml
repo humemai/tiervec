@@ -105,6 +105,10 @@ test = true
 name = "insert_merge"
 required-features = ["sqlite-bundled", "dist-count"]
 
+[[example]]
+name = "insert_profile"
+required-features = ["dist-count", "walk-count"]
+
 # peak memory of the builds with an fp16 copy and codes (tiervec#642, examples/build_mem.rs)
 [[example]]
 name = "build_mem"

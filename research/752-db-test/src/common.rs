@@ -91,8 +91,9 @@ pub struct Common {
     adapter: Arc<Adapter>,
     w: Connection,
     r: Connection,
-    live: Option<Live>,
+    // before `live`: fields drop in order, and the maintenance thread may be reading vectors that `live` holds
     maint: Option<Maint>,
+    live: Option<Live>,
     building: Option<JoinHandle<Result<Built, String>>>,
     /// a built index that replays the log until it is current
     catching: Option<Built>,

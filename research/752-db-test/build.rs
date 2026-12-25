@@ -10,6 +10,8 @@ fn main() {
     // and everything compiled in from outside src/: the engine, the stream and scorer, the loader and /proc readings, vec1
     let outside = [
         "../../rust/src",
+        "../../rust/Cargo.toml",
+        "Cargo.toml",
         "../stream-common/src",
         "../752-core-bakeoff/src/ffi.rs",
         "../752-core-bakeoff/src/memstat.rs",

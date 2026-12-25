@@ -60,6 +60,12 @@ impl Maint {
         })
     }
     fn check(&self) -> Res<()> {
+        // a panic fills no error: a thread that is gone would otherwise be waited for forever
+        if self.h.as_ref().is_some_and(JoinHandle::is_finished)
+            && self.error.lock().unwrap().is_none()
+        {
+            return Err("the maintenance thread is gone".into());
+        }
         match &*self.error.lock().unwrap() {
             Some(e) => Err(format!("maintain failed: {e}").into()),
             None => Ok(()),

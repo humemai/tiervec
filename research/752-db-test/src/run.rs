@@ -700,7 +700,9 @@ pub fn run_cmd(a: &Args) -> Res<()> {
 
     // ---- a clean close, then an open in a new process
     let child = a.with("effort", &effort.to_string());
-    line["open_after_close"] = crate::crash::open_child(&child)?;
+    let expect = crate::crash::expect_now(&cfg)?;
+    let expect = expect.to_str().ok_or("path")?;
+    line["open_after_close"] = crate::crash::open_child(&child.with("expect", expect))?;
     let kills: usize = a.num("kills", 0)?;
     if kills > 0 {
         line["kill"] = crate::crash::killtest(&child, kills)?;

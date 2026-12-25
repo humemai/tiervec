@@ -28,8 +28,9 @@ def field(text, key):
 def main():
     out, limit, cmd = sys.argv[1], sys.argv[2], sys.argv[3:]
     scope = ["systemd-run", "--user", "--scope", "-q", "-p", f"MemoryMax={limit}", "-p", "MemorySwapMax=0"]
-    child = subprocess.Popen(scope + cmd, stdout=subprocess.DEVNULL)  # --scope execs: child.pid is the run
-    own, group, cpu = read("/proc/self/cgroup"), "", 0.0
+    # "-": stay in the caller's group (a host's job has its own group and limits, which a new scope would leave)
+    child = subprocess.Popen(cmd if limit == "-" else scope + cmd, stdout=subprocess.DEVNULL)  # --scope execs: child.pid is the run
+    own, group, cpu = "" if limit == "-" else read("/proc/self/cgroup"), "", 0.0
     samples, written = [], 0
     while child.poll() is None:
         samples.append((time.time(), field(read(f"/proc/{child.pid}/status"), "VmRSS:") / 1024))
@@ -40,6 +41,8 @@ def main():
         if group:
             cpu = max(cpu, field(read(group + "/cpu.stat"), "usage_usec ") / 1e6)
         time.sleep(0.02)
+    if limit == "-":
+        cpu = 1e18  # the group's total holds other processes too: no CPU comparison
     with open(out) as f:
         line = json.loads(f.read().splitlines()[-1])
     names = ("first_build_under_writes", "build", "stream", "rebuild_under_load")

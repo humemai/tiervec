@@ -87,6 +87,17 @@ fn check_expected(rows: &BTreeMap<u64, Row>, expect: &Value) -> (u64, u64) {
     got
 }
 
+/// What the table holds now, written for the child of a clean close to compare with.
+pub fn expect_now(cfg: &Config) -> Res<std::path::PathBuf> {
+    let rows: Vec<Value> = table(cfg)?
+        .iter()
+        .map(|(id, r)| json!([id, hash(&r.v), r.stamp.unwrap_or(-1)]))
+        .collect();
+    let path = cfg.dir.join("expect.json");
+    std::fs::write(&path, json!({"rows": rows, "in_flight": null}).to_string())?;
+    Ok(path)
+}
+
 pub fn open_cmd(a: &Args) -> Res<()> {
     let data = Data::open(&a.req("pool")?)?;
     let cfg = Config::from_args(a, data.bin.d, a.num("n", 0)?)?;

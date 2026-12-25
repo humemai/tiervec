@@ -1,15 +1,22 @@
 #!/usr/bin/env bash
 # The kit: `kit.sh build` compiles the harness and the tiervec and FAISS adapters; `kit.sh run OUT` runs the baseline, tiervec both ways,
-# and FAISS, each in its own control group, and writes the table to OUT/table.md. `run` is long: it belongs on a quiet host, not in a build slot.
+# and FAISS, each in its own control group, and writes the table to OUT/table.md.
+# `kit.sh parity OUT` (after build) checks recall against the library driver at 20,000 rows. `run` is long: it belongs on a quiet host, not in a build slot.
 # Environment: POOL and QUERIES (big-ann style fp32 files; POOL needs at least N rows plus the stream's adds), N (100000), OPS (20000),
-# KILLS (3), SYNC (normal|full), ENGINES ("none tiervec-own tiervec-common faiss"), MEM (the cgroup's limit, 6G), CARGO_TARGET_DIR.
+# KILLS (3), SYNC (normal|full), ENGINES (all of engines.sh), MEM (the cgroup's limit, 6G), CARGO_TARGET_DIR.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$here/target}"
 faiss="$here/../752-core-bakeoff/adapters/faiss"
 tiervec="$CARGO_TARGET_DIR/adapter/release/libbk_tiervec.so"
+adapters="$here/../752-core-bakeoff/adapters"
+# shellcheck source=engines.sh
+. "$here/engines.sh"
 build() {
-  cargo build --release --locked --manifest-path "$here/../752-core-bakeoff/adapters/tiervec/Cargo.toml" --target-dir "$CARGO_TARGET_DIR/adapter"
+  local x
+  for x in tiervec qdrant diskann3 diskann3-store; do
+    cargo build --release --locked --manifest-path "$adapters/$x/Cargo.toml" --target-dir "$CARGO_TARGET_DIR/adapter"
+  done
   bash "$faiss/fetch.sh"
   bash "$faiss/build-deps.sh"
   make -C "$faiss"
@@ -19,17 +26,16 @@ run() {
   local out n="${N:-100000}" bin="$CARGO_TARGET_DIR/release/dbtest"
   mkdir -p "$1"; out="$(cd "$1" && pwd)"
   local common=(--pool "${POOL:?}" --queries "${QUERIES:?}" --truth-dir "$out/truth" --n "$n" --ops "${OPS:-20000}" --mix write --tune-queries 200)
+  # the exact answers belong to these inputs: another pool or size needs another OUT
+  local inputs="$POOL $(stat -c %s "$POOL") $QUERIES $(stat -c %s "$QUERIES") $n ${OPS:-20000}"
+  [ ! -f "$out/inputs" ] || [ "$(cat "$out/inputs")" = "$inputs" ] || { echo "$out holds answers of other inputs" >&2; exit 2; }
+  echo "$inputs" > "$out/inputs"
   [ -f "$out/truth/tune.json" ] || "$bin" gen "${common[@]}" > "$out/gen.log" 2>&1
   local lines=() failed=0
-  for e in ${ENGINES:-none tiervec-own tiervec-common faiss}; do
-    local args=(--kills "${KILLS:-3}")
-    case $e in
-      none) args=(--mode none) ;;
-      tiervec-own) args+=(--mode own) ;;
-      tiervec-common) args+=(--mode common --adapter "$tiervec" --params '{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT"}') ;;
-      faiss) args+=(--mode common --adapter "$faiss/build/libbk_faiss.so" --params '{"index":"hnswsq","M":16,"rerank_k":0,"ef_construction":200}') ;;
-      *) echo "unknown engine $e" >&2; exit 2 ;;
-    esac
+  for e in ${ENGINES:-$ENGINES_ALL}; do
+    engine_args "$e"
+    local args=("${ARGS[@]}")
+    [ "$e" = none ] || args+=(--kills "${KILLS:-3}")
     rm -f "$out/$e.jsonl"
     echo "## $e"
     uv run --no-project python "$here/crosscheck.py" "$out/$e.jsonl" "${MEM:-6G}" \
@@ -40,8 +46,39 @@ run() {
   uv run --no-project python "$here/summary.py" "${lines[@]}" | tee "$out/table.md"
   return $failed
 }
+# The library driver and this harness, same pool, queries, parameters, rows, stream, and effort: their recall must agree (not timed).
+parity() {
+  local out n="${N:-20000}" ops="${OPS:-4000}" effort="${EFFORT:-96}" bin="$CARGO_TARGET_DIR/release/dbtest"
+  local lib="$CARGO_TARGET_DIR/driver/release/bakeoff" fa="$faiss/build/libbk_faiss.so"
+  local tv='{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT"}' fs='{"index":"hnswsq","M":16,"rerank_k":0,"ef_construction":200}'
+  cargo build --release --locked --manifest-path "$here/../752-core-bakeoff/Cargo.toml" --target-dir "$CARGO_TARGET_DIR/driver"
+  mkdir -p "$1"; out="$(cd "$1" && pwd)"
+  local same=(--pool "${POOL:?}" --queries "${QUERIES:?}" --n "$n" --ops "$ops" --seed 1 --mix write --metric cos)
+  "$lib" gen "${same[@]}" --out "$out/lib-truth.bin" > "$out/lib-gen.log" 2>&1
+  "$bin" gen "${same[@]}" --truth-dir "$out/truth" > "$out/gen.log" 2>&1
+  local e so p mode
+  for e in tiervec faiss; do
+    if [ "$e" = tiervec ]; then so="$tiervec" p="$tv"; else so="$fa" p="$fs"; fi
+    rm -rf "$out/work" "$out/$e.lib.jsonl"; mkdir -p "$out/work"
+    "$lib" run "${same[@]}" --truth "$out/lib-truth.bin" --adapter "$so" --params "$p" --threads 2 --effort "$effort" --label "$e" \
+      --work "$out/work" --out "$out/$e.lib.jsonl" > "$out/$e.lib.log" 2>&1
+  done
+  for e in tiervec-own tiervec-common faiss; do
+    case $e in
+      tiervec-own) mode=(--mode own) ;;
+      tiervec-common) mode=(--mode common --adapter "$tiervec" --params "$tv") ;;
+      faiss) mode=(--mode common --adapter "$fa" --params "$fs") ;;
+    esac
+    rm -rf "$out/$e.jsonl" "$out/db"
+    "$bin" run "${same[@]}" --truth-dir "$out/truth" --effort "$effort" --first-build no --rebuild no --engine "$e" --dir "$out/db" \
+      --out "$out/$e.jsonl" "${mode[@]}" > "$out/$e.log" 2>&1
+  done
+  rm -rf "$out/db" "$out/work"
+  uv run --no-project python "$here/parity.py" "$out" tiervec-own=tiervec tiervec-common=tiervec faiss=faiss | tee "$out/parity.md"
+}
 case "${1:-}" in
   build) build ;;
   run) run "${2:?usage: kit.sh run OUT}" ;;
-  *) echo "usage: kit.sh build | run OUT" >&2; exit 2 ;;
+  parity) parity "${2:?usage: kit.sh parity OUT}" ;;
+  *) echo "usage: kit.sh build | parity OUT | run OUT" >&2; exit 2 ;;
 esac

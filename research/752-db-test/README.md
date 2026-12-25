@@ -60,7 +60,7 @@ Limits as in the clean kit: recall at least 0.95, search p99 at most 100 ms, no 
 
 ## Where the comparison could be unfair
 
-- The kit runs tiervec and FAISS. The other libraries' adapters load through the same code, and have not been through this kit. A library with no save is built again at every open, and the line says so.
+- The engines are tiervec (both ways), FAISS, Qdrant's segment, DiskANN3 with no save (built again at every open, and the line says so), our DiskANN3 provider with save and load (redo log off), and `vec1`. RaBitQ-Library and VSAG are not in the kit. The libraries' settings in [`engines.sh`](engines.sh) are first choices, not the library test's pick.
 
 - The `own` way exists for tiervec only, and was developed in this repository. It was built for this database, the common way is a small generic layer.
 - tiervec had more tuning than the libraries (see the clean kit). Each engine runs one setting here, given by `--params`.
@@ -82,9 +82,14 @@ Power cuts (only process kills). A cold page cache (the open times are with the 
 
 ```
 bash run_check.sh                          # adapter, fmt, clippy, tests with kill -9
-bash kit.sh build                          # harness, tiervec and FAISS adapters
-POOL=P QUERIES=Q bash kit.sh run OUT       # baseline, tiervec both ways, FAISS; table in OUT/table.md
+bash kit.sh build                          # harness and the adapters
+POOL=P QUERIES=Q bash kit.sh parity OUT    # recall against the library driver at 20,000 rows, same effort
+POOL=P QUERIES=Q bash kit.sh run OUT       # baseline, tiervec both ways, FAISS; 100,000 rows; table in OUT/table.md
 dbtest run --mode vec1 ...                 # the vec1 reference
 ```
 
 `P` and `Q` are big-ann style files (`u32 n, u32 d`, then `f32`); `Q` holds 5,000 queries. For the aging stream, make its pool first (`dbtest aging-pool --pool P --out A --n N --ops O --seed S`), then give `--pool A --mix aging` to `gen` and `run`. `vendor/` holds `vec1` and `cksumvfs` as HumemDB ships them ([`vendor/PIN`](vendor/PIN)).
+
+The queries must come from the same embedding set as the pool: with a pool of another set every engine falls short of the recall it has in the library test, and nothing else looks wrong.
+
+The kit for a benchmark host is in [`kits/db-test-752-100k`](kits/db-test-752-100k).

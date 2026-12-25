@@ -45,7 +45,30 @@ def row(r, base):
     out["meets limits"] = "n/a" if none else ("yes" if r["meets_limits"] else "NO")
     out["rollback, mixed txn"] = "n/a" if none else ("ok" if checks and all(checks.values()) else "FAILED")
     out["opens: rows wrong or deleted returned"] = "n/a" if none else lost + sum(o["deleted_returned"] for o in opens)
+    out["opens: rows not found by their own vector"] = "n/a" if none else f"{sum(o['self_not_found'] for o in opens)} of {sum(o['self_asked'] for o in opens)}"
+    out["opens: lowest recall"] = "n/a" if none or not opens else f"{min(o['recall'] for o in opens):.3f}"
+    out["stream: deleted returned, new rows not found"] = "n/a" if none else f"{s['deleted_returned']}, {s['probe_not_found']} of {s['probes']}"
     return {k: (f"{v:.0f}" if isinstance(v, float) else v) for k, v in out.items()}
+
+
+def merge(runs):
+    """One column for the runs of one engine: the value they share, else the median of their leading numbers with the spread."""
+    out = {}
+    for k in runs[0]:
+        v = [str(r[k]) for r in runs]
+        if len(set(v)) == 1:
+            out[k] = v[0]
+            continue
+        try:
+            n = sorted(float(x.split()[0].split("/")[0]) for x in v)
+        except ValueError:
+            out[k] = "; ".join(v)
+            continue
+        out[k] = f"{n[len(n) // 2]:g} ({n[0]:g} to {n[-1]:g})"
+        if "/" in v[0]:  # p50/p99/max: each part on its own
+            parts = [sorted(float(x.split("/")[i]) for x in v) for i in range(len(v[0].split("/")))]
+            out[k] = "/".join(f"{p[len(p) // 2]:g}" for p in parts)
+    return out
 
 
 def main(paths):
@@ -67,9 +90,12 @@ def main(paths):
             "disk MB": baseline["size"]["disk_total_bytes"] / 1e6,
             "written MB": ph["write_bytes"] / 1e6,
         }
-    table = [row(r, None if r is baseline else base) for r in rows]
-    print("\n| measure | " + " | ".join(r["engine"] for r in rows) + " |")
-    print("|---" * (len(rows) + 1) + "|")
+    runs = {}
+    for r in rows:
+        runs.setdefault(r["engine"], []).append(row(r, None if r is baseline else base))
+    table = [merge(v) for v in runs.values()]
+    print("\n| measure | " + " | ".join(f"{e} (n={len(v)})" for e, v in runs.items()) + " |")
+    print("|---" * (len(runs) + 1) + "|")
     for k in table[0]:
         print(f"| {k} | " + " | ".join(str(t[k]) for t in table) + " |")
 

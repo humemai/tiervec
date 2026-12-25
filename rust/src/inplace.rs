@@ -29,7 +29,7 @@ use std::collections::HashMap;
 use crate::graph::{Hit, IdFilter};
 use crate::segment::Metric;
 use crate::sync::{Arc, AtomicU64, AtomicUsize, Cell, Mutex, Ordering, lock};
-use graph::{Graph, NOW, PASS, START};
+use graph::{Graph, NOW, PASS, Reading, START};
 use idmap::IdMap;
 use store::{LIVE, Table};
 
@@ -570,14 +570,18 @@ impl InplaceIndex {
         let inside = g.store.enter();
         let first = self.view.load();
         let table = &first.table;
-        let start = self.version.load(Ordering::Acquire);
+        let rows = Reading {
+            table,
+            _inside: &inside,
+            see: self.version.load(Ordering::Acquire),
+        };
         let mut near: Vec<(f32, i64)> = Vec::with_capacity(k);
         let (last, see) = loop {
             let scan = filter.is_some() && beam > table.slots() / 8;
             if scan {
-                g.scan(table, &inside, &query, k, start, s, &allows);
+                g.scan(&rows, &query, k, s, &allows);
             } else {
-                g.walk(table, &inside, &query, beam, start, s, false);
+                g.walk(&rows, &query, beam, s, false);
             }
             // the view that was there when the version was read
             let now = loop {

@@ -873,6 +873,7 @@ mod tests {
             "the order of Java, not a sorted one"
         );
         let m: BTreeMap<&str, String> = ordered.into_iter().collect();
+        assert_eq!(m["graph.inPlace"], "false", "research, off by default");
         assert_eq!(m.len(), 31, "the 18 components, the graph as 14 keys");
         assert_eq!(m["graph.M"], "16");
         assert_eq!(m["deadFraction"], "0.3");

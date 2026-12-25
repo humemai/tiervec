@@ -205,11 +205,11 @@ impl Arm {
             repair_out: num("--rout", base.repair_out),
             repair_two_hops: !has("--onehop"),
             renew_part: num("--renew-part", base.renew_part),
+            renew_lost: num("--renew-lost", base.renew_lost),
             degree: num("--degree", base.degree),
             cap: num("--cap", base.cap),
             ef_build: num("--efc", base.ef_build),
             alpha: arg("--alpha", &base.alpha.to_string()).parse().unwrap(),
-            ..base
         };
         println!("SETTINGS {set:?}");
         let t = InplaceIndex::new(DIM, Metric::Cosine, set, SEAL, &sample);

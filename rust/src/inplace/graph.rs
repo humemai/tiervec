@@ -45,8 +45,10 @@ pub struct GraphSettings {
     pub repair_out: usize,
     /// the rows that led to it are looked for among its neighbors, and with this also among their neighbors
     pub repair_two_hops: bool,
-    /// a row that led to a deleted one is linked again as a new row is when fewer than `degree` / this of its links are left
+    /// a row that led to a deleted one is linked again as a new row is when fewer than `degree` / this of its links are left, or when so many
+    /// percent of its links went at once, as beside a group that was deleted
     pub renew_part: usize,
+    pub renew_lost: usize,
 }
 
 impl Default for GraphSettings {
@@ -60,6 +62,7 @@ impl Default for GraphSettings {
             repair_out: 1,
             repair_two_hops: true,
             renew_part: 4,
+            renew_lost: 34,
         }
     }
 }
@@ -121,6 +124,13 @@ impl Scratch {
         *s = self.walk;
         new
     }
+}
+
+/// What a walk may read: the rows that `see` allows in the blocks of `table`, for as long as the caller is inside the epoch.
+pub(crate) struct Reading<'a> {
+    pub(crate) table: &'a Table,
+    pub(crate) _inside: &'a Guard<'a>,
+    pub(crate) see: u64,
 }
 
 /// A query against the codes.
@@ -350,11 +360,9 @@ impl Graph {
     /// `see` can be among them, and deleted rows that wait for their repair, which take no room from the `ef`: the caller asks `Table::answers`.
     pub(crate) fn walk(
         &self,
-        t: &Table,
-        _inside: &Guard<'_>,
+        &Reading { table: t, see, .. }: &Reading<'_>,
         q: &Query,
         ef: usize,
-        see: u64,
         s: &mut Scratch,
         keep: bool,
     ) {
@@ -411,14 +419,11 @@ impl Graph {
     }
 
     /// Afterwards `s.beam` holds the nearest `k` (and a few) of all the rows of version `see` that `allows` takes.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn scan(
         &self,
-        t: &Table,
-        _inside: &Guard<'_>,
+        &Reading { table: t, see, .. }: &Reading<'_>,
         q: &Query,
         k: usize,
-        see: u64,
         s: &mut Scratch,
         allows: &dyn Fn(i64) -> bool,
     ) {
@@ -440,7 +445,12 @@ impl Graph {
         q: &Query,
         s: &mut Scratch,
     ) -> Vec<u32> {
-        self.walk(t, inside, q, self.set.ef_build, PASS, s, true);
+        let rows = Reading {
+            table: t,
+            _inside: inside,
+            see: PASS,
+        };
+        self.walk(&rows, q, self.set.ef_build, s, true);
         let mut near = std::mem::take(&mut s.expanded);
         near.extend(s.beam.rows());
         near.retain(|&(_, x)| x != slot && t.readable(x, NOW));
@@ -613,6 +623,14 @@ impl Graph {
         // the parent can be a deleted row that waits for its own repair
         into.retain(|&x| x == START || t.readable(x, NOW));
         s.counts.found_in += into.len() as u64;
+        let lost = |a: u32, list: &mut Vec<u32>| {
+            t.links(a, list);
+            let dead = list.iter().filter(|&&x| !t.readable(x, NOW)).count();
+            dead * 100 >= list.len() * self.set.renew_lost
+        };
+        let mut list = std::mem::take(&mut s.list);
+        let holed: Vec<bool> = into.iter().map(|&a| lost(a, &mut list)).collect();
+        s.list = list;
         // the links to add, by the row that gets them
         let mut add: Vec<(u32, u32)> = Vec::new();
         for &a in &into {
@@ -634,13 +652,11 @@ impl Graph {
             self.relink(t, a, Some(slot), &new, s);
         }
         // when a whole group goes, the rows around it have no neighbor left to pass on
-        for a in into {
+        for (a, holed) in into.into_iter().zip(holed) {
             t.links(a, &mut out);
             let left = out.iter().filter(|&&x| t.readable(x, NOW)).count();
-            if a != START
-                && left < self.set.degree / self.set.renew_part
-                && left + 1 < self.store.live()
-            {
+            let thin = holed || left < self.set.degree / self.set.renew_part;
+            if a != START && thin && left + 1 < self.store.live() {
                 self.renew(t, inside, a, s);
             }
         }

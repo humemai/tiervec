@@ -309,7 +309,12 @@ fn recall(ix: &SqliteIndex, conn: &Connection, db: &str, deleted: bool) -> Res<(
         let mut hit = 0;
         let t = Instant::now();
         for (q, want) in qs.iter().zip(&truth) {
-            let got = ix.search(conn, q, &SearchParams::new(10, ef), &mut scratch)?;
+            // as many hits as there are exact rows left, so that a deleted row leaves no spare place
+            let k = want
+                .iter()
+                .filter(|&&id| !(deleted && id % 20 == 7))
+                .count();
+            let got = ix.search(conn, q, &SearchParams::new(k, ef), &mut scratch)?;
             hit += got
                 .iter()
                 .filter(|h| want.contains(&h.id) && !(deleted && h.id % 20 == 7))

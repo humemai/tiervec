@@ -647,6 +647,8 @@ fn a_row_changed_after_the_read_ahead_is_settled_as_it_is_now() {
             None => assert!(ix.settle(&c).unwrap()),
         }
         assert!(ran.load(Ordering::Relaxed), "the hook did not run");
+        // the marks that were read ahead were used: they were not all read again under the lock
+        assert_eq!(ix.gone_read_locked(), 0, "merge {merge}");
 
         let marks: Vec<i64> = c
             .prepare("SELECT id FROM ix_tv_del WHERE seg = 0 ORDER BY id")

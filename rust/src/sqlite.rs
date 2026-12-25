@@ -1180,6 +1180,8 @@ pub struct SqliteIndex {
     image_reads: AtomicU64,
     /// the longest statement of a cleanup of images, in nanoseconds (a test and the measurement read it)
     cleanup_longest_ns: AtomicU64,
+    /// how often a publish or a settle read all marks of gone rows under the write lock (see `gone_now`)
+    gone_read_locked: AtomicU64,
     /// see [`SqliteIndex::stop_maintenance`]
     stopping: AtomicBool,
     /// see `on_maintenance_check`
@@ -1434,6 +1436,7 @@ impl SqliteIndex {
             handed: Mutex::new(Handed::default()),
             image_reads: AtomicU64::new(0),
             cleanup_longest_ns: AtomicU64::new(0),
+            gone_read_locked: AtomicU64::new(0),
             stopping: AtomicBool::new(false),
             check_hook: OnceLock::new(),
             insert_limit: DEFAULT_INSERT_LIMIT,
@@ -1450,7 +1453,8 @@ impl SqliteIndex {
 
     /// `hook` is called with the name of the phase at each check of the stop flag, on the thread that checks: a test stops a call at a
     /// phase from it, and a measurement finds the longest time between two checks. The checks of `stage` and `cleanup` come with the
-    /// handle's turn to write held, so the hook must not run maintenance on this handle from them. It is set once.
+    /// handle's turn to write held, so the hook must not run maintenance on this handle from them. It is also called with `gone_ahead`
+    /// when a publish or a settle has read the marks of gone rows before its lock, where no stop flag is looked at. It is set once.
     #[doc(hidden)]
     pub fn on_maintenance_check(
         &self,
@@ -2821,6 +2825,8 @@ impl SqliteIndex {
                     None => return Ok(false),
                 };
             }
+            // before the manifest changes: a new `stamp` says that what was read ahead no longer holds
+            let gone_marks = self.gone_now(conn, gone_ahead)?;
             let seg: i64 = match &plan.staged {
                 Some(staged) => {
                     // the image was written before this transaction: it must all be there (a cleanup of another handle may have taken it)
@@ -2843,7 +2849,7 @@ impl SqliteIndex {
             };
             kill_point!("seal.bumped");
             if self.host.is_some() {
-                self.absorb_marks(conn, plan, gone_ahead)?;
+                self.absorb_marks(conn, plan, gone_marks)?;
                 self.new_marks_token(conn)?;
                 kill_point!("seal.marks_settled");
             }
@@ -3234,12 +3240,7 @@ impl SqliteIndex {
     /// absorbed by the new segment, so they become marks on the older segments that hold a stale copy. A mark of a row that changed after the
     /// plan read it stays: it hides every segment, the new one included, and the tail scans the row from the host. A mark above the old
     /// watermark whose row is not in the plan belongs to a row that no segment holds, and goes.
-    fn absorb_marks(
-        &self,
-        conn: &Connection,
-        plan: &SealPlan,
-        ahead: Option<Checked>,
-    ) -> Result<()> {
+    fn absorb_marks(&self, conn: &Connection, plan: &SealPlan, gone: Vec<i64>) -> Result<()> {
         let planned: HashMap<i64, i64> = plan.rows.iter().copied().collect();
         let marks: HashMap<i64, i64> = {
             let mut st =
@@ -3257,7 +3258,6 @@ impl SqliteIndex {
             .map(|r| r.0)
             .collect();
         // the older images are read only when a row needs a mark on them: an append-only seal does not load them under the write lock
-        let gone = self.gone_now(conn, ahead)?;
         if !moved.is_empty() || !gone.is_empty() {
             let old_segments = self.segments(conn, &mut || false)?.unwrap_or_default();
             for id in moved {
@@ -3351,7 +3351,7 @@ impl SqliteIndex {
     /// Reads the marks of gone rows (`gone_marks`) in a read transaction of its own, before a publish or a settle takes the write lock, and
     /// when there are any, the segments into the handle: the settle asks each segment whether it holds the id. Looking up a deleted key
     /// reads a page of the host table, and at 1,000,000 rows the 50,000 lookups of a merge held the lock for seconds (issue #747). None
-    /// when nothing can be read ahead: inside the host's transaction, an empty change log, or a masked or denied column; the call then
+    /// when nothing can be read ahead: inside the host's transaction, an empty change log, or a statement that an authorizer denies; the call then
     /// reads the marks under the lock. The ids are in `suspects`, in their order.
     fn gone_ahead(
         &self,
@@ -3410,12 +3410,19 @@ impl SqliteIndex {
     /// that is inserted or deleted logs its key), so only the ids of the newer entries are looked up. Without `ahead`, or when the log no
     /// longer goes on from where it was read (a publish or a settle came), all marks are read here.
     fn gone_now(&self, conn: &Connection, ahead: Option<Checked>) -> Result<Vec<i64>> {
-        let (Some(mut ahead), Some(h)) = (ahead, &self.host) else {
-            return self.gone_marks(conn);
+        let Some(h) = &self.host else {
+            return Ok(Vec::new());
+        };
+        let all = || {
+            self.gone_read_locked.fetch_add(1, Ordering::Relaxed);
+            self.gone_marks(conn)
+        };
+        let Some(mut ahead) = ahead else {
+            return all();
         };
         let mut gone = std::mem::take(&mut ahead.suspects);
         let Some(logged) = self.changed_since(conn, &ahead)? else {
-            return self.gone_marks(conn);
+            return all();
         };
         self.require_host_key(conn)?;
         gone.retain(|id| !logged.contains(id));
@@ -4117,6 +4124,11 @@ impl SqliteIndex {
     }
 
     /// how many segment images this handle has read from the database: a test of the handover of a new segment reads it
+    #[doc(hidden)]
+    pub fn gone_read_locked(&self) -> u64 {
+        self.gone_read_locked.load(Ordering::Relaxed)
+    }
+
     #[doc(hidden)]
     pub fn image_reads(&self) -> u64 {
         self.image_reads.load(Ordering::Relaxed)
@@ -5967,6 +5979,8 @@ impl SqliteIndex {
         let published = self.noted(conn, || atomically_unless(conn, || {
             self.check_instance(conn)?;
             self.require_merge_columns(conn)?;
+            // before the manifest changes: a new `stamp` says that what was read ahead no longer holds
+            let gone = self.gone_now(conn, ahead)?;
             for &(id, uid) in &plan.inputs {
                 let found: i64 = conn.query_row(
                     &format!(
@@ -6135,7 +6149,7 @@ impl SqliteIndex {
                     .filter(|(s, _)| !plan.inputs.iter().any(|i| i.0 == *s))
                     .map(|(s, g)| (*s, Arc::clone(g)))
                     .collect();
-                self.settle_gone(conn, &remaining, &self.gone_now(conn, ahead)?, &mut || false)?;
+                self.settle_gone(conn, &remaining, &gone, &mut || false)?;
                 self.new_marks_token(conn)?;
                 kill_point!("merge.marks_settled");
             }

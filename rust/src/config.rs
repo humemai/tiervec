@@ -229,8 +229,9 @@ pub struct Config {
     /// walk that the segment has, so that number can differ
     pub one_bit_walk: bool,
     /// Under `mergeMode` `GROW`, the rows of one chunk of the layer 0 lists of the graph that grows (`growLinkChunkRows`), a power of two from
-    /// 8 to 256. A seal copies every chunk that it writes a list in, so with small chunks it holds less beside the graph that searches read;
-    /// each chunk takes a few words of its own. Like the two settings below it changes neither the graph nor a file, and is not part of the
+    /// 8 to 256. A seal copies every chunk that it writes a list in, so with small chunks it holds less beside the graph that searches read,
+    /// and with very small ones the old chunks that go leave holes that the process keeps: after 60,000 changes of 100,000 rows of 768
+    /// dimensions it held 142 MB at 64 and 153 MB at 8 (and 32 for the codes), of which 134 and 136 were in use. Like the two settings below it changes neither the graph nor a file, and is not part of the
     /// fingerprint.
     pub grow_link_chunk_rows: u32,
     /// The same for the codes and the 1-bit records of the in-memory tier (`growCodeChunkRows`). The SQLite adapter keeps its codes in chunks
@@ -282,8 +283,8 @@ impl Config {
             max_segment_rows: 0,
             compact_ef_search: DEFAULT_COMPACT_EF_SEARCH,
             one_bit_walk: true,
-            grow_link_chunk_rows: 8,
-            grow_code_chunk_rows: 32,
+            grow_link_chunk_rows: 64,
+            grow_code_chunk_rows: 64,
             grow_decoded_rows: 8192,
         }
     }
@@ -930,7 +931,7 @@ mod tests {
                 c.grow_decoded_rows,
             )
         };
-        assert_eq!(sizes(&Config::defaults()), (8, 32, 8192));
+        assert_eq!(sizes(&Config::defaults()), (64, 64, 8192));
         let old = [("growLinkChunkRows", "256"), ("growCodeChunkRows", "256")];
         let c = Config::from_map(old).unwrap();
         assert_eq!(sizes(&c), (256, 256, 8192));

@@ -28,7 +28,9 @@ After the load, the driver tries the values of one effort grid on queries that a
 - Memory of the library: the process's memory without what the driver held before the library was opened. The kernel's high-water mark is read for the load and for the stream.
 - Disk use at the end, new rows that a search for their own vector does not find, and deleted rows that come back.
 
-The Java libraries (Lucene and JVector) get a heap of about twice the bytes of the 32-bit float rows of the size, at least 1 GB: 1 GB at 100,000 vectors and 6 GB at 1,000,000. Their memory mostly shows the heap they were given.
+Each Java library gets the smallest of 1, 2, 4, 8, or 12 GB with which it finishes the tests: Lucene 1 GB at 100,000 vectors and 4 GB at 1,000,000, JVector 2 GB and 8 GB. The memory of a Java library mostly shows the heap it was given.
+
+The vector form of a library follows one rule. A library starts with its 8-bit form. If no search effort reaches recall .97 right after the load, it takes its next wider form (16 bit, then 32 bit). Build values stay the library's defaults. What happens to recall while the vectors change is the result, and nothing is tuned for it.
 
 ## Limits a library has to meet
 

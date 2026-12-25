@@ -1,8 +1,9 @@
-"""Writes the result tables: uv run --no-project python -I summary.py <results folder> [--settings settings.tsv] [--into README.md]
+"""Writes the result tables: uv run --no-project python -I summary.py <results folder> [<results folder> ...] [--settings settings.tsv] [--into README.md]
 
 One table for each size and test. A cell is the median of the counted runs of a library, with the lowest and highest. Every library is shown: one that missed
 a limit, crashed, or ran out of memory is shown with what happened. With --into, the text between <!-- table:<size>-<test> --> and <!-- /table --> of that file
-is replaced. Below the tables: which runs are still due (3 runs each, up to 5 when the runs differ by more than 5%).
+is replaced. Several folders
+are read as one (a line that changed gets a new kit folder); a label with a counted run in two of them is an error. Below the tables: which runs are still due (3 runs each, up to 5 when the runs differ by more than 5%).
 """
 
 import json
@@ -72,13 +73,12 @@ def missed(r):
     return out
 
 
-def read(results, lib, size, test):
-    """(result lines, what happened to the runs that have none, run numbers that are counted, the lines they ran with). A run with a KIT_ANY_ override
-    (a trial outside the limits) is left out."""
+def read(runs, lib, size, test):
+    """(result lines, what happened to the runs that have none, run numbers that are counted, the lines they ran with)."""
     rows, events, done, ran_with = [], [], [], set()
     for i in range(1, MORE_RUNS + 1):
-        d = results / f"{lib}-{size}-{test}-r{i}"
-        if not (d / "RAN").is_file() or ((d / "env.txt").is_file() and "KIT_ANY_" in (d / "env.txt").read_text()):
+        d = runs.get(f"{lib}-{size}-{test}-r{i}")
+        if d is None:
             continue
         done.append(i)
         ran_with.add((d / "LINE").read_text() if (d / "LINE").is_file() else "")
@@ -113,20 +113,38 @@ def spread(rows):
     return out
 
 
-def heat(results, lib, size, test):
+def counted(folders):
+    """{label: folder of its counted run} over several results folders. A run with a KIT_ANY_ override (a trial outside the limits) is not counted."""
+    runs = {}
+    for folder in folders:
+        for ran in sorted(folder.glob("*/RAN")):
+            d = ran.parent
+            if (d / "env.txt").is_file() and "KIT_ANY_" in (d / "env.txt").read_text():
+                continue
+            if d.name in runs:
+                sys.exit(f"{d.name} has a counted run in two folders: {runs[d.name]} and {d}")
+            runs[d.name] = d
+    return runs
+
+
+def heat(runs, lib, size, test):
     """The highest share of the measured time that the processor was slowed by heat, over the runs, when it is above 1%."""
     shares = [0.0]
-    for env in results.glob(f"{lib}-{size}-{test}-r[1-5]/env.txt"):
-        shares += [float(x) for x in re.findall(r"^package throttled .*\(([0-9.]+)%\)", env.read_text(), re.M)]
+    for i in range(1, MORE_RUNS + 1):
+        d = runs.get(f"{lib}-{size}-{test}-r{i}")
+        if d and (d / "env.txt").is_file():
+            shares += [
+                float(x) for x in re.findall(r"^package throttled .*\(([0-9.]+)%\)", (d / "env.txt").read_text(), re.M)
+            ]
     return f"{max(shares):.1f}%" if max(shares) > 1 else "none"
 
 
-def table(results, libs, size, test, reference=()):
+def table(runs, libs, size, test, reference=()):
     head = ["library", "runs", "slowed by heat", "limits missed", *[c[0] for c in COLUMNS]]
     lines = ["| " + " | ".join(head) + " |", "|" + " --- |" * len(head)]
     due = []
     for lib in libs:
-        rows, events, done, ran_with = read(results, lib, size, test)
+        rows, events, done, ran_with = read(runs, lib, size, test)
         bad = sorted({*events, *(m for r in rows for m in missed(r))})
         if len(ran_with) > 1:  # different settings or builds: no median over them
             rows, bad = [], ["not comparable: the runs differ in settings or build"]
@@ -137,7 +155,7 @@ def table(results, libs, size, test, reference=()):
                 [
                     f"{lib} (reference)" if lib in reference else lib,
                     str(len(done)),
-                    heat(results, lib, size, test),
+                    heat(runs, lib, size, test),
                     ", ".join(bad) or ("none" if rows else "not run"),
                     *cells,
                 ]
@@ -160,13 +178,15 @@ def main(argv):
     if "--settings" in argv:
         i = argv.index("--settings")
         settings, argv = Path(argv[i + 1]), argv[:i] + argv[i + 2 :]
-    results = Path(argv[0])
+    if not argv:
+        sys.exit("no results folder")
+    runs = counted(dict.fromkeys(Path(x).resolve() for x in argv))
     lines = [x.split("\t") for x in settings.read_text().splitlines() if x and not x.startswith("#")]
     libs = [x[0] for x in lines]
     reference = {x[0] for x in lines if len(x) > 3 and "reference" in x[3].split(",")}
     out, due = {}, []
     for size, test in TESTS:
-        out[f"{size}-{test}"], more = table(results, libs, size, test, reference)
+        out[f"{size}-{test}"], more = table(runs, libs, size, test, reference)
         due += more
     if into:
         text = into.read_text()

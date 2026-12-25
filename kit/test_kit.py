@@ -8,6 +8,7 @@ from pathlib import Path
 
 import heat
 import order
+import pytest
 import summary
 
 HERE = Path(__file__).parent
@@ -46,7 +47,7 @@ def test_halves_split_the_heavy_libraries_and_keep_every_library():
 def test_missed_limits_and_events_are_shown(tmp_path):
     run(tmp_path, "a-100k-write-r1", row(recall_min=0.9))
     run(tmp_path, "b-100k-write-r1", ran="killed by the memory limit")
-    text, due = summary.table(tmp_path, ["a", "b", "c"], "100k", "write")
+    text, due = summary.table(summary.counted([tmp_path]), ["a", "b", "c"], "100k", "write")
     assert "recall below 0.95" in text and "killed by the memory limit" in text and "| c | 0 | none | not run |" in text
     assert due[0] == "a-100k-write-r2 a-100k-write-r3"
 
@@ -54,7 +55,21 @@ def test_missed_limits_and_events_are_shown(tmp_path):
 def test_runs_that_differ_need_five(tmp_path):
     for i, load in enumerate((5.0, 5.0, 6.0), 1):
         run(tmp_path, f"a-1m-aging-r{i}", row(load_s=load))
-    assert summary.table(tmp_path, ["a"], "1m", "aging")[1] == ["a-1m-aging-r4 a-1m-aging-r5"]
+    assert summary.table(summary.counted([tmp_path]), ["a"], "1m", "aging")[1] == ["a-1m-aging-r4 a-1m-aging-r5"]
+
+
+def test_several_folders_are_read_as_one_and_a_label_counted_twice_is_an_error(tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    new.mkdir()
+    run(old, "a-100k-write-r1", row())
+    run(new, "b-100k-write-r1", row())
+    (new / "a-100k-write-r1").mkdir()  # there, but without a counted run
+    runs = summary.counted([old, new])
+    assert runs["a-100k-write-r1"].parent == old and runs["b-100k-write-r1"].parent == new
+    (new / "a-100k-write-r1" / "RAN").write_text("result\n")
+    with pytest.raises(SystemExit, match="two folders"):
+        summary.counted([old, new])
 
 
 def test_tables_go_between_their_markers(tmp_path):
@@ -87,14 +102,14 @@ def test_heat_up_to_five_percent_counts_and_is_shown_above_one(tmp_path):
     (tmp_path / "a-100k-write-r1" / "env.txt").write_text(
         "package throttled in the measured time: 2.0 s of 80.0 s (2.50%)\n"
     )
-    assert summary.heat(tmp_path, "a", "100k", "write") == "2.5%"
+    assert summary.heat(summary.counted([tmp_path]), "a", "100k", "write") == "2.5%"
 
 
 def test_runs_of_different_lines_are_not_mixed_and_trials_are_left_out(tmp_path):
     for i, line in ((1, "a x"), (2, "a y")):
         run(tmp_path, f"a-100k-write-r{i}", row())
         (tmp_path / f"a-100k-write-r{i}" / "LINE").write_text(line)
-    assert "not comparable" in summary.table(tmp_path, ["a"], "100k", "write")[0]
+    assert "not comparable" in summary.table(summary.counted([tmp_path]), ["a"], "100k", "write")[0]
     (tmp_path / "a-100k-write-r2" / "env.txt").write_text("KIT overrides: KIT_ANY_MEM \n")
-    text, due = summary.table(tmp_path, ["a"], "100k", "write")
+    text, due = summary.table(summary.counted([tmp_path]), ["a"], "100k", "write")
     assert "not comparable" not in text and due == ["a-100k-write-r2 a-100k-write-r3"]

@@ -36,7 +36,7 @@ D="$BUILD/target/churn-bench/release/churn-bench"
 TRUTHS="$WORK/truth-$(cat "$BUILD/truth-key" 2> /dev/null || echo unbuilt)"
 
 # --- the libraries: settings.tsv (KIT_SETTINGS names another file, for a trial; env.txt records it) ---
-declare -A ADAPTER=() PARAMS=() THREADS_OF=() SO_OF=() GRID_OF=()
+declare -A ADAPTER=() PARAMS=() THREADS_OF=() SO_OF=() GRID_OF=() HEAP_OF=()
 NAME='[a-z0-9]+(-[a-z0-9]+)*'
 LIBS=()
 while IFS=$'\t' read -r lib adapter params flags || [ -n "$lib" ]; do
@@ -45,6 +45,8 @@ while IFS=$'\t' read -r lib adapter params flags || [ -n "$lib" ]; do
     [ -z "${ADAPTER[$lib]:-}" ] || refuse "settings: $lib is there twice" 2
     [[ ",${flags:-}," != *,so=* ]] || { t="${flags##*so=}"; SO_OF[$adapter]="${t%%,*}"; }
     GRID_OF[$lib]="$EFFORT_GRID"; [[ ",${flags:-}," != *,grid=* ]] || { t="${flags##*grid=}"; t="${t%%,*}"; GRID_OF[$lib]="${t//:/,}"; }
+    if [[ ",${flags:-}," == *,heap=* ]]; then t="${flags##*heap=}"; HEAP_OF[$lib]="${t%%,*}"; [[ "${HEAP_OF[$lib]}" =~ ^[0-9]+:[0-9]+$ ]] || refuse "settings: $lib: heap=<MB at 100k>:<MB at 1m>" 2; fi
+    [[ "$params" != *HEAP_MB* || -n "${HEAP_OF[$lib]:-}" ]] || refuse "settings: $lib has HEAP_MB and no heap flag" 2
     LIBS+=("$lib"); ADAPTER[$lib]="$adapter"; PARAMS[$lib]="$params"; THREADS_OF[$lib]="$THREADS"; [[ ",${flags:-}," != *,threads=* ]] || { t="${flags##*threads=}"; THREADS_OF[$lib]="${t%%,*}"; }
 done < "${KIT_SETTINGS:-settings.tsv}"
 [ "${#LIBS[@]}" -ge 1 ] || refuse "settings: no library" 2
@@ -56,12 +58,16 @@ so_of() { # adapter folder
     esac
 }
 
-HEAP="$HEAP_MB_100k" # until a size is chosen (the smoke)
-params_of() { echo "${PARAMS[$1]//HEAP_MB/$HEAP}"; } # library : with the Java heap of the size filled in
+SIZE=100k # until a size is chosen (the smoke)
+params_of() { # library : with its Java heap of the size filled in
+    local h="${HEAP_OF[$1]:-}"
+    if [ "$SIZE" = 1m ]; then h="${h##*:}"; else h="${h%%:*}"; fi
+    echo "${PARAMS[$1]//HEAP_MB/$h}"
+}
 size_vars() { # size
     [[ " $SIZES " == *" $1 "* ]] || refuse "no size $1" 2
     local v
-    v="HEAP_MB_$1"; HEAP="${!v}"
+    SIZE="$1"
     v="N_$1"; N="${!v}"; v="WRITE_OPS_$1"; WRITE_OPS="${!v}"; v="AGING_OPS_$1"; AGING_OPS="${!v}"; v="SETTLE_$1"; SETTLE="${!v}"
     local key; key="$(echo "$POOL_SOURCE $QUERIES_SOURCE $NEW_START $NEW_ROWS $SCORED_FIRST $SCORED $EFFORT_FIRST $EFFORT $SEED" | sha256sum | cut -c1-8)"
     TRUTH_WRITE="$TRUTHS/write-$N-${WRITE_OPS:-default}-$key.bin"

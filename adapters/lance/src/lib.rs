@@ -60,6 +60,7 @@ const BUILD_BATCH: usize = 10_000;
 
 #[derive(Clone, Copy)]
 struct Settings {
+    flat: bool,
     m: usize,
     ef_construction: usize,
     partitions: usize,
@@ -91,10 +92,11 @@ pub struct Lance {
 
 fn settings(o: &Params) -> R<Settings> {
     let quant = shim::text(o, "quantization", "sq8")?;
-    if quant != "sq8" {
-        return arg("params: `quantization` is sq8 (the one index kind of this adapter)");
+    if quant != "sq8" && quant != "none" {
+        return arg("params: `quantization` is sq8 (IVF_HNSW_SQ) or none (IVF_HNSW_FLAT, float32)");
     }
     let s = Settings {
+        flat: quant == "none",
         m: shim::num(o, "m", 16.0)? as usize,
         ef_construction: shim::num(o, "ef_construction", 200.0)? as usize,
         partitions: shim::num(o, "partitions", 1.0)? as usize,
@@ -227,12 +229,12 @@ impl Lance {
         let hnsw = HnswBuildParams::default()
             .num_edges(s.m)
             .ef_construction(s.ef_construction);
-        let params = VectorIndexParams::with_ivf_hnsw_sq_params(
-            self.metric(),
-            IvfBuildParams::new(s.partitions),
-            hnsw,
-            SQBuildParams::default(),
-        );
+        let ivf = IvfBuildParams::new(s.partitions);
+        let params = if s.flat {
+            VectorIndexParams::ivf_hnsw(self.metric(), ivf, hnsw)
+        } else {
+            VectorIndexParams::with_ivf_hnsw_sq_params(self.metric(), ivf, hnsw, SQBuildParams::default())
+        };
         self.rt.block_on(async {
             ds.create_index(
                 &["vector"],
@@ -517,7 +519,7 @@ impl Backend for Lance {
             }
         }
         serde_json::json!({
-            "fragments": fragments, "vector_index": vector_index, "code_bits": 8, "rescore": self.set.refine,
+            "fragments": fragments, "vector_index": vector_index, "code_bits": if self.set.flat { 32 } else { 8 }, "rescore": self.set.refine,
             "m": self.set.m, "m0": self.set.m * 2, "ef_construction": self.set.ef_construction, "partitions": self.set.partitions,
             "optimize_every": self.set.optimize_every, "max_deltas": self.set.max_deltas, "maintenance_runs": self.maintains.load(Ordering::Relaxed),
             "maintenance_ms": self.maintain_ms.load(Ordering::Relaxed), "commit_conflicts": self.conflicts.load(Ordering::Relaxed),

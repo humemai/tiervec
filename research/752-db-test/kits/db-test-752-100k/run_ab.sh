@@ -14,8 +14,9 @@ mkdir -p "$R" "$WORK/tmp"
 export TMPDIR="$WORK/tmp" CARGO_TARGET_DIR="$WORK/target-$SHA"
 SRC="$WORK/src-$SHA/research/752-db-test"
 export ENGINES_FILE="$HERE/engines.tsv"
-# the exact answers and the pools: a folder of their own for every set of inputs (and `run` checks the key beside the answers again)
-inputs="$SHA $MIXES $REUSE_AFTER $N $WRITE_OPS $AGING_OPS $SETTLE $SEED $FIRST_ROW $QUERY_RANGES $POOL_SOURCE $(stat -c %s "$POOL_SOURCE") $QUERY_SOURCE $(stat -c %s "$QUERY_SOURCE")"
+# the exact answers and the pools: a folder of their own for every set of inputs (and `run` checks the key beside the answers again). DATA_SHA
+# (config.env): the commit that made them, when SHA moved on and nothing that makes data changed
+inputs="${DATA_SHA:-$SHA} $MIXES $REUSE_AFTER $N $WRITE_OPS $AGING_OPS $SETTLE $SEED $FIRST_ROW $QUERY_RANGES $POOL_SOURCE $(stat -c %s "$POOL_SOURCE") $QUERY_SOURCE $(stat -c %s "$QUERY_SOURCE")"
 DATA="$WORK/data-$(printf '%s' "$inputs" | sha256sum | cut -c1-16)"
 # made elsewhere and only read: the smoke still makes its own small files under WORK
 SMOKE_DATA="$DATA/smoke"
@@ -92,7 +93,8 @@ for r in (1, 2, 3):
     } | tee "$R/order-${CORE:-p}.txt"
     ;;
 build)
-    export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-2}" JOBS="${JOBS:-2}" # the claim is 2 cores; one compiler for each core of the host needs more memory than the claim
+    jobs="${HUMEM_HOST_CPU:-2}" jobs="${jobs%.*}" # one compiler for each core of the claim; one for each core of the host needs more memory than the claim
+    export CARGO_BUILD_JOBS="$jobs" CMAKE_BUILD_PARALLEL_LEVEL="$jobs" JOBS="$jobs"
     [ -d "$WORK/src-$SHA/.git" ] || git clone -q "$REPO" "$WORK/src-$SHA"
     git -C "$WORK/src-$SHA" checkout -q "$SHA"
     FAISS_ROOT="$WORK/faiss" bash "$SRC/kit.sh" build >> "$R/console.txt" 2>&1

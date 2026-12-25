@@ -159,10 +159,10 @@ impl Graph {
         if let Some(l) = self.log.lock().as_mut() {
             let code = add.then(|| self.store.code(slot)).flatten();
             let done = l.append(&self.store, slot, id, code);
+            // the graph already has the operation, so it succeeds for the caller; the writes after it are refused
             if done.is_err() {
                 self.log_broken.store(true, Ordering::SeqCst);
             }
-            done.map_err(err)?;
         }
         Ok(())
     }

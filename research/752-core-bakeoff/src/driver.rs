@@ -166,8 +166,11 @@ impl Rows {
     }
     /// The rows of the block (none after `release`).
     fn block(&self) -> &[f32] {
-        let b: &[u8] = self.block.as_deref().unwrap_or(&[]);
-        // SAFETY: a page-aligned mapping (or empty), and every bit pattern is an f32; the file is little-endian, as the machine
+        // an empty byte slice is not aligned for f32, so a released block is an empty f32 slice
+        let Some(b) = self.block.as_deref() else {
+            return &[];
+        };
+        // SAFETY: a page-aligned mapping, and every bit pattern is an f32; the file is little-endian, as the machine
         unsafe { std::slice::from_raw_parts(b.as_ptr().cast(), b.len() / 4) }
     }
     fn block_kib(&self) -> u64 {
@@ -1163,7 +1166,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         "late_probe_after_writes": late_after, "late_probe_checked": late_checked, "late_probe_not_found": late_notfound,
         "late_probe_not_found_but_found_at_top_effort": late_at_top, "late_probe_row_gone": late_gone, "late_probe_never_due": late.len(),
         "vectors_caller_must_keep_bytes_after_load": kept(n), "vectors_caller_must_keep_bytes_end": kept(w.len()),
-        "vmhwm_load_kib": peak_load.hwm, "vmhwm_end_kib": peaks.iter().map(|p| p.hwm).max(), "rss_max_stream_kib": rss_max,
+        "vmhwm_load_kib": peak_load.hwm.max(peak_load.sampled), "vmhwm_end_kib": peaks.iter().map(|p| p.hwm.max(p.sampled)).max(), "rss_max_stream_kib": rss_max,
         "rss_anon_end_kib": end.anon_kib, "rss_file_end_kib": end.file_kib, "rss_anon_end_trimmed_kib": end_trimmed.anon_kib,
         "mem": {
             "driver_before_open": {"rss_anon_kib": base.anon_kib, "rss_file_kib": base.file_kib, "rss_kib": base.total_kib},
@@ -1250,7 +1253,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
                 "rss_anon_kib_last_checkpoint": last_ck_anon, "rss_anon_last_checkpoint_over_start": ratio(last_ck_anon, start_anon),
                 "rss_anon_kib_after_maintenance_stopped": end.anon_kib, "rss_anon_after_maintenance_stopped_over_start": ratio(end.anon_kib, start_anon),
                 "size_after_load": size_after_load.allocated, "size_end": size_end.allocated, "size_end_over_after_load": ratio(size_end.allocated, size_after_load.allocated),
-                "peak_load_total_kib": peak_load.hwm, "peak_stream_total_kib": peak_stream.hwm,
+                "peak_load_total_kib": peak_load.hwm.max(peak_load.sampled), "peak_stream_total_kib": peak_stream.hwm.max(peak_stream.sampled),
                 "note": "the collection has the same number of rows at the start and at the end: memory or size that grows is age",
             },
         });
@@ -1280,7 +1283,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         "{label} n={n} rep={rep}: load {load_s:.1}s, stream {stream_s:.1}s, effort {effort}, recall min {recall_min:.3}, search p99 {:.1} ms, slowest {:.0} ms, peak {} MB (anon {} + file {}), meets limits: {}",
         p99 as f64 / 1000.0,
         slowest as f64 / 1000.0,
-        peak_stream.hwm / 1024,
+        peak_stream.hwm.max(peak_stream.sampled) / 1024,
         peak_stream.anon / 1024,
         peak_stream.file / 1024,
         verdict

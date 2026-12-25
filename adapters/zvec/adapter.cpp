@@ -249,7 +249,7 @@ uint32_t bk_abi_version(void) { return BK_ABI_VERSION; }
 
 const char* bk_capabilities(void) {
   return "{\"name\":\"zvec\",\"version\":\"0.9.0\",\"commit\":\"" ZVEC_COMMIT "\",\"license\":\"Apache-2.0\",\"language\":\"c++\","
-         "\"metrics\":[\"l2\",\"cosine\"],\"code_widths\":[8,16,32],\"code_note\":\"INT8 scalar quantization (quantize=none: float32); the writing segment is searched as zvec does it\","
+         "\"metrics\":[\"l2\",\"cosine\"],\"code_widths\":[8,16,32],\"code_note\":\"INT8 scalar quantization, or fp16 or float32 (the parameter quantize); the writing segment is searched as zvec does it\","
          "\"rerank\":\"codes (zvec's refiner is off)\",\"vectors\":\"mapped\",\"borrows_vectors\":false,"
          "\"native_update\":true,\"native_delete\":true,"
          "\"delete_note\":\"delete by primary key marks the row; optimize() purges marked rows only above 30 percent\","
@@ -417,7 +417,18 @@ int bk_save(bk_index* h, const char* path) {
   GUARD_END(h)
 }
 
-const char* bk_last_error(bk_index* h) { return h ? h->err.c_str() : tls_error.c_str(); }
+const char* bk_last_error(bk_index* h) {
+  if (!h) return tls_error.c_str();
+  // a copy for the calling thread: bk_maintain may set the text on its own thread meanwhile
+  thread_local std::string copy;
+  try {
+    std::lock_guard<std::mutex> g(h->err_mtx);
+    copy = h->err;
+    return copy.c_str();
+  } catch (...) {
+    return "zvec: cannot copy the error text";
+  }
+}
 
 int bk_close(bk_index* h) {
   try {

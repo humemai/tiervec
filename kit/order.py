@@ -2,8 +2,9 @@
 
     uv run --no-project python -I order.py --heavy "a b" --cpu 2 --claims 100k-write:8:p,... <library>...
 
-A round of a test is every library once. At 100k a whole round starts together. At 1m a round starts in two halves, one after the other, with the libraries
-that need the most memory spread over both. The order turns from round to round, and so does the half that starts first. The runs that start together share the machine.
+A round of a test is every library once. Start the runs in this order, as many at a time as the machine has cores and memory for. At 1m a round has two halves, with
+the libraries that need the most memory spread over both. The order turns from round to round, and so does the half that starts first. Runs at the same time
+share the machine.
 """
 
 import argparse
@@ -27,7 +28,7 @@ def halves(libs, heavy):
 
 
 def rounds(libs, heavy, size):
-    """For each round, the groups that start together."""
+    """For each round, its groups in the order to start them."""
     for r in range(ROUNDS):
         groups = [libs] if size == "100k" else halves(libs, heavy)
         groups = [turned(g, r) for g in groups]
@@ -45,7 +46,7 @@ def main():
         test, mem, core = claim.split(":")
         size, mix = test.split("-")
         print(
-            f"\n{test}: each run {a.cpu} cpus, {mem} GiB, core kind {core or 'any'}. The runs of one line start together and share the machine."
+            f"\n{test}: each run {a.cpu} cpus, {mem} GiB, core kind {core or 'any'}. Start them in this order, as many at a time as fit; they share the machine."
         )
         for r, groups in enumerate(rounds(a.libraries, a.heavy.split(), size), 1):
             for half, group in enumerate(groups, 1):

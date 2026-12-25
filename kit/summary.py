@@ -164,7 +164,13 @@ def table(runs, libs, size, test, reference=()):
         )
         want = MORE_RUNS if spread(rows[:RUNS]) else RUNS
         todo = [f"{lib}-{size}-{test}-r{i}" for i in range(1, want + 1) if i not in done]
-        if todo:
+        if len(ran_with) > 1:
+            due.append(
+                f"{lib}-{size}-{test}: the runs differ in settings or build ("
+                + ", ".join(f"r{i}" for i in done)
+                + "): run the older ones again"
+            )
+        elif todo:
             due.append(" ".join(todo))
     return "\n".join(lines), due
 

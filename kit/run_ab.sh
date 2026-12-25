@@ -99,7 +99,10 @@ run_one() { # library rate mix n ops pool truth out extra... : one run
 deleted_back() { grep -q '"violations_deleted_returned":[1-9]' "$1"; }
 
 # a library may be measured only when the very file that build checked (conformance, CPU level) is the one that runs
-passed() { [ "$(cat "$BUILD/passed/$1" 2> /dev/null)" = "$(sha256sum 2> /dev/null < "$(so_of "${ADAPTER[$1]}")")" ]; }
+passed() { # library : both files must be there, or two empty texts would be equal
+    local so; so="$(so_of "${ADAPTER[$1]}")"
+    [ -s "$BUILD/passed/$1" ] && [ -s "$so" ] && [ "$(cat "$BUILD/passed/$1")" = "$(sha256sum < "$so")" ]
+}
 
 # --- the claim: the job's control group must limit it to CLAIM_CPU cpus and the memory of its size and test (README: how to start a run) ---
 claim() { # memory_gb core(p|e|empty)

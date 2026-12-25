@@ -109,7 +109,28 @@ def test_runs_of_different_lines_are_not_mixed_and_trials_are_left_out(tmp_path)
     for i, line in ((1, "a x"), (2, "a y")):
         run(tmp_path, f"a-100k-write-r{i}", row())
         (tmp_path / f"a-100k-write-r{i}" / "LINE").write_text(line)
-    assert "not comparable" in summary.table(summary.counted([tmp_path]), ["a"], "100k", "write")[0]
+    text, due = summary.table(summary.counted([tmp_path]), ["a"], "100k", "write")
+    assert "not comparable" in text and len(due) == 1 and "(r1, r2): run the older ones again" in due[0]
     (tmp_path / "a-100k-write-r2" / "env.txt").write_text("KIT overrides: KIT_ANY_MEM \n")
     text, due = summary.table(summary.counted([tmp_path]), ["a"], "100k", "write")
     assert "not comparable" not in text and due == ["a-100k-write-r2 a-100k-write-r3"]
+
+
+def test_a_library_passes_only_with_the_very_file_that_was_checked(tmp_path):
+    text = (HERE / "run_ab.sh").read_text()
+    start = text.index("passed() {")
+    function = text[start : text.index("\n}\n", start) + 3]
+    script = f'declare -A ADAPTER=([x]=x); BUILD={tmp_path}; so_of() {{ echo "{tmp_path}/x.so"; }}\n{function}passed x'
+
+    def passed():
+        return subprocess.run(["bash", "-c", script]).returncode == 0
+
+    assert not passed()  # the build failed: neither file is there
+    (tmp_path / "x.so").write_text("library")
+    assert not passed()
+    (tmp_path / "passed").mkdir()
+    done = subprocess.run(["sha256sum"], input=b"library", capture_output=True, check=True).stdout.decode()
+    (tmp_path / "passed" / "x").write_text(done)
+    assert passed()
+    (tmp_path / "x.so").write_text("another build")
+    assert not passed()

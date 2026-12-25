@@ -1,5 +1,5 @@
 //! Lance (Apache-2.0, the version in `PIN`) behind the C interface of include/bakeoff.h. The index is IVF-HNSW-SQ (the HNSW graph
-//! with 8-bit scalar codes) over a Lance dataset in a local directory, with a B-tree index on `id`. Only the library's public calls.
+//! with 8-bit scalar codes) or, with `quantization` none, IVF-HNSW-FLAT (the graph with float32 vectors), over a Lance dataset in a local directory, with a B-tree index on `id`. Only the library's public calls.
 //!
 //! How the library stores writes: every write commits a new version of the dataset. `bk_add` appends a fragment of one row, `bk_update` is a
 //! `merge_insert` on `id` (one commit: the old row is marked deleted and the new one appended), `bk_remove` is `Dataset::delete("id = N")`, which writes
@@ -273,8 +273,8 @@ impl Backend for Lance {
     fn capabilities() -> serde_json::Value {
         serde_json::json!({
             "name": "lance", "version": env!("LANCE_VERSION"), "commit": env!("LANCE_CHECKSUM"), "license": "Apache-2.0", "language": "rust",
-            "metrics": ["l2", "cosine"], "code_widths": [8],
-            "code_note": "IVF-HNSW-SQ, 8-bit scalar codes in the index; rows that no index covers yet are scanned as float32",
+            "metrics": ["l2", "cosine"], "code_widths": [8, 32],
+            "code_note": "IVF-HNSW-SQ, 8-bit scalar codes in the index (quantization sq8), or IVF-HNSW-FLAT, float32 (quantization none); rows that no index covers yet are scanned as float32",
             "rerank": "fp32 from the data files, k times (ef / k rounded down) candidates (rescore true, default); codes only (rescore false)",
             "vectors": "disk", "borrows_vectors": false,
             "native_update": true, "native_delete": true,

@@ -1,9 +1,9 @@
 //! The arrays of a segment that hold one long row per row of the graph, the SQ8 codes and the fp16 copy, in chunks that two segments can share
-//! (issue #796). A merge that keeps the graph of a segment (`MergeMode::Insert`) takes the chunks of that segment as they are and copies no row
-//! of them; the rows that it adds go into chunks of its own. A chunk that is shared is never written.
+//! (issue #796). A merge that keeps the graph of a segment (`MergeMode::Insert`), and a build from all rows that shares codes (the SQLite adapter over a
+//! host column), take the chunks of one segment as they are and copy no row of them; the rows that it adds go into chunks of its own. A chunk that is shared is never written.
 //!
 //! A row keeps its place in its chunk when the rows of a segment are numbered again without the removed ones, so a table (`slot`) says where
-//! each row lies. A segment that was built from all its rows has no table: row `r` lies in slot `r`. A slot is the number of the chunk times
+//! each row lies. A segment whose codes were all made by its own build has no table: row `r` lies in slot `r`. A slot is the number of the chunk times
 //! `CHUNK_ROWS`, plus the place in the chunk; a chunk can hold fewer rows than that.
 
 use std::sync::{Arc, Mutex};

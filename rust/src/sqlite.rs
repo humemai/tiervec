@@ -14,7 +14,7 @@
 //! | `<name>_tv_manifest` | one row: the fingerprint of the definition, `version` (changes at each publish), `next_seg`, a random `instance` (a plan of an index that was dropped and made again is refused), a random `stamp` that every publish of a seal or a merge replaces (see "What a search keeps"), and in host-column mode the host table and column and the `watermark` |
 //! | `<name>_tv_seg` | one row per immutable segment: its id, a random `uid` (an id repeats after a rollback, a `uid` does not), and its row count |
 //! | `<name>_tv_img` | the image of each segment, in parts: `(seg, part, bytes)`, `part` counting from 0. The image is the concatenation of the parts in order, each at most `PART_BYTES` and at most half of the connection's `SQLITE_LIMIT_LENGTH` (1 GB by default), so any image size fits on a stock SQLite. A segment and its parts are written and deleted in one transaction |
-//! | `<name>_tv_chunk`, `<name>_tv_ref` | the SQ8 codes of the segments, outside their images: `(id, part, uid, bytes)` holds a chunk of codes of up to 16,384 rows once, and `(seg, k, chunk)` says that chunk number `k` of segment `seg` is that one. A merge that keeps a graph names the chunks that did not change and writes the others. A chunk goes when no ref row names it (section 7 of `docs/SQLITE-ADAPTER-DESIGN.md`) |
+//! | `<name>_tv_chunk`, `<name>_tv_ref` | the SQ8 codes of the segments, outside their images: `(id, part, uid, bytes)` holds a chunk of codes of up to 16,384 rows once, and `(seg, k, chunk)` says that chunk number `k` of segment `seg` is that one. A merge that keeps a graph, or that shares codes, names the chunks that did not change and writes the others. A chunk goes when no ref row names it (section 7 of `docs/SQLITE-ADAPTER-DESIGN.md`) |
 //! | `<name>_tv_del` | `(seg, id, ver)`: a copy of `id` in segment `seg` that a later delete or update hides (`seg = 0`: in every segment, host-column mode; `seg = -1`: a host row whose vector read as NULL when the mark was written, a hint: a masked read is NULL too, so a search confirms the marked rows against the column before it leaves them out) |
 //! | `<name>_tv_vec` | own-vector mode only: `(id, v, seg, ver)`: the live vector of each id, `ver` random at each write (a counter would repeat after a rollback), `seg` 0 while it is in the tail (searched exactly), else the segment that holds it. Indexed on `(seg, id, ver)` |
 //! | `<name>_tv_log` | the change log: `(seq, id, token)`, one entry for each change of a row, `token` random, so that a `seq` that a rollback gives out again is told apart (see "What a search keeps") |
@@ -5684,9 +5684,11 @@ impl SqliteIndex {
             churn,
         });
         let carried = (!fresh).then(|| Carried::over(segment.info(), dropped, added.len()));
-        stoppable(match stored {
-            MergeRows::Codes(h) if fresh => builder.add_over_codes(
-                &segment,
+        // only a build over shared codes reads the segment from here on: an insert merge lets go of it before the inserts
+        let shared = fresh.then_some(segment);
+        stoppable(match (stored, &shared) {
+            (MergeRows::Codes(h), Some(segment)) => builder.add_over_codes(
+                segment,
                 &hidden,
                 &added,
                 h.codes,
@@ -5697,7 +5699,7 @@ impl SqliteIndex {
                 &mut Pace::new(),
                 &tick,
             ),
-            MergeRows::Codes(h) => builder.add_many_codes(
+            (MergeRows::Codes(h), None) => builder.add_many_codes(
                 &added,
                 h.codes,
                 h.base,
@@ -5707,7 +5709,7 @@ impl SqliteIndex {
                 &mut Pace::new(),
                 &tick,
             ),
-            MergeRows::F32(vectors) => builder.add_many(
+            (MergeRows::F32(vectors), _) => builder.add_many(
                 added.len(),
                 &|i| (added[i], &vectors[i * self.dim..(i + 1) * self.dim]),
                 false,
@@ -5715,9 +5717,9 @@ impl SqliteIndex {
                 &mut Pace::new(),
                 &tick,
             ),
-            MergeRows::Half(_) => unreachable!("an insert merge is not planned on fp16 rows"),
+            (MergeRows::Half(_), _) => unreachable!("an insert merge is not planned on fp16 rows"),
         })?;
-        drop(segment);
+        drop(shared);
         self.check_stop("build")?;
         let built = self.finish(builder)?;
         // `rows` is in the order of the ids and holds every row of the graph (`plan_insert`)

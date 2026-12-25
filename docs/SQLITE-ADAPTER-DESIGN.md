@@ -138,7 +138,7 @@ So the image of a kept graph shrinks to about a sixth. What is left is mostly li
 
 The image holds the section `SQ8_CHUNKS` in place of `SQ8_CODES` ([SEGMENT-FORMAT.md](SEGMENT-FORMAT.md), "Codes in chunks"): the rows and the CRC32C of each chunk, and the slot of each row when a chunk still holds removed rows. A chunk that does not match is `Error::Corrupt`, not other hits.
 
-A handle remembers, with each chunk in memory, the `(id, uid)` under which the database has it. Any change of the chunk in memory forgets it. A merge that keeps the graph therefore writes only the chunks it added to or copied to drop removed rows.
+A handle remembers, with each chunk in memory, the `(id, uid)` under which the database has it. Any change of the chunk in memory forgets it. A merge that keeps the graph, or that shares codes, therefore writes only the chunks it added to or copied to drop removed rows.
 
 ### Why it is safe
 

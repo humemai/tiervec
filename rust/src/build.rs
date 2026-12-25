@@ -1448,6 +1448,10 @@ impl GraphBuilder {
         self.codes = q.codes.clone();
         self.codes.retain_beside(k, live);
         self.set_mean(q.mean.clone());
+        let all = (0..seg.info().n).filter(|&r| live(r)).count() + k;
+        self.qbase.reserve_exact(all);
+        self.qdelta.reserve_exact(all);
+        self.qnorm.reserve_exact(all);
         let ids: Vec<i64> = (0..seg.info().n)
             .filter(|&r| live(r))
             .map(|r| {

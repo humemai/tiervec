@@ -193,7 +193,9 @@ peers_differ() { # files line of this host : prints why another host's data is n
     done
 }
 agree_with_peers() { # refuses with the reason, which names the folder in peers/
-    local differ; differ="$(peers_differ "$(cat "$HERE/results/data/FILES" 2> /dev/null)")"; [ -z "$differ" ] || refuse "$differ"; }
+    local differ
+    [ -f "$HERE/results/data/FILES" ] || ! compgen -G "$HERE/peers/*/data" > /dev/null || refuse "run OUT=data here first: peers/ holds another host's results, to be compared with this host's data"
+    differ="$(peers_differ "$(cat "$HERE/results/data/FILES" 2> /dev/null)")"; [ -z "$differ" ] || refuse "$differ"; }
 data_checked() { [ "$(cat "$HERE/results/data/OK" 2> /dev/null)" = "$(data_line)" ] || return 1; agree_with_peers; }
 # the exact answers and the aging pools: one folder for each form of the driver's own sources. A commit that moves the pins and leaves these alone reuses them.
 TRUTHS="$WORK/truth-$(cat "$TREE/KEY" 2> /dev/null || echo unbuilt)"
@@ -547,7 +549,7 @@ case "$KIND_OF_OUT" in
         # the first check of a host is allowed after another host's main runs: it must be the check that those ran on
         ! local_runs || refuse "main runs exist: the data does not change under them"
         rm -f "${R:?}/OK" "${R:?}/FILES"
-        files="$(files_line)" || fail data
+        files="$(files_line 2> "$R/files.err")" || { tee -a "$R/console.txt" < "$R/files.err" >&2; fail data; }
         differ="$(peers_differ "$files")"; [ -z "$differ" ] || refuse "$differ"
         uv run --no-project python -I -B "$HERE/data.py" --pool "$POOL_SOURCE" --queries "$QUERIES_SOURCE" --start "$NEW_START" --rows "$NEW_ROWS" \
             --used "$USED_RANGES" --scored "$SCORED_FIRST:$((SCORED_FIRST + SCORED))" --effort "$EFFORT_FIRST:$((EFFORT_FIRST + EFFORT))" \

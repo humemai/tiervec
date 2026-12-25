@@ -266,6 +266,8 @@ def read(kit, names):
             first_three.pop(d.name, None)
             notes.append(f"{d.name}: a result of another driver version, left out")
             continue
+        if r["mem"].get("pool_populated") is False:
+            notes.append(f"**WARNING** {d.name} on {host}: the pool rows were not made resident before the library was opened: its memory figures hold pool pages, run it again")
         if not r["maintain"]["drain"]["complete"]:
             notes.append(f"{d.name} on {host}: cleanup not finished: maintenance was still owed when the driver stopped waiting, so its CPU figure is a lower bound")
         if doublings(r):
@@ -812,6 +814,8 @@ def anonymous_differs(groups, names, chosen, judgement):
 
     def outcome(j, size):
         _, dropped, _, _, _, got = decide(groups, size, j)
+        here, _, _, gone = j[size]
+        dropped = dropped | {n for n in here if base_name(n) in gone}  # out before this size is out all the same
         return dropped, {n: i for i, (n, _) in enumerate(got[1])}
 
     with_total = {size: outcome(judgement, size) for size in judgement if size in PLACES}

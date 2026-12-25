@@ -217,6 +217,10 @@ def test_mapped_files_count_and_are_named():
     assert "| qdrant | 1000 | 1000 | 1000 | 2000 | 1000 | 100 | 0 |" in out, part(out, "### Memory at 100k")
     assert "**Places: faiss, tiervec, qdrant.**" in places, places
     assert "**Decided in the database test under equal memory: faiss, qdrant" in places, places
+    # a run whose pool was not resident is flagged
+    cold = row()
+    cold["mem"]["pool_populated"] = False
+    assert "the pool rows were not made resident" in say({("faiss", "100k"): {"write": cold, "aging": row()}})
     # without mapped files nobody is named
     plain = say({("tiervec", "100k"): both(mib=500), ("faiss", "100k"): both(mib=300)})
     assert "**Decided in the database test under equal memory: none.**" in plain
@@ -296,7 +300,7 @@ def data_step(peer=None, peer_run=False, local_run=False, after=False, pool_rows
         env = {k: v for k, v in summary.os.environ.items() if not k.startswith("KIT_")}
         env |= {"OUT": "data", "KIT_WORK": str(Path(tmp) / "work")}
         # a pool of 40 rows of 2 numbers, of which the kit uses rows 10 to 29
-        (Path(tmp) / "pool.bin").write_bytes(struct.pack("<II", 40, 2) + bytes(range(256))[: pool_rows * 8] * 1)
+        (Path(tmp) / "pool.bin").write_bytes(struct.pack("<II", 40, 2) + (bytes(range(256)) * 2)[: pool_rows * 8])
         (Path(tmp) / "queries.bin").write_text("queries")
         env |= {"KIT_POOL_SOURCE": str(Path(tmp) / "pool.bin"), "KIT_QUERIES_SOURCE": str(Path(tmp) / "queries.bin"), "KIT_NEW_START": "10", "KIT_NEW_ROWS": "20"}
 

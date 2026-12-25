@@ -850,8 +850,6 @@ impl Search<'_> {
         }
         s.candidates.clear();
         s.results.clear();
-        let mut exhausted = false;
-        let mut visited = 0usize;
         s.stamp[entry] = s.walk;
         s.candidates.push(entry_distance, entry as u32);
         if self.stop(s, 1) {
@@ -860,6 +858,18 @@ impl Search<'_> {
         if self.passes(entry) {
             s.results.push(-entry_distance, entry as u32);
         }
+        self.beam_heaps(s, ef, budget, 0)
+    }
+
+    /// the walk of `beam` from what the two heaps hold, after `visited` rows
+    fn beam_heaps(
+        &self,
+        s: &mut Scratch,
+        ef: usize,
+        budget: usize,
+        mut visited: usize,
+    ) -> (usize, bool) {
+        let mut exhausted = false;
         'walk: while let Some((candidate_distance, c)) = s.candidates.top() {
             s.candidates.pop();
             if s.results.len() >= ef
@@ -964,7 +974,14 @@ impl Search<'_> {
             s.out.clear();
             return (0, false);
         }
-        while let Some(c) = sorted.pop() {
+        while let Some(c) = sorted.peek() {
+            // the sample is behind it, so the rest is the walk of `beam` for both callers
+            if calls == 0 && sorted.is_long() {
+                sorted.move_to(&mut s.candidates, &mut s.results);
+                s.one_bit = lists;
+                return self.beam_heaps(s, ef, budget, visited);
+            }
+            sorted.pop();
             if budget > 0 && visited > budget {
                 exhausted = true;
                 break;

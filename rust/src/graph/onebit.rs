@@ -15,6 +15,10 @@ const WIDER: usize = 4;
 /// A longer candidate list is kept as heaps also when every row passes: an insert into the sorted array moves what lies behind it.
 pub(super) const SORTED_MOST: usize = 1_024;
 
+/// Hidden rows do not count toward the length of the list, so a walk through a region of deleted rows makes the array long. One that is
+/// longer than this goes on with the two heaps.
+const LONG: usize = if cfg!(test) { 100 } else { 4 * SORTED_MOST };
+
 /// The marks of a candidate, beside the number of its row: a segment has fewer than 2^30 rows (`TieredIndex::most_rows`).
 const DONE: u32 = 1 << 31;
 const HIDDEN: u32 = 1 << 30;
@@ -67,6 +71,23 @@ impl Sorted {
             // hidden rows behind the new `cap`-th row
             while self.items.last().is_some_and(|x| x.1 & HIDDEN != 0) {
                 self.items.pop();
+            }
+        }
+    }
+
+    pub(super) fn is_long(&self) -> bool {
+        self.items.len() > LONG
+    }
+
+    /// Moves the list into the heaps of `beam`: the rows that are not expanded into `candidates`, the ones that are not hidden into `nearest`,
+    /// keys negated.
+    pub(super) fn move_to(&mut self, candidates: &mut Heap, nearest: &mut Heap) {
+        for (key, x) in self.items.drain(..) {
+            if x & DONE == 0 {
+                candidates.push(key, x & ROW);
+            }
+            if x & HIDDEN == 0 {
+                nearest.push(-key, x & ROW);
             }
         }
     }
@@ -140,7 +161,7 @@ impl Search<'_> {
         } else {
             0
         };
-        let open = !self.sorts(cap);
+        let mut open = !self.sorts(cap);
         let ask = self.ahead != Ahead::No;
         let mut lists = std::mem::take(&mut s.one_bit);
         let Lists {
@@ -177,6 +198,10 @@ impl Search<'_> {
         }
         let mut over = false;
         while !stopped {
+            if !open && sorted.is_long() {
+                sorted.move_to(&mut s.candidates, pool);
+                open = true;
+            }
             let nearest = if open {
                 let worst = pool.top().filter(|_| pool.len() >= cap);
                 (s.candidates.top())
@@ -378,8 +403,15 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "builds graphs")]
     fn the_list_and_the_heaps_walk_the_same_way_past_deleted_rows() {
-        // 512 dimensions: the walk on the records; 24: the walk on the 8-bit codes
-        for (dim, n) in [(512, 2_500), (24, 3_000)] {
+        // 512 dimensions: the walk on the records; 24: the walk on the 8-bit codes. One row of nine is deleted, or all but one of five, with
+        // which the list gets so long that the walk goes on with the heaps
+        for (dim, n, most) in [
+            (512, 2_500, false),
+            (24, 3_000, false),
+            (512, 2_500, true),
+            (24, 3_000, true),
+        ] {
+            let gone = |id: i64| if most { id % 5 != 0 } else { id % 9 == 0 };
             let mut cfg = Config::defaults();
             cfg.graph.sq8 = true;
             cfg.graph.sq8_only = true;
@@ -391,7 +423,7 @@ mod tests {
                 v: row(id, dim),
             }))
             .unwrap();
-            for id in (0..n).step_by(9) {
+            for id in (0..n).filter(|&id| gone(id)) {
                 t.delete(id).unwrap();
             }
             let (mut a, mut b) = (Scratch::new(), Scratch::new());
@@ -402,9 +434,10 @@ mod tests {
                 let heaps = t.search(&q, &params().filter(&All), &mut b).unwrap();
                 assert_eq!(list, heaps, "dim {dim}");
                 assert_eq!((list.len(), a.distance_work()), (10, b.distance_work()));
-                assert!(list.iter().all(|h| h.id % 9 != 0), "a deleted row");
+                assert!(list.iter().all(|h| !gone(h.id)), "a deleted row");
             }
-            assert!(a.distance_work() < 40 * n as u64 / 2, "it scanned");
+            assert!(most || a.distance_work() < 40 * n as u64 / 2, "it scanned");
+            assert_eq!(a.scans, 0, "it scanned");
         }
     }
 }

@@ -901,6 +901,13 @@ fn scan_step(conn: &Connection, base: &mut u64) {
     }
 }
 
+/// The `base` of the `scan_step`s of a publish: nothing is given back until its reads have grown the cache by `SCAN_RELEASE_BYTES`, and in
+/// steps from then on. A release also drops the pages that the host had before, so a small publish leaves them; the growth is measured,
+/// because a host row can be much larger than its vector.
+fn publish_cache_base(conn: &Connection) -> u64 {
+    cache_used(conn) + (SCAN_RELEASE_BYTES - SCAN_STEP_BYTES)
+}
+
 /// Rows of a build that make it large: the build holds them in its own array, and the page cache, which holds the pages of the same rows
 /// (the scan brought them in, or the host's own writes did), is not left to hold them a second time beside the build (issue #734: with the
 /// cache of the host at 0.5 GB, the 1.07 GB peak of the first seal of 100,000 rows of 768 floats).
@@ -2956,7 +2963,13 @@ impl SqliteIndex {
         ))?;
         let mut it = st.query([plan.watermark, plan.new_watermark])?;
         let mut found = Vec::new();
+        // the range of a first seal is the whole table: the page cache is let go of as in the scan of the build (issue #747)
+        let (mut cache_base, mut stepped) = (publish_cache_base(conn), 0usize);
         while let Some(r) = it.next()? {
+            stepped += 1;
+            if stepped.is_multiple_of(SCAN_CHECK_ROWS) {
+                scan_step(conn, &mut cache_base);
+            }
             let id = r.get::<_, i64>(0)?;
             if !planned.contains(&id) {
                 found.push(id);
@@ -2983,7 +2996,12 @@ impl SqliteIndex {
             return Ok((changed, gone));
         };
         let mut read = conn.prepare(&format!("SELECT {c} FROM {t} WHERE {k} = ?1"))?;
-        for at in rows {
+        // every planned row is read again here: without this the page cache ends up with a copy of the whole table (issue #747)
+        let mut cache_base = publish_cache_base(conn);
+        for (n, at) in rows.enumerate() {
+            if n > 0 && n.is_multiple_of(SCAN_CHECK_ROWS) {
+                scan_step(conn, &mut cache_base);
+            }
             let id = plan.rows[at].0;
             let same: Option<Option<bool>> = read
                 .query_row([id], |r| {

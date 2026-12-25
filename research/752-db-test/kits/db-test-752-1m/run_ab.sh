@@ -145,6 +145,7 @@ build)
     export CARGO_BUILD_JOBS="$jobs" CMAKE_BUILD_PARALLEL_LEVEL="$jobs" JOBS="$jobs"
     [ -d "$WORK/src-$SHA/.git" ] || git clone -q "$REPO" "$WORK/src-$SHA"
     # SHA's harness over ONEGRAPH_SHA's tiervec: changing that one line of config.env before the first run is enough
+    rm -f "$CARGO_TARGET_DIR/onegraph" # a build that fails leaves no mark
     git -C "$WORK/src-$SHA" fetch -q origin
     git -C "$WORK/src-$SHA" checkout -qf "$SHA"
     rm -rf "$WORK/src-$SHA/rust" "$WORK/src-$SHA/research/338-vector-manifest"

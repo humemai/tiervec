@@ -204,3 +204,57 @@ def test_derive_truth_refuses_bad_shapes_and_aliases(tmp_path):
     )  # a header of 5000 queries, 2 rows present
     with pytest.raises(SystemExit):
         derive_truth.main([args[0], str(tmp_path / "trunc.bin"), *args[2:]])
+
+
+def test_a_derived_entry_is_rebuilt_and_verified(tmp_path, capsys):
+    np = pytest.importorskip("numpy")
+    import json
+
+    import derive_truth  # noqa: E402
+
+    base = np.array([[3, 0], [2, 0], [1, 0], [9, 9]], dtype=np.float32)  # row 3 is beyond the 3 rows of the source
+    raw = struct.pack("<II", 4, 2) + base.tobytes()
+    longer = tmp_path / "longer.bin"
+    longer.write_bytes(raw)
+    (tmp_path / "q.bin").write_bytes(struct.pack("<II", 1, 2) + np.array([1, 0], dtype=np.float32).tobytes())
+    made = tmp_path / "made"
+    derive_truth.main([str(longer), str(tmp_path / "q.bin"), str(made), "--rows", "3", "--k", "2"])
+    nbytes = 8 + 3 * 2 * 4
+    e = entry(made, kind="gt")
+    e["source"] = {"bytes": nbytes, "sha256": hashlib.sha256(raw[:nbytes]).hexdigest()}
+    manifest = tmp_path / "m.json"
+    manifest.write_text(json.dumps({"entries": [], "derived": [e]}))
+    args = [str(tmp_path), "made", "--manifest", str(manifest)]
+    assert vectors.main(["verify", *args, "--source", str(longer)]) == 0
+
+    changed = bytearray(raw)
+    changed[9] ^= 1
+    longer.write_bytes(bytes(changed))
+    assert vectors.main(["verify", *args, "--source", str(longer)]) == 1
+    assert "source sha256" in capsys.readouterr().out
+    longer.write_bytes(raw[: nbytes - 8])
+    assert vectors.main(["verify", *args, "--source", str(longer)]) == 1
+
+    made.write_bytes(made.read_bytes()[:-4] + b"\0\0\0\0")
+    assert vectors.main(["verify", *args]) == 1
+    made.unlink()
+    assert vectors.main(["verify", *args]) == 1
+    assert vectors.main(["download", *args]) == 1
+    everything = [str(tmp_path), "--manifest", str(manifest)]
+    assert vectors.main(["verify", *everything]) == 0  # not named: no host serves it, so its absence is no difference
+    assert vectors.main(["download", *everything]) == 0
+    with pytest.raises(SystemExit):
+        vectors.main(["verify", *everything, "--source", str(longer)])
+
+
+def test_the_derived_entry_of_the_manifest_agrees_with_its_sources():
+    entries = {e["file"]: e for e in vectors.load_manifest()}
+    (d,) = vectors.load_derived()
+    src, query = d["source"], entries[d["query"]]
+    one = entries["wiki-cohere-768/wikipedia_base_prefix1M.bin"]
+    assert d["file"] not in entries and src["url"] == one["url"]
+    assert src["bytes"] == 8 + src["rows"] * one["header_dim"] * 4 and src["range"] == [0, src["bytes"] - 1]
+    assert d["header_count"] == query["header_count"] and d["bytes"] == 8 + 8 * d["header_count"] * d["header_dim"]
+    text = " ".join(d["rebuild"])
+    for part in (f"-r 0-{src['bytes'] - 1} ", src["url"], f"--rows {src['rows']} ", f"DIR/{d['file']}", d["tool"]):
+        assert part in text, part

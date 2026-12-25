@@ -199,12 +199,13 @@ case "$OUT" in
             git -C "$BUILD/clone" fetch -q origin "$COMMIT" || fail "commit $COMMIT is not in $REPO"
             rm -rf "${SRC:?}.new"; mkdir -p "$SRC.new"; git -C "$BUILD/clone" archive "$COMMIT" | tar -x -C "$SRC.new"; mv "$SRC.new" "$SRC"
         fi
-        rm -rf "${BUILD:?}/passed"; mkdir -p "$BUILD/target" "$BUILD/fake" "$BUILD/passed" "$WORK/third"; : > "$R/build.log"
+        mkdir -p "$BUILD/target" "$BUILD/fake" "$BUILD/passed" "$WORK/third"; : > "$R/build.log"
         (cd "$SRC/driver" && cat src/truth.rs stream-common/src/{aging,data,filter,lib}.rs) | sha256sum | cut -c1-16 > "$BUILD/truth-key"
         (cd "$SRC/driver" && CARGO_TARGET_DIR="$BUILD/target/churn-bench" cargo build --release --locked) >> "$R/build.log" 2>&1 || { tail -n 30 "$R/build.log"; fail "build of the driver"; }
         bad=(); built=(); : > "$R/cpu.txt"
         for l in "${LIBS[@]}"; do
             built+=("lib=$l:${ADAPTER[$l]}")
+            rm -f "${BUILD:?}/passed/$l" # only its own: another copy of the kit may have built other libraries here
             a="${ADAPTER[$l]}"; dir="$SRC/adapters/$a"; so="$(so_of "$a")"
             # the conformance check runs with the adapter's defaults, or with adapters/<adapter>/conformance.json
             params='{}'; [ ! -f "$dir/conformance.json" ] || params="$(cat "$dir/conformance.json")"

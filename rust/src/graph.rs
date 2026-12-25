@@ -907,7 +907,7 @@ impl Search<'_> {
 }
 
 /// the rows that a scan on SQ8 codes rescores in fp32 (`SealedGraph.SCAN_RESCORE`, issue #326): at least `k`, and this many
-const SCAN_RESCORE: usize = 100;
+pub(crate) const SCAN_RESCORE: usize = 100;
 
 impl Search<'_> {
     /// the exact top `k` of the rows that pass, without a walk. With codes it ranks the passing rows on the codes and rescores the best
@@ -1310,7 +1310,8 @@ fn replacement_entry(
 /// same beam, the same rescore (from the segment's vectors, or from `vectors` for a segment that has none). Returns the ids, best first.
 ///
 /// A walk with fewer than `k` hits that has not seen every row is answered by the scan, as in a real search (`scan_leaving_out`). On codes
-/// that scan is not exact (it rescores a shortlist of `SCAN_RESCORE` rows), so the answer is its answer, not the exact one (issue #750).
+/// that scan is not exact, so the answer is its answer, not the exact one (issue #750). The search of a tier (`index::search_sources`) takes
+/// the rows of the scan by their code distance and rescores at most `ef` of them (at least `k`), and so does this.
 pub(crate) fn search_leaving_out(
     seg: &Segment,
     query: &[f32],
@@ -1329,9 +1330,12 @@ pub(crate) fn search_leaving_out(
     let mut hits = search.collect(s, k, search.q8);
     // the left-out row is never seen
     if hits.len() < k && seen + 1 < n {
-        hits = match scan_leaving_out(&mut search, &others, s, k, false) {
-            Found::Hits(hits) => hits,
-            Found::Codes { .. } => unreachable!("a scan that is not deferred answers in fp32"),
+        hits = match scan_leaving_out(&mut search, &others, s, k) {
+            Found::Hits(hits) => hits, // a walk in fp32 has nothing to hand over
+            Found::Codes { .. } => {
+                s.out.truncate(ef.max(k));
+                search.collect(s, k, true)
+            }
         };
     }
     s.fp32 = search.fp32.get();
@@ -1342,7 +1346,7 @@ pub(crate) fn search_leaving_out(
 /// The rows that `search_leaving_out` rescores in fp32, which is every row of the beam (`collect` rescores all of `out`), without rescoring
 /// them (issue #747): a build on codes holds no full vectors to rescore from. A row of the exact top `k` that is among them ends in the
 /// answer of the rescore, so the recall of the walk is the share of the exact top `k` that is among them. A walk that ends short gives the
-/// rows that the scan of a real search would rescore.
+/// rows that a tier would rescore of its scan.
 #[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // used by the SQLite adapter (and the unit tests) only
 pub(crate) fn candidates_leaving_out(
     seg: &Segment,
@@ -1361,24 +1365,24 @@ pub(crate) fn candidates_leaving_out(
     let (mut search, seen) = walk_leaving_out(seg, query, left_out, k, ef, None, hidden, s);
     if s.out.len() < k && seen + 1 < n {
         // a walk on the codes (the only kind that is measured) hands its shortlist over
-        if let Found::Codes { rows, .. } = scan_leaving_out(&mut search, &others, s, k, true) {
+        if let Found::Codes { mut rows, .. } = scan_leaving_out(&mut search, &others, s, k) {
+            rows.truncate(ef.max(k));
             return rows;
         }
     }
     s.out.iter().map(|&(_, row)| row).collect()
 }
 
-/// The scan of a real search (`Search::scan`) after a walk of `walk_leaving_out`: `others` allows every row but the left-out one, and the
-/// hidden rows of the search stay hidden.
+/// The scan of a real search (`Search::scan`) after a walk of `walk_leaving_out`, deferred as a tier asks for it: on codes it hands over its
+/// rows by code distance. `others` allows every row but the left-out one, and the hidden rows of the search stay hidden.
 fn scan_leaving_out<'a>(
     search: &mut Search<'a>,
     others: &'a dyn IdFilter,
     s: &mut Scratch,
     k: usize,
-    defer: bool,
 ) -> Found {
     search.filter = Some(others);
-    search.scan(s, k, defer)
+    search.scan(s, k, true)
 }
 
 /// the records of a segment, of what its cell holds

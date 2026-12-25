@@ -10,10 +10,10 @@
 //! sample.
 //!
 //! A walk that ends with fewer than 10 hits without having seen every row is answered by a scan in a real search, and is scored by that same
-//! scan here (issue #750). The scan on codes is not exact: it ranks the rows on the codes and rescores the best 100 (at least `k`) in fp32,
-//! so it gets no full credit. No beam changes what the scan returns, so a segment that no beam brings to `TARGET` takes the first beam
-//! with the most recall and not the last. The measurement has no filter; a filtered search has the same scan over
-//! the rows that pass.
+//! scan here (issue #750). The scan on codes is not exact: it ranks the rows on the codes, keeps the best 100 (at least `k`), and a tier
+//! rescores as many of those in fp32 as its beam, so it gets no full credit. No beam above 100 changes what it returns, so a segment that no
+//! beam brings to `TARGET` takes the first beam with the most recall and not the last. The measurement has no filter; a filtered search has
+//! the same scan over the rows that pass.
 //!
 //! The number in a footer is not always from a measurement of that segment: a merge that copies a graph carries the number of the graph's
 //! segment over until more than `REMEASURE_SHARE` of the rows have changed (`Carried`, issue #810), and a merge whose measurement cannot
@@ -23,7 +23,7 @@ use crate::build::Built;
 use crate::config::GraphParams;
 use crate::crc32c::crc32c;
 use crate::error::Error;
-use crate::graph::{Hidden, Scratch, candidates_leaving_out, search_leaving_out};
+use crate::graph::{Hidden, SCAN_RESCORE, Scratch, candidates_leaving_out, search_leaving_out};
 use crate::kernel::{Kernel, SumOrder};
 use crate::mapped::HalfWords;
 use crate::rows::Rows as Chunked;
@@ -290,19 +290,22 @@ fn truth(
         .collect()
 }
 
-/// The hits of one query at one beam (`hits`), kept in `short` when the walk ended short and the scan answered. Such a walk has run through
-/// all that it can reach, at every beam, and the scan does not depend on the beam, so it is made once (issue #750).
+/// The hits of one query at beam `ef` (`hits`), kept in `short` when the walk ended short and the scan answered. Such a walk has run through
+/// all that it can reach, at every beam, and every beam of `SCAN_RESCORE` or more rescores all the rows of the scan, so those share one scan
+/// (issue #750).
 fn scan_once(
     short: &OnceLock<usize>,
+    ef: usize,
     s: &mut Scratch,
     hits: impl FnOnce(&mut Scratch) -> usize,
 ) -> usize {
-    if let Some(&kept) = short.get() {
+    let all = ef >= SCAN_RESCORE;
+    if let Some(&kept) = short.get().filter(|_| all) {
         return kept;
     }
     let found = hits(s);
     // the walk of this query started at 0 scans (`graph::prepare`)
-    if s.scans > 0 {
+    if s.scans > 0 && all {
         let _ = short.set(found);
     }
     found
@@ -325,7 +328,7 @@ fn recall_at(
         if stop() {
             return 0; // the caller drops the measurement
         }
-        scan_once(&short[qi], s, |s| {
+        scan_once(&short[qi], ef, s, |s| {
             let ids = search_leaving_out(
                 seg,
                 &queries[qi],
@@ -416,7 +419,7 @@ fn pick(all: bool, mut recall: impl FnMut(usize) -> f64) -> Measured {
         }
     }
     // none reaches the target: the first beam that gives the most that any gave, since a larger one then only costs time. Walks that end
-    // short are answered the same at every beam, so they alone can keep a segment under the target (issue #750)
+    // short gain nothing from a beam above `SCAN_RESCORE`, so they alone can keep a segment under the target (issue #750)
     let chosen = chosen.unwrap_or_else(|| {
         let most = recalls.iter().fold(0.0, |most, &(_, r)| f64::max(most, r));
         let first = recalls.iter().find(|&&(_, r)| r >= most);
@@ -579,7 +582,7 @@ fn measure_codes(
             if stop() {
                 return 0; // the caller drops the measurement
             }
-            scan_once(&short[qi], s, |s| {
+            scan_once(&short[qi], ef, s, |s| {
                 let rows = candidates_leaving_out(seg, &queries[qi], sample[qi], K, ef, hidden, s);
                 top[qi].iter().filter(|r| rows.contains(r)).count()
             })
@@ -1812,9 +1815,11 @@ mod tests {
         seg.edges0 = Vec::new();
     }
 
-    /// the recall of real searches of `seg` for the sampled rows, each without its own row (and without the hidden ones), against `top`
+    /// the recall at beam `ef` of the searches that a tier makes of `seg` for the sampled rows, each without its own row (and without the
+    /// hidden ones), against `top`
     fn real_recall(
         seg: &Segment,
+        ef: usize,
         sample: &[usize],
         queries: &[Vec<f32>],
         top: &[Vec<i64>],
@@ -1826,15 +1831,46 @@ mod tests {
         for (qi, q) in queries.iter().enumerate() {
             let own = seg.ids[sample[qi]];
             let others = |id: i64| id != own;
-            let mut p = SearchParams::new(K, 80).filter(&others);
+            let mut p = SearchParams::new(K, ef).compact_ef(ef).filter(&others);
             if let Some(source) = source {
                 p = p.vectors(source);
             }
-            let hits = crate::graph::search(seg, q, &p, 80, hidden, &mut s);
-            assert_eq!(s.scans, 1, "a real search scans here");
-            found += hits.iter().filter(|h| top[qi].contains(&h.id)).count();
+            let one = [crate::index::Source {
+                segment: seg,
+                hidden,
+                ef,
+            }];
+            let mut lists = Vec::new();
+            let out = crate::index::search_sources(&one, q, &p, ef, &mut s, &mut lists);
+            assert_eq!(out.scans, 1, "a real search scans here");
+            let hits = lists.iter().flatten();
+            found += hits.filter(|h| top[qi].contains(&h.id)).count();
         }
         found as f64 / (queries.len() * K) as f64
+    }
+
+    /// the recalls of a measurement of walks that all end short are those of the searches of a tier, and the beam is the first with the most
+    fn assert_as_searched(
+        got: &Measured,
+        metric: Metric,
+        mut want: impl FnMut(usize) -> f64,
+        about: &str,
+    ) {
+        // normalized for cosine some fp32 distances of these rows tie, and the measurement and a tier may then take another of the tied
+        // rows, a few hits of the 2,000 either way
+        let ties = if metric == Metric::Cosine { 0.005 } else { 0.0 };
+        let mut most = (0, 0.0);
+        for &(ef, r) in &got.recalls {
+            let w = want(ef);
+            assert!((r - w).abs() <= ties, "{about} beam {ef}: {r} against {w}");
+            if r > most.1 {
+                most = (ef, r);
+            }
+        }
+        // no beam reaches the target, and none above the second (120, more than `SCAN_RESCORE`) does better
+        assert_eq!(got.recalls.len(), EFFORTS.len(), "{about}");
+        assert_eq!(got.chosen, most.0, "{about}");
+        assert!(got.chosen <= EFFORTS[1], "{about}: {}", got.chosen);
     }
 
     /// issue #750: a walk that ends short is scored by the scan of a real search, which rescores a bounded shortlist of the codes, and not
@@ -1902,22 +1938,22 @@ mod tests {
                     .map(|&r| held.row(r, &mut buf).to_vec())
                     .collect();
                 let top = truth(&seg, held, &sample, &queries, 1, NEVER);
-                let want = real_recall(
-                    &seg,
-                    &sample,
-                    &queries,
-                    &top,
-                    source.map(|x| x as &dyn VectorSource),
-                    None,
-                );
-                for &(ef, r) in &got.recalls {
-                    assert_eq!(r, want, "{metric:?} {form:?} beam {ef}");
+                let want = |ef| {
+                    let source = source.map(|x| x as &dyn VectorSource);
+                    real_recall(&seg, ef, &sample, &queries, &top, source, None)
+                };
+                // with codes alone the truth is over the decoded rows, which the scan on codes ranks by: it finds them. Normalized for
+                // cosine these rows decode to the same vector by parity, so which of them is returned is a tie and nothing is compared
+                if codes_only && metric == Metric::Cosine {
+                    continue;
                 }
-                // with codes alone the truth is over the decoded rows, which the scan on codes ranks by: it finds them
-                if !codes_only {
-                    assert!(want < TARGET, "{metric:?} {form:?}: {want}");
-                    // every walk is short, so no beam does better than the first
-                    assert_eq!(got.chosen, EFFORTS[0], "{metric:?} {form:?}");
+                if codes_only {
+                    for &(ef, r) in &got.recalls {
+                        assert_eq!(r, want(ef), "{metric:?} {form:?} beam {ef}");
+                    }
+                } else {
+                    assert!(want(640) < TARGET, "{metric:?} {form:?}");
+                    assert_as_searched(&got, metric, want, &format!("{metric:?} {form:?}"));
                 }
             }
         }
@@ -1974,18 +2010,9 @@ mod tests {
                     })
                     .collect();
                 let hidden = hide.then(|| Hidden::Bits(&bits));
-                let want = real_recall(&seg, &sample, &queries, &top, Some(&held), hidden);
-                assert!(want < TARGET, "{metric:?} {hide}: {want}");
-                for &(ef, r) in &got.recalls {
-                    // normalized for cosine some fp32 distances of these rows tie, and the count over rows may then be a hit or two above
-                    // the count over the hits of a search, which takes another of the tied rows (`docs/DESIGN.md`, "Measured effort")
-                    let above = r - want;
-                    assert!(
-                        (0.0..0.002).contains(&above),
-                        "{metric:?} {hide} beam {ef}: {r} against {want}"
-                    );
-                }
-                assert_eq!(got.chosen, EFFORTS[0]);
+                let want = |ef| real_recall(&seg, ef, &sample, &queries, &top, Some(&held), hidden);
+                assert!(want(640) < TARGET, "{metric:?} {hide}");
+                assert_as_searched(&got, metric, want, &format!("{metric:?} {hide}"));
             }
         }
     }

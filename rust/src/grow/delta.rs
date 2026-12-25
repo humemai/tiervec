@@ -12,6 +12,8 @@
 use super::Segment;
 use crate::crc32c::crc32c;
 use crate::error::Error;
+use crate::rabitq::records::OneBit;
+use crate::sync::{Arc, Cell};
 
 const MAGIC: u32 = 0x3144_5654;
 /// the byte of a link that was not in the list before, or was at a place that one byte cannot name; its row follows
@@ -186,6 +188,9 @@ pub(crate) struct Replay {
     out: Segment,
     /// the rows of the segment that it started from: the others are not in the order by id until `finish`
     from: usize,
+    /// the 1-bit records of that segment, when it has them, and the rows whose codes the deltas wrote: `finish` codes those again
+    records: Option<Arc<OneBit>>,
+    written: Vec<u32>,
 }
 
 impl Replay {
@@ -197,11 +202,20 @@ impl Replay {
         Ok(Replay {
             out: base.copy_to_grow()?,
             from: base.info.n,
+            records: base.one_bit.load().as_ref().clone(),
+            written: Vec::new(),
         })
     }
 
     pub(crate) fn finish(mut self) -> Segment {
         self.out.index_new_rows(self.from);
+        if let (Some(records), Some(q)) = (self.records, &self.out.sq8) {
+            self.written.sort_unstable();
+            self.written.dedup();
+            let metric = self.out.info.metric;
+            let records = records.regrown(q, metric, &self.written).map(Arc::new);
+            self.out.one_bit = Cell::new(Arc::new(records));
+        }
         self.out
     }
 
@@ -256,6 +270,9 @@ impl Replay {
             (q.base[r], q.delta[r], q.norm[r]) = (b, d, norm);
             for (to, &from) in q.codes.row_mut(r).iter_mut().zip(codes) {
                 *to = from as i8;
+            }
+            if self.records.is_some() {
+                self.written.push(r as u32);
             }
         }
         if fresh.contains(&false) {

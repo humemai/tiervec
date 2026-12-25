@@ -13,11 +13,26 @@
 //! bytes longer and saves a fifth of the kernel's counting: a walk took about 4% less CPU time (tiervec#752, 1M rows of 768 dimensions).
 
 use super::{Rabitq, RabitqQuery, add_to, average};
+use crate::config::GraphParams;
 use crate::rows::{GROW_CHUNK_ROWS, Rows};
 use crate::segment::{Metric, RABITQ_SEED, Sq8};
 
 /// bytes of the factors and the popcount behind the code of a record
 const FACTORS: usize = 16;
+
+/// A smaller segment keeps the walk on its 8-bit codes, which then lie in the cache and cost little (issue #803; measured in
+/// `docs/DESIGN.md`, "Walk on 1-bit records").
+pub(crate) const MIN_ROWS: usize = if cfg!(test) { 2_000 } else { 10_000 };
+/// Below this dimension a 1-bit code orders the rows too poorly: the segment keeps the walk on its 8-bit codes.
+pub(crate) const MIN_DIM: usize = 512;
+
+/// The rule of `AUTO`, for the tier and the SQLite adapter: whether a segment of `rows` rows of `dim` coordinates that `graph` describes
+/// should have records, memory aside. `on`: `Config::one_bit_walk`, or what a budget decided for this build. It is for codes only. A segment
+/// that walks on codes and rescores from a host column (the SQLite adapter) has none: its search time goes to the host reads and to the 8-bit
+/// distances of the rows that it rescores, and records would save little of it (issue #803).
+pub(crate) fn wanted(on: bool, graph: &GraphParams, rows: usize, dim: usize) -> bool {
+    on && graph.sq8_only && rows >= MIN_ROWS && dim >= MIN_DIM
+}
 
 /// The quantizer of a segment's records and the records, one a row, in chunks that a merge by insertion shares (`rows.rs`).
 pub(crate) struct OneBit {

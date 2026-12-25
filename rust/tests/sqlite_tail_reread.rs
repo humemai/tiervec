@@ -1156,3 +1156,122 @@ fn add_and_delete_keep_the_last_insert_rowid_of_the_host() {
     ix.put(&c, 4, 100_003);
     assert_eq!(c.last_insert_rowid(), 4);
 }
+
+/// `tail_reaches` answers as `tail_rows >= limit`, at every stage of an index, also on a connection that may not read the log.
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn tail_reaches_answers_as_the_count_of_the_tail() {
+    let check = |ix: &Ix, c: &Connection, why: &str| {
+        let n = ix.ix.tail_rows(c).unwrap();
+        for limit in [0, 1, n.saturating_sub(1), n, n + 1, n + 50, usize::MAX] {
+            assert_eq!(
+                ix.ix.tail_reaches(c, limit).unwrap(),
+                n >= limit,
+                "{why}, own {}, {n} rows, limit {limit}",
+                ix.own
+            );
+        }
+    };
+    for own in [false, true] {
+        let db = Db::new(&format!("reaches-{own}"));
+        let c = db.open();
+        let ix = Ix::new(&c, own);
+        check(&ix, &c, "empty");
+        ix.fill(&c, 0..120);
+        check(&ix, &c, "before the first seal");
+        assert!(ix.ix.seal(&c).unwrap());
+        check(&ix, &c, "after a seal");
+        for i in 0..30 {
+            ix.put(&c, i, 100_000 + i as u64);
+            ix.put(&c, i, 200_000 + i as u64); // a row that is written twice counts once
+            ix.put(&c, 500 + i, 500 + i as u64);
+        }
+        for i in 25..40 {
+            ix.delete(&c, i);
+        }
+        check(&ix, &c, "after writes");
+        for answer in [Authorization::Deny, Authorization::Ignore] {
+            let mut blind = db.open();
+            blind
+                .authorizer(Some(move |ctx: AuthContext<'_>| match ctx.action {
+                    AuthAction::Read {
+                        table_name: "ix_tv_log",
+                        ..
+                    } => answer,
+                    _ => Authorization::Allow,
+                }))
+                .unwrap();
+            check(&ix, &blind, "a log that cannot be read");
+        }
+        assert!(ix.ix.seal(&c).unwrap());
+        check(&ix, &c, "after the second seal");
+    }
+    // rows that were there before the index are in the log too
+    let db = Db::new("reaches-over");
+    let c = db.open();
+    c.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)")
+        .unwrap();
+    for i in 0..60 {
+        c.execute(
+            "INSERT INTO h (id, v) VALUES (?1, ?2)",
+            params![i, blob(&vector(i as u64))],
+        )
+        .unwrap();
+    }
+    let ix = SqliteIndex::create_over(&c, "ix", "h", "v", DIM, Metric::Cosine, config(false));
+    let ix = Ix {
+        ix: ix.unwrap(),
+        own: false,
+    };
+    check(&ix, &c, "over a filled table");
+}
+
+/// Below its limit `tail_reaches` reads no row of the host table: before the first seal that is the whole table.
+#[test]
+fn tail_reaches_reads_no_host_row_below_the_limit() {
+    let db = Db::new("reaches-no-read");
+    let mut c = db.open();
+    let ix = Ix::new(&c, false);
+    ix.fill(&c, 0..40);
+    c.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Read {
+            table_name: "h", ..
+        } => Authorization::Deny,
+        _ => Authorization::Allow,
+    }))
+    .unwrap();
+    assert!(!ix.ix.tail_reaches(&c, 41).unwrap());
+    assert!(ix.ix.tail_rows(&c).is_err());
+    c.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+        .unwrap();
+    assert!(ix.ix.tail_reaches(&c, 40).unwrap());
+}
+
+/// SQLite asks the authorizer when it compiles a statement: a search after a write compiles none that an earlier one has compiled.
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_later_search_compiles_no_statement() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for own in [false, true] {
+        let db = Db::new(&format!("prepared-{own}"));
+        let w = db.open();
+        let ix = loaded(&w, own, 20);
+        let mut r = db.open();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&asked);
+        r.authorizer(Some(move |_: AuthContext<'_>| {
+            seen.fetch_add(1, Ordering::Relaxed);
+            Authorization::Allow
+        }))
+        .unwrap();
+        for step in 0..6 {
+            ix.put(&w, 2000 + step, 100_001 + step as u64);
+            ix.put(&w, 5, 300_001 + step as u64);
+            let before = asked.load(Ordering::Relaxed);
+            assert!(ix.finds(&r, 2000 + step, 100_001 + step as u64));
+            let now = asked.load(Ordering::Relaxed) - before;
+            assert!(step < 3 || now == 0, "own {own}, search {step}: {now}");
+        }
+    }
+}

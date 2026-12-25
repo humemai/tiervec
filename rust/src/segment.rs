@@ -15,7 +15,7 @@ use crate::graph::{self, Hit, Scratch, SearchParams};
 use crate::kernel::{Kernel, SumOrder};
 use crate::mapped::{HalfWords, Map, Mapping, Vectors};
 use crate::quantkernel::{QuantKernel, Widen};
-use crate::rabitq::records::OneBit;
+use crate::rabitq::records::{OneBit, OneBitPlan};
 use crate::rows::{CHUNK_ROWS, ChunkTag, GROW_CHUNK_ROWS, Rows, Stored};
 use crate::sync::Cell;
 
@@ -880,6 +880,21 @@ impl Segment {
                 r.codes.code_bytes().len() + 4 * (5 * r.codes.len() + r.rq.centroid().len())
             })
             + self.one_bit_bytes()
+    }
+
+    /// Makes the 1-bit records of this segment from its SQ8 codes (issue #803), for a segment that was read without them. False when `stop`
+    /// said so, and when the segment has no codes.
+    pub(crate) fn make_one_bit(&self, plan: OneBitPlan, stop: &(dyn Fn() -> bool + Sync)) -> bool {
+        let (dim, metric) = (self.info.dim, self.info.metric);
+        let made = self
+            .sq8
+            .as_ref()
+            .and_then(|q| OneBit::make(q, dim, metric, plan, stop));
+        let done = made.is_some();
+        if done {
+            self.one_bit.store(Arc::new(made.map(Arc::new)));
+        }
+        done
     }
 
     /// the bytes of the 1-bit records, 0 when the segment has none

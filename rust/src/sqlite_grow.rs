@@ -312,6 +312,7 @@ impl SqliteIndex {
         }
         if let Some(r) = replay {
             segment = Arc::new(r.finish());
+            self.add_records(&segment);
         }
         Ok(segment)
     }
@@ -375,12 +376,14 @@ impl SqliteIndex {
             }
         }
         let ef = self.cfg.graph.ef_construction as usize;
+        // the 1-bit records of the base, which the growth walks on and carries to the grown segment
+        let records = segment.one_bit.load();
         let (mut grown, taken) = segment
             .grow(
                 &added,
                 &hidden,
                 ef,
-                None,
+                records.as_ref().as_deref(),
                 self.cfg.graph.pruned() as usize,
                 &|_| {
                     during_build();
@@ -391,6 +394,7 @@ impl SqliteIndex {
                 crate::error::Error::Closed => SqliteError::Stopped,
                 e => e.into(),
             })?;
+        self.add_records(&grown);
         grown_effort(
             &mut grown,
             segment.info(),

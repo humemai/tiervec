@@ -10,24 +10,15 @@ use std::sync::atomic::Ordering;
 
 use super::maintain::{Done, RECORDS, SEAL};
 use super::*;
-use crate::rabitq::records::{OneBit, OneBitPlan, record_bytes};
+#[cfg(test)]
+pub(crate) use crate::rabitq::records::{MIN_DIM, MIN_ROWS};
+use crate::rabitq::records::{OneBit, OneBitPlan, record_bytes, wanted};
 use crate::sync::Arc;
 
-/// A smaller segment keeps the walk on its 8-bit codes, which then lie in the cache and cost little (issue #803; measured in
-/// `docs/DESIGN.md`, "Walk on 1-bit records").
-pub(crate) const MIN_ROWS: usize = if cfg!(test) { 2_000 } else { 10_000 };
-/// Below this dimension a 1-bit code orders the rows too poorly: the segment keeps the walk on its 8-bit codes.
-pub(crate) const MIN_DIM: usize = 512;
-
 impl TieredIndex {
-    /// whether a segment of `rows` rows that `graph` describes should have records, memory aside
-    fn one_bit_wanted(&self, on: bool, graph: &GraphParams, rows: usize) -> bool {
-        on && graph.sq8_only && rows >= MIN_ROWS && self.dim >= MIN_DIM
-    }
-
     /// the bytes of the records of a build of `rows` rows
     pub(super) fn one_bit_estimate(&self, cfg: &Config, rows: usize) -> u64 {
-        if self.one_bit_wanted(cfg.one_bit_walk, &cfg.graph, rows) {
+        if wanted(cfg.one_bit_walk, &cfg.graph, rows, self.dim) {
             (rows * record_bytes(self.dim)) as u64
         } else {
             0
@@ -43,8 +34,7 @@ impl TieredIndex {
         threads: usize,
         base: Option<(Arc<OneBit>, Vec<u64>)>,
     ) -> Option<OneBitPlan> {
-        self.one_bit_wanted(on, graph, rows)
-            .then_some(OneBitPlan { threads, base })
+        wanted(on, graph, rows, self.dim).then_some(OneBitPlan { threads, base })
     }
 
     /// the room for a tier with its records: unlike `memory_room`, the records of the other tiers take from it too
@@ -96,7 +86,7 @@ impl TieredIndex {
             let s = &p.segment;
             s.sq8.is_some()
                 && s.one_bit.load().is_none()
-                && self.one_bit_wanted(self.fixed.one_bit_walk, &w.cfg.graph, p.rows())
+                && wanted(self.fixed.one_bit_walk, &w.cfg.graph, p.rows(), self.dim)
         })?;
         let room = self.records_room();
         if room != u64::MAX {
@@ -161,14 +151,9 @@ impl TieredIndex {
             threads,
             base: None,
         };
-        let made = seg
-            .sq8
-            .as_ref()
-            .and_then(|q| OneBit::make(q, self.dim, self.metric, plan, &stop));
-        let Some(made) = made else {
+        if !seg.make_one_bit(plan, &stop) {
             return Done::Cut; // stopped
-        };
-        seg.one_bit.store(Arc::new(Some(Arc::new(made))));
+        }
         self.report_held(&lock(&self.write));
         Done::Ran
     }

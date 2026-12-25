@@ -213,6 +213,7 @@ use crate::graph::{Hidden, Hit, Scratch, SearchParams};
 use crate::index::{Source, cancelled, merge, search_sources};
 use crate::kernel::{Kernel, SumOrder};
 use crate::quantkernel::QuantKernel;
+use crate::rabitq::records::{self, OneBitPlan};
 use crate::rows::{ChunkTag, Rows, Stored};
 use crate::segment::{Metric, Segment, f32_to_f16};
 use crate::source::VectorSource;
@@ -1599,24 +1600,23 @@ impl SqliteIndex {
         }
     }
 
-    /// the graph of a finished build, unless the stop flag came: the repairs at the end of a build are then cut short and the graph is dropped
-    /// The codes of a segment of a growing index lie in the small chunks from its first image on, in memory and in the database: a growth
+    /// The codes, and the 1-bit records, of a segment of a growing index lie in the small chunks from its first image on, in memory and in the database: a growth
     /// writes where the rows that come back were, all over the array.
     fn chunked_for_mode(&self, mut segment: Segment) -> Segment {
-        if self.cfg.grows()
-            && let Some(q) = &mut segment.sq8
-        {
-            q.codes.chunk_to_grow();
+        if self.cfg.grows() {
+            segment.cut_to_grow();
         }
         segment
     }
 
+    /// the graph of a finished build, unless the stop flag came: the repairs at the end of a build are then cut short and the graph is dropped
     fn finish(&self, builder: GraphBuilder) -> Result<Built> {
         let stop = self.latched("finish");
-        let built = builder.finish_until(&stop);
+        let mut built = builder.finish_until(&stop);
         if stop() {
             return Err(SqliteError::Stopped);
         }
+        built.one_bit = self.one_bit_plan(built.ids.len());
         Ok(built)
     }
 
@@ -1698,6 +1698,18 @@ impl SqliteIndex {
             });
         }
         g
+    }
+
+    /// what a build of a segment of `rows` rows, or the read of one, is asked to do about its 1-bit records (issue #803), by the rule of the
+    /// tier. The adapter has no memory budget that could leave them out. What keeps the graph of a segment takes its records
+    /// over: an insert merge (`build_insert`) and a growth (`plan_growth`)
+    fn one_bit_plan(&self, rows: usize) -> Option<OneBitPlan> {
+        let (on, graph) = (self.cfg.one_bit_walk, &self.cfg.graph);
+        let threads = self.cfg.build_threads as usize;
+        records::wanted(on, graph, rows, self.dim).then_some(OneBitPlan {
+            threads,
+            base: None,
+        })
     }
 
     /// whether the rows are turned into codes as they are read, so that no array of fp32 rows is made (`Sq8Sym`, over host rows or under
@@ -4321,6 +4333,16 @@ impl SqliteIndex {
         Ok(out)
     }
 
+    /// Makes the 1-bit records of a segment that should have them and has none (issue #803): they are in no file, so a segment that was read
+    /// gets them here, and so does one that grew to the size from which they pay.
+    fn add_records(&self, s: &Segment) {
+        if s.one_bit.load().is_none()
+            && let Some(plan) = self.one_bit_plan(s.info().n)
+        {
+            s.make_one_bit(plan, &|| false);
+        }
+    }
+
     /// The segment `id` of a search or a merge, checked against the mode of the index.
     fn parse_image(&self, conn: &Connection, id: i64) -> Result<Arc<Segment>> {
         let s = Arc::new(self.load_segment(conn, id)?);
@@ -4331,6 +4353,7 @@ impl SqliteIndex {
             )
             .into());
         }
+        self.add_records(&s);
         Ok(s)
     }
 
@@ -5705,6 +5728,7 @@ impl SqliteIndex {
             churn,
         };
         let carried = Some(Carried::over(segment.info(), dropped, added.len()));
+        let records = segment.one_bit.load().as_ref().clone();
         drop(segment);
         stoppable(match stored {
             MergeRows::Codes(h) => builder.add_many_codes(
@@ -5728,7 +5752,11 @@ impl SqliteIndex {
             MergeRows::Half(_) => unreachable!("an insert merge is not planned on fp16 rows"),
         })?;
         self.check_stop("build")?;
-        let built = self.finish(builder)?;
+        let mut built = self.finish(builder)?;
+        // the rows that stay keep their 1-bit records
+        if let (Some(plan), Some(records)) = (&mut built.one_bit, records) {
+            plan.base = Some((records, hidden));
+        }
         // `rows` is in the order of the ids and holds every row of the graph (`plan_insert`)
         let ver_of = |id: &i64| rows[rows.partition_point(|r| r.0 < *id)].1;
         let vers: Vec<i64> = built.ids.iter().map(ver_of).collect();
@@ -6549,3 +6577,7 @@ mod grown;
 #[cfg(all(test, unix))]
 #[path = "sqlite_diag.rs"]
 mod diag;
+
+#[cfg(test)]
+#[path = "sqlite_onebit_tests.rs"]
+mod onebit_tests;

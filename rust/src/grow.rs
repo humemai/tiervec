@@ -15,12 +15,12 @@ pub(crate) mod delta;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 
-use crate::build::level_of;
+use crate::build::{counted, level_of};
 use crate::error::Error;
 use crate::graph::{self, Scratch, SearchParams};
 use crate::rows::{GROW_CHUNK_ROWS, Rows};
 use crate::segment::{Metric, Segment, Sq8};
-use crate::sq8mean::quantize_about;
+use crate::sq8mean::{MeanSum, quantize_about};
 use crate::sync::{Arc, Cell};
 use crate::writer::Edges0;
 
@@ -37,6 +37,9 @@ pub(crate) fn takes(seg: &Segment) -> bool {
         && seg.versions.is_some()
         && i.n > 0
 }
+
+/// the rows whose mean stands for that of a flat graph when its entry is picked
+const ENTRY_SAMPLE: usize = 2048;
 
 /// the rows of a segment as construction reads them, decoded once per step
 struct Decoded(HashMap<u32, Arc<[f32]>>);
@@ -62,6 +65,7 @@ impl Decoded {
 }
 
 fn distance(seg: &Segment, a: &[f32], b: &[f32]) -> f32 {
+    counted(1);
     match seg.info.metric {
         Metric::L2 => (seg.kernel.l2)(a, b),
         Metric::Cosine => 1.0 - (seg.kernel.dot)(a, b),
@@ -281,6 +285,7 @@ impl Segment {
                 Some(self.cmp(o))
             }
         }
+        counted(1);
         let d = distance(from);
         let mut seen = std::collections::HashSet::from([from]);
         let mut todo = BinaryHeap::from([Reverse(At(d, from))]);
@@ -293,6 +298,7 @@ impl Segment {
                 if !seen.insert(x) {
                     continue;
                 }
+                counted(1);
                 let d = distance(x);
                 if found.len() < ef || found.peek().is_some_and(|w| d < w.0) {
                     todo.push(Reverse(At(d, x)));
@@ -311,7 +317,7 @@ impl Segment {
     }
 
     /// the link from `x` to the row `o` at one layer, with the prune of a full list (`GraphBuilder::add_reverse`)
-    fn add_link(&mut self, cache: &mut Decoded, x: u32, l: usize, o: u32) {
+    fn add_link(&mut self, cache: &mut Decoded, x: u32, l: usize, o: u32, pruned: usize) {
         let max = if l == 0 { 2 } else { 1 } * self.info.m as usize;
         if self.list(x, l).contains(&o) {
             return;
@@ -321,7 +327,12 @@ impl Segment {
         if list.len() > max {
             let from = cache.get(self, x);
             let near = ranked(self, cache, &from, &list);
-            list = select(self, cache, &near, max, true);
+            list = if l == 0 && pruned > 0 {
+                // the rule of DiskANN: back to fewer links than the cap, so that the next back links append with no prune
+                select(self, cache, &near, pruned.min(max), false)
+            } else {
+                select(self, cache, &near, max, true)
+            };
         }
         self.set_list(x, l, &list);
     }
@@ -424,7 +435,11 @@ impl Segment {
             v.resize(end, 0.0);
         }
         for r in n..end {
-            let lv = level_of(self.info.seed, r as u64, self.info.m);
+            let lv = if self.info.flat {
+                0
+            } else {
+                level_of(self.info.seed, r as u64, self.info.m)
+            };
             self.level.push(lv as u8);
             if lv == 0 {
                 self.up_idx.push(-1);
@@ -460,6 +475,70 @@ impl Segment {
     #[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // the SQLite adapter
     fn slot_width(&self) -> usize {
         self.grown.as_ref().map_or(0, Rows::width)
+    }
+
+    /// Where the walks of a growth of a flat graph start: every one of them starts at the entry, and from a row that leads to no visible row
+    /// they would find too few rows and scan all of them. That is the entry while it keeps such a link and the growth does not take it, else
+    /// one of the rows that it linked to (`before`), else the first row that does. `None` when no row does.
+    pub(crate) fn walk_start(
+        &self,
+        before: &[u32],
+        taken: &dyn Fn(usize) -> bool,
+        dead: &dyn Fn(usize) -> bool,
+    ) -> Option<usize> {
+        let live = |r: usize| !taken(r) && !dead(r);
+        let leads = |r: usize| !taken(r) && self.links0(r).iter().any(|&x| live(x as usize));
+        std::iter::once(self.info.entry_row)
+            .chain(before.iter().map(|&x| x as usize).filter(|&r| live(r)))
+            .find(|&r| leads(r))
+            .or_else(|| (0..self.info.n).find(|&r| live(r) && leads(r)))
+    }
+
+    /// The entry of a flat graph (`graph.flat`), picked again as rows come and go: of a sample of the rows that are not hidden, the one
+    /// nearest (squared L2) to their mean, and from there down the links of layer 0 while a linked row is nearer. A build takes the nearest
+    /// of all rows to the mean of all, which is two passes over the graph.
+    fn pick_entry(&mut self, cache: &mut Decoded, hidden: &[u64]) {
+        let live = |r: &usize| hidden[r >> 6] >> (r & 63) & 1 == 0;
+        // a row with no link of its own would be all that a search finds
+        let leads = |r: &usize| live(r) && !self.links0(*r).is_empty();
+        let visible = (0..self.info.n).filter(leads).count();
+        if visible == 0 {
+            return;
+        }
+        let step = (visible / ENTRY_SAMPLE).max(1);
+        let sample: Vec<usize> = (0..self.info.n).filter(leads).step_by(step).collect();
+        let mut sum = MeanSum::new(self.info.dim);
+        for &r in &sample {
+            sum.add(&cache.get(self, r as u32));
+        }
+        let mean = sum.mean();
+        let far = |v: &[f32]| -> f32 {
+            counted(1);
+            v.iter().zip(&mean).map(|(a, b)| (a - b) * (a - b)).sum()
+        };
+        let mut best = (f32::INFINITY, sample[0]);
+        for &r in &sample {
+            let d = far(&cache.get(self, r as u32));
+            if d < best.0 {
+                best = (d, r);
+            }
+        }
+        loop {
+            let from = best.1;
+            for &x in self.links0(from) {
+                if leads(&(x as usize)) {
+                    let d = far(&cache.get(self, x));
+                    if d < best.0 {
+                        best = (d, x as usize);
+                    }
+                }
+            }
+            if best.1 == from {
+                break;
+            }
+        }
+        self.info.entry_row = best.1;
+        cache.trim();
     }
 
     /// Gives every row that is not hidden and that no layer 0 list leads to a link from a near row: a pruned or a replaced list can have held
@@ -536,6 +615,7 @@ impl Segment {
         dead: &[u64],
         ef: usize,
         records: Option<&crate::rabitq::records::OneBit>,
+        pruned: usize,
         tick: &dyn Fn(u64) -> Result<(), Error>,
     ) -> Result<(Segment, Vec<u32>), Error> {
         let Some(q) = self.sq8.as_ref().filter(|_| takes(self)) else {
@@ -608,10 +688,21 @@ impl Segment {
         // that ends on it has to get on from it, or it finds that row alone and scans every row
         if !reused.is_empty() {
             let mut gone = vec![0u64; end.div_ceil(64)];
+            // the links of the entry of a flat graph, before this growth takes any away
+            let before = match out.info.flat {
+                true => out.links0(out.info.entry_row).to_vec(),
+                false => Vec::new(),
+            };
             for &r in &reused {
                 gone[r as usize >> 6] |= 1 << (r & 63);
             }
             out.unlink(&gone);
+            if out.info.flat {
+                let taken = |r: usize| gone[r >> 6] >> (r & 63) & 1 != 0;
+                out.info.entry_row = out
+                    .walk_start(&before, &taken, &is_dead)
+                    .unwrap_or(at[0] as usize);
+            }
         }
         let mut cache = Decoded(HashMap::new());
         let mut scratch = Scratch::new();
@@ -649,7 +740,7 @@ impl Segment {
                 for y in back {
                     if done[y as usize >> 6] >> (y & 63) & 1 != 0 && out.upper(y, l).contains(&row)
                     {
-                        out.add_link(&mut cache, row, l, y);
+                        out.add_link(&mut cache, row, l, y, pruned);
                     }
                 }
                 up.extend(chosen.into_iter().map(|x| (x, l)));
@@ -673,6 +764,9 @@ impl Segment {
             }
             // layer 0: the walk of a search, which sees the rows that are linked
             out.info.n = linked;
+            if pruned > 0 {
+                scratch.record_expanded(true);
+            }
             // the rows that the walk picked, by their distance on the codes; none of them is read as fp32 for it
             let walked = graph::search_found(
                 &out,
@@ -684,9 +778,11 @@ impl Segment {
                 true,
             );
             out.info.n = end;
+            let expanded = scratch.record_expanded(false);
             // a segment with few rows is scanned, which also finds the rows that are not linked yet
             let new = |x: u32| (x as usize) < linked && x != row;
-            let near = match walked {
+            let scored_on_codes = matches!(walked, graph::Found::Codes { .. });
+            let mut near = match walked {
                 graph::Found::Codes { rows, d, .. } => {
                     let mut near: Vec<(f32, u32)> =
                         d.into_iter().zip(rows).filter(|&(_, x)| new(x)).collect();
@@ -704,18 +800,42 @@ impl Segment {
                     ranked(&out, &mut cache, &from, &found)
                 }
             };
-            let chosen = select(&out, &mut cache, &near, m, false);
+            if pruned > 0 {
+                // and the rows that the walk expanded on its way, which give the long links
+                let have: std::collections::HashSet<u32> = near.iter().map(|x| x.1).collect();
+                let more: Vec<u32> = expanded
+                    .into_iter()
+                    .filter(|&x| new(x) && !have.contains(&x))
+                    .filter(|&x| hidden[x as usize >> 6] >> (x & 63) & 1 == 0)
+                    .collect();
+                // scored as `near` was, so that the two sort on one scale: a walk on the codes scores from `v` itself, and under cosine
+                // divides by the length of the decoded row, which the decoded row against itself does not
+                if scored_on_codes {
+                    counted(more.len() as u64);
+                    let to = graph::code_distances(&out, v, &mut scratch);
+                    near.extend(more.iter().map(|&x| (to(x), x)));
+                } else {
+                    let from = cache.get(&out, row);
+                    near.extend(ranked(&out, &mut cache, &from, &more));
+                }
+                near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            }
+            let forward = match pruned {
+                0 => m,
+                r => r.min(2 * m),
+            };
+            let chosen = select(&out, &mut cache, &near, forward, false);
             out.set_links0(row, &chosen);
             for y in back {
-                out.add_link(&mut cache, row, 0, y);
+                out.add_link(&mut cache, row, 0, y, pruned);
             }
             for &x in &chosen {
-                out.add_link(&mut cache, x, 0, row);
+                out.add_link(&mut cache, x, 0, row, pruned);
             }
             done[row as usize >> 6] |= 1 << (row & 63);
             for (x, l) in up {
                 if l <= usize::from(out.level[x as usize]) {
-                    out.add_link(&mut cache, x, l, row);
+                    out.add_link(&mut cache, x, l, row, pruned);
                 }
             }
             linked = linked.max(row as usize + 1);
@@ -723,6 +843,9 @@ impl Segment {
                 out.info.max_level = lv;
                 out.info.entry_row = row as usize;
             }
+        }
+        if out.info.flat {
+            out.pick_entry(&mut cache, &hidden);
         }
         out.link_orphans(&mut cache, &hidden, &mut scratch, &params);
         tick(added.len() as u64)?;

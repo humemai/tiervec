@@ -653,6 +653,17 @@ impl TieredIndex {
                 }
             }
         }
+        // a mixed directory opens (a release without the flat form seals layered segments beside flat ones), and merges build the configured form
+        if !parts.is_empty()
+            && parts
+                .iter()
+                .all(|p| p.segment.info().flat != cfg.graph.flat)
+        {
+            return Err(Error::Mismatch(format!(
+                "the segments were made with graph.flat {}, and this configuration has {}; open the index with the form that it was made with",
+                !cfg.graph.flat, cfg.graph.flat
+            )));
+        }
         if cfg.grows() {
             parts.iter_mut().for_each(|p| p.segment.cut_to_grow());
         }
@@ -851,6 +862,21 @@ impl TieredIndex {
     /// rows, and the slots of the active and of the frozen tail (`bytesHeld` of Java).
     pub fn bytes_held(&self) -> u64 {
         Self::held_by(&lock(&self.write))
+    }
+
+    /// The rows of the sealed graphs, their layer 0 links and the longest list (measurements only, feature `dist-count`).
+    #[cfg(feature = "dist-count")]
+    #[doc(hidden)]
+    pub fn link_stats(&self) -> (u64, u64, u64) {
+        let w = lock(&self.write);
+        let (mut rows, mut links, mut most) = (0, 0, 0);
+        for p in w.segs.iter() {
+            for r in 0..p.segment.info().n {
+                let len = p.segment.links0(r).len() as u64;
+                (rows, links, most) = (rows + 1, links + len, most.max(len));
+            }
+        }
+        (rows, links, most)
     }
 
     fn held_by(w: &Writer) -> u64 {

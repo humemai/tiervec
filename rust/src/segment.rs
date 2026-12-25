@@ -248,6 +248,8 @@ pub struct SegmentInfo {
     pub sq8_only: bool,
     /// the bits of the RaBitQ codes that the segment carries and that its walk runs on (footer flag bits 4 to 7), 0 for none
     pub rabitq_bits: u8,
+    /// the graph has no upper layers and its entry is the row nearest to the mean (`graph.flat`, footer flag bit 8)
+    pub flat: bool,
     pub entry_row: usize,
     pub max_level: usize,
     pub sections: Vec<Section>,
@@ -644,6 +646,12 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
             "a mean of SQ8 codes without the codes",
         ));
     }
+    if le_u32(&f, 48) & (1 << 8) != 0 && n > 0 && max_level != 0 {
+        return Err(Error::corrupt(
+            "FOOTER",
+            "a flat graph with a top level above 0",
+        ));
+    }
     Ok(SegmentInfo {
         major,
         minor,
@@ -671,6 +679,7 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
         external,
         sq8_only,
         rabitq_bits,
+        flat: le_u32(&f, 48) & (1 << 8) != 0,
         entry_row: entry_row.max(0) as usize,
         max_level: max_level.max(0) as usize,
         sections,

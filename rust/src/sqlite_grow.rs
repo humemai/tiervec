@@ -376,10 +376,17 @@ impl SqliteIndex {
         }
         let ef = self.cfg.graph.ef_construction as usize;
         let (mut grown, taken) = segment
-            .grow(&added, &hidden, ef, None, &|_| {
-                during_build();
-                self.build_tick()
-            })
+            .grow(
+                &added,
+                &hidden,
+                ef,
+                None,
+                self.cfg.graph.pruned() as usize,
+                &|_| {
+                    during_build();
+                    self.build_tick()
+                },
+            )
             .map_err(|e| match e {
                 crate::error::Error::Closed => SqliteError::Stopped,
                 e => e.into(),

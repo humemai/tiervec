@@ -39,6 +39,8 @@ sqlite = ["dep:rusqlite", "rusqlite/limits"]
 sqlite-bundled = ["sqlite", "rusqlite/bundled", "rusqlite/hooks"]
 # tests only: named kill points inside a publish (src/sqlite.rs, `kill_point!`); no host enables it
 kill-points = ["sqlite"]
+# tests only (issue #752): the defaults are one flat graph under the link rule of DiskANN, so that the whole suite runs on that form
+vamana-on = []
 # measurements only: graph construction counts its distances (src/build.rs, `distances`)
 dist-count = []
 # measurements only: the walk of one graph counts its expanded rows and distances (src/graph.rs, `walk_counts`)
@@ -122,3 +124,8 @@ required-features = ["sqlite-bundled"]
 [[example]]
 name = "loadmem747"
 required-features = ["sqlite-bundled"]
+
+# research only (issue #752): distances of one graph form (examples/vamana_count.rs)
+[[example]]
+name = "vamana_count"
+required-features = ["dist-count", "walk-count"]

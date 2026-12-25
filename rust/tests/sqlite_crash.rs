@@ -41,11 +41,14 @@ fn config() -> Config {
 }
 
 /// the loop's configuration, or the same with one graph that grows (`MergeMode::Grow`, which needs codes alone)
-fn loop_config(grow: bool) -> Config {
+fn loop_config(grow: bool, flat: bool) -> Config {
     let mut c = config();
     if grow {
         (c.graph.sq8, c.graph.sq8_only) = (true, true);
         c.merge_mode = tiervec::MergeMode::Grow;
+    }
+    if flat {
+        (c.graph.flat, c.graph.alpha, c.graph.pruned_degree) = (true, 1.2, 24);
     }
     c
 }
@@ -80,7 +83,10 @@ fn child_loops() {
         .parse()
         .unwrap();
     let mut c = open_db(&path);
-    let config = loop_config(std::env::var_os("TIERVEC_CHILD_GROW").is_some());
+    let config = loop_config(
+        std::env::var_os("TIERVEC_CHILD_GROW").is_some(),
+        std::env::var_os("TIERVEC_CHILD_FLAT").is_some(),
+    );
     let ix = if first == 0 {
         SqliteIndex::create(&c, "v", DIM, Metric::L2, config).unwrap()
     } else {
@@ -105,13 +111,13 @@ fn child_loops() {
     }
 }
 
-fn check(path: &PathBuf, reported: i64, grow: bool) -> i64 {
+fn check(path: &PathBuf, reported: i64, grow: bool, flat: bool) -> i64 {
     let c = open_db(path);
     let check: String = c
         .query_row("PRAGMA integrity_check", [], |r| r.get(0))
         .unwrap();
     assert_eq!(check, "ok");
-    let ix = SqliteIndex::open(&c, "v", loop_config(grow)).unwrap();
+    let ix = SqliteIndex::open(&c, "v", loop_config(grow, flat)).unwrap();
     let len = ix.len(&c).unwrap();
     // step `reported` was committed (its line is printed after the commit); step `reported + 1` may be, when the kill came after its commit
     let steps = [reported + 1, reported + 2]
@@ -171,18 +177,24 @@ fn check(path: &PathBuf, reported: i64, grow: bool) -> i64 {
 #[test]
 #[cfg_attr(miri, ignore = "starts a process")]
 fn kills_leave_a_database_that_a_commit_or_nothing_host_would_hold() {
-    kill_loop(false);
+    kill_loop(false, false);
 }
 
 #[test]
 #[cfg_attr(miri, ignore = "starts a process")]
 fn kills_leave_a_database_of_a_grown_graph_that_a_commit_or_nothing_host_would_hold() {
-    kill_loop(true);
+    kill_loop(true, false);
 }
 
-fn kill_loop(grow: bool) {
+#[test]
+#[cfg_attr(miri, ignore = "starts a process")]
+fn kills_leave_a_database_of_a_flat_graph_that_a_commit_or_nothing_host_would_hold() {
+    kill_loop(true, true);
+}
+
+fn kill_loop(grow: bool, flat: bool) {
     let path = std::env::temp_dir().join(format!(
-        "tiervec-sqlite-crash-{}-{grow}.db",
+        "tiervec-sqlite-crash-{}-{grow}-{flat}.db",
         std::process::id()
     ));
     let clean = || {
@@ -200,6 +212,9 @@ fn kill_loop(grow: bool) {
         let mut command = Command::new(&exe);
         if grow {
             command.env("TIERVEC_CHILD_GROW", "1");
+        }
+        if flat {
+            command.env("TIERVEC_CHILD_FLAT", "1");
         }
         let mut child = command
             .args(["--exact", "child_loops", "--ignored", "--nocapture"])
@@ -225,7 +240,7 @@ fn kill_loop(grow: bool) {
                 reported = n.parse().unwrap();
             }
         }
-        steps = check(&path, reported, grow);
+        steps = check(&path, reported, grow, flat);
     }
     if grow {
         assert!(

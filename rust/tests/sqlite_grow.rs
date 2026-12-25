@@ -40,6 +40,15 @@ fn config(mode: MergeMode) -> Config {
     c
 }
 
+/// `config(Grow)` as one flat graph (`graph.flat`) under the link rule of DiskANN, with at most `pruned` links after a prune
+fn flat(pruned: u32) -> Config {
+    let mut c = config(MergeMode::Grow);
+    c.graph.flat = true;
+    c.graph.alpha = 1.2;
+    c.graph.pruned_degree = pruned;
+    c
+}
+
 struct Db(PathBuf);
 
 impl Db {
@@ -88,15 +97,18 @@ struct World {
 
 impl World {
     fn new(name: &str, hosted: bool, mode: MergeMode) -> World {
+        World::with(name, hosted, config(mode))
+    }
+
+    fn with(name: &str, hosted: bool, config: Config) -> World {
         let db = Db::new(&format!("{name}-{hosted}"));
         let conn = db.open();
         let ix = if hosted {
             conn.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)")
                 .unwrap();
-            SqliteIndex::create_over(&conn, "x", "h", "v", DIM, Metric::Cosine, config(mode))
-                .unwrap()
+            SqliteIndex::create_over(&conn, "x", "h", "v", DIM, Metric::Cosine, config).unwrap()
         } else {
-            SqliteIndex::create(&conn, "x", DIM, Metric::Cosine, config(mode)).unwrap()
+            SqliteIndex::create(&conn, "x", DIM, Metric::Cosine, config).unwrap()
         };
         World {
             hosted,
@@ -993,4 +1005,42 @@ fn a_compaction_writes_only_the_chunks_that_growths_changed() {
     let db = w.db.open();
     let ix = SqliteIndex::open(&db, "x", config(MergeMode::Grow)).unwrap();
     w.check(&db, &ix);
+}
+
+/// One flat graph grows under writes and deletes, a second connection and a reopened handle read it, and a handle whose settings would make
+/// links by another rule is refused and changes nothing.
+#[test]
+fn a_flat_graph_grows_is_read_anew_and_keeps_its_link_rule() {
+    for hosted in [true, false] {
+        let mut w = World::with("flat", hosted, flat(12));
+        for id in 0..600 {
+            w.put(id, id as u64);
+        }
+        assert!(w.ix.seal(&w.conn).unwrap());
+        let made = w.fingerprint();
+        assert!(
+            made.contains(";graph.flat=true;graph.prunedDegree=12;"),
+            "{made}"
+        );
+        let reader = w.db.open();
+        let second = SqliteIndex::open(&reader, "x", flat(12)).unwrap();
+        w.check(&reader, &second);
+        w.churn(12, 60, 3);
+        assert!(w.fingerprint().contains(";deltas="));
+        w.check(&reader, &second);
+        let third = SqliteIndex::open(&reader, "x", flat(12)).unwrap();
+        w.check(&reader, &third);
+        for other in [flat(10), flat(0), config(MergeMode::Grow)] {
+            let Err(e) = SqliteIndex::open(&reader, "x", other) else {
+                panic!("a graph of another link rule opened");
+            };
+            let e = e.to_string();
+            assert!(
+                e.contains("was made with") && e.contains("graph.prunedDegree=12"),
+                "{e}"
+            );
+        }
+        w.churn(3, 60, 1);
+        w.check(&reader, &third);
+    }
 }

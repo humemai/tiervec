@@ -249,7 +249,10 @@ impl Reuse {
 /// whether the graph of a segment can be copied and grown for `now`: the same shape (the codes can be remade)
 pub(crate) fn same_graph(built: &Segment, now: &GraphParams) -> bool {
     let i = built.info();
-    i.m == now.m && i.ef_construction == now.ef_construction && i.alpha == now.alpha
+    i.m == now.m
+        && i.ef_construction == now.ef_construction
+        && i.alpha == now.alpha
+        && i.flat == now.flat
 }
 
 impl TieredIndex {
@@ -493,6 +496,8 @@ impl TieredIndex {
                     sq8: how.sq8,
                     seed: info.seed,
                     outside_draws: cfg.graph.outside_draws,
+                    flat: info.flat,
+                    pruned_degree: cfg.graph.pruned_degree,
                     fp16: cfg.graph.fp16,
                     sq8_only: cfg.graph.sq8_only,
                     rabitq_bits: cfg.graph.rabitq_bits,

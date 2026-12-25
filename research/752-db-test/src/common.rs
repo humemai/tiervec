@@ -36,14 +36,28 @@ struct Maint {
     stop: Arc<AtomicBool>,
     /// held while a save runs, so that no `bk_maintain` runs beside it
     gate: Arc<Mutex<()>>,
+    /// raised while the writer waits for the gate: std's lock is not fair, and the thread would take it again and again
+    wanted: Arc<AtomicBool>,
     h: Option<JoinHandle<Result<(), String>>>,
 }
 impl Maint {
+    /// The gate, ahead of the thread's next step.
+    fn hold(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.wanted.store(true, Relaxed);
+        let guard = self.gate.lock().unwrap();
+        self.wanted.store(false, Relaxed);
+        guard
+    }
     fn start(idx: Arc<Index>) -> Maint {
         let (stop, gate) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(())));
-        let (s, g) = (stop.clone(), gate.clone());
+        let wanted = Arc::new(AtomicBool::new(false));
+        let (s, g, w) = (stop.clone(), gate.clone(), wanted.clone());
         let h = std::thread::spawn(move || {
             while !s.load(Relaxed) {
+                if w.load(Relaxed) {
+                    std::thread::sleep(Duration::from_micros(100));
+                    continue;
+                }
                 let did = {
                     let _g = g.lock().unwrap();
                     idx.maintain(20_000).map_err(|e| e.to_string())?
@@ -57,6 +71,7 @@ impl Maint {
         Maint {
             stop,
             gate,
+            wanted,
             h: Some(h),
         }
     }
@@ -499,7 +514,7 @@ impl Common {
             fs::create_dir_all(&tmp)?;
             let data = tmp.join("data");
             {
-                let _g = self.maint.as_ref().map(|m| m.gate.lock().unwrap());
+                let _g = self.maint.as_ref().map(Maint::hold);
                 live.idx.save(data.to_str().ok_or("path")?)?;
             }
             let mut sums = String::new();
@@ -671,7 +686,7 @@ impl Engine for Common {
         if let Some(live) = &self.live
             && self.adapter.caps.maintain
         {
-            let _g = self.maint.as_ref().map(|m| m.gate.lock().unwrap());
+            let _g = self.maint.as_ref().map(Maint::hold);
             while live.idx.maintain(20_000)? {}
         }
         Ok(())

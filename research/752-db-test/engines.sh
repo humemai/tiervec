@@ -8,7 +8,7 @@ engine_args() {
   local d3='{"repr":"scalar","bits":8,"rerank":"none","R":28,"max_degree":32,"L_build":100,"alpha":1.2,"scalar_std":2.0}'
   case $1 in
     none) ARGS=(--mode none) ;;
-    tiervec-own) ARGS=(--mode own) ;;
+    tiervec-own) ARGS=(--mode own --params "${PARAMS_tiervec:-$tv}") ;;
     tiervec-common) ARGS=(--mode common --adapter "$rust/libbk_tiervec.so" --params "${PARAMS_tiervec:-$tv}") ;;
     faiss) ARGS=(--mode common --adapter "$adapters/faiss/build/libbk_faiss.so"
       --params "${PARAMS_faiss:-{\"index\":\"hnswsq\",\"M\":16,\"rerank_k\":0,\"ef_construction\":200\}}") ;;

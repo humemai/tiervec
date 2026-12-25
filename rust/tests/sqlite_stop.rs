@@ -202,6 +202,17 @@ impl T {
         self.trap.lock().unwrap().fired.is_some()
     }
 
+    /// the image parts and the parts of chunks of no segment
+    fn staged_rows(&self) -> i64 {
+        self.c
+            .query_row(
+                "SELECT (SELECT count(*) FROM i_tv_img WHERE seg NOT IN (SELECT id FROM i_tv_seg)) + (SELECT count(*) FROM i_tv_chunk WHERE id NOT IN (SELECT chunk FROM i_tv_ref WHERE seg IN (SELECT id FROM i_tv_seg)))",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
     fn unnamed_images(&self) -> i64 {
         self.c
             .query_row(
@@ -267,11 +278,12 @@ fn a_seal_that_is_stopped_leaves_the_tail_as_it_was() {
 
 #[test]
 fn a_staging_that_is_stopped_leaves_parts_that_the_next_one_deletes() {
-    let t = T::new("stage", MergeMode::Insert, true, 6000);
+    let t = T::new("stage", MergeMode::Insert, true, 20_000);
     let mut plan = t.ix.prepare_seal(&t.c).unwrap().unwrap();
-    // the first check of the staging is that of the cleanup, then one comes before each part
-    t.stop_at("stage", 4, || t.ix.stage_seal(&t.c, &mut plan));
-    assert!(t.unnamed_images() >= 2, "{}", t.unnamed_images());
+    // the first check of the staging is that of the cleanup, then one comes before each part of the chunk of codes and of the image
+    t.stop_at("stage", 5, || t.ix.stage_seal(&t.c, &mut plan));
+    // parts of the chunks of codes that no segment names yet, and after them parts of the image
+    assert!(t.staged_rows() >= 2, "{}", t.staged_rows());
     assert!(t.ix.stage_seal(&t.c, &mut plan).unwrap());
     assert!(t.ix.publish(&t.c, &plan).unwrap());
     assert_eq!(t.unnamed_images(), 0);

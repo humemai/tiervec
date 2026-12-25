@@ -734,8 +734,15 @@ case "$KIND_OF_OUT" in
             d="$HERE/results/$s-write"
             [ -f "$d/RAN" ] && [ "$(cat "$d/LINE")" = "$(setting_line "$s")" ] || refuse "$s-write has no run with the present pins"
         done
-        : > "$R/aging.tsv" # the aging runs of those settings: setting, core type, result folder
+        : > "$R/repeats.tsv" # the further write runs of those settings (README, close settings): setting, core type, result folder
+        : > "$R/aging.tsv" # the aging runs of those settings: the same columns
         for s in "${read_names[@]}"; do
+            for d in "$HERE/results/$s-write-"[pe]-r[2-5]; do
+                [ -f "$d/RAN" ] || continue
+                c="${d%-r[2-5]}"; c="${c##*-}"
+                [ "$(cat "$d/LINE")" = "$(setting_line "$s" "$c")" ] || { echo "${d##*/}: made with other pins or another setting, left out" | tee -a "$R/console.txt"; continue; }
+                printf '%s\t%s\t%s\n' "$s" "$c" "${d##*/}" >> "$R/repeats.tsv"
+            done
             for d in "$HERE/results/$s-aging-"[pe]-r[1-3]; do
                 [ -f "$d/RAN" ] || continue
                 c="${d%-r[1-3]}"; c="${c##*-}"
@@ -752,7 +759,7 @@ case "$KIND_OF_OUT" in
             grep -q '^[^#]' "$t" 2> /dev/null || refuse "$t has no figures: the version tests come first" 2
             cp "$t" "$R/"
         done
-        uv run --no-project python -I -B "$HERE/pick.py" settings "$R/settings-all.tsv" "$HERE/results" "$R/picked.tsv" tiervec-aging.tsv tiervec-1m.tsv versions.tsv "$TIERVEC_ENTER" /dev/null "$R/aging.tsv" 2>&1 | tee -a "$R/console.txt" || fail pick
+        uv run --no-project python -I -B "$HERE/pick.py" settings "$R/settings-all.tsv" "$HERE/results" "$R/picked.tsv" tiervec-aging.tsv tiervec-1m.tsv versions.tsv "$TIERVEC_ENTER" "$R/repeats.tsv" "$R/aging.tsv" 2>&1 | tee -a "$R/console.txt" || fail pick
         pins > "$R/PINS"; cat "$R/picked.tsv" ;;
     pick-1m)
         picked_is_current || refuse "run OUT=pick first"

@@ -9,9 +9,9 @@ The rule: among the settings that meet every limit, the lowest geometric mean of
 the one listed first. (The rule of the first round took the lowest CPU alone. It gave FAISS a weak graph that needed three times the search time at
 1,000,000 rows.) A library none of whose settings meets every limit still enters: among its runs that got to the end without a deleted row or a
 failed maintenance, those whose lowest recall is within 0.005 of the highest, by the same geometric mean; without such a run, its first setting.
-The kit's pick reads one run of each name of second.tsv, the second settings pass (<name>-write, made with the final program). A name that ends in
+The kit's pick reads the runs of each name of second.tsv, the second settings pass (<name>-write, made with the final program), and their repeats. A name that ends in
 -t1 is a setting run with 1 thread; a picked one is written to threads.txt beside picked.tsv, and its main runs take 1 thread too. The result lines
-must have result_version 3. The program can also take repeats (repeats.tsv: setting, core type, folder), which the kit gives none of. A pick compares the runs of one core type only, the usual one, and takes for each setting the median of
+must have result_version 3. The program also takes repeats (repeats.tsv: setting, core type, folder; <name>-write-<p|e>-r<2..5>), which close settings get (README). A pick compares the runs of one core type only, the usual one, and takes for each setting the median of
 its valid runs (those that got to the end without a deleted row or a failed maintenance): median back-to-back search p50 and median CPU. A setting
 meets every limit when more than half of its runs do, one that did not get to the end counted as not. The two best settings of each library are
 printed for each core type that has runs, with a note when they differ between the two; the other core type never changes the pick.

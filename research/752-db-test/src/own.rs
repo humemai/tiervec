@@ -6,7 +6,7 @@ use bakeoff_stream::Res;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -17,7 +17,8 @@ const DEFAULT_PARAMS: &str = r#"{"graph.sq8": true, "graph.sq8Only": true, "merg
 
 struct Maint {
     stop: Arc<AtomicBool>,
-    idle: Arc<AtomicBool>,
+    /// passes in a row that found nothing to do
+    idle: Arc<AtomicU64>,
     error: Arc<Mutex<Option<String>>>,
     h: Option<JoinHandle<()>>,
 }
@@ -26,23 +27,23 @@ impl Maint {
         let c = db::open(&db::file(&cfg.dir), cfg.sync, true)?;
         let (stop, idle) = (
             Arc::new(AtomicBool::new(false)),
-            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicU64::new(0)),
         );
         let error = Arc::new(Mutex::new(None));
         let (s, i, e) = (stop.clone(), idle.clone(), error.clone());
         let h = std::thread::spawn(move || {
             while !s.load(Relaxed) {
                 match ix.maintain(&c) {
-                    Ok(m) if m.sealed + m.merged + m.settled > 0 => i.store(false, Relaxed),
+                    Ok(m) if m.sealed + m.merged + m.settled > 0 => i.store(0, Relaxed),
                     Ok(_) => {
-                        i.store(true, Relaxed);
+                        i.fetch_add(1, Relaxed);
                         std::thread::sleep(Duration::from_millis(20));
                     }
                     // another writer held the lock too long: try again
                     Err(x)
                         if x.to_string().contains("locked") || x.to_string().contains("busy") =>
                     {
-                        i.store(false, Relaxed);
+                        i.store(0, Relaxed);
                         std::thread::sleep(Duration::from_millis(5));
                     }
                     Err(x) => {
@@ -414,17 +415,12 @@ impl Engine for Tiervec {
             std::thread::sleep(Duration::from_millis(20));
         }
         if let Some(c) = &self.cur {
-            // idle twice in a row, a moment apart: nothing left to seal, merge or settle
-            let mut idle = 0;
-            while idle < 2 {
-                c.maint.idle.store(false, Relaxed);
-                std::thread::sleep(Duration::from_millis(25));
+            // two passes in a row with nothing to seal, merge, or settle, the second one begun after this: counted, not sampled, so that no
+            // length of a pass keeps it from being seen
+            c.maint.idle.store(0, Relaxed);
+            while c.maint.idle.load(Relaxed) < 2 {
+                std::thread::sleep(Duration::from_millis(5));
                 c.maint.check()?;
-                idle = if c.maint.idle.load(Relaxed) {
-                    idle + 1
-                } else {
-                    0
-                };
             }
         }
         Ok(())

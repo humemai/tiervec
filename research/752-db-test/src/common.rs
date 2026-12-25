@@ -788,10 +788,12 @@ struct Publishing {
 }
 impl Drop for Publishing {
     fn drop(&mut self) {
-        if let Some(h) = self.h.take()
-            && let Ok(Err(e)) = h.join()
-        {
-            eprintln!("publishing a save failed: {e}");
+        if let Some(h) = self.h.take() {
+            match h.join() {
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => crate::engine::maint_failed(&format!("publishing a save: {e}")),
+                Err(_) => crate::engine::maint_failed("publishing a save panicked"),
+            }
         }
     }
 }

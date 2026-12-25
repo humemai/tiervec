@@ -42,6 +42,7 @@ need_throttle() { [ -r "$THROTTLE" ] || { say "MISSING $THROTTLE: heat throttlin
 # engines.tsv holds the library test's picks: a difference stops the label
 picks() {
     local rc=0
+    [ "$(cat "$CARGO_TARGET_DIR/onegraph" 2> /dev/null)" = "$ONEGRAPH_SHA" ] || { say "ONEGRAPH_SHA is not the one that was built: run the label build"; exit 4; }
     uv run --no-project python -I "$SRC/picks.py" check "$ENGINES_FILE" 2>&1 | tee -a "$R/console.txt" || rc=$?
     [ "$rc" != 4 ] || say "engines.tsv or the adapters are not those of the library test"
     [ "$rc" = 0 ] || { say "picks.py check: exit $rc"; exit 4; }
@@ -149,6 +150,7 @@ build)
     rm -rf "$WORK/src-$SHA/rust" "$WORK/src-$SHA/research/338-vector-manifest"
     git -C "$WORK/src-$SHA" checkout -q "$ONEGRAPH_SHA" -- rust research/338-vector-manifest
     TIERVEC_COMMIT="$ONEGRAPH_SHA" FAISS_ROOT="$WORK/faiss" bash "$SRC/kit.sh" build >> "$R/console.txt" 2>&1
+    echo "$ONEGRAPH_SHA" > "$CARGO_TARGET_DIR/onegraph"
     [ -z "$SEGTWO_SHA" ] || beside "$SEGTWO_SHA" "$SRC2" "$SEGTWO_TARGET_DIR"
     [ -z "$VAMANA_SHA" ] || beside "$VAMANA_SHA" "$SRC3" "$VAMANA_TARGET_DIR"
     picks

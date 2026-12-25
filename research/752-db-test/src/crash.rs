@@ -430,6 +430,7 @@ pub fn killtest(a: &Args, rounds: usize) -> Res<Value> {
 
 pub fn killtest_cmd(a: &Args) -> Res<()> {
     let r = killtest(a, a.num("kills", 3)?)?;
+    engine::check_maint()?;
     println!("{r}");
     Ok(())
 }

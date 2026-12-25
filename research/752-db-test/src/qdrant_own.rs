@@ -342,10 +342,12 @@ impl QdrantOwn {
 
 impl Drop for QdrantOwn {
     fn drop(&mut self) {
-        if let Some(h) = self.flushing.as_mut().and_then(|f| f.h.take())
-            && let Ok(Err(e)) = h.join()
-        {
-            crate::engine::maint_failed(&format!("bk_flush: {e}"));
+        if let Some(h) = self.flushing.as_mut().and_then(|f| f.h.take()) {
+            match h.join() {
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => crate::engine::maint_failed(&format!("bk_flush: {e}")),
+                Err(_) => crate::engine::maint_failed("bk_flush panicked"),
+            }
         }
     }
 }

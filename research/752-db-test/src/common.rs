@@ -114,7 +114,8 @@ fn metric(m: &str) -> Res<i32> {
     }
 }
 
-fn new_index(a: &Arc<Adapter>, cfg: &Config, rows: usize) -> Res<Index> {
+/// The params of an adapter for an index of `rows` rows, the same for a new one and a loaded one.
+fn adapter_params(a: &Adapter, cfg: &Config, rows: usize) -> Res<Value> {
     let mut p: Value = serde_json::from_str(&cfg.params)?;
     // room for the stream's growth and the rows added during a rebuild; the library test gives 1.05 of the most live rows
     p["capacity_hint"] = json!(rows + (rows / 4).max(10_000));
@@ -123,6 +124,11 @@ fn new_index(a: &Arc<Adapter>, cfg: &Config, rows: usize) -> Res<Index> {
     if a.caps.name.contains("qdrant") {
         p["dir"] = json!(cfg.dir.join("engine"));
     }
+    Ok(p)
+}
+
+fn new_index(a: &Arc<Adapter>, cfg: &Config, rows: usize) -> Res<Index> {
+    let p = adapter_params(a, cfg, rows)?;
     Ok(a.open(
         cfg.dim as u32,
         metric(&cfg.metric)?,
@@ -436,8 +442,7 @@ impl Common {
         let n: i64 = self
             .r
             .query_row("SELECT count(*) FROM items", [], |r| r.get(0))?;
-        let mut pj: Value = serde_json::from_str(&self.cfg.params)?;
-        pj["capacity_hint"] = json!(n * 2 + 10_000);
+        let pj = adapter_params(&self.adapter, &self.cfg, n as usize)?;
         let idx = self.adapter.load_index(
             p,
             self.cfg.dim as u32,

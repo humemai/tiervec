@@ -56,6 +56,10 @@ def merge(runs):
     out = {}
     for k in runs[0]:
         v = [str(r[k]) for r in runs]
+        # a failure in any run shows as such: the worst count, not the median
+        if k in ("visibility misses", "opens: rows wrong or deleted returned") and v[0] != "n/a":
+            out[k] = str(max(int(x) for x in v))
+            continue
         if len(set(v)) == 1:
             out[k] = v[0]
             continue

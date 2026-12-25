@@ -96,6 +96,19 @@ summary)
     engine="${BASH_REMATCH[1]}" mix="${BASH_REMATCH[2]}"
     [ ! -f "$R/RAN" ] || { say "$OUT has a counted run already"; exit 2; }
     need "$DATA/done" data
+    # the label's core type is the claim's: on a host with two types, every allowed CPU is of it
+    kind=core
+    [ "${BASH_REMATCH[3]}" = p ] || kind=atom
+    if [ -f "/sys/devices/cpu_$kind/cpus" ]; then
+        uv run --no-project python - "$(cat "/sys/devices/cpu_$kind/cpus")" "$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status)" <<'PY' || { say "the job's CPUs are not of the type in the label"; exit 4; }
+import sys
+
+def cpus(spec):
+    return {c for a, _, b in (p.partition("-") for p in spec.split(",")) for c in range(int(a), int(b or a) + 1)}
+
+sys.exit(0 if cpus(sys.argv[2]) <= cpus(sys.argv[1]) else 1)
+PY
+    fi
     rm -f "$R/result.jsonl"
     hostname > "$R/HOST"
     { nproc && grep Cpus_allowed_list /proc/self/status && uname -r; } > "$R/env.txt"

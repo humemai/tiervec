@@ -83,7 +83,10 @@ build)
         git -C "$SRC" archive "$c" "$@" | tar -x -C "$to" || fail "sources at $c"
     }
     export_at "$DRIVER_SHA" "$BUILD/driver" research/752-core-bakeoff research/stream-common
-    export_at "$TIERVEC_COMMIT" "$BUILD/tiervec" rust research/752-core-bakeoff research/stream-common
+    # tiervec's library at its commit, under the adapter of DRIVER_SHA: an older commit has an older adapter, built at another CPU level
+    export_at "$DRIVER_SHA" "$BUILD/tiervec" research/752-core-bakeoff research/stream-common
+    export_at "$TIERVEC_COMMIT" "$BUILD/tiervec-rust" rust
+    mv "$BUILD/tiervec-rust/rust" "$BUILD/tiervec/rust"
     { (cd "$BAKE" && cargo build --release --locked) && (cd "$BAKE/adapters/diskann3" && cargo build --release --locked) &&
         (cd "$BUILD/tiervec/research/752-core-bakeoff/adapters/tiervec" && cargo build --release --locked); } >> "$R/console.txt" 2>&1 || fail "cargo build"
     bash "$BAKE/adapters/check-cpu.sh" "$D" "$DSO" "$TSO" > "$R/cpu.txt" 2>&1 || fail "not built at the common CPU level"

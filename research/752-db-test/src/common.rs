@@ -72,9 +72,9 @@ struct Maint {
     stop: Arc<AtomicBool>,
     /// held while a save runs, so that no `bk_maintain` runs beside it
     gate: Arc<Mutex<()>>,
-    /// raised while the writer waits for the gate: std's lock is not fair, and the thread would take it again and again
+    /// the request that `try_hold` leaves up; it lapses after `WANTED_FOR`
     wanted: Arc<AtomicBool>,
-    /// raised while the writer blocks in `hold`: unlike `wanted` it does not lapse
+    /// raised while the writer blocks in `hold`, and does not lapse: std's lock is not fair, and the thread would take it again and again
     waiting: Arc<AtomicBool>,
     h: Option<JoinHandle<Result<(), String>>>,
 }

@@ -687,7 +687,7 @@ pub unsafe extern "C" fn tv_tier_merge_now(h: *mut TvTier, merged: *mut bool) ->
     })
 }
 
-/// Writes a generation to `dir` (segments, hidden rows, tail, manifest).
+/// Writes a generation to `dir` (segments, hidden rows, tail, manifest) that the Java build can open.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tv_tier_checkpoint(h: *mut TvTier, dir: *const c_char) -> i32 {
     run_ptrs(!h.is_null() && !dir.is_null(), "handle or dir", || {

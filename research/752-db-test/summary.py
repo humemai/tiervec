@@ -101,8 +101,13 @@ def not_counted(r):
             why.append(f"{late} operations of {part} started late because of a read from disk")
     # not asked of a run that gave up itself (it has failed the limits as it is), nor of the baseline without an index (it is paired with
     # vec1, whose exact search gives up at large sizes, and its figures are of memory and bytes)
-    if "pair" in r and not r["pair"]["partner_whole_stream"] and r.get("mode") != "none" and not (r.get("stream") or {}).get("aborted"):
-        why.append(f"its partner {r['pair']['partner']} did not run beside its whole stream")
+    if "pair" in r and r.get("mode") != "none" and not (r.get("stream") or {}).get("aborted"):
+        pair = r["pair"]
+        if not pair["partner_whole_stream"]:
+            why.append(f"its partner {pair['partner']} did not run beside its whole stream")
+        # the two streams are the same length, so a partner that finishes early leaves only a short end
+        elif pair["alone_s"] > max(60.0, 0.05 * pair["stream_wall_s"]):
+            why.append(f"its partner {pair['partner']} ended {pair['alone_s']:.0f} s before its stream of {pair['stream_wall_s']:.0f} s")
     return why
 
 

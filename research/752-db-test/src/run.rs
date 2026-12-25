@@ -640,6 +640,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         None => 0.0,
     };
     let start_wait_to = pair::epoch();
+    let stream_from = Instant::now();
     let phase = Meter::start();
     let mut cls: [Lat; 4] = Default::default();
     let (mut deleted_returned, mut probes, mut not_found) = (0u64, 0u64, 0u64);
@@ -797,7 +798,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         let (whole, alone_s) = p.stream_done(aborted)?;
         let turn_from = pair::epoch();
         let waited = p.rebuild_turn(pair_wait)?;
-        line["pair"] = json!({"partner": p.partner, "partner_whole_stream": whole, "alone_s": alone_s, "waited_before_stream_s": waited_for_start, "waited_before_rebuild_s": waited,
+        line["pair"] = json!({"partner": p.partner, "partner_whole_stream": whole, "alone_s": alone_s, "stream_wall_s": stream_from.elapsed().as_secs_f64(), "waited_before_stream_s": waited_for_start, "waited_before_rebuild_s": waited,
             "waits": [[start_wait_from, start_wait_to], [turn_from, pair::epoch()]]});
     }
     if !aborted && a.get("rebuild").as_deref() != Some("no") {

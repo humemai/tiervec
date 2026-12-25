@@ -95,7 +95,7 @@ import random, sys
 engines, mixes, core = sys.argv[1].split(), sys.argv[2].split(), sys.argv[3]
 pair, lanes = sys.argv[4] == "1", int(sys.argv[5])
 together = ["none", "vec1"] if pair and {"none", "vec1"} <= set(engines) else []
-lines, odd, flat = [], [], []
+lines, odd, flat = [], {m: [] for m in mixes}, []
 for r in (1, 2, 3):
     for mix in mixes:
         rest = [e for e in engines if e not in together]
@@ -103,17 +103,18 @@ for r in (1, 2, 3):
         if not pair:
             flat += [f"{e}-{mix}-{core}-r{r}" for e in order]
             continue
-        odd += [f"{order.pop()}-{mix}-{core}-r{r}"] if len(order) % 2 else []
+        odd[mix] += [f"{order.pop()}-{mix}-{core}-r{r}"] if len(order) % 2 else []
         round_lines = [[f"{e}-{mix}-{core}-r{r}" for e in order[i:i + 2]] for i in range(0, len(order), 2)]
         if together:
             at = random.Random(f"{r}-{mix}-together").randrange(len(round_lines) + 1)
             round_lines.insert(at, [f"{e}-{mix}-{core}-r{r}" for e in together])
         lines += round_lines
-lines += [odd[i:i + 2] for i in range(0, len(odd), 2)] if pair else [flat[i:i + lanes] for i in range(0, len(flat), lanes)]
+# the leftovers are paired inside their mix: the two streams of a pair are the same length
+lines += [o[i:i + 2] for o in odd.values() for i in range(0, len(o), 2)] if pair else [flat[i:i + lanes] for i in range(0, len(flat), lanes)]
 if not engines:
     sys.exit("RUN_ENGINES is empty")
-if pair and len(lines[-1]) == 1:
-    print(f"# {lines[-1][0]} has no partner: start it with KIT_PARTNER=<a counted label of this order>, and that label with KIT_FILLER=1 KIT_PARTNER={lines[-1][0]}")
+for single in [line[0] for line in lines if pair and len(line) == 1]:
+    print(f"# {single} has no partner: start it with KIT_PARTNER=<a counted label of this order and the same mix>, and that label with KIT_FILLER=1 KIT_PARTNER={single}")
 for line in lines:
     print(*line)
 ' "$RUN_ENGINES" "$MIXES" "${CORE:-p}" "$PAIR" "$LANES" > "$R/order.body" || { say "no order: see the message above"; exit 3; }

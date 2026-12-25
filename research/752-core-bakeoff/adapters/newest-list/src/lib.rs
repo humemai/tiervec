@@ -16,8 +16,8 @@ use ffi::{Adapter, BkError, Index};
 use list::List;
 use parking_lot::{Mutex, MutexGuard, RwLock};
 use shim::{Backend, E_ARG, E_IO, E_STATE, Params, R, arg};
-use std::collections::HashMap;
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::collections::{HashMap, HashSet};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -39,6 +39,8 @@ struct DlInfo {
 }
 unsafe extern "C" {
     fn dladdr(address: *const c_void, info: *mut DlInfo) -> c_int;
+    fn dlopen(file: *const c_char, flags: c_int) -> *mut c_void;
+    fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
 }
 
 /// The path of this shared library.
@@ -58,6 +60,16 @@ fn own_path() -> Option<PathBuf> {
     Some(PathBuf::from(s.to_str().ok()?))
 }
 
+/// Whether the library at `path`, which is loaded already, exports `name`. (Asked here and not of the loader, so that this crate also
+/// compiles beside a driver that does not know `bk_build_from`.)
+fn exports(path: &CStr, name: &CStr) -> bool {
+    const RTLD_NOW: c_int = 2;
+    // SAFETY: C strings; a library that is loaded already is not loaded again
+    let lib = unsafe { dlopen(path.as_ptr(), RTLD_NOW) };
+    // SAFETY: a handle from dlopen
+    !lib.is_null() && !unsafe { dlsym(lib, name.as_ptr()) }.is_null()
+}
+
 /// The inner adapter is named by the file `<this library>.inner`: its path, absolute or relative to that file's folder.
 fn load_inner() -> Result<Arc<Adapter>, String> {
     let own = own_path().ok_or("cannot find the path of this library")?;
@@ -72,15 +84,19 @@ fn load_inner() -> Result<Arc<Adapter>, String> {
     } else {
         side.parent().unwrap_or(Path::new(".")).join(named)
     };
-    let a = Adapter::load(inner.to_str().ok_or("the inner path is not UTF-8")?)?;
-    if a.tagged.is_some() != cfg!(feature = "filtered")
-        || a.build_from.is_some() != cfg!(feature = "by-source")
+    let inner_path = inner.to_str().ok_or("the inner path is not UTF-8")?;
+    let a = Adapter::load(inner_path)?;
+    let by_source = exports(
+        &CString::new(inner_path).map_err(|e| e.to_string())?,
+        c"bk_build_from",
+    );
+    if a.tagged.is_some() != cfg!(feature = "filtered") || by_source != cfg!(feature = "by-source")
     {
         return Err(format!(
             "{}: it has filtered search {} and bk_build_from {}; this build of newest-list must have the same (features filtered, by-source)",
             inner.display(),
             a.tagged.is_some(),
-            a.build_from.is_some()
+            by_source
         ));
     }
     Ok(a)
@@ -102,7 +118,9 @@ struct State {
     /// the rows the inner library holds, with the tag of those that have one
     inner: HashMap<u64, Option<u32>>,
     /// for an inner library that borrows vectors: every vector a move gave it, kept until the handle closes
-    kept: Vec<Box<[f32]>>,
+    kept: HashMap<u64, Box<[f32]>>,
+    /// rows whose move did not finish and could not be undone: the library may hold them although `inner` does not name them
+    unsure: HashSet<u64>,
 }
 
 #[derive(Default)]
@@ -138,6 +156,13 @@ struct Config {
     keep: usize,
     /// the params without the keys of the list, for the inner adapter
     inner: String,
+}
+
+fn list_fits(dim: usize, limit: usize) -> R<()> {
+    if dim.saturating_mul(limit) > 1 << 26 {
+        return arg("params: list_limit times dim is at most 2^26 numbers (256 MB of float32)");
+    }
+    Ok(())
 }
 
 fn config(params: &Params) -> R<Config> {
@@ -188,7 +213,8 @@ impl Newest {
             list: RwLock::new(List::new(dim, cosine, c.limit)),
             gate: Mutex::new(State {
                 inner: HashMap::new(),
-                kept: Vec::new(),
+                kept: HashMap::new(),
+                unsure: HashSet::new(),
             }),
             maintenance: Mutex::new(()),
             in_inner: AtomicUsize::new(0),
@@ -211,12 +237,15 @@ impl Newest {
             return Ok(false);
         };
         self.test_panic("move");
+        let State { kept, unsure, .. } = s;
         let v: &[f32] = if self.a.caps.borrows_vectors {
-            s.kept.push(v);
-            s.kept.last().expect("just pushed")
+            // a box does not move: the library may keep the pointer
+            kept.entry(row.seq).or_insert(v)
         } else {
             &v
         };
+        // until the add has returned, also through a panic, the library may hold the row
+        unsure.insert(row.id);
         let put = || match row.tag {
             Some(tag) => self.inner.add_tagged(row.id, v, tag),
             None => self.inner.add(row.id, v),
@@ -227,11 +256,17 @@ impl Newest {
             done = self.inner.remove(row.id).and_then(|()| put());
         }
         if let Err(e) = done {
-            // the library may hold the row all the same: it is taken out, so that no later delete or update can be undone by it
-            let _ = self.inner.remove(row.id);
+            // the library may hold the row all the same: it is taken out, or else remembered for the delete
+            if match self.inner.remove(row.id) {
+                Ok(()) => true,
+                Err(e) => e.code == ffi::E_NOT_FOUND,
+            } {
+                unsure.remove(&row.id);
+            }
             self.counters.move_errors.fetch_add(1, Ordering::Relaxed);
             return Err(from_inner(e));
         }
+        s.unsure.remove(&row.id);
         if s.inner.insert(row.id, row.tag).is_none() {
             self.in_inner.fetch_add(1, Ordering::Release);
         }
@@ -291,6 +326,15 @@ impl Newest {
         Ok(())
     }
 
+    fn take_out_unsure(&self, s: &mut State, id: u64) -> R<()> {
+        match self.inner.remove(id) {
+            Err(e) if e.code != ffi::E_NOT_FOUND => return Err(from_inner(e)),
+            _ => {}
+        }
+        s.unsure.remove(&id);
+        Ok(())
+    }
+
     /// The inner library's filtered search, with its distances (the driver's loader drops them).
     fn inner_filtered(
         &self,
@@ -343,7 +387,7 @@ impl Newest {
     fn find(&self, q: &[f32], k: usize, effort: usize, tag: Option<u32>) -> R<Vec<(u64, f32)>> {
         self.test_panic("search");
         // an inner library that cannot search beside a write: the search waits for a running move, and no move starts during it
-        let _gate = (!self.a.caps.search_beside_write).then(|| self.gate.lock());
+        let _gate = (!searches_beside(&self.a)).then(|| self.gate.lock());
         // the list first, then the inner library: a row that is moved between the two is in both, never in neither
         let (mut found, listed) = {
             let list = self.list.read();
@@ -390,6 +434,11 @@ impl Newest {
     }
 }
 
+/// The inner search may run beside a write AND beside the inner maintenance: then it runs outside the gate.
+fn searches_beside(a: &Adapter) -> bool {
+    a.caps.search_beside_write && a.caps.maintain_concurrent
+}
+
 fn capabilities_of(a: &Adapter) -> serde_json::Value {
     let mut c = a.caps.raw.clone();
     let commit = format!(
@@ -410,6 +459,7 @@ fn capabilities_of(a: &Adapter) -> serde_json::Value {
         c["cpu_features"] = own.clone().into();
     }
     c["list_cpu_features"] = own.into();
+    c["search_beside_write"] = searches_beside(a).into();
     c["maintain"] = true.into();
     c["maintain_concurrent"] = true.into();
     c["list_note"] = "newest-list: new and changed rows sit in an exact float32 list (500 by default), moved into the library by bk_maintain or, when the list is full, one row by the writer; a search merges exact list distances with the library's own".into();
@@ -430,6 +480,7 @@ impl Backend for Newest {
     fn open(dim: usize, cosine: bool, params: &Params, threads: usize) -> R<Self> {
         let a = inner_adapter().as_ref().map_err(|e| (E_STATE, e.clone()))?;
         let c = config(params)?;
+        list_fits(dim, c.limit)?;
         let inner = a
             .open(dim as u32, i32::from(cosine), &c.inner, threads as u32)
             .map_err(from_inner)?;
@@ -445,6 +496,7 @@ impl Backend for Newest {
     ) -> R<(Self, Vec<u64>)> {
         let a = inner_adapter().as_ref().map_err(|e| (E_STATE, e.clone()))?;
         let c = config(params)?;
+        list_fits(dim, c.limit)?;
         let saved = file::Saved::read(&path.join("list")).map_err(|e| (E_IO, e))?;
         if saved.dim != dim || saved.cosine != cosine {
             return arg("the saved index has another dimension or metric");
@@ -525,11 +577,12 @@ impl Backend for Newest {
     fn remove(&self, id: u64) -> R<()> {
         // the gate: a move of this row that is running ends first, so the delete cannot be undone by it
         let mut s = self.gate.lock();
-        if self.list.write().remove(id) {
-            // a move that failed half way may have left the row in the library too
-            if !s.inner.contains_key(&id) {
-                return Ok(());
-            }
+        // first the copy that a move may have left, so that the delete fails as a whole if the library cannot take it out
+        if s.unsure.contains(&id) {
+            self.take_out_unsure(&mut s, id)?;
+        }
+        if self.list.write().remove(id) && !s.inner.contains_key(&id) {
+            return Ok(());
         }
         self.forget_inner(&mut s, id)
     }
@@ -604,7 +657,7 @@ impl Backend for Newest {
             (list.len(), list.bytes())
         };
         // the id map of the wrapper and the vectors it keeps for a borrowing library
-        let held = held + s.inner.capacity() * 17 + s.kept.len() * (self.dim * 4 + 16);
+        let held = held + s.inner.capacity() * 17 + s.kept.len() * (self.dim * 4 + 24);
         let full = (rows * self.dim * 4) as u64;
         if let Some(b) = v["bytes_held"].as_f64() {
             v["bytes_held"] = (b as u64 + held as u64).into();
@@ -634,7 +687,10 @@ impl Backend for Newest {
         if !self.a.caps.persist {
             return Err((E_UNSUPPORTED, "the inner adapter cannot save".into()));
         }
-        let s = self.gate.lock();
+        let mut s = self.gate.lock();
+        for id in s.unsure.clone() {
+            self.take_out_unsure(&mut s, id)?;
+        }
         let io = |e: std::io::Error| (E_IO, format!("{}: {e}", path.display()));
         std::fs::create_dir(path).map_err(io)?;
         let done = (|| {

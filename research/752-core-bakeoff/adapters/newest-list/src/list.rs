@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, HashMap};
 pub struct Row {
     pub id: u64,
     pub tag: Option<u32>,
-    /// position in the order of writes: the smallest is moved first
-    seq: u64,
+    /// position in the order of writes: the smallest is moved first; a new one for each write of the row
+    pub seq: u64,
     /// 1 / length under cosine
     scale: f32,
 }

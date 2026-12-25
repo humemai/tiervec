@@ -192,7 +192,7 @@ impl<'a> SearchParams<'a> {
         self
     }
 
-    /// The walk on 1-bit records expands the `rows` nearest candidates in one step (2 by default, at most 8), so that the
+    /// The walk on 1-bit records expands the `rows` nearest candidates in one step (1 by default, at most 8), so that the
     /// records of their neighbors are asked for together and their loads overlap. A step has then not seen what the one before it of a
     /// walk of one row would have found, so it computes a few more distances, and its hits can differ. 1 is the walk of one row a step.
     #[doc(hidden)]
@@ -272,7 +272,7 @@ impl<'a> SearchParams<'a> {
 }
 
 /// the rows that a step of the walk on 1-bit records expands (`SearchParams::expand`)
-const EXPAND: u8 = 2;
+const EXPAND: u8 = 1;
 const MAX_EXPAND: usize = 8;
 
 /// A binary min-heap on a float key with a row as payload. For a max-heap the key is negated. The order of equal keys is that of Java.

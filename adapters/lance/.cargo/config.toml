@@ -1,4 +1,4 @@
-# Compile this adapter AND the library for x86-64-v3, the same level for every candidate (humemai/tiervec#752): not for the host, so that no
+# Compile this adapter AND the library for x86-64-v3, the same level for every candidate : not for the host, so that no
 # build uses an instruction a shipped package would not have. ARM keeps the default. A library's own .cargo/config.toml is not inherited by a
 # git dependency. Cargo reads this file only when it is started in this folder (or below), and RUSTFLAGS in the environment replaces it:
 # check-cpu.sh refuses such a build.

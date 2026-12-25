@@ -117,7 +117,7 @@ A later change to the core that adds mutable in-memory state (a delete bitmap ke
 
 ## 7. Codes in chunks of their own
 
-A merge that keeps the graph (`mergeMode` `INSERT`) wrote a whole new image of the large segment, though most of its rows and their 8-bit codes had not changed. In memory the codes already lie in chunks of 16,384 rows that the old and the new segment share ([#796](https://github.com/humemai/tiervec/issues/796)). The database now stores each chunk once.
+A merge that keeps the graph (`mergeMode` `INSERT`) wrote a whole new image of the large segment, though most of its rows and their 8-bit codes had not changed. In memory the codes already lie in chunks of 2,048 rows that the old and the new segment share ([#796](https://github.com/humemai/tiervec/issues/796)). The database now stores each chunk once.
 
 The parts of an image at 100,000 rows of 768 dimensions (Cohere Wikipedia vectors, over a host column, codes only, one segment), in bytes a row:
 

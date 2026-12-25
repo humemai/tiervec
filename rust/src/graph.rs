@@ -165,7 +165,7 @@ impl<'a> SearchParams<'a> {
         self
     }
 
-    /// Research arm: on by default. When on, a segment that holds codes alone (`graph.sq8Only`) and has fewer live rows than the largest segment of the
+    /// On by default. When on, a segment that holds codes alone (`graph.sq8Only`) and has fewer live rows than the largest segment of the
     /// search walks with the beam `max(k, ceil(beam * (live rows / live rows of the largest)^0.75))` instead of the full beam: its best rows
     /// compete with those of the larger segments, so it needs to find fewer of its own. The narrowed beam may be below `compactEfSearch` and
     /// below the beam that the segment's build measured. It does nothing in a search with a filter. A trade that was measured on one data
@@ -192,7 +192,7 @@ impl<'a> SearchParams<'a> {
         self
     }
 
-    /// Research arm: the walk on 1-bit records expands the `rows` nearest candidates in one step (2 by default, at most 8), so that the
+    /// The walk on 1-bit records expands the `rows` nearest candidates in one step (2 by default, at most 8), so that the
     /// records of their neighbors are asked for together and their loads overlap. A step has then not seen what the one before it of a
     /// walk of one row would have found, so it computes a few more distances, and its hits can differ. 1 is the walk of one row a step.
     #[doc(hidden)]
@@ -201,7 +201,7 @@ impl<'a> SearchParams<'a> {
         self
     }
 
-    /// Research arm: on by default. When on, the scan of the rows that are not yet sealed takes the dots with their 8-bit codes in
+    /// On by default. When on, the scan of the rows that are not yet sealed takes the dots with their 8-bit codes in
     /// 16-bit integers, as the walk of a graph does, and widens the bound of each row by what the rounding of the query can add. The hits
     /// and their scores are the same. It changes no file and no memory.
     #[doc(hidden)]

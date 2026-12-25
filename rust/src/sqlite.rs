@@ -737,11 +737,12 @@ fn begin_scope(conn: &Connection, write: bool) -> Result<(Abandon<'_>, bool)> {
     let owns_transaction = conn.is_autocommit();
     let immediate = owns_transaction && write;
     // the SAVEPOINT of an idle connection opens a transaction that only a commit or a ROLLBACK ends: `ROLLBACK TO` keeps it open
-    conn.execute_batch(if immediate {
-        "BEGIN IMMEDIATE"
+    // a search opens and ends one each time: those two statements are kept prepared
+    if immediate {
+        conn.execute_batch("BEGIN IMMEDIATE")?;
     } else {
-        "SAVEPOINT tv_atomic"
-    })?;
+        conn.prepare_cached("SAVEPOINT tv_atomic")?.execute([])?;
+    }
     Ok((
         Abandon {
             conn,
@@ -755,11 +756,13 @@ fn begin_scope(conn: &Connection, write: bool) -> Result<(Abandon<'_>, bool)> {
 /// Ends a scope that was not rolled back. A release can fail (SQLITE_BUSY in rollback-journal mode) and leaves the savepoint, and the
 /// transaction it opened, in place: it is rolled back then.
 fn end_scope(conn: &Connection, guard: &mut Abandon<'_>, immediate: bool) -> Result<()> {
-    if let Err(e) = conn.execute_batch(if immediate {
-        "COMMIT"
+    let ended = if immediate {
+        conn.execute_batch("COMMIT")
     } else {
-        "RELEASE tv_atomic"
-    }) {
+        conn.prepare_cached("RELEASE tv_atomic")
+            .and_then(|mut st| st.execute([]).map(|_| ()))
+    };
+    if let Err(e) = ended {
         let e = SqliteError::from(e);
         guard.rollback(Some(&e))?;
         return Err(e);
@@ -2365,6 +2368,39 @@ impl SqliteIndex {
             |r| r.get(0),
         )?;
         Ok(n as usize)
+    }
+
+    /// Whether the tail holds at least `limit` rows, for a caller that asks again and again. The change log names every row of the tail, so
+    /// fewer ids in it than `limit` answer no from a few pages; only above that are the rows themselves looked at, `limit` of them at most.
+    /// [`SqliteIndex::tail_rows`] reads every row of the tail, which before the first seal is the whole table.
+    pub fn tail_reaches(&self, conn: &Connection, limit: usize) -> Result<bool> {
+        if limit == 0 {
+            return Ok(true);
+        }
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let logged = conn
+            .prepare_cached(&format!(
+                "SELECT count(*), count(id) FROM (SELECT DISTINCT id FROM {} LIMIT ?1)",
+                self.t_log
+            ))
+            .and_then(|mut st| {
+                st.query_row([limit], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+            });
+        match logged {
+            // a masked id reads as NULL: the log then says nothing
+            Ok((all, named)) if all == named && all < limit => return Ok(false),
+            Ok(_) => {}
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::AuthorizationForStatementDenied => {}
+            Err(e) => return Err(e.into()),
+        }
+        let n: i64 = conn
+            .prepare_cached(&format!(
+                "SELECT count(*) FROM (SELECT 1 {} LIMIT ?1)",
+                self.tail_part().2
+            ))?
+            .query_row([limit], |r| r.get(0))?;
+        Ok(n >= limit)
     }
 
     /// The tail as a query part: the expressions of the id and of the vector, and the FROM and WHERE that select the rows. Own-vector mode:
@@ -4449,7 +4485,7 @@ impl SqliteIndex {
         stop: &mut dyn FnMut() -> bool,
     ) -> Result<Option<Loaded>> {
         let ids: Vec<(i64, i64)> = {
-            let mut st = conn.prepare(&format!(
+            let mut st = conn.prepare_cached(&format!(
                 "SELECT id, uid FROM {} ORDER BY id DESC",
                 self.t_seg
             ))?;
@@ -4479,7 +4515,7 @@ impl SqliteIndex {
         let mut bits = vec![0u64; segment.info().n.div_ceil(64)];
         let mut count = 0;
         // `seg = 0` marks (host-column mode) hide the id in every segment
-        let mut st = conn.prepare(&format!(
+        let mut st = conn.prepare_cached(&format!(
             "SELECT id FROM {} WHERE seg = ?1 OR seg = 0",
             self.t_del
         ))?;
@@ -4500,11 +4536,11 @@ impl SqliteIndex {
     /// authorizer of the connection denies or masks the token: a search needs only `seg` and `id` of the marks, so it then reads all of them
     fn marks_key(&self, conn: &Connection) -> Result<Option<MarksKey>> {
         let token: Option<Option<i64>> = match conn
-            .query_row(
-                &format!("SELECT ver FROM {} WHERE seg = ?1 AND id = 0", self.t_del),
-                [MARKS_TOKEN],
-                |r| r.get(0),
-            )
+            .prepare_cached(&format!(
+                "SELECT ver FROM {} WHERE seg = ?1 AND id = 0",
+                self.t_del
+            ))
+            .and_then(|mut st| st.query_row([MARKS_TOKEN], |r| r.get(0)))
             .optional()
         {
             Ok(Some(None)) => return Ok(None),
@@ -4516,7 +4552,7 @@ impl SqliteIndex {
             }
             Err(e) => return Err(e.into()),
         };
-        let mut st = conn.prepare(&format!(
+        let mut st = conn.prepare_cached(&format!(
             "SELECT id, uid FROM {} ORDER BY id DESC",
             self.t_seg
         ))?;
@@ -4903,7 +4939,7 @@ impl SqliteIndex {
             }) => format!("SELECT {c} FROM {t} WHERE {k} = ?1 AND {c} IS NOT NULL"),
             None => format!("SELECT v FROM {} WHERE id = ?1 AND seg = 0", self.t_vec),
         };
-        let mut st = conn.prepare(&sql)?;
+        let mut st = conn.prepare_cached(&sql)?;
         let mut v = vec![0.0f32; self.dim];
         for &(id, _) in ids {
             if scratch.poll_before(params.context, 1) {
@@ -4936,21 +4972,19 @@ impl SqliteIndex {
             ))?
             .query_row([], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?;
-        Ok(conn.query_row(
-            &format!(
+        Ok(conn
+            .prepare_cached(&format!(
                 "SELECT instance, stamp FROM {} WHERE k = 1",
                 self.t_manifest
-            ),
-            [],
-            |r| {
+            ))?
+            .query_row([], |r| {
                 Ok(Tag {
                     instance: r.get(0)?,
                     stamp: r.get(1)?,
                     schema,
                     head,
                 })
-            },
-        )?)
+            })?)
     }
 
     /// The most tail rows that a handle keeps between searches. A seal starts when the tail holds `tail_limit` rows and the writes go on
@@ -5025,9 +5059,18 @@ impl SqliteIndex {
                         m = self.t_manifest,
                         d = self.t_del
                     );
-                    let exists = |sql: String| conn.query_row(&sql, [], |r| r.get::<_, bool>(0));
+                    let exists = |sql: String| {
+                        conn.prepare_cached(&sql)?
+                            .query_row([], |r| r.get::<_, bool>(0))
+                    };
+                    // `fresh_rows` in two questions, the cheap one first: the newest rows are mostly there, and then the marks are not
+                    // listed. The names are those of the statement above; the aliases are ones that no table name can take
                     let unmarked = exists(format!(
-                        "SELECT EXISTS (SELECT 1 FROM {t} WHERE {fresh_rows} AND NOT EXISTS (SELECT 1 FROM {d} WHERE seg = -1 AND id = {t}.{k}))",
+                        "SELECT EXISTS (SELECT 1 FROM {t} AS tv_host WHERE tv_host.{k} > (SELECT watermark FROM {m} WHERE k = 1)
+                             AND NOT EXISTS (SELECT 1 FROM {d} AS tv_null WHERE tv_null.seg = -1 AND tv_null.id = tv_host.{k}))
+                           OR EXISTS (SELECT 1 FROM {d} AS tv_mark CROSS JOIN {t} AS tv_host ON tv_host.{k} = tv_mark.id WHERE tv_mark.seg = 0
+                             AND NOT EXISTS (SELECT 1 FROM {d} AS tv_null WHERE tv_null.seg = -1 AND tv_null.id = tv_host.{k}))",
+                        m = self.t_manifest,
                         d = self.t_del
                     ))?;
                     if unmarked
@@ -5380,11 +5423,12 @@ pub struct Maintained {
 impl SqliteIndex {
     /// the `instance` of the manifest on this connection
     fn instance_in(&self, conn: &Connection) -> Result<i64> {
-        Ok(conn.query_row(
-            &format!("SELECT instance FROM {} WHERE k = 1", self.t_manifest),
-            [],
-            |r| r.get(0),
-        )?)
+        Ok(conn
+            .prepare_cached(&format!(
+                "SELECT instance FROM {} WHERE k = 1",
+                self.t_manifest
+            ))?
+            .query_row([], |r| r.get(0))?)
     }
 
     /// refuses a database whose index is not the one that this handle was made for (dropped and made again, perhaps with another dimension)
@@ -6459,7 +6503,7 @@ impl SqliteIndex {
     /// the steps of `maintain`, counted in `done` as they publish
     fn maintain_steps(&self, conn: &Connection, done: &mut Maintained) -> Result<()> {
         // each publish is staged first (the image is written in small transactions) and the WAL is checkpointed outside the publish
-        if self.tail_rows(conn)? >= self.cfg.tail_limit as usize
+        if self.tail_reaches(conn, self.cfg.tail_limit as usize)?
             && let Some(mut plan) = self.prepare_seal(conn)?
         {
             self.stage_seal(conn, &mut plan)?;

@@ -23,20 +23,22 @@ def data_share(runs):
 
 
 def recall_limit(rows):
-    """One limit for all engines: 0.95 minus the smallest data share among them. An engine without any rebuild leaves 0.95 for all."""
+    """One limit for all engines: 0.95 minus the smallest data share among those that have one; 0.95 when none has."""
     by_engine = {}
     for r in rows:
         if r["mode"] not in NOT_COMPARED:
             by_engine.setdefault(r["engine"], []).append(r)
-    shares = [data_share(v) for v in by_engine.values()]
-    return RECALL_LIMIT if not shares or None in shares else round(RECALL_LIMIT - min(shares), 6)  # a recall at the limit passes, whatever the floats do
+    shares = [s for s in map(data_share, by_engine.values()) if s is not None]
+    return RECALL_LIMIT if not shares else round(RECALL_LIMIT - min(shares), 6)  # a recall at the limit passes, whatever the floats do
 
 
 def meets(r, limit):
-    """The limits of a run (bakeoff-stream `meets_limits`) with `limit` for the recall."""
+    """The limits of a run (bakeoff-stream `meets_limits`), with `limit` for the recall of the checkpoints after the first reused vector came
+    back; 0.95 holds at the load and at every checkpoint before that."""
     s = r["stream"]
     slowest = max(s[k].get("sched_max_us", 0) for k in ("search", "add", "update", "delete"))
-    return not s["aborted"] and r["recall_min"] >= limit and s["search"].get("sched_p99_us", 0) <= 100_000 and slowest <= 1_000_000
+    recall = all(c["recall"] >= (limit if c.get("reused") else RECALL_LIMIT) for c in r["checkpoints"])
+    return not s["aborted"] and recall and s["search"].get("sched_p99_us", 0) <= 100_000 and slowest <= 1_000_000
 
 
 def recall_rows(r, limit):

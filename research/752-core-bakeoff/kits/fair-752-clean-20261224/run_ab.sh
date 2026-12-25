@@ -13,7 +13,7 @@
 #   truth-<size>, truth-aging-<size>
 #                      the exact answers of the main streams on the new files (untimed)
 #   smoke              every name on a small write stream and a small aging stream of the development rows (untimed)
-#   order              prints what runs on this host (PLAN): the claims and the rounds of each block; the names in dropped-100k.txt are left out at 1m
+#   order              prints what runs on this host (PLAN): the claims and the rounds of each block; the names in dropped-100k.txt are left out at 1m (and of pick-1m)
 #   rehearsal          the whole chain at small scale on development rows, in a work folder and results of its own (untimed)
 #   <name>-<size>-write-<c>-r1..r5, <name>-<size>-aging-<c>-r1..r5
 #                      a main run (timed). <name>: a version of versions.tsv or a library; <c>: core type of the claim, p or e
@@ -113,6 +113,19 @@ foreign() { # file : a library it loads that must come from the work folder and 
         x="$(realpath -s "$x")"
         case "$x" in "$WORK"/*) ;; *openblas* | *vsag*) echo "$x is not the kit's" ;; /lib/* | /lib64/* | /usr/lib/* | /usr/lib64/*) ;; *) echo "$x is outside the work folder and the system" ;; esac
     done
+}
+# the clear losers of 100k, one name a line in dropped-100k.txt (from summary; not in SHA256SUMS): no 1m block and no pick-1m has them
+dropped=" "
+read_dropped() {
+    local n
+    dropped=" "
+    [ -f dropped-100k.txt ] || return 0
+    while IFS= read -r n || [ -n "$n" ]; do
+        case "$n" in '' | '#'*) continue ;; esac
+        [[ " ${NAMES[*]} " == *" $n "* && "$n" != *b200 ]] || refuse "dropped-100k.txt: no name $n at 100k" 2
+        dropped+="$n "
+    done < dropped-100k.txt
+    [[ "$dropped" != *" tiervec "* ]] || echo "WARNING: dropped-100k.txt has the lead: right only if it fails a limit; a lead that meets the limits keeps its place" | tee -a "$R/console.txt"
 }
 NAMES=() # after the pick: up to TIERVEC_ENTER versions of tiervec (the lead is `tiervec`, the others tiervec-<version>) and the five libraries
 if picked_is_current; then
@@ -580,14 +593,17 @@ case "$KIND_OF_OUT" in
     pick-1m)
         picked_is_current || refuse "run OUT=pick first"
         ! compgen -G "$HERE/results/*-1m-aging-*/RAN" > /dev/null || ! chosen_is_current || refuse "1m runs went on with this choice: it does not move"
+        read_dropped
+        : > "$R/pairs.tsv"
         for n in "${NAMES[@]}"; do
-            [[ "$n" == *b200 ]] || continue
+            [[ "$n" == *b200 && "$dropped" != *" ${n%b200} "* ]] || continue
+            echo "$n" >> "$R/pairs.tsv"
             for x in "${n%b200}" "$n"; do
                 d="$HERE/results/$x-1m-write-p-r1"
                 [ -f "$d/RAN" ] && [ "$(cat "$d/LINE")" = "${LINE[$x]} $(sizes 1m)" ] || refuse "$x-1m-write-p-r1 has no run with the present pins"
             done
         done
-        uv run --no-project python -I -B "$HERE/pick.py" between "$HERE/results/pick/picked.tsv" "$HERE/results" "$R/chosen.tsv" 2>&1 | tee -a "$R/console.txt" || fail pick-1m
+        uv run --no-project python -I -B "$HERE/pick.py" between "$R/pairs.tsv" "$HERE/results" "$R/chosen.tsv" 2>&1 | tee -a "$R/console.txt" || fail pick-1m
         pins > "$R/PINS" ;;
     smoke)
         [ -x "$D" ] || refuse "run OUT=build first"
@@ -628,16 +644,7 @@ case "$KIND_OF_OUT" in
         base=(); extra=(); use=()
         for n in "${NAMES[@]}"; do if [[ "$n" == *b200 ]]; then extra+=("$n"); else base+=("$n"); fi; done
         for l in "${!CHOSEN[@]}"; do use+=("$l=${CHOSEN[$l]}"); done
-        # the clear losers of 100k, one name a line in dropped-100k.txt (from summary; not in SHA256SUMS): left out of the 1m blocks
-        dropped=" "
-        if [ -f dropped-100k.txt ]; then
-            while IFS= read -r n || [ -n "$n" ]; do
-                case "$n" in '' | '#'*) continue ;; esac
-                [[ " ${NAMES[*]} " == *" $n "* && "$n" != *b200 ]] || refuse "dropped-100k.txt: no name $n at 100k" 2
-                dropped+="$n "
-            done < dropped-100k.txt
-            [[ "$dropped" != *" tiervec "* ]] || echo "WARNING: dropped-100k.txt has the lead: right only if it fails a limit; a lead that meets the limits keeps its place" | tee -a "$R/console.txt"
-        fi
+        read_dropped
         kept_extra=() # the b200 forms run at 1m only: none of a name that 100k dropped
         for n in "${extra[@]}"; do [[ "$dropped" == *" ${n%b200} "* ]] || kept_extra+=("$n"); done
         extra=("${kept_extra[@]}")

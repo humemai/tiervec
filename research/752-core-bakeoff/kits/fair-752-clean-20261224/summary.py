@@ -204,11 +204,15 @@ def as_table_claim(name, resources, size, test):
     """A library with a memory_gb of its own (config.env MEM_<size>_<test>_<library>) is read as the table's, so that the rest is compared."""
     test = "aging" if test == "aginglong" else test
     table_gb, own_gb = os.environ.get(f"MEM_{size.removesuffix('long')}_{test}"), os.environ.get(f"MEM_{size.removesuffix('long')}_{test}_{base_name(name)}")
-    if not (table_gb and own_gb):
+    if not table_gb:
         return resources
-    own, table_ = float(own_gb), float(table_gb)
-    # the claim may write 8 or 8.0: compared as numbers, as claim() in run_ab.sh does
-    resources = re.sub(r"memory_gb ([0-9.]+)", lambda m: f"memory_gb {table_gb}" if float(m[1].rstrip(".")) == own else m[0], resources)
+    own, table_ = float(own_gb or table_gb), float(table_gb)
+
+    # the claim may write 8 or 8.0: every run's figure is put in one form, and the library's own limit is read as the table's
+    def one_form(m):
+        return f"memory_gb {table_ if float(m[1]) == own else float(m[1]):g}"
+
+    resources = re.sub(r"memory_gb ([0-9]+(?:\.[0-9]+)?)", one_form, resources)
     return resources.replace(f"memory.max {int(own * 2**30)},", f"memory.max {int(table_ * 2**30)},")
 
 
@@ -571,11 +575,12 @@ def asked(names, chosen, size):
 
 
 def better_than_lead(groups, size, names):
+    """The other versions that meet every limit and score better than the lead by the pick rule, over the tables of a size that have both. names:
+    the candidates of the size, so of a pair of build efforts only the chosen form."""
     lead = next((n for n in names if is_lead(n)), "tiervec")  # its b200 form when pick-1m chose that one
-    """The other versions that meet every limit and score better than the lead by the pick rule, over the tables of a size that have both."""
     out = []
     for n in names:
-        if not extra(n) or n.endswith("b200"):
+        if not extra(n):
             continue
         pairs = []
         for (s, test, *_), cells in groups.items():
@@ -838,6 +843,8 @@ def main():
     chosen = dict(x.split("\t") for x in Path(sys.argv[5]).read_text().splitlines())  # the choices of pick-1m made with the present pins
     print(f"Driver and tiervec adapter: `{sys.argv[3]}`. Adapters of the other libraries: `{sys.argv[4]}`.\n")
     judgement = judge(groups, names, chosen)
+    # a drop at 100k stops the asking for more 1m runs only once every 100k run is there
+    settled = "100k" in judgement and not not_final(groups, "100k", [n for n in judgement["100k"][0] if n not in judgement["100k"][1]])
     print(f"`tie`: within {TIE} of the highest recall of the row. `varies`: still more than 5% apart after 5 runs.\n")
     cores = {"p": "performance cores", "e": "efficiency cores"}
 
@@ -854,7 +861,7 @@ def main():
         print("Searches inside the paced stream, apart:\n")
         table(cells, every, PACED_ROWS, counts_too=False, gone=gone)
         if test != "aginglong":  # one run each
-            repeats(cells, asked(names, chosen, size), rows_for(test), gone)
+            repeats(cells, asked(names, chosen, size), rows_for(test), gone if settled else ())
         neighbourhood(cells, every, size, test)
     rules(groups, judgement)
     overridden = sorted(d.parent.name for d in [*(kit / "results").glob("*-r[1-5]/env.txt"), *(kit / "peers").glob("*/*-r[1-5]/env.txt")] if re.search(r"^KIT overrides: \S", d.read_text(), re.M))

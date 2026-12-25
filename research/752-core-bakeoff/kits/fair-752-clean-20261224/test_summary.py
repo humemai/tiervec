@@ -173,8 +173,9 @@ def test_own_memory_limit_of_one_library():
     try:
         read = summary.as_table_claim("rabitq", f"memory.max {8 * 2**30}, memory_gb 8, expect_gb 3", "1m", "aging")
         assert read == f"memory.max {5 * 2**30}, memory_gb 5, expect_gb 3", read
-        assert summary.as_table_claim("faiss", "memory_gb 8", "1m", "aging") == "memory_gb 8"
+        assert summary.as_table_claim("faiss", "memory_gb 8", "1m", "aging") == "memory_gb 8"  # not its limit: stays apart
         assert summary.as_table_claim("rabitq", "memory_gb 8.0, expect_gb 3", "1m", "aging") == "memory_gb 5, expect_gb 3"
+        assert summary.as_table_claim("faiss", "memory_gb 5.0, expect_gb 3", "1m", "aging") == "memory_gb 5, expect_gb 3"
     finally:
         summary.os.environ.clear()
         summary.os.environ.update(got)

@@ -37,7 +37,8 @@ build)
     (cd "$WORK/src-$SHA/research/752-db-test" && "${gently[@]}" cargo build --release --locked) >> "$R/console.txt" 2>&1 || die "cargo build"
     ;;
 join)
-    [ ! -f "$D/joined.done" ] || { say "done already"; exit 0; }
+    [ ! -f "$D/joined.done" ] || [ ! -s "$JOINED" ] || { say "done already"; exit 0; }
+    rm -f "$D/joined.done" "$JOINED" "$JOINED.part" # left by an attempt that stopped
     free_for 32563200008
     KIT_DATA_SHA256="$HERE/data.sha256" "${gently[@]}" bash "$HERE/build.sh" "$JOINED" >> "$R/console.txt" 2>&1 || die join
     # copy.py prints the sum of the bytes it wrote, under the name it wrote them to

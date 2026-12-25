@@ -364,6 +364,7 @@ fn main() {
     let params = t.default_params(10).compact_ef(120);
     let (mut next, mut fresh, mut pending, mut seals, mut x) = (n as i64, n, 0, 0usize, 7u64);
     let mut worst = (0.0f64, 0.0f64, 0usize);
+    let mut later = (0.0f64, 0.0f64);
     let mut worst_resident = 0.0f64;
     for op in 0..ops {
         x = x.wrapping_mul(6364136223846793005).wrapping_add(1);
@@ -397,7 +398,12 @@ fn main() {
             t.seal_now().unwrap();
             inserting.off();
             let sealed = m.peak();
-            worst_resident = worst_resident.max(hwm() - resident);
+            let risen = hwm() - resident;
+            worst_resident = worst_resident.max(risen);
+            // the first seal after a load also turns the loaded links into slots: the later ones are reported alone too
+            if seals > 1 {
+                later = (later.0.max(sealed - before), later.1.max(risen));
+            }
             if seals == sites {
                 SITES_ON.store(false, Relaxed);
                 print_sites("seal", before);
@@ -437,6 +443,10 @@ fn main() {
         searching.read() / asked as u64
     );
     println!("PEAK seal resident rise {worst_resident:.1}");
+    println!(
+        "PEAK later seals rise {:.1} resident {:.1}",
+        later.0, later.1
+    );
     println!(
         "PEAK seal {:.1} from {:.1} at seal {} of {seals}",
         worst.0, worst.1, worst.2

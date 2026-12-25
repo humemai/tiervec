@@ -381,9 +381,11 @@ impl Segment {
         q.codes.chunk_to(code_rows);
         let held = self.one_bit.load();
         if let Some(records) = held.as_ref()
-            && records.rows.chunk_rows() > GROW_CHUNK_ROWS
-            && let Some(records) = records.regrown(q, metric, &[])
+            && records.rows.chunk_rows() > q.codes.chunk_rows().min(GROW_CHUNK_ROWS)
+            && let Some(mut records) = records.regrown(q, metric, &[])
         {
+            // the records too, now: a growth that cut them would hold them twice
+            records.rows.chunk_to(code_rows);
             drop(held);
             self.one_bit = Cell::new(Arc::new(Some(Arc::new(records))));
         }

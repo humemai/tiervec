@@ -58,6 +58,10 @@ Row `o` with level `L` is inserted into a graph that holds rows `0 .. o - 1`. A 
 
 **forceInto(x, o).** If the layer 0 list of `x` holds `o`, nothing. If it has fewer than `2 * M` rows, append `o`. Otherwise replace the last row whose `indeg` is above 1 by `o`, and when there is none append `o` (the list is then `2 * M + 1` long).
 
+## The flat form
+
+With `flat` set every row has level 0 (the hash of [Level of a row](#level-of-a-row) is not used). Before the repair of [End of the build](#end-of-the-build), the live row with the smallest squared L2 distance to the mean of the live rows (the first such row on a tie) becomes the entry point. The mean is summed in `double` and rounded to `float`; a row is taken in the form the builder holds (under `Sq8Sym` the decoded codes plus the mean that they were coded about, also when fp32 rows are held; else the fp32 rows if held; else the widened fp16 rows for `Fp16` and the decoded codes plus the mean for the rest).
+
 ## The outside slot
 
 With `outsideDraws` above 0 (DESIGN.md, [The outside slot](DESIGN.md#the-outside-slot)) every row has a slot for one more layer 0 entry, the outside entry, empty at first (a row copied from a segment starts with it empty). The entry is beyond the cap `2 * M`: a new row has it at the end of its list, and a reverse link that finds room leaves it where it is, and the segment file holds it as an ordinary neighbor.

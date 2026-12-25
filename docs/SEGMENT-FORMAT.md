@@ -118,7 +118,7 @@ The footer starts with 64 bytes of metadata (72 when it holds the count at offse
 | 24 | 8 | `seed` |
 | 32 | 8 | smallest row version (0 when there is no `VERS`) |
 | 40 | 8 | largest row version |
-| 48 | 4 | flags: bit 0 is the SQ8 parameter flag, bit 1 is the fp16 copy flag (set exactly when the file has `VEC16`), bit 2 is the external vectors flag (see "External vectors"), bit 3 is the codes-only flag (see "Codes only"), bits 4 to 7 are the width of the RaBitQ codes (0, 1, 2 or 4; see "RaBitQ codes") |
+| 48 | 4 | flags: bit 0 is the SQ8 parameter flag, bit 1 is the fp16 copy flag (set exactly when the file has `VEC16`), bit 2 is the external vectors flag (see "External vectors"), bit 3 is the codes-only flag (see "Codes only"), bits 4 to 7 are the width of the RaBitQ codes (0, 1, 2 or 4; see "RaBitQ codes"), bit 8 says that the graph is flat (`graph.flat`): no row is above layer 0 (the top level at footer offset 4 is 0, else the file is `Error::Corrupt`) and the entry row is the one nearest to the mean. A reader that does not know the bit reads the graph as any other graph of one layer |
 | 52 | 4 | number of sections |
 | 56 | 4 | offset of the first section entry: 64, or 72 when the metadata holds the count at offset 64. A reader takes the offset from here |
 | 60 | 4 | measured effort: the search beam that the build found this graph needs on its SQ8 codes (see "Measured effort" in DESIGN.md), or 0 when none was measured (a segment under 50,000 rows, a walk on fp32 or RaBitQ codes, and every file that an older library wrote). Older readers ignore it (it was reserved and written as 0); the footer CRC covers it. A file with 0 here is byte for byte what it was before |

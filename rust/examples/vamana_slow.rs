@@ -68,7 +68,8 @@ fn config() -> Config {
     Config::from_map(map).unwrap()
 }
 
-/// a hardware counter of this thread on the kind of core that it runs on (hybrid hosts have two)
+/// a hardware counter of this thread on the kind of core that it runs on (hybrid hosts have two); closed when dropped, since counters
+/// that stay open take turns and then each counts only a part of the time
 struct Counter(i32);
 
 impl Counter {
@@ -92,20 +93,57 @@ impl Counter {
         let mut attr = [0u64; 16];
         attr[0] = u64::from(kind) | (128u64 << 32);
         attr[1] = config | (core << 32);
+        attr[4] = 1 | 2; // read with the time it was enabled and the time it ran
         attr[5] = 1 << 5 | 1 << 6; // user space only
         // SAFETY: a perf_event_attr of 128 bytes, for this thread on any core
         let fd = unsafe { libc::syscall(libc::SYS_perf_event_open, attr.as_ptr(), 0, -1, -1, 0) };
         Counter(fd as i32)
     }
 
-    fn read(&self) -> u64 {
-        let mut v = [0u8; 8];
-        // SAFETY: eight bytes of a counter
-        if self.0 < 0 || unsafe { libc::read(self.0, v.as_mut_ptr().cast(), 8) } != 8 {
-            return 0;
+    /// the count, the time enabled, and the time that it counted
+    fn read(&self) -> [u64; 3] {
+        let mut v = [0u64; 3];
+        // SAFETY: three words of a counter
+        if self.0 < 0 || unsafe { libc::read(self.0, v.as_mut_ptr().cast(), 24) } != 24 {
+            return [0; 3];
         }
-        u64::from_ne_bytes(v)
+        v
     }
+}
+
+impl Drop for Counter {
+    fn drop(&mut self) {
+        // SAFETY: a descriptor that this value alone holds
+        unsafe { libc::close(self.0) };
+    }
+}
+
+/// per query: cycles, instructions, last-level cache misses, and data TLB load misses of one pass over the queries, and the smallest
+/// share of the time in which a counter counted
+fn hardware(t: &TieredIndex, queries: &[Vec<f32>], params: &SearchParams<'_>) -> ([f64; 4], f64) {
+    let mut s = Scratch::new();
+    for q in queries {
+        std::hint::black_box(t.search(q, params, &mut s).unwrap());
+    }
+    let hw = [
+        Counter::open(0, 0),
+        Counter::open(0, 1),
+        Counter::open(0, 3),
+        Counter::open(3, 3 | (1 << 16)),
+    ];
+    let before: Vec<[u64; 3]> = hw.iter().map(Counter::read).collect();
+    for q in queries {
+        std::hint::black_box(t.search(q, params, &mut s).unwrap());
+    }
+    let mut share = 1.0f64;
+    let mut out = [0.0; 4];
+    for (i, (c, b)) in hw.iter().zip(&before).enumerate() {
+        let now = c.read();
+        let ran = (now[2] - b[2]).max(1) as f64 / (now[1] - b[1]).max(1) as f64;
+        share = share.min(ran);
+        out[i] = (now[0] - b[0]) as f64 / ran / queries.len() as f64;
+    }
+    (out, share)
 }
 
 fn measure(t: &TieredIndex, queries: &[Vec<f32>], truth: &[Vec<i64>], state: &str) {
@@ -122,52 +160,16 @@ fn measure(t: &TieredIndex, queries: &[Vec<f32>], truth: &[Vec<i64>], state: &st
         }
         walk_counts::take();
         walk_counts::take_more();
-        // cycles, instructions, last-level cache misses, data TLB load misses
-        let hw = [
-            Counter::open(0, 0),
-            Counter::open(0, 1),
-            Counter::open(0, 3),
-            Counter::open(3, 3 | (1 << 16)),
-        ];
-        let before: Vec<u64> = hw.iter().map(Counter::read).collect();
+        walk_counts::take();
+        walk_counts::take_more();
         for q in queries {
             std::hint::black_box(t.search(q, &params, &mut s).unwrap());
         }
-        let first = t.search_result(&queries[0], &params, &mut s).unwrap();
-        println!(
-            "TAIL {state} ef {ef} tail_scanned {} segments {}",
-            first.tail_scanned, first.segments
-        );
-        // a profile of this state and effort alone: `PERF_STATE=aged PERF_CTL=fifo PERF_ACK=fifo` with `perf record -D -1 --control`
-        if std::env::var("PERF_STATE").is_ok_and(|v| v == format!("{state}:{ef}")) {
-            let ctl = std::env::var("PERF_CTL").unwrap();
-            let ack = std::env::var("PERF_ACK").unwrap();
-            let tell = |word: &str| {
-                std::fs::write(&ctl, word).unwrap();
-                let mut line = [0u8; 5];
-                std::fs::File::open(&ack)
-                    .unwrap()
-                    .read_exact(&mut line)
-                    .unwrap();
-            };
-            tell("enable\n");
-            for _ in 0..40 {
-                for q in queries {
-                    std::hint::black_box(t.search(q, &params, &mut s).unwrap());
-                }
-            }
-            tell("disable\n");
-        }
-        let used: Vec<f64> = hw
-            .iter()
-            .zip(&before)
-            .map(|(c, b)| (c.read() - b) as f64 / nq as f64)
-            .collect();
         let w = walk_counts::take();
         let m = walk_counts::take_more();
         let per = |x: u64| x as f64 / nq as f64;
         println!(
-            "SEARCH {state} ef {ef} recall {:.4} expanded {:.1} est {:.1} q8 {:.1} upper {:.1} marks_read {:.1} heap_push {:.1} cycles {:.0} instr {:.0} llc_miss {:.0} dtlb_miss {:.0}",
+            "SEARCH {state} ef {ef} recall {:.4} expanded {:.1} est {:.1} q8 {:.1} upper {:.1} marks_read {:.1} heap_push {:.1}",
             found as f64 / (10 * nq) as f64,
             per(w[0]),
             per(w[1]),
@@ -175,10 +177,6 @@ fn measure(t: &TieredIndex, queries: &[Vec<f32>], truth: &[Vec<i64>], state: &st
             per(w[3]),
             per(m[0]),
             per(m[1]),
-            used[0],
-            used[1],
-            used[2],
-            used[3]
         );
         // what one query touches, summed over the queries and then divided
         let mut sum: std::collections::BTreeMap<String, f64> = Default::default();
@@ -320,21 +318,46 @@ fn main() {
     if !flag("--fresh") {
         return;
     }
-    drop(t);
-    let f = TieredIndex::create(DIM, Metric::Cosine, config()).unwrap();
-    f.rebuild_from(live.iter().map(|&(id, at)| IdVector {
-        id: i64::from(id),
-        v: row(&pool, at),
-    }))
-    .unwrap();
+    let build = || {
+        let f = TieredIndex::create(DIM, Metric::Cosine, config()).unwrap();
+        f.rebuild_from(live.iter().map(|&(id, at)| IdVector {
+            id: i64::from(id),
+            v: row(&pool, at),
+        }))
+        .unwrap();
+        f
+    };
+    let f = build();
     held(&f, "fresh");
     measure(&f, &queries, &truth, "fresh");
     // one dead row and nothing else: the walk now asks which rows are hidden
+    let one = build();
     let spare = live
         .iter()
         .map(|&(id, _)| i64::from(id))
         .find(|id| truth.iter().all(|t| !t.contains(id)))
         .unwrap();
-    assert!(f.delete(spare).unwrap());
-    measure(&f, &queries, &truth, "fresh1dead");
+    assert!(one.delete(spare).unwrap());
+    measure(&one, &queries, &truth, "fresh1dead");
+    // the hardware counts of the states by turns, three times, so that what else the host does falls on all of them
+    for turn in 1..=3 {
+        for ef in arg("--efs", "64,160,320").split(',') {
+            let ef: usize = ef.parse().unwrap();
+            let params = SearchParams::new(10, ef).compact_ef(ef);
+            for (state, index, blind) in [
+                ("aged", &t, false),
+                ("aged-blind", &t, true),
+                ("fresh", &f, false),
+                ("fresh1dead", &one, false),
+            ] {
+                walk_counts::set_blind(blind);
+                let (hw, share) = hardware(index, &queries, &params);
+                println!(
+                    "HW turn {turn} {state} ef {ef} cycles {:.0} instr {:.0} llc_miss {:.0} dtlb_miss {:.0} counted {share:.2}",
+                    hw[0], hw[1], hw[2], hw[3]
+                );
+                walk_counts::set_blind(false);
+            }
+        }
+    }
 }

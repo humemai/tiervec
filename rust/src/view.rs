@@ -384,7 +384,12 @@ impl View {
             .iter()
             .map(|s| Source {
                 segment: &s.segment,
-                hidden: s.hidden_at(self.at),
+                hidden: s.hidden_at(self.at).filter(|_| {
+                    #[cfg(feature = "walk-count")]
+                    return !crate::graph::walk_counts::blind();
+                    #[cfg(not(feature = "walk-count"))]
+                    true
+                }),
                 live: self.live_in(s),
                 ef: if size_sum > 0 {
                     k.max((ef as u64 * s.segment.info().n as u64).div_ceil(size_sum) as usize)

@@ -487,6 +487,18 @@ pub mod walk_counts {
     static TOTAL: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
     /// marks read by `passes`, and pushes onto the heap of candidates
     static MORE: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+    static BLIND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// walks take every row for visible: what a search costs without the marks and without the heaps that they bring. Its answers
+    /// can name deleted rows, so it is for a measurement only.
+    pub fn set_blind(on: bool) {
+        BLIND.store(on, Ordering::Relaxed);
+    }
+
+    pub(crate) fn blind() -> bool {
+        BLIND.load(Ordering::Relaxed)
+    }
+
     static TRACING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     static TRACE: std::sync::Mutex<Vec<(u8, u32)>> = std::sync::Mutex::new(Vec::new());
 

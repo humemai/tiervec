@@ -133,6 +133,31 @@ fn measure(t: &TieredIndex, queries: &[Vec<f32>], truth: &[Vec<i64>], state: &st
         for q in queries {
             std::hint::black_box(t.search(q, &params, &mut s).unwrap());
         }
+        let first = t.search_result(&queries[0], &params, &mut s).unwrap();
+        println!(
+            "TAIL {state} ef {ef} tail_scanned {} segments {}",
+            first.tail_scanned, first.segments
+        );
+        // a profile of this state and effort alone: `PERF_STATE=aged PERF_CTL=fifo PERF_ACK=fifo` with `perf record -D -1 --control`
+        if std::env::var("PERF_STATE").is_ok_and(|v| v == format!("{state}:{ef}")) {
+            let ctl = std::env::var("PERF_CTL").unwrap();
+            let ack = std::env::var("PERF_ACK").unwrap();
+            let tell = |word: &str| {
+                std::fs::write(&ctl, word).unwrap();
+                let mut line = [0u8; 5];
+                std::fs::File::open(&ack)
+                    .unwrap()
+                    .read_exact(&mut line)
+                    .unwrap();
+            };
+            tell("enable\n");
+            for _ in 0..40 {
+                for q in queries {
+                    std::hint::black_box(t.search(q, &params, &mut s).unwrap());
+                }
+            }
+            tell("disable\n");
+        }
         let used: Vec<f64> = hw
             .iter()
             .zip(&before)

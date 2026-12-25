@@ -539,6 +539,10 @@ impl Engine for QdrantOwn {
             return Ok(false);
         }
         let b = self.catching.take().ok_or("no build")?;
+        // after a close: said here, while the position still names the old folder, so no write says it beside the flush below
+        if self.clean {
+            self.mark(false)?;
+        }
         if self.live.is_some() {
             self.generation += 1;
         }

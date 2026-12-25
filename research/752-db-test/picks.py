@@ -28,7 +28,9 @@ PICKS = {
 }
 # not of the library test: the baseline without an index, and the reference
 OTHERS = {"none": ("{}", 2), "vec1": ('{"index":"flat"}', 2)}
-ORDER = ["none", "tiervec-own", "tiervec-own-grow", "tiervec-common", "tiervec-common-grow", "faiss", "qdrant", "qdrant-own", "diskann3", "diskann3-store", "faiss-list", "diskann3-list", "vec1"]
+ORDER = ["none", "tiervec-own", "tiervec-own-grow", "tiervec-common", "tiervec-common-grow", "faiss", "qdrant", "diskann3", "diskann3-store", "faiss-list", "diskann3-list", "vec1"]
+# a form of its own test (kits/qdrant-own-752): a line of the engines.tsv beside this file, and of no kit
+OPTIONAL = ["qdrant-own"]
 # rows of the exact list in front of the -list engines
 LIST_LIMIT = 500
 HEADER = "# name\tparams\tthreads (the library test's picks: written and checked by picks.py, never typed)\n"
@@ -53,7 +55,8 @@ def expected(engine):
 
 def write(path):
     lines = [HEADER]
-    for engine in ORDER:
+    main_file = pathlib.Path(path).resolve().parent == HERE.parent
+    for engine in ORDER + (OPTIONAL if main_file else []):
         params, threads = expected(engine)
         if engine.endswith("-list"):
             params = f'{params.rstrip()[:-1]},"list_limit":{LIST_LIMIT}}}'
@@ -68,7 +71,7 @@ def differences(path):
             continue
         engine, params, threads = line.split("\t")
         seen.append(engine)
-        if engine not in ORDER:
+        if engine not in ORDER + OPTIONAL:
             bad.append(f"{engine}: no pick for this name")
             continue
         got, (want, want_threads) = json.loads(params), expected(engine)
@@ -79,6 +82,7 @@ def differences(path):
         if int(threads) != want_threads:
             bad.append(f"{engine}: {threads} threads, the pick has {want_threads}")
     bad += [f"{engine}: not there once" for engine in ORDER if seen.count(engine) != 1]
+    bad += [f"{engine}: there more than once" for engine in OPTIONAL if seen.count(engine) > 1]
     return bad
 
 

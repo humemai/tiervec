@@ -412,4 +412,8 @@ fn qdrant_own_survives_kills() {
         report.join("\n"),
     )
     .unwrap();
+    // the windows were hit: a machine where every flush or optimize ends before its timer proves nothing about them
+    for hit in ["bk_flush was running", "an optimize was writing a segment"] {
+        assert!(report.iter().any(|l| l.contains(hit)), "no kill: {hit}");
+    }
 }

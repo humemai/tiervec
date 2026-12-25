@@ -45,6 +45,8 @@ use lance_index::vector::ivf::IvfBuildParams;
 use lance_index::vector::sq::builder::SQBuildParams;
 use lance_linalg::distance::MetricType;
 
+#[path = "../../rust-shim/cpu.rs"]
+mod cpu;
 #[path = "../../rust-shim/shim.rs"]
 mod shim;
 use shim::{Backend, E_IO, Params, R, arg, internal};
@@ -277,7 +279,7 @@ impl Backend for Lance {
             "delete_note": "Dataset::delete writes a deletion file that searches mask; the space comes back when bk_maintain compacts a fragment with more than 10 percent deleted rows, updates the indexes and removes old versions",
             "filters": true, "add_before_build": true, "maintain": true, "maintain_concurrent": true, "persist": true,
             "effort_name": "ef of the HNSW search; with rescore also refine_factor = ef / k rounded down (at least 1), so k times that many candidates are rescored",
-            "effort_grid": [10, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768], "effort_auto": false, "abi": 1
+            "effort_grid": [10, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768], "effort_auto": false, "abi": 1, "cpu_features": cpu::cpu_features()
         })
     }
 

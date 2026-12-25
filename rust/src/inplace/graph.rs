@@ -61,7 +61,7 @@ impl Default for GraphSettings {
             repair_in: 1,
             repair_out: 1,
             repair_two_hops: true,
-            renew_part: 4,
+            renew_part: 8,
             renew_lost: 34,
         }
     }

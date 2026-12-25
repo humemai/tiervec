@@ -18,21 +18,26 @@ spec.loader.exec_module(summary)
 VERBOSE = "-v" in sys.argv[1:]
 
 
-def row(search_ms=1.0, cpu=1.0, mib=1000, meets=True, kept_mib=0, saves=True, mapped_mib=0):
-    """A result line. Its anonymous memory is mib, and its mapped file pages mapped_mib, in the build, the stream, and at the last checkpoint."""
+def row(search_ms=1.0, cpu=1.0, mib=1000, meets=True, kept_mib=0, saves=True, mapped_mib=0, at_target=1.0):
+    """A result line. Its anonymous memory is mib, and its mapped file pages mapped_mib, in the build, the stream, and in normal use at the end. At equal
+    recall at the end a search costs at_target times what it cost at the effort of the run."""
     kib, mapped = int(mib * 1024), int(mapped_mib * 1024)
-    tenth = {"recall": 0.97, "idle_p50_us": search_ms * 1000, "idle_p99_us": search_ms * 2000, "label": "tenth", "op": 1, "mem": {"rss_anon_kib": kib + 100, "rss_file_kib": mapped + 50}, "adapter_stats": {}}
+    tenth = {"recall": 0.97, "idle_p50_us": search_ms * 1000, "idle_p99_us": search_ms * 2000, "label": "tenth", "op": 1, "library": {"anon_kib": kib, "file_kib": mapped, "total_kib": kib + mapped}, "adapter_stats": {}}
     op = {"n": 10, "sched_p50_us": 500, "sched_p99_us": 900, "sched_max_us": 2000, "call_runq_wait_max_us": 0}
     peak = {"anon_kib": kib, "file_kib": mapped, "total_kib": kib + mapped}
     return {
-        "result_version": 2, "setting": 64, "checkpoints": [tenth] * 10, "search_by_tenth": [{"sched_p50_us": search_ms * 1000}] * 10,
+        "result_version": 3, "setting": 64,
+        "equal_recall_end": {"target_met": True, "used": {"p50_us": 400}, "hi": {"p50_us": 400}, "p50_us_at_target": 400 * at_target},
+        "load_flush_s": None, "disk_io": {k: {"write_bytes": 3_000_000, "cancelled_write_bytes": 1_000_000} for k in ("load", "save", "stream", "save_end")},
+        "pool_pages": {"resident_kib_start": 10, "resident_kib_end": 10},
+        "cgroup_stream": {k: {"cpu_stat": {"throttled_usec": v}} for k, v in (("start", 1_000_000), ("end", 3_500_000))}, "checkpoints": [tenth] * 10, "search_by_tenth": [{"sched_p50_us": search_ms * 1000}] * 10,
         "search": op, "add": op, "update": op, "delete": op, "load_s": 10.0, "cpu_s_per_1000_ops": cpu, "aborted_at_op": 0, "ops_done": 9, "ops": 9,
         "meets_limits": meets, "target_met": True, "probe_not_found": 0, "probe_checked": 1, "late_probe_not_found": 0, "late_probe_checked": 1,
         "vectors_caller_must_keep_bytes_end": kept_mib * 2**20, "size_after_load": 5_000_000 if saves else 0, "size_end": 6_000_000 if saves else 0,
         "maintain": {"drain": {"complete": True, "wall_s": 0, "cpu_s": 0}, "full_cleanups": 0},
         "mem": {
             "driver_before_open": {"rss_anon_kib": 100, "rss_file_kib": 50}, "library_peak_load": peak, "library_peak_save_and_tune": peak, "library_peak_stream": peak,
-            "library_end_anon_trimmed_kib": kib,
+            "library_end_anon_trimmed_kib": kib, "library_end": peak, "library_end_trimmed": peak,
         },
     }  # fmt: skip
 
@@ -201,7 +206,7 @@ def test_1m_is_not_final_while_100k_runs_are_due():
 
 
 def test_kept_vectors_change_the_places():
-    cases = {("tiervec", "100k"): both(mib=500), ("rabitq", "100k"): both(mib=100, kept_mib=2000), ("faiss", "100k"): both(mib=300)}
+    cases = {("tiervec", "100k"): both(mib=500), ("rabitq", "100k"): both(mib=100, cpu=0.9, kept_mib=2000), ("faiss", "100k"): both(mib=300)}
     out = say(cases)
     places = part(out, "### Places in the database test from 100k")
     show("kept vectors: the two views", part(out, "### Memory at 100k") + places)
@@ -210,20 +215,22 @@ def test_kept_vectors_change_the_places():
 
 def test_mapped_files_count_and_are_named():
     # qdrant holds little anonymous memory and maps much: it wins only on the anonymous figure
-    cases = {("tiervec", "100k"): both(mib=500, search_ms=2), ("faiss", "100k"): both(mib=300, search_ms=1.2), ("qdrant", "100k"): both(mib=100, mapped_mib=900)}
+    cases = {("tiervec", "100k"): both(mib=500, search_ms=2), ("faiss", "100k"): both(mib=300, search_ms=1.2), ("qdrant", "100k"): both(mib=100, mapped_mib=900),
+             ("vsag", "100k"): both(mib=600, search_ms=1.3), ("diskann3", "100k"): both(mib=700, search_ms=1.3)}  # fmt: skip
     out = say(cases)
     places = part(out, "### Places in the database test from 100k")
     show("mapped files", part(out, "### Memory at 100k") + places)
     assert "| qdrant | 1000 | 1000 | 1000 | 2000 | 1000 | 100 | 0 |" in out, part(out, "### Memory at 100k")
-    assert "**Places: faiss, tiervec, qdrant.**" in places, places
-    assert "**Decided in the database test under equal memory: faiss, qdrant" in places, places
+    assert "**Places: faiss, tiervec, vsag, diskann3.**" in places, places
+    # only those that would go in or out are named, not those that would only change places
+    assert "**Decided in the database test under equal memory: diskann3, qdrant, vsag.**" in places, places
     # a run whose pool was not resident is flagged
     cold = row()
     cold["mem"]["pool_populated"] = False
     assert "the pool rows were not made resident" in say({("faiss", "100k"): {"write": cold, "aging": row()}})
     # without mapped files nobody is named
     plain = say({("tiervec", "100k"): both(mib=500), ("faiss", "100k"): both(mib=300)})
-    assert "**Decided in the database test under equal memory: none.**" in plain
+    assert "Decided in the database test under equal memory" not in plain
 
 
 def test_pick_names_what_the_anonymous_figure_would_change():
@@ -257,7 +264,7 @@ def test_memory_and_save():
     assert "| diskann3 | cannot save | cannot save | cannot save | cannot save |" in out
 
 
-def timed_run(oom, oom_kill, rc, stop=False):
+def timed_run(oom, oom_kill, rc, stop=False, older=False):
     """timed() of run_ab.sh, its own text, around a made-up run that raises memory.events by these counts and ends with rc. Returns (exit, RAN)."""
     function = re.search(r"^timed\(\) \{.*?^\}$", (HERE / "run_ab.sh").read_text(), re.M | re.S).group(0)
     with tempfile.TemporaryDirectory() as tmp:
@@ -265,10 +272,10 @@ def timed_run(oom, oom_kill, rc, stop=False):
         (d / "cg").mkdir()
         (d / "cg" / "memory.events").write_text("low 0\nhigh 0\nmax 0\noom 1\noom_kill 1\n")  # counts from before the run do not count
         (d / "run.sh").write_text(f"""set -euo pipefail
-R={tmp} cg={tmp}/cg OUT=x HOST_LABEL=h DRIVER_SHA=d ADAPTERS_SHA=a allowed=0 CORE=p WORK={tmp} D=/dev/null EXTRA=()
+R={tmp} HERE={tmp} cg={tmp}/cg OUT=x HOST_LABEL=h DRIVER_SHA=d ADAPTERS_SHA=a allowed=0 CORE=p WORK={tmp} D=/dev/null EXTRA=()
 refuse() {{ echo "$1" >&2; exit "${{2:-4}}"; }}
 fail() {{ refuse "$1" "${{2:-3}}"; }}
-so_of() {{ echo /dev/null; }}; in_work() {{ :; }}; watch_load() {{ :; }}; snap() {{ :; }}; other_cores() {{ :; }}; deleted_back() {{ return 1; }}
+so_of() {{ echo /dev/null; }}; version_3() {{ :; }}; in_work() {{ :; }}; watch_load() {{ :; }}; snap() {{ :; }}; other_cores() {{ :; }}; deleted_back() {{ return 1; }}
 run_one() {{
     printf 'oom %s\\noom_kill %s\\n' {1 + oom} {1 + oom_kill} > {tmp}/cg/memory.events
     {'kill -TERM $$' if stop else ':'}
@@ -278,8 +285,16 @@ run_one() {{
 {function}
 timed line name params 2
 """)
+        if older:  # a counted run of this label made with another line
+            (d / "RAN").write_text("result\n")
+            (d / "LINE").write_text("older line\n")
+            (d / "result.jsonl").write_text("older\n")
+            (d / "console.txt").write_text("said before\n")
         done = subprocess.run(["bash", str(d / "run.sh")], capture_output=True, text=True)
         ran = (d / "RAN").read_text().strip() if (d / "RAN").exists() else None
+        if older:
+            kept = list((d / "results" / "old").glob("x-*/result.jsonl"))
+            assert len(kept) == 1 and kept[0].read_text() == "older\n" and (d / "result.jsonl").read_text() == "{}\n", (done, kept)
         return done.returncode, ran
 
 
@@ -291,7 +306,7 @@ def data_step(peer=None, peer_run=False, local_run=False, after=False, pool_rows
     with tempfile.TemporaryDirectory(dir=disk if disk.is_dir() else "/var/tmp") as tmp:
         kit = Path(tmp) / "kit"
         kit.mkdir()
-        files = ["README.txt", "config.env", "run_ab.sh", "data.py", "order.py", "pick.py", "pins.sh", "settings.tsv", "summary.py"]
+        files = ["README.txt", "config.env", "run_ab.sh", "data.py", "order.py", "pick.py", "pins.sh", "second.tsv", "settings.tsv", "summary.py", "warm.py"]
         for f in [*files, "versions.tsv", "tiervec-aging.tsv", "tiervec-1m.tsv"]:
             (kit / f).write_bytes((HERE / f).read_bytes())
         (kit / "data.py").write_text("print('checked')\n")
@@ -366,6 +381,64 @@ def test_data_after_another_hosts_runs():
     assert code == 3 and ok is None and "the file ends before the rows" in said, said
     code, ok, said, _ = data_step(local_run=True)
     assert code == 4 and "main runs exist" in said, said
+
+
+def test_order_search_at_equal_recall():
+    # equal in every figure but one: faiss needs twice the effort time for the same recall at the end of the run
+    cases = {("tiervec", "100k"): both(mib=500), ("faiss", "100k"): both(mib=500, at_target=2.0), ("vsag", "100k"): both(mib=500)}
+    out = say(cases)
+    places = part(out, "### Places in the database test from 100k")
+    assert "| faiss | 2.000 |" in places and "| vsag | 1.000 |" in places, places
+    assert "| faiss-100k-aging-p-r1 | not measured | not measured | 2.5 | not measured |" in out
+    assert "bytes written during the stream and its drain (MB) | 2.0" in out
+
+
+def test_kept_view_decides_the_drop():
+    # rabitq beats faiss without the vectors it makes its caller keep, and not with them: the view with them decides, and faiss stays
+    cases = {("tiervec", "100k"): both(search_ms=5, cpu=5, mib=5000), ("rabitq", "100k"): both(mib=100, cpu=0.5, kept_mib=2000), ("faiss", "100k"): both(mib=300)}
+    line = next(x for x in part(say(cases), "### Drop rule at 100k").splitlines() if x.startswith("| faiss |"))
+    says, without, with_them = (c.strip() for c in line.split("|")[2:5])
+    assert "**dropped**" in without and says == with_them == "stays", line
+
+
+def test_other_result_versions_are_refused():
+    old = row()
+    old["result_version"] = 2
+    try:
+        say({("faiss", "100k"): {"write": old}})
+    except AssertionError as e:
+        assert "result_version 2, the kit reads 3 only" in str(e), e
+    else:
+        raise AssertionError("an older result was read")
+
+
+def test_an_older_run_is_kept():
+    assert timed_run(0, 0, 0, older=True) == (0, "result")
+
+
+def test_gen_moves_the_tuning_answers():
+    text = (HERE / "run_ab.sh").read_text()
+    function = re.search(r"^gen\(\) \{.*?^\}$", text, re.M | re.S).group(0)
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        (d / "D").write_text('#!/bin/bash\nwhile [ "$1" != --out ]; do shift; done; echo truth > "$2"; echo tune > "$2.tune"\n')
+        (d / "D").chmod(0o755)
+        script = f"set -euo pipefail\nR={tmp} D={tmp}/D\n{function}\ngen p q 1 '' write 3 {tmp}/t.bin"
+        subprocess.run(["bash", "-c", script], check=True)
+        assert (d / "t.bin").read_text() == "truth\n" and (d / "t.bin.tune").read_text() == "tune\n" and not (d / "t.bin.tmp.tune").exists()
+
+
+def test_warm_reads_a_range_and_says_what_is_in_memory():
+    disk = Path.home() / "build-scratch"
+    with tempfile.TemporaryDirectory(dir=disk if disk.is_dir() else "/var/tmp") as tmp:
+        f = Path(tmp) / "pool.bin"
+        f.write_bytes(struct.pack("<II", 1000, 4) + bytes(1000 * 16))
+        run = lambda *a: subprocess.run([sys.executable, "-I", str(HERE / "warm.py"), *a], capture_output=True, text=True)  # noqa: E731
+        assert run("need", f"{f}:10:100", f"{f}:0:all").stdout.strip() == str(1600 + 16000)
+        done = run("warm", f"{f}:10:100")
+        assert done.returncode == 0 and "1.0000 of it in memory" in done.stdout, done
+        assert run("check", f"{f}:0:all").returncode == 0
+        assert "ends before row" in run("check", f"{f}:900:200").stderr
 
 
 def test_memory_kill():

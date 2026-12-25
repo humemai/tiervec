@@ -9,8 +9,9 @@ The rule: among the settings that meet every limit, the lowest geometric mean of
 the one listed first. (The rule of the first round took the lowest CPU alone. It gave FAISS a weak graph that needed three times the search time at
 1,000,000 rows.) A library none of whose settings meets every limit still enters: among its runs that got to the end without a deleted row or a
 failed maintenance, those whose lowest recall is within 0.005 of the highest, by the same geometric mean; without such a run, its first setting.
-A setting may have more than one settings run: <setting>-write (the library's usual core type) and repeats <setting>-write-<p|e>-r<2..5>
-(repeats.tsv: setting, core type, folder). A pick compares the runs of one core type only, the usual one, and takes for each setting the median of
+The kit's pick reads one run of each name of second.tsv, the second settings pass (<name>-write, made with the final program). A name that ends in
+-t1 is a setting run with 1 thread; a picked one is written to threads.txt beside picked.tsv, and its main runs take 1 thread too. The result lines
+must have result_version 3. The program can also take repeats (repeats.tsv: setting, core type, folder), which the kit gives none of. A pick compares the runs of one core type only, the usual one, and takes for each setting the median of
 its valid runs (those that got to the end without a deleted row or a failed maintenance): median back-to-back search p50 and median CPU. A setting
 meets every limit when more than half of its runs do, one that did not get to the end counted as not. The two best settings of each library are
 printed for each core type that has runs, with a note when they differ between the two; the other core type never changes the pick.
@@ -46,6 +47,7 @@ from statistics import median
 BUILD_EFFORTS = ("ef_construction", "ef_construct", "L_build", "graph.efConstruction")
 MIN_EFFORT = 200
 RECALL_MARGIN = 0.005
+RESULT_VERSION = 3
 
 
 AGING_RECALL, AGING_SEARCH = 0.005, 1.10
@@ -65,7 +67,7 @@ def settings(path):
         if not line or line.startswith("#"):
             continue
         name, library, params, *version = line.split("\t")
-        key = (library, json.dumps(json.loads(params), sort_keys=True), tuple(version[1:]))
+        key = (library, json.dumps(json.loads(params), sort_keys=True), tuple(version[1:]), name.endswith("-t1"))
         if key in seen:
             sys.exit(f"settings.tsv: {name} and {seen[key]} give the same params")
         seen[key] = name
@@ -195,7 +197,7 @@ def anonymous_note(ranked, design, runs, large, n):
         other = entered(by_design(ranked, design, runs, large), design, n)
     finally:
         MEMORY = "total_kib"
-    if now == other:
+    if set(now) == set(other):  # only when a version would go in or out, not for another order
         return ""
     return (
         f"Pick of the versions: {', '.join(sorted(set(now) ^ set(other)))} decided in the database test under equal memory (with the anonymous memory "
@@ -382,7 +384,12 @@ def read(folder):
         sys.exit(f"pick: {folder.name} has no counted run")
     path = folder / "result.jsonl"
     lines = [x for x in path.read_text().split("\n") if x.strip()] if path.is_file() else []
-    return json.loads(lines[-1]) if lines and (folder / "RAN").read_text().strip() == "result" else None
+    if not lines or (folder / "RAN").read_text().strip() != "result":
+        return None
+    r = json.loads(lines[-1])
+    if r.get("result_version") != RESULT_VERSION:
+        sys.exit(f"pick: {folder.name}: result_version {r.get('result_version')}, the kit reads {RESULT_VERSION} only: build the pinned driver and run it again")
+    return r
 
 
 def at_200(library, params):
@@ -407,12 +414,17 @@ def main(argv):
     elif what == "settings":
         rows, results, out = settings(argv[1]), Path(argv[2]), []
 
-        def enter(name, library, params, version):
+        one_thread = []  # the picked names that run with 1 thread
+
+        def enter(name, library, params, version, setting):
+            single = setting.endswith("-t1")
+            one_thread.extend([name] if single else [])
             tail = f"\t{version}" if version else ""
             out.append(f"{name}\t{library}\t{params}{tail}\n")
             if higher := at_200(library, params):
                 print(f"{name}: its build effort is below {MIN_EFFORT}, {name}b200 enters round 1 of the 1m write test")
                 out.append(f"{name}b200\t{library}\t{higher}{tail}\n")
+                one_thread.extend([f"{name}b200"] if single else [])
 
         repeats = [x.split("\t") for x in Path(argv[8]).read_text().splitlines() if x] if len(argv) > 8 else []
         ages = [x.split("\t") for x in Path(argv[9]).read_text().splitlines() if x] if len(argv) > 9 else []
@@ -443,9 +455,11 @@ def main(argv):
                 first = {n: found[n, usual] for n, _ in runs}
                 name, why = with_aging(library, name, why, {n: mine[n][0] for n, _ in runs}, dict(runs), first, aged, usual)
                 print(f"{library}: {name} ({why})")
-                enter(library, library, *mine[name])
+                enter(library, library, *mine[name], name)
                 continue
             versions = [v for _, v in mine.values()]
+            if "base" not in versions:
+                sys.exit("pick: the second pass must hold tiervec's version base")
             params = {v: p for p, v in mine.values()}
             by_version = [(mine[n][1], r) for n, r in runs]
             design = {x.split("\t")[0]: x.split("\t")[3] for x in Path(argv[6]).read_text().splitlines() if x and not x.startswith("#")}
@@ -461,8 +475,9 @@ def main(argv):
             for i, v in enumerate(entered(ranked, design, int(argv[7]))):
                 name = "tiervec" if i == 0 else f"tiervec-{v}"
                 print(f"{name}: version {v}, design {design[v]}" + (", the lead" if i == 0 else ""))
-                enter(name, library, params[v], v)
+                enter(name, library, params[v], v, next(n for n, (_, x) in mine.items() if x == v))
         Path(argv[3]).write_text("".join(out))
+        Path(argv[3]).with_name("threads.txt").write_text("".join(f"{n}\n" for n in one_thread))
     elif what == "between":
         results, out = Path(argv[2]), []
         for line in Path(argv[1]).read_text().splitlines():

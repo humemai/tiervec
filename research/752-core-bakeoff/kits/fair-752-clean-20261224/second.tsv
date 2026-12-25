@@ -1,0 +1,47 @@
+# The second settings pass (humemai/tiervec#752): every setting of the first pass that met every limit and whose pick-rule cost (geometric mean of
+# back-to-back search p50 and CPU per 1,000 operations, median over its runs on the library's core type) is at most 1.5 times its library's best,
+# from the first pass's results on EX63 (driver 8e76219e). The pick uses only the runs of these names, made with the final program. <setting>-t1:
+# the library's best setting again with 1 thread (maintenance and build). Columns: name, its cost over the library's best in the first pass.
+faiss-s10	1.00
+faiss-s8	1.07
+faiss-s9	1.22
+faiss-s12	1.26
+faiss-s6	1.27
+faiss-s1	1.36
+faiss-s2	1.39
+diskann3-s10	1.00
+diskann3-s5	1.12
+diskann3-s12	1.15
+diskann3-s8	1.18
+diskann3-s9	1.39
+diskann3-s11	1.46
+qdrant-s8	1.00
+qdrant-s9	1.01
+qdrant-s10	1.11
+qdrant-s1	1.24
+qdrant-s7	1.37
+qdrant-1bit-s1	1.44
+qdrant-s2	1.47
+qdrant-s8-t1	-
+vsag-s9	1.00
+vsag-s10	1.04
+vsag-1bit-s4	1.05
+vsag-1bit-s5	1.08
+vsag-s2	1.19
+vsag-s8	1.28
+vsag-1bit-s2	1.33
+vsag-s5	1.36
+vsag-s1	1.40
+vsag-s4	1.48
+rabitq-s13	1.00
+rabitq-s11	1.26
+rabitq-s9	1.38
+rabitq-s12	1.38
+rabitq-s13-t1	-
+tiervec-beamint500r5	1.00
+tiervec-beamint500	1.01
+tiervec-beam500	1.16
+tiervec-beam	1.20
+tiervec-tail500	1.23
+tiervec-base	1.28
+tiervec-onegraph	1.43

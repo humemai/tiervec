@@ -8,7 +8,7 @@ refuse() { echo "pins: $1" >&2; exit 2; }
 sha="${1:-}"
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || refuse "usage: bash pins.sh <commit of 40 hex digits>"
 ! compgen -G "results/*/RAN" > /dev/null || refuse "runs exist here: the pins do not move"
-for f in src/truth.rs adapters/check-cpu.sh; do
+for f in src/truth.rs adapters/check-cpu.sh adapters/diskann3-store/Cargo.toml; do
     git cat-file -e "$sha:research/752-core-bakeoff/$f" 2> /dev/null || refuse "$sha is not in this clone, or has no research/752-core-bakeoff/$f"
 done
 uv run --no-project python -I -B pick.py check settings.tsv || refuse "settings.tsv is refused"
@@ -28,5 +28,5 @@ grep -q "^base$(printf '\t')" versions.tsv || refuse "versions.tsv: no version b
 [ "$versions" -ge 1 ] && [ "$versions" -le 30 ] || refuse "versions.tsv: 1 to 30 versions, found $versions"
 ! grep -q '@[A-Z_]*@' README.txt || refuse "README.txt: fill in $(grep -o '@[A-Z_]*@' README.txt | tr '\n' ' ')"
 sed -i "s/^DRIVER_SHA=.*/DRIVER_SHA=$sha/; s/^ADAPTERS_SHA=.*/ADAPTERS_SHA=$sha/" config.env
-sha256sum README.txt config.env run_ab.sh data.py order.py pick.py pins.sh settings.tsv summary.py > SHA256SUMS
+sha256sum README.txt config.env run_ab.sh data.py order.py pick.py pins.sh second.tsv settings.tsv summary.py warm.py > SHA256SUMS
 echo "pins: DRIVER_SHA and ADAPTERS_SHA are $sha; SHA256SUMS written. Commit config.env and SHA256SUMS."

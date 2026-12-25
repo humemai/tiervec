@@ -729,6 +729,8 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     .burst_len();
     let (mut burst_t0, mut skipped) = (None::<Instant>, 0usize);
     let cpu0 = cpu_s();
+    // the control group's counters around the stream, to say how long the CPU quota held the run back in it
+    let cgroup_stream_start = memstat::cgroup();
     let mut pace = Pacer::start(rate);
     let (mut aborted, mut done) = (0usize, 0usize);
     sampler.set_phase(2);
@@ -919,6 +921,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         pace.untimed(u0.elapsed());
     }
     let stream_s = pace.elapsed().as_secs_f64();
+    let cgroup_stream_end = memstat::cgroup();
     // rows the adapter still holds that are no longer live, before and after what it owes; null when it does not say
     let c0 = driver_clock.s();
     let dead_at_stream_end = as_json(&idx.stats()?)["dead_rows"].clone();
@@ -1066,6 +1069,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             "major_faults_run": majflt0.zip(majflt1).map(|(a, b)| b.saturating_sub(a)),
         },
         "cgroup_end": cgroup_end,
+        "cgroup_stream": {"start": cgroup_stream_start, "end": cgroup_stream_end},
         "equal_recall_end": equal_recall_end,
         "loadavg_start": load1.trim(), "loadavg_end": load2.trim(), "cpus_allowed": cpus_allowed, "cpus_requested": cpus_req,
         "disk_io": {

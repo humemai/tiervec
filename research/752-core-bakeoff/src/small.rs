@@ -478,11 +478,15 @@ fn one(cfg: &Cfg, a: &Args, pool: &File32, queries: &File32) -> Res<Value> {
         Ok(r)
     };
     let built = built().unwrap_or_else(error);
-    let effort = built["search"]["effort"].as_f64();
+    // reopening needs a saved index; after a refused search its first searches run at the largest effort of the grid
+    let saved = built.get("save_ms").is_some();
+    let effort = built["search"]["effort"]
+        .as_f64()
+        .or(cfg.grid.last().copied());
     out.insert("built".into(), built);
 
     let reopen = || -> Result<Value, String> {
-        let effort = effort.ok_or("no built index")?;
+        let effort = effort.filter(|_| saved).ok_or("no saved index")?;
         let (mut load, mut first) = (Vec::new(), Vec::new());
         let mut read = 0;
         for i in 0..reopens {

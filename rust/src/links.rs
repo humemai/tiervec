@@ -1,12 +1,12 @@
 //! The neighbor lists of a graph under construction (`build.rs`). The layer 0 lists are one array of `stride` slots per row, which `take_zero`
-//! turns into the `edges0` of the segment where it is, so that a build never holds both (issue #773). The upper layers, which few rows have,
-//! are lists of their own.
+//! turns into the `edges0` of the segment where it is, so that a build with `M` up to 64 does not hold both (issue #773; `MOST_SLOTS` for
+//! a larger `M`). The upper layers, which few rows have, are lists of their own.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-/// The most layer 0 slots of a row in the array: the lists of a graph with `M` above 64 rarely fill their slots, and what is longer goes to
-/// `Rest::over`.
+/// The most layer 0 slots of a row in the array; what is longer goes to `Rest::over`. Only a graph with `M` above 64 has many such lists. Its
+/// layer 0 is then copied at the end of a build (`take_zero`), beside the full array.
 pub(crate) const MOST_SLOTS: usize = 130;
 
 /// What one row's lock guards: its part of the layer 0 array, and its other lists.

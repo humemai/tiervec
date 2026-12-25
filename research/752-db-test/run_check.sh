@@ -4,7 +4,8 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$here/target}"
-cargo build --release --manifest-path "$here/../752-core-bakeoff/adapters/tiervec/Cargo.toml" --target-dir "$CARGO_TARGET_DIR/adapter"
+# from the adapter's own folder: that is where cargo finds the CPU level
+(cd "$here/../752-core-bakeoff/adapters/tiervec" && cargo build --release --locked --target-dir "$CARGO_TARGET_DIR/adapter")
 export BK_TIERVEC="$CARGO_TARGET_DIR/adapter/release/libbk_tiervec.so"
 cd "$here"
 cargo fmt --check

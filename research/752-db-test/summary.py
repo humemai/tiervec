@@ -59,6 +59,9 @@ def merge(runs):
         if len(set(v)) == 1:
             out[k] = v[0]
             continue
+        if all(" of " in x for x in v):  # counts: the sums
+            out[k] = f"{sum(int(x.split(' of ')[0].split()[-1]) for x in v)} of {sum(int(x.split()[-1]) for x in v)}" if "," not in v[0] else "; ".join(v)
+            continue
         try:
             n = sorted(float(x.split()[0].split("/")[0]) for x in v)
         except ValueError:

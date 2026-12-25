@@ -1,7 +1,6 @@
-//! What a connection of an index to the database must do. Two ways exist: `common` (any library behind the bake-off's C interface) and `own`
-//! (an engine's native storage in the database: tiervec's SQLite adapter). Another native store (DiskANN3's) is another module that
-//! A third, `vec1`, is the reference: what HumemDB ships today.
-//! implements [`Engine`] and another arm in [`open`].
+//! What a connection of an index to the database must do. Three ways exist: `common` (any library behind the bake-off's C interface),
+//! `own` (an engine's native storage in the database: tiervec's SQLite adapter), and `vec1`, the reference (what HumemDB ships today); `none`
+//! is the baseline. Another native store is another module that implements [`Engine`] and another arm in [`open`].
 use crate::Args;
 use crate::db::{Change, Durability};
 use bakeoff_stream::Res;

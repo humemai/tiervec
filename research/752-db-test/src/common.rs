@@ -118,6 +118,11 @@ fn new_index(a: &Arc<Adapter>, cfg: &Config, rows: usize) -> Res<Index> {
     let mut p: Value = serde_json::from_str(&cfg.params)?;
     // room for the stream's growth and the rows added during a rebuild; the library test gives 1.05 of the most live rows
     p["capacity_hint"] = json!(rows + (rows / 4).max(10_000));
+    // Qdrant's segment keeps its live files in a directory of its own, /tmp unless told: inside the database's directory they are on the
+    // same disk and counted in the disk figure
+    if a.caps.name.contains("qdrant") {
+        p["dir"] = json!(cfg.dir.join("engine"));
+    }
     Ok(a.open(
         cfg.dim as u32,
         metric(&cfg.metric)?,
@@ -319,6 +324,19 @@ fn checked_copy(cfg: &Config, save: &Path) -> Res<PathBuf> {
     let work = saves_dir(cfg).join("work");
     let _ = fs::remove_dir_all(&work);
     let data = save.join("data");
+    fn dirs(from: &Path, to: &Path) -> Res<()> {
+        fs::create_dir_all(to)?;
+        for e in fs::read_dir(from)? {
+            let e = e?;
+            if e.file_type()?.is_dir() {
+                dirs(&e.path(), &to.join(e.file_name()))?;
+            }
+        }
+        Ok(())
+    }
+    if data.is_dir() {
+        dirs(&data, &work)?;
+    }
     for line in sums.lines() {
         let mut it = line.splitn(3, ' ');
         let (Some(len), Some(h), Some(name)) = (it.next(), it.next(), it.next()) else {

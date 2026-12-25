@@ -397,6 +397,7 @@ fn measure(
     all: bool,
     stop: Stop<'_>,
 ) -> Measured {
+    let _part = crate::phase::enter(crate::phase::Part::Effort);
     let n = seg.info.n;
     let sample = sample_rows(seg.info.seed, n, SAMPLE);
     let mut buf = Vec::new();
@@ -633,7 +634,9 @@ pub(crate) fn measured_segment(
     carried: Option<Carried>,
     stop: Stop<'_>,
 ) -> Result<Segment, Error> {
-    let wanted = wanted(&built, &params);
+    // research (`TV_NO_EFFORT`, tiervec#752): a build leaves the effort unmeasured, to see what the measurement costs a load
+    let wanted =
+        wanted(&built, &params) && std::env::var_os("TV_NO_EFFORT").is_none_or(|v| v == "0");
     let carried = carried.filter(|c| wanted && c.holds(built.ids.len()));
     let wanted = wanted && carried.is_none();
     let kept = (wanted && external).then(|| {

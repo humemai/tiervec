@@ -90,26 +90,39 @@ order)
     # the counted labels in the order to run them, a line for what runs side by side. r4 and r5 only for a cell whose first three spread
     # more than 5%
     # every round and mix is shuffled on its own (a fixed seed), so that an engine seldom has the same neighbours in every round
-    mapfile -t list < <(uv run --no-project python -c '
+    uv run --no-project python -c '
 import random, sys
 engines, mixes, core = sys.argv[1].split(), sys.argv[2].split(), sys.argv[3]
-together = ["none", "vec1"] if sys.argv[4] == "1" and {"none", "vec1"} <= set(engines) else []
+pair, lanes = sys.argv[4] == "1", int(sys.argv[5])
+together = ["none", "vec1"] if pair and {"none", "vec1"} <= set(engines) else []
+lines, odd, flat = [], [], []
 for r in (1, 2, 3):
     for mix in mixes:
         rest = [e for e in engines if e not in together]
         order = random.Random(f"{r}-{mix}").sample(rest, len(rest))
-        at = 2 * random.Random(f"{r}-{mix}-together").randrange(len(order) // 2 + 1)
-        order[at:at] = together
-        for e in order:
-            print(f"{e}-{mix}-{core}-r{r}")
-' "$RUN_ENGINES" "$MIXES" "${CORE:-p}" "$PAIR")
-    [ "${#list[@]}" != 0 ] || { say "no order: see the message above, or RUN_ENGINES is empty"; exit 3; }
-    # a pair is one line: the two labels start together
-    [ "$PAIR" != 1 ] || { [ "$LANES" = 2 ] && [ $(($(wc -w <<< "$RUN_ENGINES") % 2)) = 0 ]; } || { say "PAIR=1 takes LANES=2 and an even number of engines"; exit 3; }
+        if not pair:
+            flat += [f"{e}-{mix}-{core}-r{r}" for e in order]
+            continue
+        odd += [f"{order.pop()}-{mix}-{core}-r{r}"] if len(order) % 2 else []
+        round_lines = [[f"{e}-{mix}-{core}-r{r}" for e in order[i:i + 2]] for i in range(0, len(order), 2)]
+        if together:
+            at = random.Random(f"{r}-{mix}-together").randrange(len(round_lines) + 1)
+            round_lines.insert(at, [f"{e}-{mix}-{core}-r{r}" for e in together])
+        lines += round_lines
+lines += [odd[i:i + 2] for i in range(0, len(odd), 2)] if pair else [flat[i:i + lanes] for i in range(0, len(flat), lanes)]
+if not engines:
+    sys.exit("RUN_ENGINES is empty")
+if pair and len(lines[-1]) == 1:
+    print(f"# {lines[-1][0]} has no partner: start it with KIT_PARTNER=<a counted label of this order>, and that label with KIT_FILLER=1 KIT_PARTNER={lines[-1][0]}")
+for line in lines:
+    print(*line)
+' "$RUN_ENGINES" "$MIXES" "${CORE:-p}" "$PAIR" "$LANES" > "$R/order.body" || { say "no order: see the message above"; exit 3; }
+    [ "$PAIR" != 1 ] || [ "$LANES" = 2 ] || { say "PAIR=1 takes LANES=2"; exit 3; }
     {
         echo "# $PLACE: at most $LANES runs at once, each line after the one before it has finished"
-        for ((i = 0; i < ${#list[@]}; i += LANES)); do echo "${list[@]:i:LANES}"; done
+        cat "$R/order.body"
     } | tee "$R/order-${CORE:-p}.txt"
+    rm "$R/order.body"
     ;;
 build)
     jobs="${HUMEM_HOST_CPU:-2}" jobs="${jobs%.*}" # one compiler for each core of the claim; one for each core of the host needs more memory than the claim
@@ -247,16 +260,18 @@ PY
     read -r after < "$THROTTLE"
     kill "$sampler" 2> /dev/null || true
     measured=$(awk -v a="$start" -v b="$end" 'BEGIN { printf "%.1f", b - a }')
-    # the waits for the partner of a pair are not measured time (the heat limit is a share of it)
+    # the waits for the partner of a pair are not measured time, and throttling inside them is not the run's (the heat limit is a share)
+    heat=$((after - before))
     if [ "$rc" = 0 ] && [ "$PAIR" = 1 ]; then
-        waited=$(uv run --no-project python -I "$SRC/summary.py" waited "$R/result.jsonl")
-        measured=$(awk -v m="$measured" -v w="$waited" 'BEGIN { printf "%.1f", m - w }')
+        read -r waited_s waited_ms < <(uv run --no-project python -I "$SRC/summary.py" waited "$R/result.jsonl" "$R/throttle.tsv")
+        measured=$(awk -v m="$measured" -v w="$waited_s" 'BEGIN { printf "%.1f", m - w }')
+        heat=$((heat - waited_ms))
     fi
-    echo "package_throttle_ms=$((after - before)) measured_s=$measured load_start=$load_start load_end=$(cut -d' ' -f1 /proc/loadavg)" > "$R/throttle.txt"
+    echo "package_throttle_ms=$heat measured_s=$measured load_start=$load_start load_end=$(cut -d' ' -f1 /proc/loadavg)" > "$R/throttle.txt"
     [ "$rc" = 0 ] || { echo "exit $rc" > "$R/FAILED-${end%.*}"; say "the program failed"; exit 3; }
-    if awk -v ms="$((after - before))" -v s="$measured" 'BEGIN { exit !(ms / 1000 > 0.01 * s) }'; then
+    if awk -v ms="$heat" -v s="$measured" 'BEGIN { exit !(ms / 1000 > 0.01 * s) }'; then
         mv "$R/result.jsonl" "$R/result.throttled-${end%.*}.jsonl"
-        say "NOT COUNTED: the package was throttled by heat for $((after - before)) ms of $measured s; run this label again"
+        say "NOT COUNTED: the package was throttled by heat for $heat ms of $measured s; run this label again"
         exit 5
     fi
     why=0

@@ -106,6 +106,19 @@ def not_counted(r):
     return why
 
 
+def waited(result, samples):
+    """The seconds that a run of a pair only waited for its partner, and the milliseconds of heat throttling inside those waits (from the
+    samples taken inside them alone, so never more than there was): neither is part of the run's measured time."""
+    ticks = [tuple(map(int, x.split())) for x in open(samples) if len(x.split()) == 2]
+    seconds, ms = 0.0, 0
+    for line in open(result):
+        for a, b in (json.loads(line).get("pair") or {}).get("waits", []) if line.strip() else []:
+            seconds += b - a
+            inside = [v for t, v in ticks if a <= t and t + 1 <= b]
+            ms += inside[-1] - inside[0] if inside else 0
+    return seconds, ms
+
+
 def counted(paths):
     """The counted runs of a kit (a file result.jsonl): all on one host, under one set of limits, and none throttled by heat for more than 1%
     of its time. Called before anything is printed; the lines of its table."""
@@ -177,9 +190,9 @@ def main(paths):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["waited"]:  # seconds that a run of a pair only waited for its partner
-        pairs = [json.loads(x).get("pair") or {} for x in open(sys.argv[2]) if x.strip()]
-        print(f"{sum(p.get('waited_before_stream_s', 0) + p.get('waited_before_rebuild_s', 0) for p in pairs):.1f}")
+    if sys.argv[1:2] == ["waited"]:  # <result> <throttle.tsv>: the seconds that a run of a pair only waited, and the heat throttling in them
+        seconds, ms = waited(sys.argv[2], sys.argv[3])
+        print(f"{seconds:.1f} {ms}")
         sys.exit()
     if sys.argv[1:2] == ["why"]:  # the kit asks before it counts a run
         reasons = [w for x in open(sys.argv[2]) if x.strip() for w in not_counted(json.loads(x))]

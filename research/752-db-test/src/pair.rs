@@ -2,11 +2,18 @@
 //! ended, and then one at a time. Each holds a lock on `DIR/<me>.lock` while it lives, so a partner that died is seen at once.
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bakeoff_stream::Res;
 
 const STEP: Duration = Duration::from_millis(500);
+
+/// Seconds since 1970, to set a wait beside the samples that something outside the run has taken.
+pub fn epoch() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
+}
 
 pub struct Pair {
     dir: PathBuf,

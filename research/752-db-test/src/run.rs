@@ -4,7 +4,7 @@ use crate::db::{self, Change};
 use crate::engine::{self, Config, Engine, Filter};
 use crate::memstat::size_under;
 use crate::meter::{self, Meter};
-use crate::pair::Pair;
+use crate::pair::{self, Pair};
 use crate::prefetch::{self, Raw, Reads};
 use crate::truth::{FILTER_SIZES, aging_spec, filter_spec, share};
 use bakeoff_stream::Res;
@@ -634,10 +634,12 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     };
 
     // ---- the stream
+    let start_wait_from = pair::epoch();
     let waited_for_start = match &pair {
         Some(p) => p.start(pair_appear, pair_wait)?,
         None => 0.0,
     };
+    let start_wait_to = pair::epoch();
     let phase = Meter::start();
     let mut cls: [Lat; 4] = Default::default();
     let (mut deleted_returned, mut probes, mut not_found) = (0u64, 0u64, 0u64);
@@ -793,8 +795,10 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     // ---- a rebuild while searches and writes go on, then the recall on the same rows. In a pair: after both streams, one at a time
     if let Some(p) = pair.as_mut() {
         let (whole, alone_s) = p.stream_done(aborted)?;
+        let turn_from = pair::epoch();
         let waited = p.rebuild_turn(pair_wait)?;
-        line["pair"] = json!({"partner": p.partner, "partner_whole_stream": whole, "alone_s": alone_s, "waited_before_stream_s": waited_for_start, "waited_before_rebuild_s": waited});
+        line["pair"] = json!({"partner": p.partner, "partner_whole_stream": whole, "alone_s": alone_s, "waited_before_stream_s": waited_for_start, "waited_before_rebuild_s": waited,
+            "waits": [[start_wait_from, start_wait_to], [turn_from, pair::epoch()]]});
     }
     if !aborted && a.get("rebuild").as_deref() != Some("no") {
         let live: Vec<(u32, usize)> = {

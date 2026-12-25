@@ -386,17 +386,54 @@ pub unsafe extern "C" fn bk_load(
     })
 }
 
+/// Where the rows of a build come from: all of them at one address (bk_build), or read a block at a time (bk_build_from).
+#[derive(Clone, Copy)]
+enum Src {
+    All(*const f32),
+    From(
+        unsafe extern "C" fn(*mut std::ffi::c_void, u64, u64) -> *const f32,
+        *mut std::ffi::c_void,
+        usize,
+    ),
+}
+impl Src {
+    /// The most rows of one `rows` call.
+    fn block(&self, n: usize) -> usize {
+        match self {
+            Src::All(_) => n,
+            Src::From(_, _, b) => (*b).clamp(1, n),
+        }
+    }
+    /// Rows `first .. first + count`, valid until the next call.
+    ///
+    /// # Safety
+    /// The caller's pointer or reader holds those rows (bakeoff.h), and no earlier slice is used after this call.
+    unsafe fn rows<'a>(&self, first: usize, count: usize, dim: usize) -> R<&'a [f32]> {
+        // SAFETY: the caller's promise
+        unsafe {
+            let p = match *self {
+                Src::All(p) => p.add(first * dim),
+                Src::From(f, ctx, _) => f(ctx, first as u64, count as u64),
+            };
+            if p.is_null() {
+                return Err((E_INTERNAL, "bk_build_from: the rows cannot be read".into()));
+            }
+            Ok(std::slice::from_raw_parts(p, count * dim))
+        }
+    }
+}
+
 /// `tags` is NULL or one tag per row (all 0).
 unsafe fn build_rows(
     h: *mut bk_index,
     n: u64,
     ids: *const u64,
-    vectors: *const f32,
+    src: Src,
     tags: *const u32,
 ) -> c_int {
     guard(h, || {
         let ix = handle(h)?;
-        if n > 0 && (ids.is_null() || vectors.is_null()) {
+        if n > 0 && (ids.is_null() || matches!(src, Src::All(p) if p.is_null())) {
             return arg("ids or vectors is NULL");
         }
         if ix.touched.load(Ordering::Acquire) || !ix.tier.is_empty() {
@@ -405,35 +442,53 @@ unsafe fn build_rows(
         if n == 0 {
             return Ok(());
         }
-        // SAFETY: n ids and n*dim floats (header)
-        let (ids, vs) = unsafe {
-            (
-                std::slice::from_raw_parts(ids, n as usize),
-                std::slice::from_raw_parts(vectors, n as usize * ix.dim),
-            )
-        };
+        let n = n as usize;
+        // SAFETY: n ids (header)
+        let ids = unsafe { std::slice::from_raw_parts(ids, n) };
         let mut seen = HashSet::with_capacity(ids.len());
-        for (i, id) in ids.iter().enumerate() {
+        for id in ids {
             if *id > i64::MAX as u64 {
                 return arg("ids above 2^63 - 1 are not supported");
             }
             if !seen.insert(*id) {
                 return arg("duplicate id in bk_build");
             }
-            check_cos(ix, &vs[i * ix.dim..(i + 1) * ix.dim])?;
         }
-        if vs.iter().any(|x| !x.is_finite()) {
-            return arg("a vector has a non-finite component");
+        let (dim, block) = (ix.dim, src.block(n));
+        for at in (0..n).step_by(block) {
+            // SAFETY: rows of the build; the slice of the block before is done with
+            let vs = unsafe { src.rows(at, block.min(n - at), dim)? };
+            for v in vs.chunks_exact(dim) {
+                check_cos(ix, v)?;
+            }
+            if vs.iter().any(|x| !x.is_finite()) {
+                return arg("a vector has a non-finite component");
+            }
         }
         // one segment from all rows (the library's rebuild from records), not n adds
-        let recs = ids
-            .iter()
-            .zip(vs.chunks_exact(ix.dim))
-            .map(|(id, v)| IdVector {
+        let mut failed = None;
+        let mut part: &[f32] = &[];
+        let recs = ids.iter().enumerate().map_while(|(i, id)| {
+            let j = i % block;
+            if j == 0 {
+                // SAFETY: the row copied from the part before is a copy
+                match unsafe { src.rows(i, block.min(n - i), dim) } {
+                    Ok(v) => part = v,
+                    Err(e) => {
+                        failed = Some(e);
+                        return None;
+                    }
+                }
+            }
+            Some(IdVector {
                 id: *id as i64,
-                v: v.to_vec(),
-            });
+                v: part[j * dim..(j + 1) * dim].to_vec(),
+            })
+        });
         ix.tier.rebuild_from(recs).map_err(lib_err)?;
+        if let Some(e) = failed {
+            return Err(e);
+        }
         {
             let mut t = ix.tags.write().unwrap_or_else(|e| e.into_inner());
             for (i, id) in ids.iter().enumerate() {
@@ -460,7 +515,7 @@ pub unsafe extern "C" fn bk_build(
     vectors: *const f32,
 ) -> c_int {
     // SAFETY: the pointers follow the header
-    unsafe { build_rows(h, n, ids, vectors, std::ptr::null()) }
+    unsafe { build_rows(h, n, ids, Src::All(vectors), std::ptr::null()) }
 }
 
 unsafe fn add_row(h: *mut bk_index, id: u64, vector: *const f32, tag: u32) -> c_int {
@@ -501,6 +556,30 @@ pub unsafe extern "C" fn bk_add(h: *mut bk_index, id: u64, vector: *const f32) -
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn bk_build_from(
+    h: *mut bk_index,
+    n: u64,
+    ids: *const u64,
+    rows: Option<unsafe extern "C" fn(*mut std::ffi::c_void, u64, u64) -> *const f32>,
+    ctx: *mut std::ffi::c_void,
+    block: u64,
+) -> c_int {
+    let Some(rows) = rows else {
+        return fail(h, E_ARG, "rows is NULL");
+    };
+    // SAFETY: the pointers follow the header
+    unsafe {
+        build_rows(
+            h,
+            n,
+            ids,
+            Src::From(rows, ctx, block as usize),
+            std::ptr::null(),
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn bk_build_tagged(
     h: *mut bk_index,
     n: u64,
@@ -512,7 +591,7 @@ pub unsafe extern "C" fn bk_build_tagged(
         return fail(h, E_ARG, "tags is NULL");
     }
     // SAFETY: the pointers follow the header
-    unsafe { build_rows(h, n, ids, vectors, tags) }
+    unsafe { build_rows(h, n, ids, Src::All(vectors), tags) }
 }
 
 #[unsafe(no_mangle)]

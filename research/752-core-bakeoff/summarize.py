@@ -98,6 +98,7 @@ def aging_row(r):
     b = a["burst"]
     low = a["recall_lowest_at"]
     fc = a.get("fresh_control")
+    fc = fc if fc and "aged_recall" in fc else None  # an error: the control could not be made
     return [
         r["arm"],
         str(r["n"]),

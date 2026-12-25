@@ -320,7 +320,12 @@ fn a_checkpoint_waits_for_the_running_maintenance_call() {
         assert!(f(&c["idle_p99_us"]) < 10_000.0, "{c}");
     }
     assert!(ck.iter().any(|c| f(&c["quiet_wait_s"]) > 0.001), "{ck:?}");
-    assert!(f(&r["maintain"]["idle_polls"]) >= 0.0);
+    let waited: f64 = ck[1..].iter().map(|c| f(&c["quiet_wait_s"])).sum();
+    assert!(
+        (f(&r["maintain"]["checkpoint_wait_s"]) - waited).abs() < 1e-6,
+        "{}",
+        r["maintain"]
+    );
 }
 
 /// The flush inside a build is apart from the load time, and the search time at equal recall is taken at the end.
@@ -412,4 +417,159 @@ fn the_librarys_live_files_are_counted() {
     let l = &r["live_files"];
     assert!(f(&l["end_bytes"]) >= 8.0 * 1048576.0, "{l}");
     assert!(f(&l["peak_bytes_sampled"]) >= f(&l["end_bytes"]), "{l}");
+}
+
+/// The initial rows read a block at a time give the same index, from a block of that size.
+#[test]
+fn the_load_reads_a_block_at_a_time() {
+    let d = dir("measures-blocks");
+    let so = compile(&d, &[]);
+    let p = |x: &str| d.join(x).to_str().unwrap().to_string();
+    let (pool, q, truth, out) = (p("pool.bin"), p("q.bin"), p("truth.bin"), p("out.jsonl"));
+    vectors(Path::new(&pool), 4000, 1);
+    vectors(Path::new(&q), 5000, 2);
+    let same = [
+        "--pool",
+        &pool,
+        "--queries",
+        &q,
+        "--n",
+        "2000",
+        "--mix",
+        "write",
+        "--scored-queries",
+        "100",
+        "--tune-queries",
+        "50",
+    ];
+    bakeoff(
+        &[
+            &["gen"],
+            &same[..],
+            &["--exact-threads", "3", "--out", &truth],
+        ]
+        .concat(),
+    );
+    bakeoff(
+        &[
+            &["run"],
+            &same[..],
+            &[
+                "--truth",
+                &truth,
+                "--adapter",
+                &so,
+                "--work",
+                d.to_str().unwrap(),
+                "--out",
+                &out,
+                "--rate",
+                "0",
+                "--load-block",
+                "600",
+            ],
+        ]
+        .concat(),
+    );
+    let r: Value = serde_json::from_str(std::fs::read_to_string(out).unwrap().trim()).unwrap();
+    assert_eq!(r["recall_min"], 1.0);
+    assert_eq!(r["mem"]["load_block_rows"], 600);
+    assert!(r["load_driver_read_bytes"].as_u64().unwrap() > 0, "{r}");
+    assert_eq!(
+        r["mem"]["driver_load_block_kib"],
+        (600 * DIM * 4).div_ceil(4096) * 4
+    );
+}
+
+/// New rows from deleted ones: the driver reads the rows that return with the answers computed for them.
+#[test]
+fn a_reused_aging_stream_runs_from_reads_of_the_pool() {
+    let d = dir("measures-reuse");
+    let so = compile(&d, &[]);
+    let p = |x: &str| d.join(x).to_str().unwrap().to_string();
+    let (src, pool, q, truth, out, live) = (
+        p("src.bin"),
+        p("pool.bin"),
+        p("q.bin"),
+        p("truth.bin"),
+        p("out.jsonl"),
+        p("live"),
+    );
+    vectors(Path::new(&src), 12000, 1);
+    vectors(Path::new(&q), 5000, 2);
+    let stream = [
+        "--n",
+        "2000",
+        "--ops",
+        "20000",
+        "--settle-ops",
+        "500",
+        "--seed",
+        "3",
+        "--reuse-after",
+        "200",
+    ];
+    bakeoff(&[&["aging-pool", "--pool", &src, "--out", &pool], &stream[..]].concat());
+    let same = [
+        "--pool",
+        &pool,
+        "--queries",
+        &q,
+        "--mix",
+        "aging",
+        "--scored-queries",
+        "100",
+        "--tune-queries",
+        "50",
+    ];
+    bakeoff(
+        &[
+            &["gen"],
+            &same[..],
+            &stream[..],
+            &["--exact-threads", "2", "--out", &truth],
+        ]
+        .concat(),
+    );
+    bakeoff(
+        &[
+            &["run"],
+            &same[..],
+            &[
+                "--n",
+                "2000",
+                "--ops",
+                "20000",
+                "--seed",
+                "3",
+                "--truth",
+                &truth,
+                "--adapter",
+                &so,
+                "--work",
+                d.to_str().unwrap(),
+                "--out",
+                &out,
+                "--rate",
+                "0",
+                "--load-block",
+                "500",
+                "--exact-threads",
+                "2",
+                "--live-rows-dir",
+                &live,
+            ],
+        ]
+        .concat(),
+    );
+    let r: Value = serde_json::from_str(std::fs::read_to_string(out).unwrap().trim()).unwrap();
+    assert_eq!(r["aging"]["new_rows_source"], "reused", "{}", r["aging"]);
+    assert!(f(&r["aging"]["rows_returned"]) > 0.0);
+    assert_eq!(r["recall_min"], 1.0, "{}", r["checkpoints"]);
+    assert_eq!(r["equal_recall_end"]["recall"], 1.0);
+    assert!(
+        f(&r["aging"]["fresh_recall"]) > 0.999,
+        "{}",
+        r["aging"]["fresh_control"]
+    );
 }

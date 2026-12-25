@@ -270,6 +270,8 @@ pub fn filtered_cmd(a: &Args) -> Res<()> {
         return Err("--params is a JSON object".into());
     }
     let stream = crate::truth::Stream {
+        reuse_after: 0,
+        held: 0,
         n,
         ops,
         seed,

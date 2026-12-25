@@ -580,17 +580,54 @@ fn ensure_capacity(ix: &bk_index, rows: usize) -> usize {
     c
 }
 
+/// Where the rows of a build come from: all of them at one address (bk_build), or read a block at a time (bk_build_from).
+#[derive(Clone, Copy)]
+enum Src {
+    All(*const f32),
+    From(
+        unsafe extern "C" fn(*mut std::ffi::c_void, u64, u64) -> *const f32,
+        *mut std::ffi::c_void,
+        usize,
+    ),
+}
+impl Src {
+    /// The most rows of one `rows` call.
+    fn block(&self, n: usize) -> usize {
+        match self {
+            Src::All(_) => n,
+            Src::From(_, _, b) => (*b).clamp(1, n),
+        }
+    }
+    /// Rows `first .. first + count`, valid until the next call.
+    ///
+    /// # Safety
+    /// The caller's pointer or reader holds those rows (bakeoff.h), and no earlier slice is used after this call.
+    unsafe fn rows<'a>(&self, first: usize, count: usize, dim: usize) -> R<&'a [f32]> {
+        // SAFETY: the caller's promise
+        unsafe {
+            let p = match *self {
+                Src::All(p) => p.add(first * dim),
+                Src::From(f, ctx, _) => f(ctx, first as u64, count as u64),
+            };
+            if p.is_null() {
+                return Err((E_INTERNAL, "bk_build_from: the rows cannot be read".into()));
+            }
+            Ok(std::slice::from_raw_parts(p, count * dim))
+        }
+    }
+}
+
 /// `tags` is NULL or one tag per row (all 0).
 unsafe fn build_rows(
     h: *mut bk_index,
     n: u64,
     ids: *const u64,
-    vectors: *const f32,
+    src: Src,
     tags: *const u32,
 ) -> c_int {
     guard(h, || {
         let ix = handle(h)?;
-        if n > 0 && (ids.is_null() || vectors.is_null()) {
+        if n > 0 && (ids.is_null() || matches!(src, Src::All(p) if p.is_null())) {
             return arg("ids or vectors is NULL");
         }
         if ix.core.get().is_some() {
@@ -600,13 +637,8 @@ unsafe fn build_rows(
             return Ok(());
         }
         let n = n as usize;
-        // SAFETY: n ids and n*dim floats (header)
-        let (ids, vs) = unsafe {
-            (
-                std::slice::from_raw_parts(ids, n),
-                std::slice::from_raw_parts(vectors, n * ix.dim),
-            )
-        };
+        // SAFETY: n ids (header)
+        let ids = unsafe { std::slice::from_raw_parts(ids, n) };
         let mut seen = HashSet::with_capacity(n);
         for id in ids {
             if *id > i64::MAX as u64 {
@@ -616,14 +648,18 @@ unsafe fn build_rows(
                 return arg("duplicate id in bk_build");
             }
         }
-        if vs.iter().any(|x| !x.is_finite()) {
-            return arg("a vector has a non-finite component");
+        let (dim, block) = (ix.dim, src.block(n));
+        for at in (0..n).step_by(block) {
+            // SAFETY: rows of the build; the slice of the block before is done with
+            let vs = unsafe { src.rows(at, block.min(n - at), dim)? };
+            if vs.iter().any(|x| !x.is_finite()) {
+                return arg("a vector has a non-finite component");
+            }
+            // every row, not only the sampled ones: a zero row found by a worker would end as BK_E_INTERNAL
+            if ix.cosine && vs.chunks_exact(dim).any(|r| r.iter().all(|x| *x == 0.0)) {
+                return arg("a zero vector under cosine");
+            }
         }
-        // every row, not only the sampled ones: a zero row found by a worker would end as BK_E_INTERNAL
-        if ix.cosine && vs.chunks_exact(ix.dim).any(|r| r.iter().all(|x| *x == 0.0)) {
-            return arg("a zero vector under cosine");
-        }
-        let dim = ix.dim;
         // training sample: train_rows rows spread evenly over the build rows (all of them when there are no more), unit length for cosine.
         // It is a copy of ours and counts in the peak memory of the load.
         let m = n.min(ix.params.train_rows.max(1));
@@ -631,35 +667,42 @@ unsafe fn build_rows(
         let mut buf = Vec::new();
         for k in 0..m {
             let i = (k as u128 * n as u128 / m as u128) as usize;
-            sample.extend_from_slice(prepared(ix, &vs[i * dim..(i + 1) * dim], &mut buf)?);
+            // SAFETY: one row, copied before the next call
+            let v = unsafe { src.rows(i, 1, dim)? };
+            sample.extend_from_slice(prepared(ix, v, &mut buf)?);
         }
         let core = make_core(ix, &sample, ensure_capacity(ix, n))?;
         drop(sample);
         // the adds: `threads` workers, each its own `Write` for a short run of rows (the library is built for concurrent inserts)
-        let next = AtomicUsize::new(0);
         let failed: Mutex<Option<String>> = Mutex::new(None);
-        std::thread::scope(|s| {
-            for _ in 0..ix.threads.min(n).max(1) {
-                s.spawn(|| {
-                    let mut buf = Vec::new();
-                    loop {
-                        let i = next.fetch_add(1, Ordering::Relaxed);
-                        if i >= n || failed.lock().map(|f| f.is_some()).unwrap_or(true) {
-                            return;
-                        }
-                        let r = prepared(ix, &vs[i * dim..(i + 1) * dim], &mut buf)
-                            .map_err(|e| e.1)
-                            .and_then(|v| core.insert(v, ids[i]));
-                        if let Err(e) = r {
-                            if let Ok(mut f) = failed.lock() {
-                                f.get_or_insert(e);
+        for at in (0..n).step_by(block) {
+            let count = block.min(n - at);
+            // SAFETY: the workers of the part before have ended
+            let vs = unsafe { src.rows(at, count, dim)? };
+            let next = AtomicUsize::new(0);
+            std::thread::scope(|s| {
+                for _ in 0..ix.threads.min(count).max(1) {
+                    s.spawn(|| {
+                        let mut buf = Vec::new();
+                        loop {
+                            let i = next.fetch_add(1, Ordering::Relaxed);
+                            if i >= count || failed.lock().map(|f| f.is_some()).unwrap_or(true) {
+                                return;
                             }
-                            return;
+                            let r = prepared(ix, &vs[i * dim..(i + 1) * dim], &mut buf)
+                                .map_err(|e| e.1)
+                                .and_then(|v| core.insert(v, ids[at + i]));
+                            if let Err(e) = r {
+                                if let Ok(mut f) = failed.lock() {
+                                    f.get_or_insert(e);
+                                }
+                                return;
+                            }
                         }
-                    }
-                });
-            }
-        });
+                    });
+                }
+            });
+        }
         if let Some(e) = failed.into_inner().ok().flatten() {
             return Err((E_INTERNAL, format!("build: {e}")));
         }
@@ -690,7 +733,7 @@ pub unsafe extern "C" fn bk_build(
     vectors: *const f32,
 ) -> c_int {
     // SAFETY: the pointers follow the header
-    unsafe { build_rows(h, n, ids, vectors, std::ptr::null()) }
+    unsafe { build_rows(h, n, ids, Src::All(vectors), std::ptr::null()) }
 }
 
 unsafe fn add_row(h: *mut bk_index, id: u64, vector: *const f32, tag: u32) -> c_int {
@@ -747,7 +790,10 @@ unsafe fn add_row(h: *mut bk_index, id: u64, vector: *const f32, tag: u32) -> c_
             if live.len() >= cap || e.contains(NO_SLOT) {
                 (
                     E_FULL,
-                    format!("insert: the index is full ({} live rows, capacity {cap}): {e}", live.len()),
+                    format!(
+                        "insert: the index is full ({} live rows, capacity {cap}): {e}",
+                        live.len()
+                    ),
                 )
             } else {
                 (E_INTERNAL, format!("insert: {e}"))
@@ -765,6 +811,30 @@ pub unsafe extern "C" fn bk_add(h: *mut bk_index, id: u64, vector: *const f32) -
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn bk_build_from(
+    h: *mut bk_index,
+    n: u64,
+    ids: *const u64,
+    rows: Option<unsafe extern "C" fn(*mut std::ffi::c_void, u64, u64) -> *const f32>,
+    ctx: *mut std::ffi::c_void,
+    block: u64,
+) -> c_int {
+    let Some(rows) = rows else {
+        return fail(h, E_ARG, "rows is NULL");
+    };
+    // SAFETY: the pointers follow the header
+    unsafe {
+        build_rows(
+            h,
+            n,
+            ids,
+            Src::From(rows, ctx, block as usize),
+            std::ptr::null(),
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn bk_build_tagged(
     h: *mut bk_index,
     n: u64,
@@ -776,7 +846,7 @@ pub unsafe extern "C" fn bk_build_tagged(
         return fail(h, E_ARG, "tags is NULL");
     }
     // SAFETY: the pointers follow the header
-    unsafe { build_rows(h, n, ids, vectors, tags) }
+    unsafe { build_rows(h, n, ids, Src::All(vectors), tags) }
 }
 
 #[unsafe(no_mangle)]
@@ -1213,7 +1283,11 @@ mod tests {
                 for i in 0..3 * n {
                     assert_eq!(bk_remove(h, i as u64 + 1), 0);
                     let v = data.as_ptr().add((n + i) * dim);
-                    assert_eq!(bk_add(h, (n + i) as u64 + 1, v), 0, "row {i}, margin {margin}");
+                    assert_eq!(
+                        bk_add(h, (n + i) as u64 + 1, v),
+                        0,
+                        "row {i}, margin {margin}"
+                    );
                 }
             });
             // the drain, as the driver calls it: after it no removed row is left
@@ -1228,7 +1302,10 @@ mod tests {
             let ix = handle(h).unwrap();
             assert!(
                 ix.removed.load(Ordering::Relaxed)
-                    <= ix.reclaimed.load(Ordering::Relaxed).max(ix.settled.load(Ordering::Relaxed)),
+                    <= ix
+                        .reclaimed
+                        .load(Ordering::Relaxed)
+                        .max(ix.settled.load(Ordering::Relaxed)),
                 "removed rows left after the drain, margin {margin}"
             );
             // full: margin more rows fit, the next one is refused with BK_E_FULL, and a remove makes room again

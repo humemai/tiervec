@@ -4,7 +4,9 @@
 use crate::Args;
 use bakeoff_stream::Res;
 use bakeoff_stream::aging::{Aging, AgingSpec};
-use bakeoff_stream::data::{Bin, K, Op, Workload, check_ops, dot, exact, read_queries};
+use bakeoff_stream::data::{
+    Bin, K, Op, Workload, check_ops, dot, exact, exact_streamed, read_queries,
+};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs::File;
@@ -22,6 +24,10 @@ pub struct Stream {
     pub seed: u64,
     pub mix: String,
     pub settle_ops: usize,
+    /// aging: 0, or the fewest operations between a delete and the return of the deleted row's vector (`--reuse-after`)
+    pub reuse_after: usize,
+    /// with `reuse_after`: the rows of the pool file from `--first-row` on, which say where its updated vectors start
+    pub held: usize,
 }
 
 /// Room above the most live rows of the stream in `capacity_hint`, for slots that wait to be reclaimed. The same for every library.
@@ -63,7 +69,17 @@ impl Stream {
             ops: self.ops,
             settle_ops: self.settle_ops,
             seed: self.seed,
+            reuse_after: self.reuse_after,
         })
+    }
+    /// The first pool row of the updated vectors. With reuse the file may hold more rows than the stream takes (`aging::pool_ordered`).
+    pub fn upd_base(&self, spec: AgingSpec) -> usize {
+        let layout = Aging::layout(spec);
+        if spec.reuse_after == 0 {
+            layout.ordered
+        } else {
+            self.held.saturating_sub(layout.updates)
+        }
     }
     /// The least share of dead rows the write stream has to reach (`--min-dead-share`, 0.25 for `write`, 0 for the others).
     pub fn min_dead_share(a: &Args, mix: &str) -> f64 {
@@ -90,7 +106,16 @@ impl Stream {
                 (None, Some(t)) if mix == "aging" => settle_ops(&t)?,
                 _ => a.num("settle-ops", Some(18_000)),
             },
+            // the same: `run` takes it from the truth file
+            reuse_after: match (a.get("reuse-after"), a.get("truth")) {
+                (None, Some(t)) if mix == "aging" => reuse_after(&t)?,
+                _ => a.num("reuse-after", Some(0)),
+            },
+            held: 0,
         };
+        if s.reuse_after > 0 && mix != "aging" {
+            return Err("--reuse-after is of the aging stream only".into());
+        }
         s.ops = match a.get("ops") {
             Some(_) => a.num("ops", None),
             None if mix == "write" && min > 0.0 => s.ops_for(min).ok_or_else(|| {
@@ -101,6 +126,29 @@ impl Stream {
         check_ops(s.ops)?;
         if let Some(spec) = s.aging() {
             spec.validate()?;
+            // the reused stream cannot do without the pool file; without reuse a file is checked when one is given
+            let pool = if spec.reuse_after > 0 {
+                Some(a.req("pool"))
+            } else {
+                a.get("pool")
+            };
+            if let Some(pool) = pool {
+                let first = a.num("first-row", Some(0usize));
+                if spec.reuse_after > 0 && first > 0 {
+                    return Err(
+                        "--first-row is for `aging-pool`: its output is read from the first row"
+                            .into(),
+                    );
+                }
+                let bin = Bin::open(&pool)?;
+                let held = pool_rows_in_file(&pool, bin.d)?.saturating_sub(first);
+                // a file of another size than the fresh stream needs is refused with the header, which says the size
+                if spec.reuse_after > 0 || held == Aging::layout(spec).total() {
+                    s.held = held;
+                    check_aging_pool(&Bin::open_from(&pool, first)?, spec, s.upd_base(spec))
+                        .map_err(|e| format!("{pool}: {e}"))?;
+                }
+            }
         } else if min > 0.0 {
             let share = s.shape().dead_share(n);
             if share < min {
@@ -156,7 +204,7 @@ impl Stream {
             most
         }
         if let Some(spec) = self.aging() {
-            let mut w = Aging::new(spec, Aging::layout(spec).ordered);
+            let mut w = Aging::new(spec, self.upd_base(spec));
             peak(self.n, self.ops, || w.next_op())
         } else {
             let mut w = Workload::new(self.seed, self.n, QUERY_ROWS, &self.mix);
@@ -166,12 +214,12 @@ impl Stream {
     pub fn shape(&self) -> Shape {
         let mut s = self.empty_shape();
         if let Some(spec) = self.aging() {
-            let layout = Aging::layout(spec);
-            let mut w = Aging::new(spec, layout.ordered);
+            let base = self.upd_base(spec);
+            let mut w = Aging::new(spec, base);
             for _ in 0..self.ops {
                 s.count(w.next_op());
             }
-            s.rows = layout.total();
+            s.rows = base + Aging::layout(spec).updates;
         } else {
             let mut w = Workload::new(self.seed, self.n, QUERY_ROWS, &self.mix);
             for _ in 0..self.ops {
@@ -281,7 +329,7 @@ pub fn header(
         .into());
     }
     if s.aging().is_some() && held != r.first_row + shape.rows {
-        return Err(format!("{pool} holds {held} rows, the aging stream needs {} (made by `aging-pool` for the same --n, --ops, --seed)", shape.rows).into());
+        return Err(format!("{pool} holds {held} rows, the aging stream needs {} (made by `aging-pool` for the same --n, --ops, --seed, and --reuse-after)", shape.rows).into());
     }
     let q_held = pool_rows_in_file(queries, dim)?;
     if q_held < QUERY_ROWS {
@@ -289,7 +337,7 @@ pub fn header(
     }
     let first = r.first_row;
     let checkpoints = 1 + s.aging().map_or(10, |spec| spec.checkpoints().len());
-    Ok(json!({
+    let mut head = json!({
         "version": VERSION, "n": s.n, "ops": s.ops, "seed": s.seed, "mix": s.mix, "metric": metric, "dim": dim, "k": K,
         "settle_ops": s.aging().map(|spec| spec.settle_ops), "checkpoints": checkpoints,
         "first_row": first, "rows": shape.rows,
@@ -297,7 +345,40 @@ pub fn header(
         "stream_queries": "neither scored nor tuned on",
         "pool": fingerprint(pool, &[first, first + shape.rows / 2, first + shape.rows - 1])?,
         "queries": fingerprint(queries, &[r.first_scored, r.first_tune, QUERY_ROWS - 1])?,
-    }))
+    });
+    // only when it is used, so that the files of a stream without it are what they were
+    if s.reuse_after > 0 {
+        head["reuse_after"] = json!(s.reuse_after);
+    }
+    Ok(head)
+}
+
+/// The last updated vector of the pool file is the one this stream makes: a pool file made for another `--reuse-after` (or without
+/// it) holds other vectors under the same row numbers.
+fn check_aging_pool(bin: &Bin, spec: AgingSpec, upd_base: usize) -> Res<()> {
+    let takes = Aging::layout(spec).ordered;
+    if upd_base < takes {
+        return Err(format!(
+            "the pool file has {upd_base} rows before its updated vectors, the stream takes {takes}"
+        )
+        .into());
+    }
+    let mut w = Aging::new(spec, upd_base);
+    for _ in 0..spec.ops {
+        w.next_op();
+    }
+    if let Some(b) = w.blends.last() {
+        let new: Vec<f32> = bin
+            .row(b.old)
+            .iter()
+            .zip(&bin.row(b.fresh))
+            .map(|(o, f)| (1.0 - b.t) * o + b.t * f)
+            .collect();
+        if new != bin.row(b.index) {
+            return Err("made for another stream: give `aging-pool` the same --n, --ops, --seed, and --reuse-after".into());
+        }
+    }
+    Ok(())
 }
 
 /// Rows of the pool that `exact_blocks` normalizes at a time.
@@ -442,6 +523,7 @@ pub fn write_tune_of(
     queries: &str,
     metric: &str,
     truth: &str,
+    exact_threads: usize,
 ) -> Res<()> {
     let t = std::time::Instant::now();
     let (_, tune) = r.queries(&read_queries(queries, QUERY_ROWS)?);
@@ -450,7 +532,11 @@ pub fn write_tune_of(
     if r.first_row + n > pool_rows_in_file(pool, bin.d)? {
         return Err(format!("{pool}: fewer than {n} rows from row {}", r.first_row).into());
     }
-    let answers = exact_blocks(&bin, &tune, &live, metric == "l2");
+    let l2 = metric == "l2";
+    let answers = match exact_threads {
+        0 => exact_blocks(&bin, &tune, &live, l2),
+        t => exact_streamed(&bin, &tune, &live, l2, t),
+    };
     let key = tune_key(pool, queries, r, n, metric)?;
     write_tune(&tune_path(truth), &key, &answers)?;
     eprintln!("tuning queries: exact in {:.1}s", t.elapsed().as_secs_f64());
@@ -465,6 +551,7 @@ pub fn write(
     queries: &str,
     metric: &str,
     out_path: &str,
+    exact_threads: usize,
 ) -> Res<()> {
     let shape = s.shape();
     let head = header(s, &shape, r, pool, queries, metric)?.to_string();
@@ -478,7 +565,12 @@ pub fn write(
     out.write_all(head.as_bytes())?;
     let mut answers = |live: &std::collections::HashMap<u32, usize>, name: &str| -> Res<()> {
         let t = std::time::Instant::now();
-        for q in exact(&bin, &qs, live, l2) {
+        let found = if exact_threads == 0 {
+            exact(&bin, &qs, live, l2)
+        } else {
+            exact_streamed(&bin, &qs, live, l2, exact_threads)
+        };
+        for q in found {
             for i in 0..K {
                 out.write_all(&q.get(i).copied().unwrap_or(0).to_le_bytes())?;
             }
@@ -491,7 +583,7 @@ pub fn write(
         Ok(())
     };
     if let Some(spec) = s.aging() {
-        let mut w = Aging::new(spec, Aging::layout(spec).ordered);
+        let mut w = Aging::new(spec, s.upd_base(spec));
         answers(&w.map, "load")?;
         let cks = spec.checkpoints();
         let mut next = 0;
@@ -515,7 +607,7 @@ pub fn write(
     out.flush()?;
     drop(out);
     // before the truth file is in place: a finished truth file has its tuning answers beside it
-    write_tune_of(s.n, r, pool, queries, metric, out_path)?;
+    write_tune_of(s.n, r, pool, queries, metric, out_path, exact_threads)?;
     std::fs::rename(&tmp, out_path)?;
     Ok(())
 }
@@ -540,6 +632,11 @@ pub fn settle_ops(path: &str) -> Res<usize> {
         .ok_or_else(|| format!("{path}: not a truth file of the aging stream"))? as usize)
 }
 
+/// The `reuse_after` a truth file of the aging stream was made with, 0 for a stream without it.
+pub fn reuse_after(path: &str) -> Res<usize> {
+    Ok(open(path)?.0["reuse_after"].as_u64().unwrap_or(0) as usize)
+}
+
 /// The answers, one list per checkpoint (the load first). Refuses a file whose header is not `expect`, and names what differs.
 pub fn read(path: &str, expect: &Value) -> Res<Vec<Vec<Vec<u32>>>> {
     let (head, body) = open(path)?;
@@ -550,6 +647,13 @@ pub fn read(path: &str, expect: &Value) -> Res<Vec<Vec<Vec<u32>>>> {
             .flatten()
             .filter(|(k, v)| head[k.as_str()] != **v)
             .map(|(k, v)| format!("{k}: the file has {}, this run {v}", head[k.as_str()]))
+            .chain(
+                head.as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter(|(k, _)| expect.get(k.as_str()).is_none())
+                    .map(|(k, v)| format!("{k}: the file has {v}, this run none")),
+            )
             .collect();
         return Err(format!("{path}: made for another run ({})", differs.join("; ")).into());
     }
@@ -663,7 +767,16 @@ mod tests {
         let a = args(&base);
         let s = Stream::from_args(&a, "write").unwrap();
         let r = Ranges::from_args(&a).unwrap();
-        write(&s, &r, &p("pool.bin"), &p("q.bin"), "cosine", &p("t.bin")).unwrap();
+        write(
+            &s,
+            &r,
+            &p("pool.bin"),
+            &p("q.bin"),
+            "cosine",
+            &p("t.bin"),
+            0,
+        )
+        .unwrap();
         let answers = read(&p("t.bin"), &of(&[], "write", "pool.bin")).unwrap();
         assert_eq!(
             (answers.len(), answers[0].len(), answers[0][0].len()),
@@ -691,7 +804,16 @@ mod tests {
         // a first row moves the rows that the answers are computed over
         let later = args(&[&base[..], &[("first-row", "100")]].concat());
         let rl = Ranges::from_args(&later).unwrap();
-        write(&s, &rl, &p("pool.bin"), &p("q.bin"), "cosine", &p("l.bin")).unwrap();
+        write(
+            &s,
+            &rl,
+            &p("pool.bin"),
+            &p("q.bin"),
+            "cosine",
+            &p("l.bin"),
+            0,
+        )
+        .unwrap();
         let moved = read(
             &p("l.bin"),
             &of(&[("first-row", "100")], "write", "pool.bin"),
@@ -728,7 +850,16 @@ mod tests {
             0,
         )
         .unwrap();
-        write(&s, &r, &p("aged.bin"), &p("q.bin"), "cosine", &p("t.bin")).unwrap();
+        write(
+            &s,
+            &r,
+            &p("aged.bin"),
+            &p("q.bin"),
+            "cosine",
+            &p("t.bin"),
+            0,
+        )
+        .unwrap();
         assert_eq!(settle_ops(&p("t.bin")).unwrap(), 300);
         let h = header(&s, &s.shape(), &r, &p("aged.bin"), &p("q.bin"), "cosine").unwrap();
         assert_eq!(read(&p("t.bin"), &h).unwrap().len(), 13);

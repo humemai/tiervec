@@ -9,7 +9,7 @@ use crate::memstat::{self, DiskIo, Now, Sampler, ThreadClock};
 use crate::truth::{self, Ranges};
 use bakeoff_stream::Res;
 use bakeoff_stream::aging::{Aging, AgingSpec, slope};
-use bakeoff_stream::data::{Bin, K, Op, Workload, read_queries};
+use bakeoff_stream::data::{Bin, K, Op, Workload, exact_streamed, read_queries};
 use bakeoff_stream::pace::Pacer;
 use bakeoff_stream::proc::{cpu_s, status};
 use bakeoff_stream::score::{
@@ -138,6 +138,32 @@ fn violations(ids: &[u64], live: &std::collections::HashMap<u32, usize>) -> u64 
     (ids.len() - ok.len() + bad_live) as u64
 }
 
+/// The block that `bk_build_from` reads: rows `first .. first + count` of the pool, read into the driver's block, which holds `cap` rows.
+struct Load {
+    pool: *mut Rows,
+    n: usize,
+    cap: usize,
+    /// what the driver's own reads took inside the build: wall and CPU seconds, and bytes
+    read: std::cell::Cell<(f64, f64, u64)>,
+}
+unsafe extern "C" fn load_rows(ctx: *mut std::ffi::c_void, first: u64, count: u64) -> *const f32 {
+    // SAFETY: `ctx` is the `Load` of the call that runs, and only its thread calls this (bakeoff.h)
+    let (load, first, count) = unsafe { (&*(ctx as *const Load), first as usize, count as usize) };
+    if count > load.cap || first.saturating_add(count) > load.n {
+        return std::ptr::null();
+    }
+    // SAFETY: the pool lives across the build and nothing else reads it then
+    let cpu = memstat::ThreadClock::of_this_thread();
+    let (t, c0) = (Instant::now(), cpu.s());
+    let pool = unsafe { &mut *load.pool };
+    let got = pool.fill(first, count);
+    let (s, c, b) = load.read.get();
+    let bytes = (count * pool.d * 4) as u64;
+    load.read
+        .set((s + t.elapsed().as_secs_f64(), c + cpu.s() - c0, b + bytes));
+    got.unwrap_or(std::ptr::null())
+}
+
 /// The pool rows as `run` holds them: not mapped, so that no page of the pool is ever in the process's figures or leaves them. A block of
 /// anonymous memory holds the rows that a pointer must stay valid for (the initial rows of the build, or every row of the stream for an
 /// adapter that borrows vectors); the others are read with `pread` when they are needed.
@@ -163,6 +189,20 @@ impl Rows {
             first,
             block: Some(block),
         })
+    }
+    /// Rows `first .. first + count` read into the front of the block, which must have room for them.
+    fn fill(&mut self, first: usize, count: usize) -> Res<*const f32> {
+        let len = count * self.d * 4;
+        let block = self.block.as_mut().ok_or("the block is gone")?;
+        let into = block
+            .get_mut(..len)
+            .ok_or("more rows than the block holds")?;
+        std::os::unix::fs::FileExt::read_exact_at(
+            &self.file,
+            into,
+            8 + ((self.first + first) * self.d * 4) as u64,
+        )?;
+        Ok(block.as_ptr().cast())
     }
     /// The rows of the block (none after `release`).
     fn block(&self) -> &[f32] {
@@ -299,20 +339,41 @@ fn fresh_control(
     pool: &Rows,
     live: &HashMap<u32, usize>,
     (qs, truth, effort): (&[Vec<f32>], &[Vec<u32>], f64),
-    aged: &Index,
+    // the aged index, and the file for the live rows (`--live-rows-dir`)
+    (aged, file): (&Index, Option<&Path>),
 ) -> Res<Value> {
     let mut rows: Vec<(u32, usize)> = live.iter().map(|(a, b)| (*a, *b)).collect();
     rows.sort();
     let ids: Vec<u64> = rows.iter().map(|r| r.0 as u64).collect();
     // an adapter that borrows vectors may keep pointers: these must outlive the fresh index, and they do (dropped after it)
-    let mut flat = Vec::<f32>::with_capacity(rows.len() * pool.d);
-    let mut buf = Vec::new();
-    for r in &rows {
-        flat.extend_from_slice(pool.get(r.1, &mut buf));
+    // with `--live-rows-dir` they are one mapped file that runs of the same stream share, instead of a copy in each driver's memory; its
+    // pages are read in before the build, so that the build does not wait for the disk
+    let (mut copy, mut mapped) = (Vec::<f32>::new(), None::<Mmap>);
+    match file {
+        None => {
+            let mut buf = Vec::new();
+            copy.reserve_exact(rows.len() * pool.d);
+            for r in &rows {
+                copy.extend_from_slice(pool.get(r.1, &mut buf));
+            }
+        }
+        // the stream is measured by now: a failure of the file (a full disk) is recorded and the result line is still written
+        Some(f) => match live_rows_file(f, pool, &rows) {
+            Ok(m) => mapped = Some(m),
+            Err(e) => {
+                eprintln!("fresh control not made: {e}");
+                return Ok(json!({ "error": e.to_string() }));
+            }
+        },
     }
+    let flat: &[f32] = match &mapped {
+        // SAFETY: the file is written in full before it is named, and nothing changes it; it is a whole number of f32 (little endian)
+        Some(m) => unsafe { std::slice::from_raw_parts(m.as_ptr() as *const f32, m.len() / 4) },
+        None => &copy,
+    };
     let fresh = adapter.open(dim, metric, params, threads)?;
     let t0 = Instant::now();
-    fresh.build(&ids, &flat)?;
+    fresh.build(&ids, flat)?;
     let build_s = t0.elapsed().as_secs_f64();
     if adapter.caps.maintain {
         while fresh.maintain(20_000)? {}
@@ -338,9 +399,59 @@ fn fresh_control(
         "note": "one fresh index over the live rows at the end of the stream; outside every limit; its memory is not in peak_stream; aged and fresh are searched alternately, two rounds",
         "process_anon_kib_with_both_open": anon,
     });
+    let mut out = out;
+    if mapped.is_some() {
+        out["live_rows"] =
+            json!("a mapped file: the rows are not in process_anon_kib_with_both_open");
+    }
+    // the adapter may have kept pointers into the rows: the index goes first
     drop(fresh);
-    drop(flat);
+    drop(mapped);
+    drop(copy);
     Ok(out)
+}
+
+/// The vectors of `rows` in their order, as one file of raw f32, mapped and read in. A run that finds the file whole uses it.
+fn live_rows_file(path: &Path, pool: &Rows, rows: &[(u32, usize)]) -> Res<Mmap> {
+    let bytes = (rows.len() * pool.d * 4) as u64;
+    // FNV-1a over the ids, their pool rows, and the vectors of 64 of them: a file of other rows gets another name
+    let mut h = 0xcbf29ce484222325u64;
+    let mut mix = |x: u64| h = (h ^ x).wrapping_mul(0x100000001b3);
+    for r in rows {
+        mix(r.0 as u64);
+        mix(r.1 as u64);
+    }
+    let mut buf = Vec::new();
+    for r in rows.iter().step_by(rows.len().div_ceil(64).max(1)) {
+        pool.get(r.1, &mut buf)
+            .iter()
+            .for_each(|x| mix(x.to_bits() as u64));
+    }
+    let path = &path.with_extension(format!("{h:016x}.f32"));
+    if fs::metadata(path).map_or(true, |m| m.len() != bytes) {
+        let nanos = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos());
+        let tmp = path.with_extension(format!("tmp{}-{nanos}", std::process::id()));
+        let written = (|| -> std::io::Result<()> {
+            let mut out = std::io::BufWriter::with_capacity(1 << 22, fs::File::create_new(&tmp)?);
+            let mut buf = Vec::new();
+            for r in rows {
+                for x in pool.get(r.1, &mut buf) {
+                    out.write_all(&x.to_le_bytes())?;
+                }
+            }
+            out.flush()?;
+            out.get_ref().sync_all()?;
+            fs::rename(&tmp, path)
+        })();
+        if let Err(e) = written {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("{}: {e}", path.display()).into());
+        }
+    }
+    // SAFETY: the file is not modified while the program runs
+    let map = unsafe { Mmap::map(&fs::File::open(path)?)? };
+    let _ = map.advise(memmap2::Advice::PopulateRead);
+    Ok(map)
 }
 
 pub(crate) fn as_json(s: &str) -> Value {
@@ -598,7 +709,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         match stream.aging() {
             Some(spec) => (
                 qs,
-                Stream::Age(Box::new(Aging::new(spec, Aging::layout(spec).ordered))),
+                Stream::Age(Box::new(Aging::new(spec, stream.upd_base(spec)))),
                 spec.checkpoints(),
             ),
             None => {
@@ -625,17 +736,25 @@ pub fn run_cmd(a: &Args) -> Res<()> {
 
     // the tuning queries are separate from the scored ones; the effort is chosen on them, the same way for every adapter, and they are
     // never scored
-    // `gen` leaves them beside the truth file; without that file they are computed here, a block of rows at a time
+    // `gen` leaves them beside the truth file; without that file they are computed here
     let tune_file = truth::read_tune(
         &truth::tune_path(&truth_path),
         &truth::tune_key(&a.req("pool"), &a.req("queries"), &ranges, n, metric_name)?,
     )?;
     let tune_truth_from_file = tune_file.is_some();
-    let tune_truth =
-        tune_file.unwrap_or_else(|| truth::exact_blocks(&bin, &tune, w.map(), metric == 0));
+    // `--exact-threads N`: on N threads. Either way the rows stay in the file, not in the driver's memory
+    let exact_threads = a.num("exact-threads", Some(0usize));
+    let answers = |live: &HashMap<u32, usize>| match exact_threads {
+        0 => truth::exact_blocks(&bin, &tune, live, metric == 0),
+        t => exact_streamed(&bin, &tune, live, metric == 0, t),
+    };
+    let tune_truth = tune_file.unwrap_or_else(|| answers(w.map()));
 
     let work = Path::new(&a.req("work")).to_path_buf();
     fs::create_dir_all(&work)?;
+    if let Some(d) = a.get("live-rows-dir") {
+        fs::create_dir_all(&d).map_err(|e| format!("{d}: {e}"))?;
+    }
     // the latency record is made resident now, so that the driver's memory does not grow by it during the stream
     let mut cls: [Lat; 4] = Default::default(); // search, add, update, delete
     for (l, m) in cls
@@ -651,7 +770,26 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         .map(|m| Calls::with_room(resident(m, 1)));
     // the block of pool rows, constant and the driver's: every row of the stream for an adapter that keeps pointers, else the initial rows,
     // given back after the load
-    let held = if caps.borrows_vectors { shape.rows } else { n };
+    // `--load-block ROWS`: the build reads the initial rows that many at a time (bk_build_from), so that the block is that large and no larger
+    let load_block: usize = a.num("load-block", Some(0));
+    let by_block = load_block > 0 && load_block < n;
+    if by_block && caps.borrows_vectors {
+        return Err(format!(
+            "--load-block: {} borrows the vectors, so all of them stay",
+            caps.name
+        )
+        .into());
+    }
+    if by_block && adapter.build_from.is_none() {
+        return Err(format!("--load-block: {} has no bk_build_from", caps.name).into());
+    }
+    let held = if caps.borrows_vectors {
+        shape.rows
+    } else if by_block {
+        load_block
+    } else {
+        n
+    };
     let mut pool = Rows::open(&a.req("pool"), ranges.first_row, dim, held)?;
     let block_kib = pool.block_kib();
     // the adapter's files are made under TMPDIR: a folder of this run's own, so that they can be measured
@@ -701,13 +839,35 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let (load_cpu0, load_sampler0) = (cpu_s(), sampler.cpu_s());
     let open_s = t_open.elapsed().as_secs_f64();
     let t0 = Instant::now();
-    idx.build(&ids0, &pool.block()[..n * dim])?;
+    let mut load_read = (0.0, 0.0, 0u64);
+    if by_block {
+        let load = Load {
+            pool: &mut pool,
+            n,
+            cap: load_block,
+            read: Default::default(),
+        };
+        // SAFETY: `load_rows` returns rows of the block, which stays until its next call, and `load` and the pool live across the call
+        unsafe {
+            idx.build_from(
+                &ids0,
+                load_rows,
+                (&raw const load).cast_mut().cast(),
+                load_block as u64,
+            )?;
+        }
+        load_read = load.read.get();
+    } else {
+        idx.build(&ids0, &pool.block()[..n * dim])?;
+    }
     let load_wall_s = t0.elapsed().as_secs_f64();
     let stats_load = as_json(&idx.stats()?);
     // an adapter with threads of its own may still be at the build: its writes are the load's, and the sweep and the first checkpoint are
     // timed without it
     let (wait0_s, wait0_ended) = Maint::wait_idle(&idx, max_quiet);
-    let load_cpu_s = (cpu_s() - load_cpu0 - (sampler.cpu_s() - load_sampler0)).max(0.0);
+    // the driver's reads of the pool inside a build by blocks are no library's work
+    let load_cpu_s =
+        (cpu_s() - load_cpu0 - (sampler.cpu_s() - load_sampler0) - load_read.1).max(0.0);
     // read after the wait: what those threads hold at the end of the build is the load's peak too
     let borrows = caps.borrows_vectors;
     let peak_load = sampler.close(0, || {
@@ -718,7 +878,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let io_load = io_since(io0);
     // load_s ends when every row is searchable: an adapter's flush of its own to disk inside bk_build (`build_flush_ms`) is apart
     let load_flush_s = stats_load["build_flush_ms"].as_f64().map(|ms| ms / 1e3);
-    let load_s = (load_wall_s - load_flush_s.unwrap_or(0.0)).max(0.0);
+    let load_s = (load_wall_s - load_flush_s.unwrap_or(0.0) - load_read.0).max(0.0);
     let io1 = DiskIo::read();
     let mut size_after_load = memstat::Size::default();
     let mut full_after_load = Value::Null;
@@ -790,6 +950,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let (mut next_ck, mut dels, mut burst_us, mut burst_s) =
         (0usize, 0usize, Vec::<u64>::new(), 0f64);
     let burst_len = AgingSpec {
+        reuse_after: 0,
         n,
         ops,
         settle_ops: 1,
@@ -804,6 +965,8 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         maint.work_thread_cpu_s(),
     );
     let (mut sampler_in_blocks, mut polls_in_blocks) = (0f64, 0f64);
+    // time the stream's clock stood still at checkpoints for a running maintenance call to end
+    let mut ck_wait_s = 0f64;
     let cpu0 = cpu_s();
     let mut pace = Pacer::start(rate);
     let (mut aborted, mut done) = (0usize, 0usize);
@@ -813,6 +976,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         // the burst of the aging stream is not paced: its deletes run back to back and the schedule goes on from the time it took
         let in_burst = aging
             && AgingSpec {
+                reuse_after: 0,
                 n,
                 ops,
                 settle_ops: 1,
@@ -921,6 +1085,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             let w0 = driver_clock.s();
             let waited = checkpoint.map(|_| maint.wait_quiet(max_quiet));
             untimed_cpu += (driver_clock.s() - w0).max(0.0);
+            ck_wait_s += waited.map_or(0.0, |x| x.0);
             // the process's CPU is the driver's only when no maintenance call runs and the library has no threads of its own at work. A library
             // that searches on threads of its own keeps them in the figure beside a running call: the process less the maintenance thread
             let quiet = !caps.background_work && maint.quiet();
@@ -1080,7 +1245,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     };
     // read before the search below, whose exact answers are the driver's memory and CPU
     let cgroup_end = memstat::cgroup();
-    let end_truth = truth::exact_blocks(&bin, &tune, w.map(), metric == 0);
+    let end_truth = answers(w.map());
     // the save may have set the library's own threads going
     let (end_wait_s, end_wait_ended) = Maint::wait_idle(&idx, max_quiet);
     // a failure here is recorded: the run's other figures are not lost with it
@@ -1162,7 +1327,8 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         "target_met": target_met, "target": target, "tune_queries": ranges.tune, "tune_truth_from_file": tune_truth_from_file,
         "effort_grid": grid, "effort_at_grid_top": at_grid_top(effort, &grid), "effort_tune_recall": tune_recall, "effort_bisect_step": EFFORT_STEP,
         "open_s": open_s, "load_cpu_s": load_cpu_s, "live_files": live_files,
-        "load_s": load_s, "load_wall_s": load_wall_s, "load_flush_s": load_flush_s, "live_end": w.len(),
+        "load_s": load_s, "load_wall_s": load_wall_s, "load_flush_s": load_flush_s,
+        "load_driver_read_s": load_read.0, "load_driver_read_cpu_s": load_read.1, "load_driver_read_bytes": load_read.2, "live_end": w.len(),
         "size_after_load": size_after_load.allocated, "size_end": size_end.allocated,
         "size_after_load_apparent": size_after_load.apparent, "size_end_apparent": size_end.apparent,
         "size_after_load_full_vector_bytes": full_after_load, "size_end_full_vector_bytes": full_end,
@@ -1183,6 +1349,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             "hwm_ge_sampled": {"load": hwm_ge_sampled[0], "save": hwm_ge_sampled[1], "tune": hwm_ge_sampled[2], "stream": hwm_ge_sampled[3], "end": hwm_ge_sampled[4]},
             "library_end_anon_kib": end.anon_kib.saturating_sub(base_after_load.anon_kib), "library_end_anon_trimmed_kib": end_trimmed.anon_kib.saturating_sub(base_after_load.anon_kib),
             "driver_load_block_kib": if caps.borrows_vectors { 0 } else { block_kib },
+            "load_block_rows": if by_block { load_block } else { 0 },
             "driver_kept_rows_kib": if caps.borrows_vectors { block_kib } else { 0 },
             "library_end": library_end, "library_end_trimmed": library_end_trimmed,
             "peak_load": raw(peak_load), "peak_save": raw(peak_save), "peak_tune": raw(peak_tune),
@@ -1204,7 +1371,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         },
         "sweep": sweep, "checkpoints": ck, "adapter_stats_load": stats_load, "adapter_stats_end": stats_end,
         "maintain": {"mode": if caps.maintain_concurrent {"thread"} else if caps.maintain {"inline"} else {"none"}, "calls_with_work": maint.calls(), "busy_ms": maint.busy_ms(), "cpu_s": maint.cpu_s(), "longest_call_ms": maint.longest_call_ms(),
-            "idle_polls": maint.idle_polls(), "idle_poll_cpu_s": maint.idle_cpu_s(), "thread_cpu_s": maint_thread_cpu_s,
+            "checkpoint_wait_s": ck_wait_s, "idle_polls": maint.idle_polls(), "idle_poll_cpu_s": maint.idle_cpu_s(), "thread_cpu_s": maint_thread_cpu_s,
             "drain": {"wait_before_s": before_drain_s, "wait_before_ended": before_drain_ended, "wall_s": drain.wall_s, "cpu_s": drain.cpu_s, "calls_with_work": drain.calls_with_work, "complete": drain.complete},
             "full_cleanups": full("full_cleanups"), "full_cleanup_ms": full("full_cleanup_ms"), "full_cleanup_cpu_ms": full("full_cleanup_cpu_ms"),
             "error": maint_failed},
@@ -1243,7 +1410,13 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             .and_then(|c| c["mem"]["rss_anon_kib"].as_u64())
             .unwrap_or(0);
         let mut bu = burst_us.clone();
+        let (returned, shortest) = match &w {
+            Stream::Age(a) => (a.returned, a.shortest_return),
+            Stream::Std(_) => (0, None),
+        };
         line["aging"] = json!({
+            "new_rows_source": if returned == 0 { "fresh" } else { "reused" },
+            "reuse_after_ops": stream.reuse_after, "rows_returned": returned, "shortest_delete_to_return_ops": shortest,
             "renewals": dels as f64 / n as f64,
             "recall_start": recall_of("load"), "recall_end": recall_of("tenth"),
             "recall_after_burst": recall_of("burst"), "recall_settled": recall_of("settled"),
@@ -1273,7 +1446,18 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             &pool,
             w.map(),
             (&scored, truth.last().ok_or("no checkpoint")?, effort),
-            &idx,
+            (
+                &idx,
+                a.get("live-rows-dir")
+                    .map(|d| {
+                        Path::new(&d).join(format!(
+                            "live-{}-{n}-{ops}-{seed}-{}.f32",
+                            head["pool"].as_str().unwrap_or("pool"),
+                            stream.reuse_after
+                        ))
+                    })
+                    .as_deref(),
+            ),
         )?;
         line["aging"]["fresh_recall"] = ctl["fresh_recall"].clone();
         line["aging"]["aged_minus_fresh"] = ctl["aged_minus_fresh"].clone();

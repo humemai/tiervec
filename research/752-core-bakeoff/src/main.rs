@@ -52,6 +52,7 @@ fn aging_spec(a: &Args) -> AgingSpec {
         ops: a.num("ops", None),
         settle_ops: a.num("settle-ops", Some(18_000)),
         seed: a.num("seed", Some(1)),
+        reuse_after: a.num("reuse-after", Some(0)),
     }
 }
 
@@ -103,7 +104,8 @@ fn gen_cmd(a: &Args) -> Res<()> {
             &out,
             &truth::header(&s, &s.shape(), &r, &pool, &queries, name)?,
         )?;
-        return truth::write_tune_of(s.n, &r, &pool, &queries, name, &out);
+        let threads = a.num("exact-threads", Some(0));
+        return truth::write_tune_of(s.n, &r, &pool, &queries, name, &out, threads);
     }
     truth::write(
         &truth::Stream::from_args(a, &mix)?,
@@ -112,6 +114,7 @@ fn gen_cmd(a: &Args) -> Res<()> {
         &queries,
         name,
         &a.req("out"),
+        a.num("exact-threads", Some(0)),
     )
 }
 

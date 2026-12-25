@@ -5,3 +5,7 @@
 # file pages hold the driver's pool, so this one column is anonymous memory only (tiervec's versions are compared with each other alone).
 # The slowest update is update.sched_max_us / 1000 of the result line (not the slowest operation of any class).
 # Filled in before OUT=pick; a change makes the pick stale, and after the first main run the pick is not made again.
+base	0.9635	0.6625	0.7731	23.52	1980.5
+segone	0.963	0.6965	0.7547	74.35	1792.3
+segtwo	0.9645	0.641	0.7252	48.31	1796.9
+onegraph	0.958	0.4155	0.7863	36.04	1560.2

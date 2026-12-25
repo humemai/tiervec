@@ -3,3 +3,7 @@
 # (of a result line: jq '[.search_by_tenth[4:][].sched_p50_us] | sort | (.[2] + .[3]) / 2000'),
 # or `-` in both columns for one that was not run there.
 # Filled in before OUT=pick; a change makes the pick stale.
+base	0.965	1.6635
+segone	0.965	1.6205
+segtwo	0.9656	1.636
+onegraph	0.9664	1.2395

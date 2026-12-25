@@ -53,7 +53,7 @@ def say(cases, env=None):
             line = f"{name} {size}"
             names.append(f"{name}\t{size}\t{line}\n")
             for test, r in tests.items():
-                for i, one in enumerate(r if isinstance(r, list) else [r] * 3, 1):
+                for i, one in enumerate(r if isinstance(r, list) else [r] * (5 if size == "100k" else 3), 1):
                     d = kit / "results" / f"{name}-{size}-{test}-p-r{i}"
                     d.mkdir(parents=True)
                     failed = isinstance(one, str)
@@ -197,6 +197,13 @@ def test_a_library_always_has_a_place():
     assert "| faiss | **dropped**" in part(out, "### Drop rule at 100k")
     assert "**Places: tiervec, faiss.**" in places and "stays in the order as the first other library" in places, places
     assert "once this is final: vsag." in places, places
+
+
+def test_100k_is_not_final_before_all_five_runs():
+    three = {"write": [row()] * 3, "aging": row()}
+    out = say({("tiervec", "100k"): both(), ("faiss", "100k"): three})
+    assert "runs are due for faiss." in out and "- faiss: 3 of its 5 runs, 2 to go" in out, out
+    assert "3 runs are enough" not in out
 
 
 def test_1m_is_not_final_while_100k_runs_are_due():

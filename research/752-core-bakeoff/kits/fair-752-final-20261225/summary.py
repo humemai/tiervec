@@ -505,9 +505,11 @@ def aging_end(cells, names, size, test, core, gone=()):
         print(f"**Needs the long run:** {labels}.\n" if need else "No name needs the long run by the runs so far.\n")
 
 
-def repeat_state(cell, rows):
-    """(whether more runs are due, what the repeat rule says) of one name in one table."""
+def repeat_state(cell, rows, size):
+    """(whether more runs are due, what the repeat rule says) of one name in one table. At 100k every name gets five runs from the start."""
     count = len(cell["runs"]) + cell["stopped"] + len(cell["failed"])
+    if size == "100k" and count < 5:
+        return True, f"{count} of its 5 runs, {5 - count} to go"
     first = len(cell.get("first", {}))  # the counted runs of rounds 1 to 3, by label
     if first < 3:
         return True, f"{first} of the first 3 runs, {3 - first} to go"
@@ -520,19 +522,19 @@ def repeat_state(cell, rows):
         if len(v) > 1 and (spread := over(v, kind)) is not None:
             why.append(f"{title} {spread * 100:.0f}%")
     if not why:
-        return False, "3 runs are enough"
+        return False, "has its 5 runs (the first three agree)" if size == "100k" else "3 runs are enough"
     if count < 5:
         return True, f"**needs r4 and r5** ({', '.join(why)})"
     return False, f"has its 5 runs (the first three spread in {', '.join(why)}); no more"
 
 
-def repeats(cells, names, rows, gone=()):
+def repeats(cells, names, rows, size, gone=()):
     print("Repeat rule:\n")
     for n in names:
         if base_name(n) in gone:
             print(f"- {n}: dropped at 100k, no more runs asked")
             continue
-        print(f"- {n}: {repeat_state(cells.get(n, {'runs': [], 'stopped': 0, 'failed': []}), rows)[1]}")
+        print(f"- {n}: {repeat_state(cells.get(n, {'runs': [], 'stopped': 0, 'failed': []}), rows, size)[1]}")
     for n in names:
         for f in cells.get(n, {}).get("failed", []):
             print(f"- {f}")
@@ -542,7 +544,7 @@ def repeats(cells, names, rows, gone=()):
 PICK_RULE = (
     "Pick rule, the same for every library: among the settings that meet every limit, the lowest geometric mean of back-to-back search p50 and CPU per "
     "1,000 operations (the lowest CPU alone gave FAISS a weak graph that needed three times the search time at 1,000,000 rows). A pick with a build "
-    "effort below 200 also enters round 1 of the 1m write test at 200, and the same rule chooses between the two for the rest of 1m. A setting that reports cleanups and never cleans up in the "
+    "effort below 200 also enters round 1 of the 1m write test at 200, and the same rule chooses between the two for the rest of 1m. A library with repeated settings (those within 15% after one run) is decided between those only. A setting that reports cleanups and never cleans up in the "
     "write test is not chosen on it alone: it and its rival are compared on the write test and an aging run of each on development rows. tiervec enters with up to "
     f"{os.environ.get('TIERVEC_ENTER', '5')} versions, at most two of one design, chosen on development rows from the settings step, the version tests' aging runs, and a 1,000,000-row write test: the lead "
     "(`tiervec`) and the others. A version of another design than `segments` enters only when it also beats the best `segments` version in at least one main measure by more than the noise margin."
@@ -911,8 +913,8 @@ def places(scores, count):
 
 
 def not_final(groups, size, names):
-    """The names whose runs of a size are not complete: the three rounds, and r4 and r5 where the repeat rule asks."""
-    return [n for n in names if any(repeat_state(pooled(groups, size, test, n), rows_for(test))[0] for test in ("write", "aging"))]
+    """The names whose runs of a size are not complete: the five rounds of 100k; at 1m the three rounds, and r4 and r5 where the repeat rule asks."""
+    return [n for n in names if any(repeat_state(pooled(groups, size, test, n), rows_for(test), size)[0] for test in ("write", "aging"))]
 
 
 def decide(groups, size, judgement):
@@ -1044,7 +1046,7 @@ def main():
         print("Searches inside the paced stream, apart:\n")
         table(cells, every, PACED_ROWS, counts_too=False, gone=gone)
         if test != "aginglong":  # one run each
-            repeats(cells, asked(names, chosen, size), rows_for(test), gone if settled else ())
+            repeats(cells, asked(names, chosen, size), rows_for(test), size, gone if settled else ())
         neighbourhood(cells, every)
     rules(groups, judgement, anonymous_differs(groups, names, chosen, judgement))
     note = kit / "results" / "pick" / "anon.txt"  # what the pick found of the same question

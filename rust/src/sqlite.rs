@@ -52,7 +52,7 @@
 //! vectors: a row with `seg = 0`; host column: an id with a `seg = 0` mark, or a host row above the watermark). A seal removes the rest, and
 //! so does [`SqliteIndex::settle`], for the changes that fill no tail and so bring no seal: the same few rows over and over, deletes, rows
 //! added and soon deleted. A settle that removes the entry of an id that left the tail also replaces the `stamp`, because a reader whose last
-//! entry is still there would not learn of it. [`SqliteIndex::settle_due`], which `maintain` asks, is true when the log holds more than
+//! entry is still there would not learn of it, and so does one that changes a mark. [`SqliteIndex::settle_due`], which `maintain` asks, is true when the log holds more than
 //! twice `tail_limit` entries and more than twice what the handle's last settle left in it (a host row whose vector reads NULL stays in the
 //! log, and must not keep a settle due).
 //!
@@ -1138,6 +1138,9 @@ impl LogRead {
 /// the segments of a snapshot with their ids, newest first
 type Loaded = Vec<(i64, Arc<Segment>)>;
 
+/// for each segment of a snapshot the rows that a mark hides, as bits, and their number
+type HiddenRows = Vec<(Vec<u64>, usize)>;
+
 /// A tiervec index stored in the tables of a SQLite database. The handle holds no connection and no lock: the segments that it has read
 /// are cached by id and `uid` (a segment is immutable), and every call checks the cache against the table of the connection that it is given.
 pub struct SqliteIndex {
@@ -1166,6 +1169,8 @@ pub struct SqliteIndex {
     kept: Mutex<Option<(Tag, Arc<Snapshot>)>>,
     /// how many searches read a snapshot instead of taking the kept one (for the tests)
     snapshot_reads: AtomicU64,
+    /// those of them that read only what the change log names (`read_changed`)
+    changed_reads: AtomicU64,
     /// how many log entries the last settle of this handle left (see `settle_due`); a hint, no state of the database
     log_floor: AtomicU64,
     /// see `KeptTail`
@@ -1444,6 +1449,7 @@ impl SqliteIndex {
             cache: Mutex::new(HashMap::new()),
             kept: Mutex::new(None),
             snapshot_reads: AtomicU64::new(0),
+            changed_reads: AtomicU64::new(0),
             log_floor: AtomicU64::new(0),
             kept_tail: Mutex::new(None),
             tail_vectors_read: AtomicU64::new(0),
@@ -3770,7 +3776,8 @@ impl SqliteIndex {
             self.check_stop("settle")?;
             let (superseded, left) = self.cut_log(conn)?;
             self.check_stop("settle")?;
-            if left > 0 {
+            // changed marks need a new `stamp` too: a search reads no mark of a segment again while it stands
+            if left > 0 || !gone.is_empty() {
                 let stamped = conn.execute(
                     &format!(
                         "UPDATE {} SET stamp = random() WHERE k = 1",
@@ -4598,16 +4605,26 @@ impl SqliteIndex {
         conn: &Connection,
         segments: &Loaded,
         memo: &mut LogMemo,
-    ) -> Result<Vec<(Vec<u64>, usize)>> {
-        let each = || {
-            segments
-                .iter()
-                .map(|(id, segment)| self.hidden_bits(conn, *id, segment))
-                .collect()
-        };
-        let Some(key) = self.marks_key(conn)? else {
-            return each();
-        };
+    ) -> Result<(HiddenRows, Option<MarksKey>)> {
+        if let Some(key) = self.marks_key(conn)?
+            && let Some(hidden) = self.hidden_since(conn, segments, key.clone(), memo)?
+        {
+            return Ok((hidden, Some(key)));
+        }
+        let each = segments
+            .iter()
+            .map(|(id, segment)| self.hidden_bits(conn, *id, segment));
+        Ok((each.collect::<Result<_>>()?, None))
+    }
+
+    /// `hidden_all` for the marks that `key` names; `None` when the connection may not read the change log
+    fn hidden_since(
+        &self,
+        conn: &Connection,
+        segments: &Loaded,
+        key: MarksKey,
+        memo: &mut LogMemo,
+    ) -> Result<Option<HiddenRows>> {
         let kept = {
             let k = self.kept_marks.lock().unwrap_or_else(|p| p.into_inner());
             k.as_ref()
@@ -4644,7 +4661,7 @@ impl SqliteIndex {
         let taken = slot().take().filter(|k| k.key == key);
         let from = taken.as_ref().and_then(|k| k.at);
         let Some(log) = self.read_log(conn, from, memo)? else {
-            return each();
+            return Ok(None);
         };
         let mut kept = taken.filter(|_| !log.whole).unwrap_or_else(|| KeptChanged {
             key,
@@ -4669,7 +4686,7 @@ impl SqliteIndex {
             })
             .collect();
         *slot() = Some(kept);
-        Ok(hidden)
+        Ok(Some(hidden))
     }
 
     /// The top `k` of the segments and the tail, best first. The tail is scanned exactly, so a row is found at once, in the transaction that
@@ -4734,7 +4751,9 @@ struct Snapshot {
     /// the rows of the tail
     tail_rows: usize,
     segments: Loaded,
-    hidden: Vec<(Vec<u64>, usize)>,
+    hidden: HiddenRows,
+    /// what names the marks of the segments (host-column mode)
+    marks: Option<MarksKey>,
 }
 
 impl SqliteIndex {
@@ -4749,6 +4768,13 @@ impl SqliteIndex {
     #[doc(hidden)]
     pub fn snapshot_reads(&self) -> u64 {
         self.snapshot_reads.load(Ordering::Relaxed)
+    }
+
+    /// how many of `snapshot_reads` read only the rows that the change log names, because no publish came between: a test of what a search
+    /// skips reads it
+    #[doc(hidden)]
+    pub fn changed_reads(&self) -> u64 {
+        self.changed_reads.load(Ordering::Relaxed)
     }
 
     /// how many marks of `<name>_tv_del` and ids of the change log the snapshots of this handle have read for the hidden rows: a test of
@@ -5007,25 +5033,94 @@ impl SqliteIndex {
     ) -> Result<Arc<Snapshot>> {
         if params.freshness != Freshness::Fresh {
             self.snapshot_reads.fetch_add(1, Ordering::Relaxed);
-            return Ok(Arc::new(self.read_snapshot(conn, params, scratch, None)?));
+            return Ok(Arc::new(
+                self.read_snapshot(conn, params, scratch, None, None)?,
+            ));
         }
         // a host whose authorizer denies the pragma (or anything else the tag reads) gets the answer of an index without a kept snapshot: read,
         // keep nothing. A real database error comes back from the read.
         let Ok(tag) = self.tag(conn) else {
             self.snapshot_reads.fetch_add(1, Ordering::Relaxed);
-            return Ok(Arc::new(self.read_snapshot(conn, params, scratch, None)?));
+            return Ok(Arc::new(
+                self.read_snapshot(conn, params, scratch, None, None)?,
+            ));
         };
-        if let Some((kept, snap)) = self.kept.lock().unwrap_or_else(|p| p.into_inner()).as_ref()
+        let kept = self.kept.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        if let Some((kept, snap)) = &kept
             && *kept == tag
         {
             return Ok(Arc::clone(snap));
         }
+        // only rows changed since: no publish, no settle, and no change of the schema
+        let before = kept.filter(|(kept, _)| {
+            (kept.instance, kept.stamp, kept.schema) == (tag.instance, tag.stamp, tag.schema)
+        });
         self.snapshot_reads.fetch_add(1, Ordering::Relaxed);
-        let snap = Arc::new(self.read_snapshot(conn, params, scratch, Some(tag))?);
+        let snap = Arc::new(self.read_snapshot(
+            conn,
+            params,
+            scratch,
+            Some(tag),
+            before.as_ref().map(|(_, snap)| &**snap),
+        )?);
         if snap.tail_rows <= self.kept_rows() {
             *self.kept.lock().unwrap_or_else(|p| p.into_inner()) = Some((tag, Arc::clone(&snap)));
         }
         Ok(snap)
+    }
+
+    /// The snapshot of `tag` when only rows changed since `before`, a snapshot of the same `instance`, `stamp` and schema (host-column
+    /// mode). The tag and the log are read in the snapshot of this search, so what follows holds whatever connection or process wrote:
+    ///
+    /// - the list of the segments is not read: only a publish of a seal or a merge changes it, and each replaces the `stamp`;
+    /// - the token of the marks and the marks with `seg > 0` are not read: only those publishes and a settle write them, and a settle
+    ///   replaces the `stamp` too;
+    /// - whether a tail row exists is not asked: the triggers put every row that comes to the tail or leaves it in the log, in the
+    ///   transaction of the change, and the kept list is patched by the log. An index that is dropped and made again has another
+    ///   `instance`, and triggers that are dropped move the schema cookie.
+    ///
+    /// `None` when no tail is kept, or when a read failed: the caller then reads all of it, which a connection that may not read the
+    /// vectors needs, and which gives the error of a real fault.
+    fn read_changed(
+        &self,
+        conn: &Connection,
+        params: &SearchParams<'_>,
+        scratch: &mut Scratch,
+        tag: Option<Tag>,
+        before: &Snapshot,
+    ) -> Result<Option<Snapshot>> {
+        let (Some(tag), Some(key)) = (tag, before.marks.as_ref()) else {
+            return Ok(None);
+        };
+        let stands = (self.kept_tail.lock().unwrap_or_else(|p| p.into_inner()))
+            .as_ref()
+            .is_some_and(|k| {
+                (k.instance, k.stamp, k.schema) == (tag.instance, tag.stamp, tag.schema)
+            });
+        if !stands {
+            return Ok(None);
+        }
+        let mut memo = LogMemo::None;
+        let Ok(tail) = prof!(
+            2,
+            self.tail_view(conn, params, scratch, Some(tag), &mut memo)
+        ) else {
+            return Ok(None);
+        };
+        if scratch.poll_now(params.context) {
+            return Err(cancelled(Vec::new(), params).into());
+        }
+        let hidden = prof!(
+            4,
+            self.hidden_since(conn, &before.segments, key.clone(), &mut memo)
+        )?;
+        Ok(hidden.map(|hidden| Snapshot {
+            tail_rows: tail.as_ref().map_or(0, |(t, _)| t.rows()),
+            tail,
+            segments: before.segments.clone(),
+            hidden,
+            marks: Some(key.clone()),
+        }))
     }
 
     fn read_snapshot(
@@ -5034,9 +5129,16 @@ impl SqliteIndex {
         params: &SearchParams<'_>,
         scratch: &mut Scratch,
         tag: Option<Tag>,
+        before: Option<&Snapshot>,
     ) -> Result<Snapshot> {
         #[cfg(feature = "search-profile")]
         profile::mark_begin();
+        if let Some(before) = before
+            && let Some(snap) = self.read_changed(conn, params, scratch, tag, before)?
+        {
+            self.changed_reads.fetch_add(1, Ordering::Relaxed);
+            return Ok(snap);
+        }
         let mut tail: Option<TailView> = None;
         let mut tail_rows = 0;
         let mut memo = LogMemo::None;
@@ -5110,11 +5212,12 @@ impl SqliteIndex {
             return Err(cancelled(Vec::new(), params).into());
         };
         let mut hidden = Vec::with_capacity(segments.len());
+        let mut marks = None;
         if self.host.is_some() {
             if scratch.poll_now(params.context) {
                 return Err(cancelled(Vec::new(), params).into());
             }
-            hidden = prof!(4, self.hidden_all(conn, &segments, &mut memo))?;
+            (hidden, marks) = prof!(4, self.hidden_all(conn, &segments, &mut memo))?;
         } else {
             for (id, segment) in &segments {
                 if scratch.poll_now(params.context) {
@@ -5128,6 +5231,7 @@ impl SqliteIndex {
             tail_rows,
             segments,
             hidden,
+            marks,
         })
     }
 

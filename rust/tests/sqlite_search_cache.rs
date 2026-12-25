@@ -513,6 +513,188 @@ impl Rng {
 
 /// a stream of host writes, transactions, savepoints, rollbacks and the maintenance of a second connection: after every step the kept
 /// handle must answer as a cold one, on the writing connection and on the other one
+/// Two connections with a handle each, as two processes have them: one writes and maintains, the other only searches. After a plain write
+/// the reader reads the changed rows only (`changed_reads`), and after a publish all; both times it answers as a cold handle does.
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn what_a_search_skips_is_right_when_another_connection_writes() {
+    for grow in [false, true] {
+        let mut cfg = config(24);
+        cfg.graph.sq8_only = true;
+        if grow {
+            cfg.merge_mode = tiervec::MergeMode::Grow;
+        }
+        let db = Db::new(&format!("skips-{grow}"));
+        let (w, r) = (db.open(), db.open());
+        let mut writer = loaded(&w, &cfg);
+        let reader = SqliteIndex::open(&r, "ix", cfg.clone()).unwrap();
+        agree(&reader, &r, "ix", &cfg, "the start");
+        // (what, whether the reader may read the changed rows only)
+        let check = |what: &str, short: bool| {
+            let before = (reader.snapshot_reads(), reader.changed_reads());
+            agree(&reader, &r, "ix", &cfg, &format!("grow {grow}: {what}"));
+            let after = (reader.snapshot_reads(), reader.changed_reads());
+            assert_eq!(after.0 - before.0, 1, "grow {grow}: {what}: reads");
+            assert_eq!(
+                after.1 - before.1,
+                u64::from(short),
+                "grow {grow}: {what}: short reads"
+            );
+        };
+        let run = |sql: &str| w.execute_batch(sql).unwrap();
+        let found = |id: i64, seed: u64| has(&search(&reader, &r, &vector(seed)), id);
+        put(&w, 100, 100);
+        check("a new row", true);
+        assert!(found(100, 100));
+        put(&w, 5, 205);
+        check("an update of a sealed row", true);
+        assert!(found(5, 205));
+        put(&w, 45, 245);
+        check("an update of a tail row", true);
+        run("DELETE FROM h WHERE id = 7");
+        check("a delete of a sealed row", true);
+        assert!(!found(7, 7));
+        run("DELETE FROM h WHERE id = 100");
+        check("a delete of a tail row", true);
+        assert!(!found(100, 100));
+        put(&w, 7, 307);
+        check("a deleted id that comes back", true);
+        assert!(found(7, 307));
+        run("UPDATE h SET v = NULL WHERE id = 46; INSERT INTO h (id, v) VALUES (101, NULL)");
+        check("rows with no vector", true);
+        run("UPDATE h SET id = 300 WHERE id = 47");
+        check("a row that gets another id", true);
+        assert!(found(300, 47) && !found(47, 47));
+        run("BEGIN");
+        for i in 110..115 {
+            put(&w, i, i as u64);
+        }
+        run("DELETE FROM h WHERE id IN (8, 9, 110); COMMIT");
+        check("several changes in one transaction", true);
+        run("BEGIN");
+        put(&w, 120, 120);
+        run("ROLLBACK");
+        put(&w, 121, 121);
+        check("a rollback, then a row", true);
+        assert!(!found(120, 120) && found(121, 121));
+
+        // the publishes: the stamp is another one
+        assert!(writer.seal(&w).unwrap());
+        check("a seal", false);
+        put(&w, 130, 130);
+        // the seal left no tail, so none is kept
+        check("the first row after a seal", false);
+        put(&w, 131, 131);
+        check("the second one", true);
+        run("DELETE FROM h WHERE id IN (130, 131)");
+        check("the last tail rows leave", true);
+        put(&w, 132, 132);
+        check("a row after an empty tail", true);
+        assert!(found(132, 132));
+        // deletes only: the marks move to the segments, and no row of the log goes that the reader needs
+        run("DELETE FROM h WHERE id BETWEEN 10 AND 14");
+        check("deletes of sealed rows", true);
+        assert!(writer.settle(&w).unwrap());
+        check("a settle", false);
+        put(&w, 11, 311);
+        check("a row that a settle hid comes back", true);
+        assert!(found(11, 311));
+        assert!(writer.seal(&w).unwrap());
+        writer.merge_now(&w).unwrap();
+        check("a seal and a merge", false);
+        put(&w, 140, 140);
+        check("a row after them", false);
+        // a rebuild while the reader has its handle: another instance over the same table
+        put(&w, 141, 141);
+        check("one more", true);
+        SqliteIndex::drop_index(&w, "ix").unwrap();
+        writer =
+            SqliteIndex::create_over(&w, "ix", "h", "v", DIM, Metric::Cosine, cfg.clone()).unwrap();
+        while writer.seal(&w).unwrap() {}
+        assert!(
+            reader
+                .search(
+                    &r,
+                    &vector(1),
+                    &SearchParams::new(10, 40),
+                    &mut Scratch::new()
+                )
+                .is_ok_and(|h| ids_scores(&h) == cold(&r, "ix", cfg.clone(), &vector(1))),
+            "grow {grow}: a rebuild"
+        );
+        for i in 150..153 {
+            put(&w, i, i as u64);
+            agree(&reader, &r, "ix", &cfg, "a row after a rebuild");
+            assert!(found(i, i as u64));
+        }
+    }
+}
+
+/// A settle that changes marks of a segment and removes no entry of the log gives a new `stamp` as well: a search reads those marks again
+/// only when the stamp is another one. The entry is taken out by hand, as if it had been cut before.
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_settle_that_changes_only_marks_gives_a_new_stamp() {
+    let mut cfg = config(24);
+    cfg.graph.sq8_only = true;
+    let db = Db::new("settle-stamp");
+    let (w, r) = (db.open(), db.open());
+    let writer = loaded(&w, &cfg);
+    let reader = SqliteIndex::open(&r, "ix", cfg.clone()).unwrap();
+    w.execute_batch("DELETE FROM h WHERE id = 10").unwrap();
+    put(&w, 150, 150);
+    agree(&reader, &r, "ix", &cfg, "before the settle");
+    let gone = w
+        .execute("DELETE FROM ix_tv_log WHERE id = 10", [])
+        .unwrap();
+    assert_eq!(gone, 1);
+    let stamp = || -> (i64, i64) {
+        w.query_row(
+            "SELECT stamp, (SELECT count(*) FROM ix_tv_log) FROM ix_tv_manifest",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    };
+    let before = stamp();
+    assert!(writer.settle(&w).unwrap());
+    let after = stamp();
+    assert_eq!(before.1, after.1, "the settle was to leave the log alone");
+    assert_ne!(before.0, after.0, "the marks changed under the same stamp");
+    put(&w, 151, 151);
+    let short = reader.changed_reads();
+    agree(&reader, &r, "ix", &cfg, "after the settle");
+    assert_eq!(reader.changed_reads(), short, "the new marks were not read");
+}
+
+/// a reader that holds an older snapshot shares its handle with a connection that is ahead of it: each sees its own state
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn what_a_search_skips_is_right_for_two_snapshots_of_one_handle() {
+    let mut cfg = config(24);
+    cfg.graph.sq8_only = true;
+    let db = Db::new("two-snapshots");
+    let (w, old, new) = (db.open(), db.open(), db.open());
+    let writer = loaded(&w, &cfg);
+    let shared = SqliteIndex::open(&old, "ix", cfg.clone()).unwrap();
+    for round in 0..6u64 {
+        old.execute_batch("BEGIN").unwrap();
+        agree(&shared, &old, "ix", &cfg, "the older snapshot, first");
+        for i in 0..4 {
+            put(&w, 200 + (round * 4 + i) as i64, 1000 * round + i);
+            put(&w, (round * 4 + i) as i64, 5000 * round + i);
+            agree(&shared, &new, "ix", &cfg, "the newer one");
+            agree(&shared, &old, "ix", &cfg, "the older one");
+        }
+        if round % 2 == 1 {
+            writer.seal(&w).unwrap();
+            agree(&shared, &new, "ix", &cfg, "the newer one after a seal");
+            agree(&shared, &old, "ix", &cfg, "the older one after a seal");
+        }
+        old.execute_batch("COMMIT").unwrap();
+    }
+}
+
 #[test]
 #[cfg_attr(miri, ignore = "builds graphs")]
 fn a_random_stream_answers_as_a_cold_handle_does() {

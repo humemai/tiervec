@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::effort::grown_effort;
+use crate::rows::CHUNK_ROWS;
 
 impl TieredIndex {
     /// whether this configuration grows its large graph
@@ -32,13 +33,18 @@ impl TieredIndex {
     /// the bytes that a growth copies beside what a build of its rows takes: the link slots, the arrays of one value a row and the marks
     pub(super) fn grow_extra(&self, w: &Writer, cfg: &Config, how: Layout, rows: usize) -> u64 {
         self.grow_base(w, cfg, how, rows).map_or(0, |i| {
-            // the slots, the arrays, and at most every chunk of the codes and of the 1-bit records, which an id that comes back writes in
-            let dim = self.dim as u64;
-            let per = 4 * (1 + 2 * u64::from(cfg.graph.m))
-                + 56
-                + dim
-                + crate::rabitq::records::record_bytes(self.dim) as u64;
-            (w.segs[i].rows() + rows) as u64 * per
+            // The slots and the arrays of one value a row, whole. Of the codes and the 1-bit records only the chunks that the growth writes
+            // in: one a row that it takes back, and the last one
+            let part = &w.segs[i];
+            let all = part.rows() + rows;
+            let touched = all.min((rows + 1).saturating_mul(CHUNK_ROWS));
+            let records = if part.segment.one_bit_bytes() > 0 {
+                crate::rabitq::records::record_bytes(self.dim)
+            } else {
+                0
+            };
+            let per = 4 * (1 + 2 * u64::from(cfg.graph.m)) + 56;
+            all as u64 * per + touched as u64 * (self.dim + records) as u64
         })
     }
 

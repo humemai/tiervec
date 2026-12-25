@@ -1400,6 +1400,14 @@ impl TieredIndex {
         } else {
             self.grow_extra(&w, &pinned, how, rows)
         };
+        // the 1-bit records never cause a refusal: they go before a growth is given up for room
+        if grow > 0 && self.memory_room() != u64::MAX {
+            let held = Self::held_by(&w) + self.maint.merge_reserved.load(Ordering::Acquire);
+            let without = held - Self::one_bit_held(&w) + asked.0 + grow;
+            if held + asked.0 + grow > self.memory_budget() && without <= self.memory_budget() {
+                self.drop_one_bit(&w);
+            }
+        }
         let mut granted = None;
         let fits = || {
             let held = Self::held_by(&w) + self.maint.merge_reserved.load(Ordering::Acquire);

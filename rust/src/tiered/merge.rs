@@ -319,97 +319,127 @@ impl TieredIndex {
                 .collect();
             let how = self.layout_of(&w);
             let cap = self.row_cap(&w.cfg, how);
-            let Some(idx) = pick_in_tier(&shapes, force, cap, &w.cfg) else {
+            let Some(mut idx) = pick_in_tier(&shapes, force, cap, &w.cfg) else {
                 return Ok(MergeOutcome::Idle);
             };
             if idx.is_empty() {
                 return Ok(MergeOutcome::Idle);
             }
-            let picked: Vec<Arc<SealedPart>> = idx.iter().map(|&i| w.segs[i].clone()).collect();
-            let seen: Vec<Vec<u64>> = picked.iter().map(|p| p.hidden_bits()).collect();
-            // the budget before any row is copied: a refused merge allocates nothing (a due one waits, a forced one reports it)
-            let visible: usize = picked
-                .iter()
-                .zip(&seen)
-                .map(|(p, bits)| {
-                    p.rows() - bits.iter().map(|b| b.count_ones() as usize).sum::<usize>()
-                })
-                .sum();
-            // MergeMode.INSERT: the graph of the base, the largest segment that the merge takes, is copied and the rows of the others are
-            // inserted, when `Reuse` allows it. The tier counts no churn, so it sets no limit on it. A merge of one segment builds anew: with
-            // `merge_now` a host gets a graph that is made from all rows (under `Grow` only when the tier holds one segment)
-            let base = largest_of(&shapes, idx.iter().copied());
-            let mut insert = idx.iter().position(|&i| i == base).filter(|&at| {
-                let reuse = Reuse {
-                    rows: visible,
-                    cap,
-                    base_rows: shapes[base].n,
-                    base_hidden: seen[at].iter().map(|b| b.count_ones() as usize).sum(),
-                    same_graph: same_graph(&picked[at].segment, &w.cfg.graph),
-                    base_churn: 0,
-                };
-                // under `Grow` a merge that is due copies the graph also of one segment, whatever its hidden share: that is its compaction
-                if w.cfg.grows() {
-                    (!force || idx.len() > 1) && reuse.churn(1.0, f64::INFINITY).is_some()
-                } else {
-                    w.cfg.merge_mode != MergeMode::Rebuild
-                        && idx.len() > 1
-                        && reuse.churn(w.cfg.dead_fraction, f64::INFINITY).is_some()
+            // Under `Grow` a merge of all segments copies the large graph. When the budget or the host refuses that, a due merge takes the
+            // other segments among themselves, and fewer of them, the smallest, until it fits, so that what seals left does not pile up
+            let large = largest_of(&shapes, 0..shapes.len());
+            let fewer = |idx: &mut Vec<usize>| {
+                if force || !w.cfg.grows() || idx.len() <= 2 {
+                    return false;
                 }
-            });
-            // whether the merge takes the largest segment of the tier
-            let big_merge = idx.contains(&largest_of(&shapes, 0..shapes.len()));
-            // an INSERT merge copies every physical row of its base before the hidden ones are dropped, so it is charged for them (#466); when
-            // only the rebuild fits, the rebuild runs
-            let hidden_base = insert.map_or(0, |at| {
-                seen[at]
+                if idx.contains(&large) {
+                    idx.retain(|&i| i != large);
+                } else {
+                    let half = (idx.len() / 2).max(2);
+                    idx.sort_by_key(|&i| shapes[i].live());
+                    idx.truncate(half);
+                    idx.sort_unstable();
+                }
+                true
+            };
+            loop {
+                let picked: Vec<Arc<SealedPart>> = idx.iter().map(|&i| w.segs[i].clone()).collect();
+                let seen: Vec<Vec<u64>> = picked.iter().map(|p| p.hidden_bits()).collect();
+                // the budget before any row is copied: a refused merge allocates nothing (a due one waits, a forced one reports it)
+                let visible: usize = picked
                     .iter()
-                    .map(|b| b.count_ones() as usize)
-                    .sum::<usize>()
-            });
-            // the cap is read once, before the estimate; the build gets this configuration, not a new read of the budget
-            let mut pinned = self.pinned(&w.cfg, how);
-            let mut checked = self.check_budget(
-                &w,
-                visible + hidden_base,
-                &pinned,
-                how,
-                "a merge",
-                Build::Merge {
-                    force,
-                    whole: insert.is_some(),
-                },
-            );
-            if insert.is_some() && matches!(checked, Err(Error::BuildRefused { .. })) {
-                checked = self.check_budget(
+                    .zip(&seen)
+                    .map(|(p, bits)| {
+                        p.rows() - bits.iter().map(|b| b.count_ones() as usize).sum::<usize>()
+                    })
+                    .sum();
+                // MergeMode.INSERT: the graph of the base, the largest segment that the merge takes, is copied and the rows of the others are
+                // inserted, when `Reuse` allows it. The tier counts no churn, so it sets no limit on it. A merge of one segment builds anew: with
+                // `merge_now` a host gets a graph that is made from all rows (under `Grow` only when the merge takes one segment)
+                let base = largest_of(&shapes, idx.iter().copied());
+                let mut insert = idx.iter().position(|&i| i == base).filter(|&at| {
+                    let reuse = Reuse {
+                        rows: visible,
+                        cap,
+                        base_rows: shapes[base].n,
+                        base_hidden: seen[at].iter().map(|b| b.count_ones() as usize).sum(),
+                        same_graph: same_graph(&picked[at].segment, &w.cfg.graph),
+                        base_churn: 0,
+                    };
+                    // under `Grow` a merge that is due copies the graph also of one segment, whatever its hidden share: that is its compaction
+                    if w.cfg.grows() {
+                        (!force || idx.len() > 1) && reuse.churn(1.0, f64::INFINITY).is_some()
+                    } else {
+                        w.cfg.merge_mode != MergeMode::Rebuild
+                            && idx.len() > 1
+                            && reuse.churn(w.cfg.dead_fraction, f64::INFINITY).is_some()
+                    }
+                });
+                // whether the merge takes the largest segment of the tier
+                let big_merge = idx.contains(&largest_of(&shapes, 0..shapes.len()));
+                // an INSERT merge copies every physical row of its base before the hidden ones are dropped, so it is charged for them (#466); when
+                // only the rebuild fits, the rebuild runs
+                let hidden_base = insert.map_or(0, |at| {
+                    seen[at]
+                        .iter()
+                        .map(|b| b.count_ones() as usize)
+                        .sum::<usize>()
+                });
+                // the cap is read once, before the estimate; the build gets this configuration, not a new read of the budget
+                let mut pinned = self.pinned(&w.cfg, how);
+                let mut checked = self.check_budget(
                     &w,
-                    visible,
+                    visible + hidden_base,
                     &pinned,
                     how,
                     "a merge",
                     Build::Merge {
                         force,
-                        whole: false,
+                        whole: insert.is_some(),
                     },
                 );
-                if checked.is_ok() {
-                    insert = None;
+                if insert.is_some() && matches!(checked, Err(Error::BuildRefused { .. })) {
+                    checked = self.check_budget(
+                        &w,
+                        visible,
+                        &pinned,
+                        how,
+                        "a merge",
+                        Build::Merge {
+                            force,
+                            whole: false,
+                        },
+                    );
+                    if checked.is_ok() {
+                        insert = None;
+                    }
                 }
+                let asked = match checked {
+                    Err(Error::BuildRefused { .. }) if !force => {
+                        if fewer(&mut idx) {
+                            continue;
+                        }
+                        return Ok(MergeOutcome::Waited);
+                    }
+                    checked => checked?,
+                };
+                // the permit of the host: a due merge waits when it is refused, a forced one reports it
+                let (permit, records) =
+                    match self.permit(BuildKind::Merge, asked, "a merge", visible) {
+                        Err(Error::BuildRefused { .. }) if !force => {
+                            if fewer(&mut idx) {
+                                continue;
+                            }
+                            return Ok(MergeOutcome::Waited);
+                        }
+                        permit => permit?,
+                    };
+                pinned.one_bit_walk = records > 0; // carried through the build
+                let extra = asked.0 + records;
+                break (
+                    picked, seen, pinned, how, visible, insert, big_merge, permit, extra,
+                );
             }
-            let asked = match checked {
-                Err(Error::BuildRefused { .. }) if !force => return Ok(MergeOutcome::Waited),
-                checked => checked?,
-            };
-            // the permit of the host: a due merge waits when it is refused, a forced one reports it
-            let (permit, records) = match self.permit(BuildKind::Merge, asked, "a merge", visible) {
-                Err(Error::BuildRefused { .. }) if !force => return Ok(MergeOutcome::Waited),
-                permit => permit?,
-            };
-            pinned.one_bit_walk = records > 0; // carried through the build
-            let extra = asked.0 + records;
-            (
-                picked, seen, pinned, how, visible, insert, big_merge, permit, extra,
-            )
         };
         if let Some(b) = beside {
             b.merge_rows.store(visible as u64, Ordering::Release);

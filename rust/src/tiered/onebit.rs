@@ -82,7 +82,7 @@ impl TieredIndex {
     }
 
     /// drops the records of every segment (a search that runs keeps the ones that it took); call it under the write lock
-    fn drop_one_bit(&self, w: &Writer) {
+    pub(super) fn drop_one_bit(&self, w: &Writer) {
         for p in w.segs.iter() {
             p.segment.one_bit.store(Arc::new(None));
         }

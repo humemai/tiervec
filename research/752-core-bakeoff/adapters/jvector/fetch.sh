@@ -7,7 +7,9 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 source "$HERE/PIN"
 DIR="${JVECTOR_DIR:-$HOME/build-scratch/bakeoff-third/jvector}"
 mkdir -p "$DIR/jars" "$DIR/dl"
-if [ ! -x "$DIR/jdk/bin/javac" ] || ! "$DIR/jdk/bin/java" -version 2>&1 | grep -q "${TEMURIN_RELEASE#jdk-}"; then
+if [ -n "${BK_JDK:-}" ]; then
+  ln -sfn "$BK_JDK" "$DIR/jdk" # a JDK already on the host: nothing is downloaded
+elif [ ! -x "$DIR/jdk/bin/javac" ] || ! "$DIR/jdk/bin/java" -version 2>&1 | grep -q "${TEMURIN_RELEASE#jdk-}"; then
   echo "$TEMURIN_SHA256  $DIR/dl/$TEMURIN_FILE" | sha256sum -c --quiet - 2>/dev/null || rm -f "$DIR/dl/$TEMURIN_FILE"
   [ -f "$DIR/dl/$TEMURIN_FILE" ] || curl -fsSL -o "$DIR/dl/$TEMURIN_FILE" "https://github.com/adoptium/temurin25-binaries/releases/download/${TEMURIN_RELEASE/+/%2B}/$TEMURIN_FILE"
   echo "$TEMURIN_SHA256  $DIR/dl/$TEMURIN_FILE" | sha256sum -c -

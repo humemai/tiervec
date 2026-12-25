@@ -58,22 +58,27 @@ impl Tree {
         }
     }
 
-    /// whether the chain of `y` ends at the root without passing `x`
-    fn attached(&self, mut y: u32, x: u32) -> bool {
-        // a chain without a cycle has at most one step a row
-        for _ in 0..=self.parent.len() {
-            if y == x {
-                return false;
-            }
-            if y == self.root {
-                return true;
-            }
-            y = self.parent[y as usize];
-            if y == NONE {
+    /// Whether the chain of `y` ends at the root. A chain that does is noted in `known`, a bit a row, so each row of it is stepped over once
+    /// in a growth: chains grow long as a graph is rewritten. A lost row has no parent, so no such chain passes one. The notes hold while no
+    /// attached row loses its parent, which is the case while lost rows are reattached.
+    fn attached(&self, y: u32, known: &mut [u64]) -> bool {
+        let noted = |known: &[u64], r: u32| known[r as usize / 64] >> (r % 64) & 1 == 1;
+        let mut top = y;
+        let mut steps = 0;
+        while top != self.root && !noted(known, top) {
+            top = self.parent[top as usize];
+            steps += 1;
+            // a chain without a cycle has at most one step a row
+            if top == NONE || steps > self.parent.len() {
                 return false;
             }
         }
-        false
+        let mut r = y;
+        while r != top {
+            known[r as usize / 64] |= 1 << (r % 64);
+            r = self.parent[r as usize];
+        }
+        true
     }
 }
 
@@ -125,6 +130,7 @@ impl Segment {
             tree.parent[entry as usize] = entry;
             self.force_child(cache, entry, old, true);
         }
+        let mut known = vec![0u64; self.info.n.div_ceil(64)];
         while let Some(x) = self.tree().lost.pop() {
             cache.trim();
             let tree = self.tree.as_ref().expect("a tree is kept");
@@ -132,17 +138,16 @@ impl Segment {
                 continue;
             }
             // a row that both link: no distance is taken for it
-            let near = self
-                .links0(x as usize)
-                .iter()
-                .copied()
-                .find(|&y| self.links0(y as usize).contains(&x) && tree.attached(y, x));
+            let near =
+                self.links0(x as usize).iter().copied().find(|&y| {
+                    self.links0(y as usize).contains(&x) && tree.attached(y, &mut known)
+                });
             if let Some(y) = near {
                 self.tree().parent[x as usize] = y;
                 continue;
             }
             let own: Vec<u32> = (self.links0(x as usize).iter().copied())
-                .filter(|&y| tree.attached(y, x))
+                .filter(|&y| tree.attached(y, &mut known))
                 .collect();
             let mut from: Vec<u32> = ranked(self, cache, x, &own)
                 .into_iter()
@@ -162,7 +167,7 @@ impl Segment {
                 from.extend(
                     (hits.iter().filter_map(|h| self.row_of(h.id)))
                         .map(|y| y as u32)
-                        .filter(|&y| tree.attached(y, x)),
+                        .filter(|&y| tree.attached(y, &mut known)),
                 );
             }
             if from
@@ -173,7 +178,7 @@ impl Segment {
             }
             // every near row is full of children: any row that is attached
             for y in 0..self.info.n as u32 {
-                if self.tree().attached(y, x) && self.force_child(cache, y, x, false) {
+                if self.tree().attached(y, &mut known) && self.force_child(cache, y, x, false) {
                     break;
                 }
             }

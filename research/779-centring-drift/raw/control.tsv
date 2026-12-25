@@ -1,5 +1,0 @@
-set	rule	error	published_error	recall_dot_score	recall_l2_score
-wiki-cohere-768	off	3.990e-04	3.990e-04	0.9588	0.9714
-wiki-cohere-768	fresh	1.778e-05	1.778e-05	0.9918	0.9944
-caselaw-1536	off	9.187e-05	9.187e-05	0.9882	0.9938
-caselaw-1536	fresh	2.928e-05	2.928e-05	0.9944	0.9968

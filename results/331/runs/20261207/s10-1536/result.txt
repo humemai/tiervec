@@ -1,1 +1,0 @@
-SMALLGATE-SUMMARY checks=47 failed=9 notMeasuredOrNotRun=2 verdict=FAIL data=generated

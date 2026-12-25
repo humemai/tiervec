@@ -1,2 +1,0 @@
-METRICCHECK n=3000 vector norms 12.32..16.30, query norms 0.75..0.91
-METRICCHECK 100 queries: identical top-10 set for 0, same top-1 for 3, mean overlap of the top-10 0.158

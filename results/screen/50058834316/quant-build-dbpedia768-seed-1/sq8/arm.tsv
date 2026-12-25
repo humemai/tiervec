@@ -1,2 +1,0 @@
-arm	rows	dim	seed	buildSeconds	constructionReadBytesPerVector	heapAfterBuild	heapPeakDuringBuild
-sq8	100000	1536	1	506.51	1548.0	1187841632	2587935072

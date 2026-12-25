@@ -1,3 +1,0 @@
-size	rows	ops_write	ops_read	cache_mib
-100k	100000	150000	625000	1536
-1m	1000000	600000	600000	10240

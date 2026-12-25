@@ -1,3 +1,0 @@
-fair-752-1m-20261224 (humemai/tiervec#752): the final of the fair round. The picked setting of each of six libraries, 1,000,000 vectors, 600,000 operations of the write stream with seed 1, three rounds.
-Claim: core_type performance, 4 cpu, no core numbers. Labels, in this order: build, truth, pick (after every run of the two tune kits), smoke, then <library>-r1 to -r3 in the order of ORDER in run_ab.sh (the kit refuses another order), summary. Nothing else heavy may run on the host.
-Set the pins in config.env (TUNE_KIT: the folder of the finished kit fair-752-tune-100k-20261224b; TUNE_KIT_TIERVEC: that of fair-752-tune-100k-20261224c, which has tiervec's six runs at this kit's TIERVEC_SHA), then: sha256sum README.txt config.env run_ab.sh settings.tsv > SHA256SUMS

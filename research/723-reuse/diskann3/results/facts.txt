@@ -1,7 +1,0 @@
-unique crates in the normal dependency tree of diskann 0.64.0 (itself included): 38
-unique crates in the normal dependency tree of tiervec with feature sqlite-bundled (itself included): 25
-lines of Rust in diskann, diskann-vector, diskann-utils, diskann-wide, diskann-quantization (v0.64.0, tests included): 145984
-lines of Rust in tiervec rust/src: 19916
-stripped release binary, SQLite only: 2452512 bytes
-stripped release binary, SQLite + DiskANN3 adapter (insert, update, delete, search, sweep called): 2747992 bytes
-stripped release binary, SQLite + tiervec SQLite adapter (create_over, seal, maintain, merge_now, search): 3168440 bytes

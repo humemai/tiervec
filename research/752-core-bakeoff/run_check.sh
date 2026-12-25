@@ -19,7 +19,7 @@ key="$(stat -c '%n %s %Y' "$POOL" "$QUERIES" | cksum | cut -d' ' -f1)"
 size_of() { if [ "$1" = aging ]; then echo "$AGING_N $AGING_OPS"; else echo "$N $OPS"; fi; }
 truth() {
   read -r n ops <<<"$(size_of "$1")"
-  if [ "$1" = aging ]; then echo "$WORK/truth-$METRIC-aging-$n-$ops-s$AGING_SETTLE_OPS-$key.bin"; else echo "$WORK/truth-$METRIC-$1-$n-$ops-$key.bin"; fi
+  if [ "$1" = aging ]; then echo "$WORK/truth2-$METRIC-aging-$n-$ops-s$AGING_SETTLE_OPS-$key.bin"; else echo "$WORK/truth2-$METRIC-$1-$n-$ops-$key.bin"; fi
 }
 pool_of() {
   if [ "$1" != aging ]; then echo "$POOL"; return; fi
@@ -37,7 +37,8 @@ for m in $MIXES; do
   fi
   t="$(truth "$m")"
   if [ ! -s "$t" ]; then
-    $WRAP "$DRIVER" gen --pool "$(pool_of "$m")" --queries "$QUERIES" --n "$n" --ops "$ops" --mix "$m" --metric "$METRIC" --seed 1 "${extra[@]}" --out "$t.tmp.$$"
+    $WRAP "$DRIVER" gen --pool "$(pool_of "$m")" --queries "$QUERIES" --n "$n" --ops "$ops" --mix "$m" --metric "$METRIC" --seed 1 --min-dead-share 0 "${extra[@]}" --out "$t.tmp.$$"
+    mv "$t.tmp.$$.tune" "$t.tune"
     mv "$t.tmp.$$" "$t"
   fi
 done
@@ -45,6 +46,6 @@ for a in $ADAPTERS; do
   for m in $MIXES; do
     read -r n ops <<<"$(size_of "$m")"
     $WRAP "$DRIVER" run --adapter "$a" --pool "$(pool_of "$m")" --queries "$QUERIES" --truth "$(truth "$m")" --n "$n" --ops "$ops" \
-      --mix "$m" --metric "$METRIC" --threads "$THREADS" "${CPUS_ARGS[@]}" --work "$WORK/scratch" --out "$OUT"
+      --mix "$m" --metric "$METRIC" --threads "$THREADS" --min-dead-share 0 "${CPUS_ARGS[@]}" --work "$WORK/scratch" --out "$OUT"
   done
 done

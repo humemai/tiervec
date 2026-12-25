@@ -1,2 +1,0 @@
-arm	rows	dim	seed	buildSeconds	constructionReadBytesPerVector	heapAfterBuild	heapPeakDuringBuild	name	arch	kernel	cpu
-fp32-centered	100000	1024	2	103.60	4096.0	554311680	1928880128	mxbai-large	x86_64	avx2-fma	Intel(R) Xeon(R) 6975P-C

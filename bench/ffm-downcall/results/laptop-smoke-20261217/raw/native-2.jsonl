@@ -1,6 +1,0 @@
-{"harness":"graalvm-ce-25.4.4.1.1-native-image","case":"nanotime_pair","rows":0,"samples":20000,"per_sample_calls":1,"median_ns":29.0,"p99_ns":31.0}
-{"harness":"graalvm-ce-25.4.4.1.1-native-image","case":"empty","rows":0,"samples":2000,"per_sample_calls":1000,"median_ns":2365.7,"p99_ns":2829.0}
-{"harness":"graalvm-ce-25.4.4.1.1-native-image","case":"empty_critical","rows":0,"samples":2000,"per_sample_calls":1000,"median_ns":2359.2,"p99_ns":2821.3}
-{"harness":"graalvm-ce-25.4.4.1.1-native-image","case":"empty_addr_arg","rows":0,"samples":2000,"per_sample_calls":1000,"median_ns":12.6,"p99_ns":15.9}
-{"harness":"graalvm-ce-25.4.4.1.1-native-image","case":"search_flat_sq8","rows":1000000,"samples":300,"per_sample_calls":1,"median_ns":386059652.0,"p99_ns":391545944.0}
-{"harness":"graalvm-ce-25.4.4.1.1-native-image","case":"rerank_100x768","rows":0,"samples":20000,"per_sample_calls":1,"median_ns":9525.0,"p99_ns":10067.0}

@@ -1,2 +1,0 @@
-arm	rows	dim	seed	buildSeconds	constructionReadBytesPerVector	heapAfterBuild	heapPeakDuringBuild	name	arch	kernel	cpu
-fp32	100000	1536	3	198.80	6144.0	1443246080	3658170368	dbpedia1536	x86_64	avx2-fma	AMD EPYC 7763 64-Core Processor

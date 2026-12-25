@@ -1,3 +1,0 @@
-{"harness":"rust-inproc","case":"empty","samples":2000,"per_sample_calls":1000,"median_ns":1.1,"p99_ns":1.1}
-{"harness":"rust-inproc","case":"search_flat_sq8","samples":300,"per_sample_calls":1,"median_ns":385202580.0,"p99_ns":413410383.0}
-{"harness":"rust-inproc","case":"rerank_100x768","samples":20000,"per_sample_calls":1,"median_ns":9370.0,"p99_ns":15854.0}

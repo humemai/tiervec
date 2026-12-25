@@ -1,2 +1,0 @@
-arm	rows	dim	seed	buildSeconds	constructionReadBytesPerVector	heapAfterBuild	heapPeakDuringBuild	name	arch	kernel	cpu
-fp32	100000	384	2	38.11	1536.0	226152448	763600896	gte-small	x86_64	avx2-fma	INTEL(R) XEON(R) PLATINUM 8573C

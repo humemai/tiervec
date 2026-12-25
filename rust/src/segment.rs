@@ -776,6 +776,9 @@ pub struct Segment {
     pub(crate) dropped_code_bytes: u64,
     /// layer 0 of a segment that was grown (`grow.rs`): fixed slots, the length of a list and then its links; `off0` and `edges0` are empty
     pub(crate) grown: Option<crate::rows::Rows<u32>>,
+    /// what keeps every row of a grown segment reached from its entry (`grow/tree.rs`). It is in no file: the first growth of a segment
+    /// without it makes it
+    pub(crate) tree: Option<Box<crate::grow::tree::Tree>>,
 }
 
 /// The codes of `n` rows from the chunks that a host kept and the list of `SQ8_CHUNKS`: the number of chunks, the rows and the CRC32C of
@@ -874,6 +877,7 @@ impl Segment {
             + self.level.len()
             + 4 * (self.off0.len() + self.edges0.len())
             + self.grown.as_ref().map_or(0, crate::rows::Rows::held_bytes)
+            + self.tree.as_ref().map_or(0, |t| t.held_bytes())
             + 4 * (self.up_idx.len() + self.up_off.len() + self.up_edges.len())
             + sq8
             + self.rabitq.as_ref().map_or(0, |r| {
@@ -1209,6 +1213,7 @@ impl Segment {
             one_bit: Cell::new(Arc::new(None)),
             dropped_code_bytes: 0,
             grown: None,
+            tree: None,
         })
     }
 

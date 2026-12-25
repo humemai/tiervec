@@ -11,6 +11,7 @@
 // the SQLite adapter stores a growth as a delta; without it only the tests read one
 #[cfg(any(feature = "sqlite", all(test, not(any(loom, shuttle)))))]
 pub(crate) mod delta;
+pub(crate) mod tree;
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
@@ -24,6 +25,7 @@ use crate::segment::{Metric, Segment, Sq8};
 use crate::sq8mean::{MeanSum, quantize_about};
 use crate::sync::{Arc, Cell};
 use crate::writer::Edges0;
+use tree::Tree;
 
 /// A row to add: its id, its version and its vector in the stored form (normalized under cosine).
 pub(crate) type Added<'a> = (i64, u64, &'a [f32]);
@@ -250,6 +252,10 @@ impl Segment {
     }
 
     fn set_links0(&mut self, r: u32, list: &[u32]) {
+        if let Some(mut tree) = self.tree.take() {
+            tree.relist(r, self.links0(r as usize), list);
+            self.tree = Some(tree);
+        }
         let slot = self
             .grown
             .as_mut()
@@ -449,6 +455,7 @@ impl Segment {
             one_bit: Cell::new(Arc::new(None)),
             dropped_code_bytes: self.dropped_code_bytes,
             grown: Some(links),
+            tree: self.tree.clone(),
         })
     }
 
@@ -481,6 +488,9 @@ impl Segment {
             }
             q.codes.push_zeroed();
             links.push_zeroed();
+        }
+        if let Some(tree) = &mut self.tree {
+            tree.extend_to(end);
         }
     }
 
@@ -572,96 +582,6 @@ impl Segment {
         cache.trim();
     }
 
-    /// Gives every row that is not hidden and that no walk over layer 0 reaches from the entry row a link from a near row that one does: a
-    /// pruned or a replaced list can have held the last way to it, and rows that only lead to each other stay lost though lists name them. The
-    /// near row gives up, when its list is full, its farthest link that is not the way by which this walk first reached its target, so no
-    /// row that was reached is lost by it.
-    fn link_orphans(
-        &mut self,
-        cache: &mut Decoded,
-        hidden: &[u64],
-        scratch: &mut Scratch,
-        params: &SearchParams<'_>,
-    ) {
-        let n = self.info.n;
-        let entry = self.info.entry_row;
-        // the row from which the walk first reached each row, `NONE` while it has not
-        const NONE: u32 = u32::MAX;
-        let mut from = vec![NONE; n];
-        let mut queue = Vec::with_capacity(n);
-        from[entry] = entry as u32;
-        queue.push(entry as u32);
-        let mut walked = 0;
-        self.walk(&mut from, &mut queue, &mut walked);
-        let max = 2 * self.info.m as usize;
-        for row in 0..n {
-            cache.trim();
-            if from[row] != NONE || hidden[row >> 6] >> (row & 63) & 1 != 0 {
-                continue;
-            }
-            let v = cache.get(self, row as u32);
-            let reached: Vec<u32> = (self.links0(row).iter().copied())
-                .filter(|&x| from[x as usize] != NONE)
-                .collect();
-            let mut near: Vec<u32> = ranked(self, cache, &v, &reached)
-                .into_iter()
-                .map(|(_, x)| x)
-                .collect();
-            if near.is_empty() {
-                let hits = graph::search(
-                    self,
-                    &v,
-                    params,
-                    params.k,
-                    Some(graph::Hidden::Bits(hidden)),
-                    scratch,
-                );
-                near.extend(
-                    (hits.iter().filter_map(|h| self.row_of(h.id)))
-                        .filter(|&x| from[x] != NONE)
-                        .map(|x| x as u32),
-                );
-            }
-            // the rows that were reached, in the order of the walk, should every near one hold only links of the walk
-            let rest = (0..queue.len()).map(|i| queue[i]);
-            let taken = near.iter().copied().chain(rest).find_map(|x| {
-                let mut list = self.links0(x as usize).to_vec();
-                if list.len() < max {
-                    list.push(row as u32);
-                    return Some((x, list));
-                }
-                if list.iter().all(|&y| from[y as usize] == x) {
-                    return None;
-                }
-                let at = cache.get(self, x);
-                let (_, y) = (ranked(self, cache, &at, &list).into_iter().rev())
-                    .find(|&(_, y)| from[y as usize] != x)?;
-                let j = list.iter().position(|&l| l == y)?;
-                list[j] = row as u32;
-                Some((x, list))
-            });
-            let Some((x, list)) = taken else { continue };
-            self.set_links0(x, &list);
-            from[row] = x;
-            queue.push(row as u32);
-            self.walk(&mut from, &mut queue, &mut walked);
-        }
-    }
-
-    /// goes on with the walk over layer 0 from the rows of `queue` from `walked` on
-    fn walk(&self, from: &mut [u32], queue: &mut Vec<u32>, walked: &mut usize) {
-        while *walked < queue.len() {
-            let u = queue[*walked];
-            *walked += 1;
-            for &x in self.links0(u as usize) {
-                if from[x as usize] == u32::MAX {
-                    from[x as usize] = u;
-                    queue.push(x);
-                }
-            }
-        }
-    }
-
     /// A segment with the rows of this one and `added`, in the order of their versions. `dead` marks, one bit a row, the rows that are
     /// hidden: no new link goes to one, and an id of `added` that this segment holds (in a hidden row) takes that row. Gives the segment
     /// and the rows that were taken so. `tick` is told the rows linked so far every 32 rows and ends the growth with its error; it paces a
@@ -716,6 +636,10 @@ impl Segment {
             }
         }
         let mut out = self.extended(end, settings.link_rows)?;
+        // before any list changes
+        if out.tree.is_none() {
+            out.tree = Some(Tree::walked(&out));
+        }
         let q_out = out.sq8.as_mut().expect("takes");
         for (&(id, ver, v), &r) in added.iter().zip(&at) {
             let r = r as usize;
@@ -916,7 +840,7 @@ impl Segment {
         if out.info.flat && !keeps {
             out.pick_entry(&mut cache, &hidden);
         }
-        out.link_orphans(&mut cache, &hidden, &mut scratch, &params);
+        out.reattach(&mut cache, &hidden, &mut scratch, &params);
         tick(added.len() as u64)?;
         // the length of the file, which sizes a permit: nothing reads it as the length of a file that exists
         out.info.file_length =

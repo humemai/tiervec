@@ -43,7 +43,8 @@ impl TieredIndex {
             .map(|(i, _)| i)
     }
 
-    /// the bytes that a growth copies beside what a build of its rows takes: the link slots, the arrays of one value a row and the marks
+    /// the bytes that a growth copies beside what a build of its rows takes: the link slots, the arrays of one value a row (the tree is one)
+    /// and the marks
     pub(super) fn grow_extra(
         &self,
         w: &Writer,
@@ -65,7 +66,7 @@ impl TieredIndex {
             } else {
                 0
             };
-            let per = 4 * (1 + 2 * u64::from(cfg.graph.m)) + 56;
+            let per = 4 * (1 + 2 * u64::from(cfg.graph.m)) + 60;
             all as u64 * per + touched as u64 * (self.dim + records) as u64
         })
     }

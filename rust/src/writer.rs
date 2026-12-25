@@ -715,6 +715,7 @@ impl Segment {
             one_bit: Cell::new(Arc::new(one_bit.map(Arc::new))),
             dropped_code_bytes: 0,
             grown: None,
+            tree: None,
         })
     }
 

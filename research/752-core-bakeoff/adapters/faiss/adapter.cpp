@@ -783,6 +783,54 @@ static int add_row(bk_index* h, uint64_t id, const float* vector, uint32_t tag) 
 
 int bk_add(bk_index* h, uint64_t id, const float* vector) { return add_row(h, id, vector, 0); }
 
+int bk_add_batch(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors, const uint32_t* tags) {
+  if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
+  GUARD_BEGIN
+  if (n == 0) return BK_OK;
+  if (!ids || !vectors) return fail(h, BK_E_ARG, "ids or vectors is NULL");
+  if (!h->built) return fail(h, BK_E_STATE, "this index needs bk_build (training) before bk_add");
+  const size_t d = h->dim;
+  std::vector<float> rows(n * d);
+  std::unordered_map<uint64_t, uint64_t> seen;
+  for (uint64_t i = 0; i < n; ++i) {
+    if (!id_ok(ids[i])) return fail(h, BK_E_ARG, "bad id");
+    if (!finite_vec(vectors + i * d, d)) return fail(h, BK_E_ARG, "vector has a NaN or infinite component");
+    if (!prepare(h, vectors + i * d, rows.data() + i * d)) return fail(h, BK_E_ARG, "zero vector under cosine");
+    if (h->live.count(ids[i]) || !seen.emplace(ids[i], i).second) return fail(h, BK_E_EXISTS, "id is live or comes twice");
+  }
+  set_omp((int)h->threads);
+  {
+    WriterGate gate(h);
+    std::unique_lock<std::shared_mutex> lk(h->mu);
+    const size_t first = is_hnsw(h) ? (size_t)h->hnsw->ntotal : 0;
+    if (is_hnsw(h)) {
+      const Places was(*h->hnsw, h->int2ext, h->dead);
+      h->hnsw->add((idx_t)n, rows.data());
+      h->int2ext.insert(h->int2ext.end(), ids, ids + n);
+      h->dead.insert(h->dead.end(), n, 0);
+      h->reallocations += Places(*h->hnsw, h->int2ext, h->dead).moved_since(was);
+    } else {
+      std::vector<idx_t> iid(ids, ids + n);
+      h->ivf->add_with_ids((idx_t)n, rows.data(), iid.data());
+    }
+    for (uint64_t i = 0; i < n; ++i) {
+      h->tags.set(ids[i], tags ? tags[i] : 0);
+      Live l{{NOSLOT, NOSLOT}};
+      if (is_hnsw(h)) {
+        l.at[h->side] = (uint32_t)(first + i);
+        if (uses_store(h)) h->store.append(rows.data() + i * d);
+      } else if (uses_store(h)) {
+        l.at[0] = alloc_slot(h);
+        std::memcpy(h->store.row(l.at[0]), rows.data() + i * d, sizeof(float) * d);
+      }
+      h->live.emplace(ids[i], l);
+    }
+  }
+  set_omp(1);
+  return BK_OK;
+  GUARD_END(h)
+}
+
 int bk_remove(bk_index* h, uint64_t id) {
   if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
   GUARD_BEGIN

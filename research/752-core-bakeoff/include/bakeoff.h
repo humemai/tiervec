@@ -217,6 +217,12 @@ int bk_build_from(bk_index* h, uint64_t n, const uint64_t* ids, bk_rows_fn rows,
  * three filtered functions. It may answer BK_E_UNSUPPORTED (nothing changes), and the caller then uses bk_build_tagged. */
 int bk_build_tagged_from(bk_index* h, uint64_t n, const uint64_t* ids, const uint32_t* tags, bk_rows_fn rows, void* ctx, uint64_t block);
 
+/* Optional: what n calls of bk_add would do (of bk_add_tagged when `tags` is not NULL), for ids that are not live and are all different; the
+ * adapter may use up to `threads` of bk_open. Called like bk_add, never beside another call. BK_E_UNSUPPORTED: nothing was added (a wrapper
+ * whose inner library has no batch add). After another error some of the rows may have been
+ * added, and the only call that is guaranteed to work is bk_close. */
+int bk_add_batch(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors, const uint32_t* tags);
+
 /* See "Threads" above. */
 int bk_maintain(bk_index* h, uint64_t budget_us, uint32_t* did_work);
 

@@ -446,6 +446,14 @@ fn trim_heap() {
 export!(Index);
 export_by_source!();
 
+export_by_batch!();
+
+impl shim::ByBatch for Index {
+    fn add_batch(&self, ids: &[u64], vectors: &[f32], _tags: Option<&[u32]>) -> R<()> {
+        self.insert_all(self.graph()?, ids, vectors)
+    }
+}
+
 impl shim::BySource for Index {
     /// `build` with the rows a block at a time: the same training rows, then the inserts block by block.
     fn build_from(&self, ids: &[u64], rows: &mut shim::Source) -> R<()> {

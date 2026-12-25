@@ -359,6 +359,72 @@ fn replay(live: &mut Live, a: &Adapter, c: &Connection, from: i64, limit: u64) -
     Ok((entries.len() as u64, entries.last().map_or(from, |e| e.0)))
 }
 
+/// The replay of an open, when nothing else runs: the same changes as `replay` of the whole log, but the rows to add go to the library in
+/// batches (`bk_add_batch`, which may use the build's threads). Returns how many log entries there were.
+fn replay_open(live: &mut Live, a: &Adapter, c: &Connection, from: i64) -> Res<u64> {
+    let entries: Vec<i64> = c
+        .prepare("SELECT id FROM ix_log WHERE seq > ?1 ORDER BY seq")?
+        .query_map([from], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut seen = std::collections::HashSet::new();
+    let ids = entries.iter().filter(|id| seen.insert(**id));
+    if a.caps.borrows_vectors {
+        for id in ids {
+            sync_row(live, a, c, *id as u64)?;
+        }
+        return Ok(entries.len() as u64);
+    }
+    let (idx, tagged) = (live.idx.clone(), live.tags);
+    let (mut add, mut vectors, mut tags) = (Vec::new(), Vec::new(), Vec::new());
+    let flush = |add: &mut Vec<u64>, vectors: &mut Vec<f32>, tags: &mut Vec<u32>| -> Res<()> {
+        if add.is_empty() {
+            return Ok(());
+        }
+        match idx.add_batch(add, vectors, tagged.then_some(tags.as_slice())) {
+            Ok(()) => {}
+            // no batch in this library: one at a time, as `sync_row` adds
+            Err(e) if e.code == crate::ffi::E_UNSUPPORTED => {
+                for (i, (id, v)) in add.iter().zip(vectors.chunks_exact(idx.dim)).enumerate() {
+                    if tagged {
+                        idx.add_tagged(*id, v, tags[i])?;
+                    } else {
+                        idx.add(*id, v)?;
+                    }
+                }
+            }
+            Err(e) => return Err(e.into()),
+        }
+        add.clear();
+        vectors.clear();
+        tags.clear();
+        Ok(())
+    };
+    for id in ids {
+        let id = *id as u64;
+        let Some((owner, v)) = db::row(c, id)? else {
+            remove_if_there(&live.idx, id)?;
+            continue;
+        };
+        if a.caps.native_update {
+            match live.idx.update(id, &v) {
+                Ok(()) => continue,
+                Err(e) if e.code == crate::ffi::E_NOT_FOUND => {}
+                Err(e) => return Err(e.into()),
+            }
+        } else {
+            remove_if_there(&live.idx, id)?;
+        }
+        add.push(id);
+        vectors.extend_from_slice(&v);
+        tags.push(owner);
+        if add.len() as u64 == BUILD_BLOCK {
+            flush(&mut add, &mut vectors, &mut tags)?;
+        }
+    }
+    flush(&mut add, &mut vectors, &mut tags)?;
+    Ok(entries.len() as u64)
+}
+
 /// Every file under `p`, in a fixed order, as (path relative to `p`, path).
 fn files(p: &Path) -> Res<Vec<(PathBuf, PathBuf)>> {
     fn walk(root: &Path, p: &Path, out: &mut Vec<(PathBuf, PathBuf)>) -> Res<()> {
@@ -523,7 +589,7 @@ impl Common {
             }
             Some((upto, save)) => match e.load(&save) {
                 Ok(mut live) => {
-                    let (n, _) = replay(&mut live, &e.adapter, &e.r, upto, u64::MAX)?;
+                    let n = replay_open(&mut live, &e.adapter, &e.r, upto)?;
                     e.install(live);
                     e.since_save = n;
                     return Ok((
@@ -538,7 +604,7 @@ impl Common {
             },
         };
         let mut b = build(e.adapter.clone(), e.cfg.clone())?;
-        let (n, _) = replay(&mut b.live, &e.adapter, &e.r, b.upto, u64::MAX)?;
+        let n = replay_open(&mut b.live, &e.adapter, &e.r, b.upto)?;
         e.install(b.live);
         Ok((
             e,

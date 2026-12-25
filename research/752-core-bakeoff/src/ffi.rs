@@ -59,6 +59,9 @@ pub type BuildTaggedFrom = unsafe extern "C" fn(
     u64,
 ) -> c_int;
 
+/// `bk_add_batch` (bakeoff.h, optional).
+pub type AddBatch = unsafe extern "C" fn(Handle, u64, *const u64, *const f32, *const u32) -> c_int;
+
 /// The optional entry points of a filtered search (bakeoff.h): all three or none.
 pub struct Tagged {
     pub build: unsafe extern "C" fn(Handle, u64, *const u64, *const f32, *const u32) -> c_int,
@@ -189,6 +192,8 @@ pub struct Adapter {
     pub build_from: Option<BuildFrom>,
     #[allow(dead_code)]
     pub build_tagged_from: Option<BuildTaggedFrom>,
+    #[allow(dead_code)]
+    pub add_batch: Option<AddBatch>,
     pub caps: Caps,
 }
 
@@ -245,11 +250,13 @@ impl Adapter {
         };
         let build_from = get(lib, "bk_build_from").ok();
         let build_tagged_from = get(lib, "bk_build_tagged_from").ok();
+        let add_batch = get(lib, "bk_add_batch").ok();
         Ok(Arc::new(Adapter {
             path: path.to_string(),
             f,
             build_from,
             build_tagged_from,
+            add_batch,
             tagged,
             caps,
         }))
@@ -412,6 +419,22 @@ impl Index {
     pub fn add(&self, id: u64, v: &[f32]) -> BkRes<()> {
         // SAFETY: see build
         self.rc(unsafe { (self.a.f.add)(self.h, id, v.as_ptr()) })
+    }
+    /// `bk_add_batch`; BK_E_UNSUPPORTED, and nothing added, when the adapter has none.
+    #[allow(dead_code)]
+    pub fn add_batch(&self, ids: &[u64], vectors: &[f32], tags: Option<&[u32]>) -> BkRes<()> {
+        assert_eq!(vectors.len(), ids.len() * self.dim);
+        assert!(tags.is_none_or(|t| t.len() == ids.len()));
+        let Some(f) = self.a.add_batch else {
+            return Err(BkError {
+                code: E_UNSUPPORTED,
+                msg: "the adapter has no bk_add_batch".into(),
+            });
+        };
+        let n = ids.len() as u64;
+        let tags = tags.map_or(std::ptr::null(), <[u32]>::as_ptr);
+        // SAFETY: see build
+        self.rc(unsafe { f(self.h, n, ids.as_ptr(), vectors.as_ptr(), tags) })
     }
     pub fn update(&self, id: u64, v: &[f32]) -> BkRes<()> {
         // SAFETY: see build

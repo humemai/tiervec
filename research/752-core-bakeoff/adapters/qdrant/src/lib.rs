@@ -60,7 +60,7 @@ use qdrant_edge::{
 #[path = "../../rust-shim/shim.rs"]
 mod shim;
 use shim::{
-    Backend, BySource, E_IO, Filtered, FilteredBySource, Params, R, arg, internal,
+    Backend, ByBatch, BySource, E_IO, Filtered, FilteredBySource, Params, R, arg, internal,
 };
 
 /// The payload field that holds a row's owner.
@@ -876,6 +876,33 @@ impl Qdrant {
 impl BySource for Qdrant {
     fn build_from(&self, ids: &[u64], rows: &mut shim::Source) -> R<()> {
         self.load_source(ids, None, rows)
+    }
+}
+
+export_by_batch!();
+
+impl ByBatch for Qdrant {
+    fn add_batch(&self, ids: &[u64], vectors: &[f32], tags: Option<&[u32]>) -> R<()> {
+        let dim = vectors.len() / ids.len();
+        if tags.is_some() {
+            self.index_owner()?;
+        }
+        {
+            let mut owners = self.owners();
+            for (i, id) in ids.iter().enumerate() {
+                match tags {
+                    Some(t) => owners.insert(*id, t[i]),
+                    None => owners.remove(id),
+                };
+            }
+        }
+        self.upsert(
+            ids.iter()
+                .zip(vectors.chunks_exact(dim))
+                .enumerate()
+                .map(|(i, (id, v))| point(*id, v, tags.map(|t| t[i])))
+                .collect(),
+        )
     }
 }
 

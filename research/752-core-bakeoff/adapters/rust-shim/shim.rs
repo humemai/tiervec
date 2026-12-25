@@ -166,6 +166,12 @@ pub trait FilteredBySource: Filtered {
     fn build_tagged_from(&self, ids: &[u64], tags: &[u32], rows: &mut Source) -> R<()>;
 }
 
+/// The optional `bk_add_batch` of include/bakeoff.h: the rows are checked, their ids are not live and are all different.
+#[allow(dead_code)]
+pub trait ByBatch: Backend {
+    fn add_batch(&self, ids: &[u64], vectors: &[f32], tags: Option<&[u32]>) -> R<()>;
+}
+
 /// The optional filtered search of include/bakeoff.h, for a library with a filter of its own.
 #[allow(dead_code)]
 pub trait Filtered: Backend {
@@ -506,6 +512,44 @@ pub unsafe fn build_tagged_from<B: FilteredBySource>(
     }
 }
 
+#[allow(dead_code)]
+pub unsafe fn add_batch<B: ByBatch>(
+    h: *mut Handle<B>,
+    n: u64,
+    ids: *const u64,
+    vectors: *const f32,
+    tags: *const u32,
+) -> c_int {
+    // SAFETY: the pointers follow the header
+    unsafe {
+        with(h, |h| {
+            if n == 0 {
+                return Ok(());
+            }
+            if ids.is_null() || vectors.is_null() {
+                return arg("ids or vectors is NULL");
+            }
+            let n = usize::try_from(n).map_err(|e| (E_ARG, format!("n: {e}")))?;
+            let ids = std::slice::from_raw_parts(ids, n);
+            let vectors = std::slice::from_raw_parts(vectors, n * h.dim);
+            let tags = (!tags.is_null()).then(|| std::slice::from_raw_parts(tags, n));
+            for v in vectors.chunks_exact(h.dim) {
+                check(v, h.cosine)?;
+            }
+            let mut set = HashSet::with_capacity(n);
+            for id in ids {
+                if !set.insert(id_of(*id)?) || lock(&h.live).contains(id) {
+                    return Err((E_EXISTS, format!("id {id} is live or comes twice")));
+                }
+            }
+            h.ix.add_batch(ids, vectors, tags)?;
+            lock(&h.live).extend(ids.iter().copied());
+            h.used.store(true, Ordering::Relaxed);
+            Ok(())
+        })
+    }
+}
+
 unsafe fn add_with<B: Backend>(
     h: *mut Handle<B>,
     id: u64,
@@ -831,5 +875,13 @@ macro_rules! export_filtered {
 macro_rules! export_filtered_by_source {
     () => {
         $crate::export_fn!(bk_build_tagged_from, build_tagged_from, (h: *mut bk_index, n: u64, ids: *const u64, tags: *const u32, rows: Option<$crate::shim::RowsFn>, ctx: *mut std::ffi::c_void, block: u64));
+    };
+}
+
+/// Defines `bk_add_batch`, for one [`ByBatch`] adapter (after `export!`).
+#[macro_export]
+macro_rules! export_by_batch {
+    () => {
+        $crate::export_fn!(bk_add_batch, add_batch, (h: *mut bk_index, n: u64, ids: *const u64, vectors: *const f32, tags: *const u32));
     };
 }

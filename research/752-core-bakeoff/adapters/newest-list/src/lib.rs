@@ -731,6 +731,35 @@ impl Backend for Newest {
 
 export!(Newest);
 
+export_by_batch!();
+
+impl shim::ByBatch for Newest {
+    fn add_batch(&self, ids: &[u64], vectors: &[f32], tags: Option<&[u32]>) -> R<()> {
+        let n = ids.len();
+        let older = n.saturating_sub(self.limit);
+        if older > 0 {
+            let mut s = self.gate.lock();
+            self.inner
+                .add_batch(
+                    &ids[..older],
+                    &vectors[..older * self.dim],
+                    tags.map(|t| &t[..older]),
+                )
+                .map_err(from_inner)?;
+            for (i, id) in ids[..older].iter().enumerate() {
+                if s.inner.insert(*id, tags.map(|t| t[i])).is_none() {
+                    self.in_inner.fetch_add(1, Ordering::Release);
+                }
+            }
+        }
+        for i in older..n {
+            let v = &vectors[i * self.dim..(i + 1) * self.dim];
+            self.put_new(ids[i], v, tags.map(|t| t[i]))?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(feature = "filtered")]
 impl shim::Filtered for Newest {
     fn build_tagged(&self, ids: &[u64], vectors: &[f32], tags: &[u32]) -> R<()> {

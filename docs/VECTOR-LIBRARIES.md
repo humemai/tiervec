@@ -12,6 +12,8 @@ Every statement is marked by how it is known:
 
 A figure without a warning is still **one run**, on a machine shared with other work. Read such figures as "what happened once with these settings", not as a ranking. A weak result can come from the settings or from the adapter, so the settings are named. The adapters are under [`research/752-core-bakeoff`](../research/752-core-bakeoff/README.md), and the result tables are in [`RESULTS.md`](../research/752-core-bakeoff/RESULTS.md). The bake-off is tracked in [#752](https://github.com/humemai/tiervec/issues/752) and is still running.
 
+**Note of 2026-12-24: the speed and CPU figures of the bake-off runs on this page, and some recall and memory figures, are superseded.** The latter include VSAG's recall and memory, and Qdrant's results with its int8 codes. DiskANN3 was compiled without AVX2, so its search, load, add, and update times are too slow (recall does not change). The adapters for VSAG, Qdrant, FAISS, and RaBitQ-Library and the test program also had [mistakes](https://github.com/humemai/tiervec/issues/752#issuecomment-8035822722). The figures stay as a record. The [new comparison](ROADMAP.md#how-the-libraries-are-tested) replaces them for the choice.
+
 ## Lessons that hold for all of them
 
 ### One flat graph, or a layered one
@@ -102,7 +104,7 @@ The sizes of tiervec's codes are from [the reading notes on #752](https://github
 - **8-bit codes only at 1,000,000 vectors** ([measured](../research/752-core-bakeoff/RESULTS.md)). Lowest recall, 32 links unless said.
     - *4 cores:* tiervec with a mean subtracted 0.975 to 0.979 (seven runs), FAISS 0.965, an earlier tiervec build without the mean 0.950, DiskANN3 0.922, Qdrant 0.883, and usearch `i8` 0.854.
     - *2 cores:* tiervec with a mean subtracted 0.978, RaBitQ-Library 0.966, FAISS 0.965, and the same tiervec build without the mean 0.949.
-- **The limit is 0.95**, so DiskANN3, Qdrant, usearch, and tiervec without the mean (on 2 cores) missed it. DiskANN3's figure is from a scalar range of 1.5 standard deviations, set by my adapter; the library calls 2.0 [a good starting value](https://github.com/microsoft/DiskANN/blob/b5030451cabbba0bd66cc3f7155a0d99051317ce/diskann-quantization/src/scalar/train.rs#L36). The [fair round](../research/752-core-bakeoff/README.md#the-fair-round-the-rules-written-before-its-runs) measures 1.5, 2.0, and 3.0. tiervec's two 2-core runs differ only in the centring setting; the search effort is picked per run, so their latencies do not compare at equal effort.
+- **The limit is 0.95**, so DiskANN3, Qdrant, usearch, and tiervec without the mean (on 2 cores) missed it. DiskANN3's figure is from a scalar range of 1.5 standard deviations, set by my adapter; the library calls 2.0 [a good starting value](https://github.com/microsoft/DiskANN/blob/b5030451cabbba0bd66cc3f7155a0d99051317ce/diskann-quantization/src/scalar/train.rs#L36). The practice step of the [new comparison](ROADMAP.md#how-the-libraries-are-tested) tries 1.5, 2.0, and 3.0. tiervec's two 2-core runs differ only in the centring setting; the search effort is picked per run, so their latencies do not compare at equal effort.
 - **One scale for everything can be worse.** Qdrant's int8 codes use the values 0 to 127 with one scale for all dimensions ([code](https://github.com/qdrant/qdrant/blob/59dc45d1027ff33546093a6448b28a53d719544b/lib/quantization/src/encoded_vectors_u8.rs#L108-L112)); codes only, it stayed at 0.876 at 100,000 vectors ([measured](../research/752-core-bakeoff/README.md#the-qdrant-adapter-adaptersqdrant)). usearch's `i8` normalizes the vector and uses one fixed scale ([code](https://github.com/unum-cloud/usearch/blob/a985f77553d2d58d5ef1516eafaae81480bb3c30/include/usearch/index_plugins.hpp#L1975-L1990)), so only a few levels are used per number at 768 dimensions; it is the 0.854 above. vsag's uniform 8-bit and 4-bit codes, cosine, no exact copy, reached 0.388 and 0.013 at 20,000 vectors ([measured](../research/752-core-bakeoff/README.md#vsag-and-ngt-at-20000-vectors-a-check-that-the-program-works-not-a-claim)).
 - **Codes only, or codes and a recheck.** A recheck reads fuller vectors (fp16 or fp32) for the last candidates. It buys recall and costs either memory or disk reads. Compare the two only within their own group. Some libraries cannot do a recheck (RaBitQ-Library's HNSW stores no floats), and some keep no exact copy (NGT).
 - **4 bits without a recheck fell short** in two libraries: vsag `sq4` (0.672 at 20,000 vectors) and RaBitQ-Library 4-bit (0.941 at 100,000) ([measured](../research/752-core-bakeoff/README.md#vsag-and-ngt-at-20000-vectors-a-check-that-the-program-works-not-a-claim), [measured](../research/752-core-bakeoff/README.md#the-rabitq-library-adapter-adaptersrabitq)).
@@ -138,7 +140,7 @@ With float32 rows of 6 KB, a graph walk mostly waits for memory ([measured](http
 
 ### Searches limited to one user's rows
 
-Six libraries, each with its own filter, at 100,000 vectors, with 0.1% to 50% of the rows belonging to the user ([measured](../research/752-core-bakeoff/RESULTS.md#searches-limited-to-one-users-rows)). One run each on a busy host.
+Six libraries, each with its own filter, at 100,000 vectors, with 0.1% to 50% of the rows belonging to the user ([measured](../research/752-core-bakeoff/RESULTS.md#searches-limited-to-one-users-rows)). One run each on a busy host. DiskANN3's times here are too slow (note of 2026-12-24 at the top).
 
 - Highest search p99 from the moment due over the four shares, users' rows drawn at random and close together by topic: DiskANN3 28.8 ms and 76.4 ms, FAISS 19.6 ms and 28 s, hnswlib 24.5 ms and 46.7 ms, Qdrant 2.6 ms and 1.8 ms, tiervec 3.0 ms and 4.9 ms, vsag 21.9 ms and 49.8 ms. Recall fell under 0.95 for DiskANN3 at 0.1% by topic (0.945) and Qdrant at 50% by topic (0.931).
 - By topic, FAISS HNSW could not keep up: a call took 1.3 to 125.7 ms at the median, and from the moment due the median was about 17 s. One thread asks all shares in turn, so the slow shares delayed the fast ones too.
@@ -166,6 +168,23 @@ Searching new rows exactly until they are indexed makes every write visible at o
 - **Count waiting time.** Latency runs from the moment an operation was due, so a stall shows in every operation behind it.
 - **Update while searching**, then **age** the index, and compare the aged index with a fresh one over the same rows.
 - **Check the answers**, not only speed: a deleted row must never come back, and a new row must be found. In two 100,000-row checks, hnswlib missed 5 of 5,671 new rows each time, and none of them was found at the highest effort ([measured](../research/752-core-bakeoff/README.md#the-aging-workload)).
+
+## Why these six
+
+Fourteen libraries ran in the screening, and six went on: tiervec, FAISS, Qdrant, DiskANN3, vsag, and RaBitQ-Library. The same six are in the [new comparison](ROADMAP.md#how-the-libraries-are-tested). The table has one plain reason for each of the other eight. Each reason is what counts against that library, not one rule applied to all: Qdrant's 8-bit codes alone were also under the limit of 0.95. It went on because it met the limits with a recheck, and because its clipping of extreme values (`quantile`) had not been varied yet, which could have been the cause. **The screening was not a ranking:** single runs, under less equal rules than the later rounds (different cores, settings, and load beside them). A figure can come from my settings or my adapter, not from the library.
+
+| Library | Reason | Size and cores | Source |
+|---|---|---|---|
+| usearch | Its 8-bit codes reached a lowest recall of 0.854 (float32: 0.947), under the limit of 0.95. It uses one fixed scale for every vector ([why](#codes)). | 1,000,000 vectors, 4 cores | [measured](../research/752-core-bakeoff/RESULTS.md) |
+| hnswlib | Only float32 in this test, and the comparison is 8-bit codes only. Peak own memory 3.8 GiB. | 1,000,000 vectors, 4 cores | [measured](../research/752-core-bakeoff/RESULTS.md) |
+| Intel SVS | Its LVQ and LeanVec codes are only in a closed binary. In my adapter, its open 8-bit codes run only in the single-writer index, whose cleanup stopped writes for about 3.9 s, over the limit of 1 s. | 100,000 vectors, 4 cores | [claimed](https://github.com/intel/ScalableVectorSearch/blob/919925a56218da10ee4ae0cb8a2124ee96fdf3fd/README.md?plain=1#L36), [measured](../research/752-core-bakeoff/README.md#the-svs-adapter-adapterssvs) |
+| NGT | Run with float16 here, not 8-bit codes. One operation took 7.4 s, over the limit of 1 s. It also lost the most recall in the aging test (-0.022 against a fresh index). | 1,000,000 vectors, 4 cores; 100,000 vectors, 2 cores | [measured](../research/752-core-bakeoff/RESULTS.md) |
+| ScaNN | It searches 4-bit codes with a recheck, and the comparison is 8-bit codes only. It also had pauses of up to 0.56 s in the aging test. This is within the limit of 1 s, and it met the limits there. | 100,000 vectors, 2 cores | [measured](../research/752-core-bakeoff/RESULTS.md) |
+| Lance | Did not keep up with the stream: both runs of the write mix and the aging run shown here were stopped. It ran with one partition. | 1,000,000 and 100,000 vectors, 2 cores | [measured](../research/752-core-bakeoff/RESULTS.md) |
+| Lucene | Java (see below). With 8-bit codes it also had a lowest recall of 0.943 and one operation of 2.3 s. | 1,000,000 vectors, 4 cores | [measured](../research/752-core-bakeoff/RESULTS.md) |
+| JVector | Java (see below). No run got through the whole stream: in the run shown here the cleanup held back writes for 94 s. | 1,000,000 vectors, 2 cores | [measured](#jvector), [measured](../research/752-core-bakeoff/RESULTS.md) |
+
+Lucene and JVector are Java. A database that is not written in Java would have to start a JVM inside its own process to embed them.
 
 ## The libraries
 
@@ -218,8 +237,9 @@ Searching new rows exactly until they are indexed makes every write visible at o
 - **Licence, language, version:** MIT, Rust, commit `b5030451`. `main` changed its interface after release 0.64.0 while keeping that version number, so pin a commit. Adapter: [`adapters/diskann3`](../research/752-core-bakeoff/adapters/diskann3).
 - **Index and codes:** one Vamana graph. float32, scalar 1 to 8 bits, spherical 1, 2, and 4 bits, and PQ, with an optional fp16 copy for the recheck ([code](https://github.com/microsoft/DiskANN/blob/b5030451cabbba0bd66cc3f7155a0d99051317ce/diskann-inmem/src/repr/quantized/mod.rs#L437-L450)).
 - **Add, update, delete:** insert, and an in-place delete that repairs neighbours through two hops with 3 replacements, fixed in the code ([code](https://github.com/microsoft/DiskANN/blob/b5030451cabbba0bd66cc3f7155a0d99051317ce/diskann-inmem/src/index/mod.rs#L697-L715)). No update call. A freed slot is reusable after `try_reclaim` ([code](https://github.com/microsoft/DiskANN/blob/b5030451cabbba0bd66cc3f7155a0d99051317ce/diskann-inmem/src/index/mod.rs#L250-L256)).
-- **Memory and disk:** this provider is in memory only, with a fixed capacity and no save.
+- **Memory and disk:** this provider is in memory only, with a fixed capacity and no save, so a restart means a full rebuild. A database that wants to keep the index writes its own storage provider on the core crate `diskann`.
 - **Surprises:** the public interface has no sweep for the links that stay behind after a delete ([code](https://github.com/humemai/tiervec/blob/a39699f0fdd74df43f030da0751e5abba02a5664/research/752-core-bakeoff/adapters/diskann3/src/lib.rs#L19-L22)). Without a recheck, scalar 8-bit reached 0.902 at 100,000 vectors, and spherical 4-bit adds took 8 ms against 1.4 ms for float32 ([measured](../research/752-core-bakeoff/README.md#the-diskann3-adapter-adaptersdiskann3)).
+- **Note of 2026-12-24:** the DiskANN3 times here, above and below, are too slow: it was [compiled without AVX2](https://github.com/humemai/tiervec/issues/752#issuecomment-8035822722).
 - **Result at 1,000,000 vectors** ([measured](../research/752-core-bakeoff/RESULTS.md)). One run each. Recall is the lowest of any checkpoint; peak is own (anonymous) memory, the higher of load and stream, with about 0.1 GiB of the test program in it.
 - *4 cores:*
     - 8-bit codes, fp16 recheck, 32 links, build beam 200: recall 0.969, search p99 1.73 ms, peak 3.5 GiB, load 373 s. Meets the limits.
@@ -382,15 +402,15 @@ No code from these libraries is copied into the tiervec library. States are as o
 | Score four rows per kernel call, prefetch the next four | FAISS | MIT | [#722](https://github.com/humemai/tiervec/issues/722), [#760](https://github.com/humemai/tiervec/pull/760) | merged |
 | Prefetch of neighbour rows in the walk | hnswlib, Glass | Apache-2.0, MIT | [#607](https://github.com/humemai/tiervec/issues/607), [#609](https://github.com/humemai/tiervec/pull/609) | merged |
 | RaBitQ codes of 1, 2, and 4 bits | RaBitQ-Library | Apache-2.0 | [#74](https://github.com/humemai/tiervec/issues/74), [#655](https://github.com/humemai/tiervec/pull/655) | merged, off by default |
-| Keep the fp16 copy on disk for the recheck | common practice (Qdrant, pgvector, and others) | n/a | [#646](https://github.com/humemai/tiervec/issues/646), [#777](https://github.com/humemai/tiervec/pull/777) | merged, not the default, issue open |
+| Keep the fp16 copy on disk for the recheck | common practice (Qdrant, pgvector, and others) | n/a | [#646](https://github.com/humemai/tiervec/issues/646), [#777](https://github.com/humemai/tiervec/pull/777) | merged, not the default |
 | Keep the large graph at a merge | Lucene, Lance, Qdrant, FreshDiskANN | Apache-2.0, MIT | [#773](https://github.com/humemai/tiervec/issues/773), [#778](https://github.com/humemai/tiervec/pull/778) | merged, off by default, issue open |
 | Subtract a mean before 8-bit coding | same idea as LVQ and RaBitQ's centroid | idea only | [#779](https://github.com/humemai/tiervec/issues/779), [#783](https://github.com/humemai/tiervec/pull/783), [#820](https://github.com/humemai/tiervec/pull/820) | merged, on by default for a new cosine index that keeps the codes alone |
 | Repair damaged rows with a search at a merge | Lance, Lucene | Apache-2.0 | [#773](https://github.com/humemai/tiervec/issues/773) | planned (to measure) |
 | PiPNN for rebuilds | Qdrant | Apache-2.0 | [#752](https://github.com/humemai/tiervec/issues/752#issuecomment-7937603870) | planned (to measure) |
-| 8-bit query in the 8-bit walk | vsag, NumKong, ScaNN | Apache-2.0 | [#607](https://github.com/humemai/tiervec/issues/607) (screen S39) | planned, not run |
-| Rescore fewer rows than the beam | FAISS, ScaNN, JVector | MIT, Apache-2.0 | [#607](https://github.com/humemai/tiervec/issues/607) (screen S37) | planned, not run |
+| 8-bit query in the 8-bit walk | vsag, NumKong, ScaNN | Apache-2.0 | [#607](https://github.com/humemai/tiervec/issues/607) (screen S39) | not run, no open issue |
+| Rescore fewer rows than the beam | FAISS, ScaNN, JVector | MIT, Apache-2.0 | [#722](https://github.com/humemai/tiervec/issues/722) (screen S37) | planned, not run |
 | Walk on 1-bit codes, 8-bit distance only when the lower bound allows it | RaBitQ-Library | Apache-2.0 | [#826](https://github.com/humemai/tiervec/pull/826) | done in memory, not yet in the SQLite adapter ([#803](https://github.com/humemai/tiervec/issues/803)) |
-| Links and codes in one record | vsag, RaBitQ-Library | Apache-2.0 | [#607](https://github.com/humemai/tiervec/issues/607) | open, not started |
+| Links and codes in one record | vsag, RaBitQ-Library | Apache-2.0 | [#607](https://github.com/humemai/tiervec/issues/607) | not started, no open issue |
 | Spare room after pruning | FAISS | MIT | [#760](https://github.com/humemai/tiervec/pull/760) (named as not done) | not tried |
 | Graph without upper layers | DiskANN | MIT | [#781](https://github.com/humemai/tiervec/issues/781#issuecomment-7986272038) | planned (first test described) |
 | Filtered walks (ACORN, NaviX) | Lucene and papers | Apache-2.0 | [SCREEN-IDEAS.md](SCREEN-IDEAS.md) S7, S8, S16 | tried and dropped |

@@ -30,12 +30,16 @@ fn blob(v: &[f32]) -> Vec<u8> {
 }
 
 fn config(own: bool) -> Config {
+    config_with(own, 4000)
+}
+
+fn config_with(own: bool, tail_limit: u32) -> Config {
     let mut cfg = Config::defaults();
     cfg.graph.sq8 = !own;
     cfg.graph.m = 8;
     cfg.graph.ef_construction = 40;
     cfg.build_threads = 1;
-    cfg.tail_limit = 4000;
+    cfg.tail_limit = tail_limit;
     cfg.merge_trigger_ratio = 0.0;
     cfg
 }
@@ -365,62 +369,60 @@ fn many_updates_of_the_tail_stay_exact() {
     }
 }
 
-/// the triggers as an index made before the tokens has them, and no token row
-fn without_tokens(c: &Connection) {
-    for name in ["ix_tv_nul", "ix_tv_upd", "ix_tv_del"] {
-        let mut sql: String = c
-            .query_row(
-                "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?1",
-                [name],
-                |r| r.get(0),
-            )
-            .unwrap();
-        for start in [
-            " INSERT INTO \"ix_tv_del\" (seg, id, ver) VALUES (-4,",
-            " DELETE FROM \"ix_tv_del\" WHERE seg = -4",
-        ] {
+/// the database as one made before the change log: no log table, and triggers that write none
+fn without_log(c: &Connection) {
+    let triggers: Vec<(String, String)> = c
+        .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    for (name, mut sql) in triggers {
+        for start in [" INSERT INTO \"ix_tv_log\"", " INSERT INTO ix_tv_log"] {
             while let Some(at) = sql.find(start) {
                 let end = at + sql[at..].find(';').unwrap() + 1;
                 sql.replace_range(at..end, "");
             }
         }
+        assert!(!sql.contains("_tv_log"), "{sql}");
         c.execute_batch(&format!("DROP TRIGGER {name}; {sql};"))
             .unwrap();
     }
-    c.execute("DELETE FROM ix_tv_del WHERE seg = -4", [])
-        .unwrap();
+    c.execute_batch("DROP TABLE ix_tv_log").unwrap();
 }
 
 #[test]
 #[cfg_attr(miri, ignore = "builds graphs")]
-fn an_index_made_before_the_tokens_reads_as_before_and_can_be_dropped() {
-    let c = Connection::open_in_memory().unwrap();
-    drop(loaded(&c, false, 50));
-    without_tokens(&c);
-    let ix = Ix::open(&c, false);
-    assert_eq!(ix.reads(&c), 50);
-    ix.put(&c, 1000, 100_001);
-    assert_eq!(ix.reads(&c), 51, "every tail vector, as before");
-    // a row above the watermark that is replaced: nothing but the read of its vector tells
-    c.execute(
-        "INSERT OR REPLACE INTO h (id, v) VALUES (210, ?1)",
-        [blob(&vector(100_002))],
-    )
-    .unwrap();
-    assert!(ix.finds(&c, 210, 100_002));
-    ix.agree(&c, "without tokens");
-    assert!(ix.ix.seal(&c).unwrap());
-    ix.put(&c, 1001, 100_003);
-    ix.agree(&c, "sealed without tokens");
-    SqliteIndex::drop_index(&c, "ix").unwrap();
-    let triggers: i64 = c
-        .query_row(
-            "SELECT count(*) FROM sqlite_master WHERE type = 'trigger'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(triggers, 0);
+fn a_database_made_before_the_change_log_is_refused_and_can_be_dropped() {
+    for own in [false, true] {
+        let c = Connection::open_in_memory().unwrap();
+        drop(loaded(&c, own, 50));
+        without_log(&c);
+        let e = SqliteIndex::open(&c, "ix", config(own))
+            .err()
+            .expect("refused")
+            .to_string();
+        assert!(e.contains("without the change log `ix_tv_log`"), "{e}");
+        // the triggers of that layout are not the ones of this build: over a host column they are dropped by hand first
+        if !own {
+            assert!(e.contains("drop its triggers"), "{e}");
+            let refused = SqliteIndex::drop_index(&c, "ix").expect_err("refused");
+            assert!(refused.to_string().contains("by hand"), "{refused}");
+            for t in ["ins", "upd", "del", "nul"] {
+                c.execute_batch(&format!("DROP TRIGGER ix_tv_{t}")).unwrap();
+            }
+        }
+        SqliteIndex::drop_index(&c, "ix").unwrap();
+        let left: i64 = c
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' OR name LIKE 'ix%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0, "own {own}");
+    }
 }
 
 /// Rows that the table had before the index was made are tail rows with a token too.
@@ -623,4 +625,534 @@ fn a_row_written_while_the_triggers_were_gone_stays_in_the_answers() {
         assert!(ix.finds(&c, 500, 100_001), "after row {id}");
         ix.agree(&c, "a row without a token");
     }
+}
+
+fn count(c: &Connection, sql: &str) -> i64 {
+    c.query_row(sql, [], |r| r.get(0)).unwrap()
+}
+
+/// A rollback gives a `seq` of the log out again, to another row: the token tells the two entries apart.
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_seq_that_is_given_out_again_is_not_taken_for_the_old_entry() {
+    for own in [false, true] {
+        let c = Connection::open_in_memory().unwrap();
+        let ix = loaded(&c, own, 50);
+        let last = "SELECT max(seq) FROM ix_tv_log";
+        for savepoint in [false, true] {
+            ix.search(&c, 1);
+            c.execute_batch(if savepoint {
+                "BEGIN; SAVEPOINT s"
+            } else {
+                "BEGIN"
+            })
+            .unwrap();
+            ix.put(&c, 1000, 100_001);
+            let taken = count(&c, last);
+            assert!(ix.finds(&c, 1000, 100_001));
+            c.execute_batch(if savepoint {
+                "ROLLBACK TO s"
+            } else {
+                "ROLLBACK; BEGIN"
+            })
+            .unwrap();
+            ix.put(&c, 1001, 100_002);
+            assert_eq!(count(&c, last), taken, "the seq is reused");
+            assert!(ix.finds(&c, 1001, 100_002));
+            assert!(!ix.finds(&c, 1000, 100_001));
+            ix.agree(&c, "the same seq, another row");
+            c.execute_batch("ROLLBACK").unwrap();
+            ix.agree(&c, "rolled back");
+        }
+    }
+}
+
+/// A reader holds its snapshot while the writer seals, writes and merges: each sees its own state through the one handle.
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_reader_keeps_its_tail_across_a_seal_and_a_merge() {
+    for own in [false, true] {
+        let db = Db::new(if own { "seal-own" } else { "seal-host" });
+        let w = db.open();
+        let ix = loaded(&w, own, 100);
+        let old = db.open();
+        old.execute_batch("BEGIN").unwrap();
+        let before: Vec<_> = (0..5).map(|s| ix.search(&old, 100_000 + s)).collect();
+        let same = |why: &str| {
+            let again: Vec<_> = (0..5).map(|s| ix.search(&old, 100_000 + s)).collect();
+            assert_eq!(before, again, "own {own}: {why}");
+        };
+        // written twice between two searches, a delete, and a sealed row that changes
+        ix.put(&w, 1000, 100_001);
+        ix.put(&w, 1000, 100_002);
+        ix.delete(&w, 210);
+        ix.put(&w, 3, 100_003);
+        ix.agree(&w, "written");
+        same("written");
+        assert!(ix.ix.seal(&w).unwrap());
+        same("sealed");
+        ix.agree(&w, "sealed");
+        ix.put(&w, 1001, 100_004);
+        ix.delete(&w, 1000);
+        assert!(ix.ix.merge_now(&w).unwrap());
+        same("merged");
+        ix.agree(&w, "merged");
+        assert!(ix.finds(&w, 1001, 100_004) && ix.finds(&w, 3, 100_003));
+        assert!(!ix.finds(&w, 1000, 100_002));
+        old.execute_batch("COMMIT").unwrap();
+        ix.agree(&old, "the reader moves on");
+    }
+}
+
+/// Changes of the same few rows fill no tail, so no seal comes: `maintain` keeps the log short, and a reader still reads one vector a
+/// change.
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn updates_of_the_same_rows_leave_a_short_log() {
+    for own in [false, true] {
+        let db = Db::new(if own { "log-own" } else { "log-host" });
+        let w = db.open();
+        let cfg = config_with(own, 100);
+        let ix = Ix::new(&w, own);
+        let ix = Ix {
+            ix: {
+                drop(ix);
+                SqliteIndex::open(&w, "ix", cfg.clone()).unwrap()
+            },
+            own,
+        };
+        ix.fill(&w, 0..50);
+        assert!(ix.ix.seal(&w).unwrap());
+        ix.fill(&w, 50..80);
+        let old = db.open();
+        old.execute_batch("BEGIN").unwrap();
+        let before = ix.search(&old, 100_000);
+        ix.search(&w, 1);
+        let log = "SELECT count(*) FROM ix_tv_log";
+        let (mut settled, mut longest) = (0, 0);
+        for step in 0..1000 {
+            // two tail rows in turn, and a sealed one
+            let id = [60, 61, 3][step % 3];
+            ix.put(&w, id, 200_000 + step as u64);
+            let read = ix.reads(&w);
+            assert!(read <= 1, "own {own}, step {step}: {read} vectors");
+            if step % 50 == 49 {
+                longest = longest.max(count(&w, log));
+                settled += ix.ix.maintain(&w).unwrap().settled;
+                ix.agree(&w, "maintained");
+                assert_eq!(ix.search(&old, 100_000), before, "own {own}, step {step}");
+                // the kept list comes back from the old snapshot: the rows that differ, not one
+                ix.search(&w, 1);
+            }
+        }
+        assert!(settled > 0, "own {own}");
+        // twice the limit, and what comes between two calls
+        assert!(longest <= 250, "own {own}: {longest} entries");
+        assert!(!ix.ix.settle_due(&w).unwrap());
+        old.execute_batch("COMMIT").unwrap();
+        ix.agree(&old, "the reader moves on");
+    }
+}
+
+/// On codes only nothing but the marks hides the old copy of a sealed row that changed or went: a connection that gets NULL for every
+/// column of the log must not take the log for an empty one.
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_masked_log_does_not_bring_back_changed_rows_on_codes_only() {
+    for answer in [Authorization::Deny, Authorization::Ignore] {
+        let db = Db::new("auth-codes");
+        let w = db.open();
+        let mut cfg = config(false);
+        cfg.graph.sq8_only = true;
+        w.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)")
+            .unwrap();
+        let ix = Ix {
+            ix: SqliteIndex::create_over(&w, "ix", "h", "v", DIM, Metric::Cosine, cfg).unwrap(),
+            own: false,
+        };
+        ix.fill(&w, 0..200);
+        assert!(ix.ix.seal(&w).unwrap());
+        ix.delete(&w, 3);
+        ix.put(&w, 4, 100_001);
+        let mut blind = db.open();
+        blind
+            .authorizer(Some(move |ctx: AuthContext<'_>| match ctx.action {
+                AuthAction::Read {
+                    table_name: "ix_tv_log",
+                    ..
+                } => answer,
+                _ => Authorization::Allow,
+            }))
+            .unwrap();
+        for seed in [3, 4] {
+            let hits = ix.search(&blind, seed);
+            assert_ne!(hits[0].0, seed as i64, "the old copy of {seed}");
+            assert_eq!(hits, ix.search(&w, seed));
+        }
+        assert!(ix.finds(&blind, 4, 100_001));
+    }
+}
+
+/// A settle or a seal on a connection that gets NULL for a column that says which entries of the log are needed is refused, and the log
+/// stays as it is: the other connections go by it.
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_connection_with_a_masked_column_does_not_cut_the_log() {
+    for own in [false, true] {
+        let rows = if own { "ix_tv_vec" } else { "ix_tv_del" };
+        for (table, column) in [
+            ("ix_tv_log", "seq"),
+            ("ix_tv_log", "id"),
+            (rows, "seg"),
+            (rows, "id"),
+        ] {
+            let db = Db::new(&format!("auth-cut-{own}-{table}-{column}"));
+            let w = db.open();
+            let ix = loaded(&w, own, 20);
+            ix.put(&w, 5, 100_001);
+            ix.delete(&w, 6);
+            let entries = "SELECT count(*) FROM ix_tv_log";
+            let before = count(&w, entries);
+            let mut masked = db.open();
+            masked
+                .authorizer(Some(move |ctx: AuthContext<'_>| match ctx.action {
+                    AuthAction::Read {
+                        table_name,
+                        column_name,
+                    } if table_name == table && column_name == column => Authorization::Ignore,
+                    _ => Authorization::Allow,
+                }))
+                .unwrap();
+            assert!(ix.ix.settle(&masked).is_err(), "settle, {table}.{column}");
+            let _ = ix.ix.seal(&masked);
+            assert_eq!(count(&w, entries), before, "{table}.{column}");
+            assert!(ix.finds(&w, 5, 100_001));
+            ix.agree(&w, "after a refused settle");
+        }
+    }
+}
+
+/// A connection that may not read the log reads the whole tail at every change, and answers the same.
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_connection_that_may_not_read_the_log_reads_the_whole_tail() {
+    for (own, answer) in [
+        (false, Authorization::Deny),
+        (false, Authorization::Ignore),
+        (true, Authorization::Deny),
+        (true, Authorization::Ignore),
+    ] {
+        let db = Db::new(if own { "auth-own" } else { "auth-host" });
+        let w = db.open();
+        let ix = loaded(&w, own, 50);
+        let mut blind = db.open();
+        blind
+            .authorizer(Some(move |ctx: AuthContext<'_>| match ctx.action {
+                AuthAction::Read {
+                    table_name: "ix_tv_log",
+                    ..
+                } => answer,
+                _ => Authorization::Allow,
+            }))
+            .unwrap();
+        for step in 0..3 {
+            ix.put(&w, 1000 + step, 100_001 + step as u64);
+            ix.delete(&w, 3 + step);
+            assert!(ix.finds(&blind, 1000 + step, 100_001 + step as u64));
+            assert_eq!(ix.search(&blind, 7), ix.search(&w, 7), "own {own}");
+            ix.agree(&w, "beside a blind reader");
+        }
+    }
+}
+
+/// Random writes, rollbacks, savepoints, seals, merges, and settles, with a second connection that holds old snapshots: the answers are
+/// those of an exact search over a model of the rows, and those of a handle that has read nothing.
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn random_changes_answer_as_an_exact_search() {
+    use std::collections::BTreeMap;
+    type Model = BTreeMap<i64, u64>;
+    fn exact(model: &Model, seed: u64) -> Vec<i64> {
+        let unit = |v: Vec<f32>| {
+            let n = v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt();
+            v.into_iter()
+                .map(|x| f64::from(x) / n)
+                .collect::<Vec<f64>>()
+        };
+        let q = unit(vector(seed));
+        let mut all: Vec<(f64, i64)> = model
+            .iter()
+            .map(|(&id, &s)| {
+                let v = unit(vector(s));
+                (q.iter().zip(&v).map(|(a, b)| a * b).sum::<f64>(), id)
+            })
+            .collect();
+        all.sort_by(|a, b| b.0.total_cmp(&a.0));
+        all.iter().take(10).map(|a| a.1).collect()
+    }
+    fn check(ix: &Ix, c: &Connection, model: &Model, seed: u64, why: &str) {
+        let q = vector(seed);
+        let hits: Vec<i64> = ix
+            .ix
+            .search(c, &q, &SearchParams::new(10, 400), &mut Scratch::new())
+            .unwrap()
+            .iter()
+            .map(|h| h.id)
+            .collect();
+        assert_eq!(hits, exact(model, seed), "{why}");
+    }
+    for (own, start) in [(false, 1u64), (false, 2), (true, 3), (true, 4)] {
+        let db = Db::new(&format!("random-{own}-{start}"));
+        let w = db.open();
+        drop(Ix::new(&w, own));
+        let open = |c: &Connection| Ix {
+            ix: SqliteIndex::open(c, "ix", config_with(own, 32)).unwrap(),
+            own,
+        };
+        // the handle that searches, and a second one that writes as another host would
+        let (ix, other) = (open(&w), open(&w));
+        let r = db.open();
+        let mut x = start.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut rnd = move |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        };
+        let mut model = Model::new();
+        // the model as of the last commit, the one of an open transaction's savepoint, and the one that `r` holds
+        let (mut committed, mut saved, mut held) = (None::<Model>, None::<Model>, None::<Model>);
+        for step in 0..1500u64 {
+            let why = format!("own {own}, start {start}, step {step}");
+            let span = if rnd(2) == 0 { 8 } else { 150 };
+            let id = rnd(span) as i64;
+            let writer = if rnd(4) == 0 { &other } else { &ix };
+            match rnd(20) {
+                0..=7 => {
+                    writer.put(&w, id, step + 1000);
+                    model.insert(id, step + 1000);
+                }
+                8 if !own => {
+                    w.execute(
+                        "INSERT OR REPLACE INTO h (id, v) VALUES (?1, ?2)",
+                        params![id, blob(&vector(step + 1000))],
+                    )
+                    .unwrap();
+                    model.insert(id, step + 1000);
+                }
+                8..=10 => {
+                    if model.remove(&id).is_some() {
+                        writer.delete(&w, id);
+                    }
+                }
+                11 => match committed.take() {
+                    None => {
+                        w.execute_batch("BEGIN IMMEDIATE").unwrap();
+                        committed = Some(model.clone());
+                    }
+                    Some(before) => {
+                        if rnd(2) == 0 {
+                            w.execute_batch("ROLLBACK").unwrap();
+                            model = before;
+                        } else {
+                            w.execute_batch("COMMIT").unwrap();
+                        }
+                        saved = None;
+                    }
+                },
+                12 if committed.is_some() => match saved.take() {
+                    None => {
+                        w.execute_batch("SAVEPOINT s").unwrap();
+                        saved = Some(model.clone());
+                    }
+                    Some(before) => {
+                        w.execute_batch("ROLLBACK TO s; RELEASE s").unwrap();
+                        model = before;
+                    }
+                },
+                13 => {
+                    ix.ix.seal(&w).unwrap();
+                }
+                14 if committed.is_none() => {
+                    ix.ix.merge_now(&w).unwrap();
+                }
+                15 if committed.is_none() => {
+                    ix.ix.maintain(&w).unwrap();
+                }
+                16 => {
+                    ix.ix.settle(&w).unwrap();
+                }
+                17 => match held.take() {
+                    None => {
+                        r.execute_batch("BEGIN").unwrap();
+                        // the read pins the snapshot
+                        count(&r, "SELECT count(*) FROM ix_tv_log");
+                        held = Some(committed.clone().unwrap_or_else(|| model.clone()));
+                    }
+                    Some(_) => r.execute_batch("COMMIT").unwrap(),
+                },
+                _ => {}
+            }
+            if rnd(3) == 0 {
+                check(&ix, &w, &model, rnd(50), &why);
+            }
+            if let Some(held) = &held
+                && rnd(6) == 0
+            {
+                check(&ix, &r, held, rnd(50), &format!("{why}, old snapshot"));
+            }
+            if step % 101 == 0 {
+                ix.agree(&w, &why);
+            }
+        }
+    }
+}
+
+/// The calls that a host runs when `settle_due` says so, which must come to an end.
+fn settle_while_due(ix: &Ix, c: &Connection, why: &str) {
+    for _ in 0..3 {
+        if !ix.ix.settle_due(c).unwrap() {
+            return;
+        }
+        ix.ix.settle(c).unwrap();
+    }
+    panic!("{why}: still due after three settles");
+}
+
+/// an index whose log is long at more than 100 entries
+fn short(c: &Connection, own: bool) -> Ix {
+    drop(Ix::new(c, own));
+    Ix {
+        ix: SqliteIndex::open(c, "ix", config_with(own, 50)).unwrap(),
+        own,
+    }
+}
+
+const LOG: &str = "SELECT count(*) FROM ix_tv_log";
+
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn deletes_only_leave_a_short_log() {
+    for own in [false, true] {
+        let c = Connection::open_in_memory().unwrap();
+        let ix = short(&c, own);
+        ix.fill(&c, 0..400);
+        assert!(ix.ix.seal(&c).unwrap());
+        for id in 0..300 {
+            ix.delete(&c, id);
+        }
+        settle_while_due(&ix, &c, &format!("own {own}"));
+        assert!(count(&c, LOG) <= 100, "own {own}: {}", count(&c, LOG));
+        ix.agree(&c, "deleted");
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn rows_added_and_soon_deleted_leave_a_short_log() {
+    for own in [false, true] {
+        let c = Connection::open_in_memory().unwrap();
+        let ix = short(&c, own);
+        ix.fill(&c, 0..20);
+        for step in 0..600 {
+            ix.put(&c, 1000 + step, step as u64);
+            ix.delete(&c, 1000 + step);
+            if step % 20 == 19 {
+                ix.ix.maintain(&c).unwrap();
+                let n = count(&c, LOG);
+                assert!(n <= 160, "own {own}, step {step}: {n} entries");
+                ix.agree(&c, "added and deleted");
+            }
+        }
+        settle_while_due(&ix, &c, &format!("own {own}"));
+    }
+}
+
+/// Rows without a vector are no tail rows, and their entries do not keep `settle_due` true.
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn rows_without_a_vector_do_not_keep_a_settle_due() {
+    let c = Connection::open_in_memory().unwrap();
+    c.execute_batch(
+        "CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB);
+         WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 499)
+         INSERT INTO h (id, v) SELECT i, NULL FROM n",
+    )
+    .unwrap();
+    SqliteIndex::create_over(
+        &c,
+        "ix",
+        "h",
+        "v",
+        DIM,
+        Metric::Cosine,
+        config_with(false, 50),
+    )
+    .unwrap();
+    let ix = Ix::open(&c, false);
+    let ix = Ix {
+        ix: SqliteIndex::open(&c, "ix", config_with(false, 50)).unwrap(),
+        ..ix
+    };
+    settle_while_due(&ix, &c, "NULL rows");
+    for round in 0..3 {
+        assert_eq!(ix.ix.maintain(&c).unwrap().settled, 0, "round {round}");
+    }
+    ix.put(&c, 3, 100_001);
+    assert!(ix.finds(&c, 3, 100_001));
+    // a few of them are written over and over: the log stays short of what is there
+    for step in 0..1200 {
+        ix.put(&c, 3 + step % 3, step as u64);
+        if step % 20 == 19 {
+            ix.ix.maintain(&c).unwrap();
+            let n = count(&c, LOG);
+            // twice what a settle leaves (the 500 rows), and what comes between two calls
+            assert!(n <= 1020, "step {step}: {n} entries");
+        }
+    }
+    ix.agree(&c, "NULL rows");
+}
+
+/// A settle that takes entries out of the log must tell the readers: the entry that a reader stopped at can still be there. A seal that is
+/// being built stays valid.
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_settle_that_removes_a_row_is_seen_by_a_reader_and_keeps_a_plan_valid() {
+    for own in [false, true] {
+        let c = Connection::open_in_memory().unwrap();
+        let ix = loaded(&c, own, 50);
+        ix.put(&c, 1000, 100_001);
+        assert!(ix.finds(&c, 1000, 100_001));
+        let plan = ix.ix.prepare_seal(&c).unwrap().unwrap();
+        // the delete and a later change: the settle removes the entry of the deleted row and keeps the one the reader has
+        ix.delete(&c, 210);
+        ix.put(&c, 1001, 100_002);
+        ix.ix.settle(&c).unwrap();
+        assert!(!ix.finds(&c, 210, 210), "own {own}: the deleted row");
+        assert!(ix.finds(&c, 1001, 100_002));
+        ix.agree(&c, "settled");
+        assert!(ix.ix.publish(&c, &plan).unwrap(), "own {own}: the plan");
+        assert!(!ix.finds(&c, 210, 210));
+        ix.agree(&c, "published");
+    }
+}
+
+/// `add` and `delete` leave the host's `last_insert_rowid` as a write of the row alone would.
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn add_and_delete_keep_the_last_insert_rowid_of_the_host() {
+    let c = Connection::open_in_memory().unwrap();
+    let ix = loaded(&c, true, 10);
+    c.execute_batch("CREATE TABLE docs (id INTEGER PRIMARY KEY)")
+        .unwrap();
+    c.execute("INSERT INTO docs VALUES (500)", []).unwrap();
+    ix.put(&c, 3, 100_001);
+    assert_eq!(c.last_insert_rowid(), 500, "an add of a sealed id");
+    ix.put(&c, 205, 100_002);
+    assert_eq!(c.last_insert_rowid(), 500, "an add of a tail id");
+    ix.delete(&c, 4);
+    assert_eq!(c.last_insert_rowid(), 500, "a delete");
+    // a new row of the vector table is an insert of its id
+    ix.put(&c, 4, 100_003);
+    assert_eq!(c.last_insert_rowid(), 4);
 }

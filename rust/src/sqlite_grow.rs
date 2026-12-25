@@ -96,6 +96,16 @@ impl SqliteIndex {
             .optional()?)
     }
 
+    /// The bytes of the image that lies under the id `id`, with the chunks of codes that it names, as SQL: what `DELTA_SHARE` is a share of.
+    fn image_bytes(&self, id: &str) -> String {
+        format!(
+            "((SELECT coalesce(sum(length(bytes)), 0) FROM {i} WHERE seg = {id}) + (SELECT coalesce(sum(length(c.bytes)), 0) FROM {r} AS r JOIN {c} AS c ON c.id = r.chunk WHERE r.seg = {id}))",
+            i = self.t_img,
+            r = self.t_ref,
+            c = self.t_chunk
+        )
+    }
+
     /// the predicate that says of a row of `_tv_img` that nothing names it
     pub(super) fn unnamed_image(&self, conn: &Connection) -> Result<String> {
         let s = &self.t_seg;
@@ -138,15 +148,14 @@ impl SqliteIndex {
     }
 
     /// the image of segment `id` as the database holds it, without its deltas
-    fn load_image(&self, conn: &Connection, id: i64, img: i64) -> Result<Arc<Segment>> {
+    fn load_image(&self, conn: &Connection, img: i64) -> Result<Arc<Segment>> {
         self.image_reads.fetch_add(1, Ordering::Relaxed);
-        let image = self.read_image(conn, img)?;
-        self.parse_image(id, image)
+        self.parse_image(conn, img)
     }
 
     /// Segment `id` as it is in the snapshot of the connection, where it has `uid`: taken over from the publish that made it, or the one of
     /// the cache with the deltas since, or read from the database. It is put in `cache`, unless that holds a newer one.
-    pub(super) fn load_segment(
+    pub(super) fn load_grown(
         &self,
         conn: &Connection,
         cache: &mut HashMap<i64, Cached>,
@@ -182,7 +191,7 @@ impl SqliteIndex {
         let segment = match self.take_handed(id, uid) {
             Some(s) => s,
             None => match &base {
-                None => self.load_image(conn, id, id)?,
+                None => self.load_image(conn, id)?,
                 Some(b) => {
                     // the cached segment is a start when its `uid` is one that the image or a delta of this snapshot gave it
                     let mut start = None;
@@ -205,7 +214,7 @@ impl SqliteIndex {
                     }
                     let (segment, seq, at) = match start {
                         Some(s) => s,
-                        None => (self.load_image(conn, id, b.img)?, b.seq, b.uid),
+                        None => (self.load_image(conn, b.img)?, b.seq, b.uid),
                     };
                     self.replay(conn, id, segment, seq, at, uid)?
                 }
@@ -350,17 +359,26 @@ impl SqliteIndex {
             }
         }
         let ef = self.cfg.graph.ef_construction as usize;
-        let (mut grown, taken) = segment.grow(&added, &hidden, ef, None, &|_| {
-            during_build();
-            Ok(())
-        })?;
+        let (mut grown, taken) = segment
+            .grow(&added, &hidden, ef, None, &|_| {
+                during_build();
+                self.build_tick()
+            })
+            .map_err(|e| match e {
+                crate::error::Error::Closed => SqliteError::Stopped,
+                e => e.into(),
+            })?;
         grown_effort(
             &mut grown,
             segment.info(),
             (taken.len(), added.len()),
             self.cfg.build_threads as usize,
-            NEVER,
-        )?;
+            &self.latched("build"),
+        )
+        .map_err(|e| match e {
+            crate::error::Error::Closed => SqliteError::Stopped,
+            e => e.into(),
+        })?;
         let delta = delta::encode(&segment, &grown, &taken)?;
         Ok((Arc::new(grown), Growth { seg, uid, delta }))
     }
@@ -407,8 +425,8 @@ impl SqliteIndex {
         conn.execute(
             &format!(
                 "INSERT OR IGNORE INTO {base} (seg, img, uid, seq, bytes) VALUES (?1, ?1, ?2, 0,
-                   (SELECT coalesce(sum(length(bytes)), 0) FROM {} WHERE seg = ?1))",
-                self.t_img
+                   {})",
+                self.image_bytes("?1")
             ),
             [seg, growth.uid],
         )?;
@@ -513,23 +531,14 @@ impl SqliteIndex {
         let Some((seg, uid, seq, segment)) = found else {
             return Ok(false);
         };
+        self.check_stop("compact")?;
         let _no_checkpoint = NoAutoCheckpoint::new(conn)?;
         let (img, live) = self.begin_stage(conn, 1)?;
         kill_point!("rebase.reserved");
-        let parts = self.write_parts(conn, img, &segment, STAGE_BYTES, Some(&mut 0), "rebase")?;
-        // a segment that replayed deltas knows the length of its image only by estimate: the parts that were written say it
-        let bytes: i64 = conn.query_row(
-            &format!(
-                "SELECT coalesce(sum(length(bytes)), 0) FROM {} WHERE seg = ?1",
-                self.t_img
-            ),
-            [img],
-            |r| r.get(0),
-        )?;
+        let written = self.write_parts(conn, img, &segment, STAGE_BYTES, Some(&mut 0), "rebase")?;
         let staged = Staged {
             seg: img,
-            parts,
-            bytes,
+            written,
             _live: live,
         };
         kill_point!("rebase.staged");
@@ -557,9 +566,9 @@ impl SqliteIndex {
             old = self.base_of(conn, seg)?.map(|b| b.img);
             let moved = conn.execute(
                 &format!(
-                    "UPDATE {} SET img = ?1, uid = ?2, seq = ?3, bytes = (SELECT sum(length(bytes)) FROM {} WHERE seg = ?1) WHERE seg = ?4",
+                    "UPDATE {} SET img = ?1, uid = ?2, seq = ?3, bytes = {} WHERE seg = ?4",
                     self.sibling("base"),
-                    self.t_img
+                    self.image_bytes("?1")
                 ),
                 params![img, uid, seq, seg],
             )?;
@@ -572,7 +581,7 @@ impl SqliteIndex {
         }
         kill_point!("rebase.published");
         if let Some(old) = old {
-            self.drop_images(conn, &[old]);
+            self.clean_after_merge(conn, &[old]);
         }
         self.drop_deltas(conn)?;
         Ok(true)

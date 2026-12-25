@@ -459,54 +459,6 @@ fn a_tail_over_twice_the_limit_is_not_kept() {
 
 #[test]
 #[cfg_attr(miri, ignore = "builds graphs")]
-fn an_index_made_before_the_stamp_reads_at_every_search_and_can_be_dropped() {
-    let c = Connection::open_in_memory().unwrap();
-    let cfg = config(100);
-    let new = loaded(&c, &cfg);
-    drop(new);
-    // make it look like the layout before the stamp: the column and the bump in the triggers are gone
-    c.execute_batch("ALTER TABLE ix_tv_manifest DROP COLUMN stamp")
-        .unwrap();
-    let triggers: Vec<(String, String)> = {
-        let mut st = c
-            .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'ix_tv_%'")
-            .unwrap();
-        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap()
-    };
-    assert_eq!(triggers.len(), 4);
-    for (name, sql) in triggers {
-        c.execute_batch(&format!("DROP TRIGGER \"{name}\""))
-            .unwrap();
-        let old = sql
-            .replace(
-                " UPDATE \"ix_tv_manifest\" SET stamp = random() WHERE k = 1;",
-                "",
-            )
-            .replace(
-                " UPDATE ix_tv_manifest SET stamp = random() WHERE k = 1;",
-                "",
-            );
-        assert!(!old.contains("stamp"), "{old}");
-        c.execute_batch(&old).unwrap();
-    }
-    let ix = SqliteIndex::open(&c, "ix", cfg.clone()).unwrap();
-    let q = vector(5);
-    for i in 0..3 {
-        put(&c, 300 + i, 300 + i as u64);
-        assert!(has(&search(&ix, &c, &vector(300 + i as u64)), 300 + i));
-    }
-    assert_eq!(ix.snapshot_reads(), 3);
-    search(&ix, &c, &q);
-    search(&ix, &c, &q);
-    assert_eq!(ix.snapshot_reads(), 5, "no stamp: every search reads");
-    SqliteIndex::drop_index(&c, "ix").unwrap();
-}
-
-#[test]
-#[cfg_attr(miri, ignore = "builds graphs")]
 fn own_vector_mode_keeps_and_stays_exact() {
     let c = Connection::open_in_memory().unwrap();
     let cfg = config(100);

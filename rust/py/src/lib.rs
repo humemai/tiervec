@@ -438,14 +438,14 @@ impl TieredIndex_ {
         TieredIndex_(tier, Mutex::new(Some(worker)))
     }
 
-    /// Stops the worker, then closes the tier, without the GIL: a build that runs finishes while the tier still holds the lock of its
-    /// directory. The worker lock is held across both, so a second call waits for the first. A worker that stops on purpose is not a
-    /// failure of the tier.
+    /// Closes the tier, then stops the worker, without the GIL. The close sets the close flag, so a build that runs stops at its next look
+    /// at it instead of running to its end, and releases the lock of the directory only when the build has stopped. The worker lock is held
+    /// across both, so a second call waits for the first. A worker that stops on purpose is not a failure of the tier.
     fn shut(&self, py: Python<'_>) {
         py.detach(|| {
             let mut worker = self.1.lock().unwrap_or_else(|e| e.into_inner());
-            drop(worker.take());
             self.0.close();
+            drop(worker.take());
         });
     }
 }
@@ -562,7 +562,7 @@ impl TieredIndex_ {
         py.detach(|| self.0.merge_now()).map_err(err)
     }
 
-    /// Writes a generation to `path` that the Java build can open.
+    /// Writes a generation to `path`.
     fn checkpoint(&self, py: Python<'_>, path: PathBuf) -> PyResult<()> {
         not_in_filter(&self.0)?;
         py.detach(|| self.0.checkpoint(path)).map_err(err)

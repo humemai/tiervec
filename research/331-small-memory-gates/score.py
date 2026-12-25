@@ -58,6 +58,8 @@ def want_rows(ctx, rows_by_name):
         if c == 0:
             continue
         names += [f"idleHeapBytes.rows{r}", f"activeHeapBytes.rows{r}", f"unloadChangedP50Ms.rows{r}", f"unloadChangedP99Ms.rows{r}"]
+        if any(n.startswith("unloadWritten") for n in rows_by_name):  # a program from before #710 has no such rows
+            names += [f"unloadWrittenP50Ms.rows{r}", f"unloadWrittenP99Ms.rows{r}"]  # the collections of gate 4
         names += [f"coldOpenFirstSearchP50Ms.rows{r}"]
         if rows_by_name.get(f"coldOpenFirstSearchP50Ms.rows{r}", {}).get("status") in ("PASS", "FAIL", "REPORTED"):
             names += [f"coldOpenFirstSearchP99Ms.rows{r}"]
@@ -106,9 +108,9 @@ def expected(name, ctx, b):
         return "<=", f("open.large.p50MaxMs" if large else "open.small.p50MaxMs")
     if base == "coldOpenFirstSearchP99Ms":
         return "<=", f("open.large.p99MaxMs" if large else "open.small.p99MaxMs")
-    if base in ("unloadUnchangedP50Ms", "unloadChangedP50Ms"):
+    if base in ("unloadUnchangedP50Ms", "unloadChangedP50Ms", "unloadWrittenP50Ms"):
         return "<=", f("unload.p50MaxMs")
-    if base in ("unloadUnchangedP99Ms", "unloadChangedP99Ms"):
+    if base in ("unloadUnchangedP99Ms", "unloadChangedP99Ms", "unloadWrittenP99Ms"):
         return "<=", f("unload.p99MaxMs")
     if base == "mixedSearchOpenP50Ms":
         return "<=", f("mixed.searchP50MaxMs")

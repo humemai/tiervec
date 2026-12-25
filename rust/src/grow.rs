@@ -8,6 +8,8 @@
 //! a normal segment file. The layer 0 links that led to the old vector are dropped; the upper layers keep theirs, which only guide the
 //! descent.
 
+// the SQLite adapter stores a growth as a delta; without it only the tests read one
+#[cfg(any(feature = "sqlite", test))]
 pub(crate) mod delta;
 
 use std::cmp::Reverse;
@@ -255,7 +257,7 @@ impl Segment {
             slot[0] = l.len() as u32;
             slot[1..=l.len()].copy_from_slice(l);
         }
-        Rows::from_vec(width, flat)
+        Rows::from_vec_to_grow(width, flat)
     }
 
     /// The nearest `ef` rows of `q` at layer `l` of 1 and up, from `from`, nearest first.
@@ -358,6 +360,7 @@ impl Segment {
         };
         let mut links = self.slots();
         let mut codes = q.codes.clone();
+        codes.chunk_to_grow();
         codes.own_last();
         links.own_last();
         Ok(Segment {
@@ -437,6 +440,7 @@ impl Segment {
     }
 
     /// the words of one slot of layer 0 of a grown segment
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // the SQLite adapter
     fn slot_width(&self) -> usize {
         self.grown.as_ref().map_or(0, Rows::width)
     }

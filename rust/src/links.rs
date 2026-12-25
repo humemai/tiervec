@@ -1,13 +1,13 @@
 //! The neighbor lists of a graph under construction (`build.rs`). The layer 0 lists are one array of `stride` slots per row, which `take_zero`
-//! turns into the `edges0` of the segment where it is, so that a build never holds both (issue #773). The upper layers, which few rows have,
-//! are lists of their own.
+//! turns into the `edges0` of the segment where it is, so that a build with `M` up to 64 does not hold both (issue #773; `MOST_SLOTS` for
+//! a larger `M`). The upper layers, which few rows have, are lists of their own.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-/// The most layer 0 slots of a row in the array: the lists of a graph with `M` above 64 rarely fill their slots, and what is longer goes to
-/// `Rest::over`.
-const MOST_SLOTS: usize = 130;
+/// The most layer 0 slots of a row in the array; what is longer goes to `Rest::over`. Only a graph with `M` above 64 has many such lists. Its
+/// layer 0 is then copied at the end of a build (`take_zero`), beside the full array.
+pub(crate) const MOST_SLOTS: usize = 130;
 
 /// What one row's lock guards: its part of the layer 0 array, and its other lists.
 pub(crate) struct Node {
@@ -105,6 +105,24 @@ impl Links {
             .iter()
             .map(|a| a.load(Ordering::Relaxed))
             .chain(over.iter().copied())
+    }
+
+    /// the layer 0 list of a row as one slice, copied to `short`, or to `long` when it is longer than that; `node` is the row's, locked
+    pub(crate) fn zero_slice<'a>(
+        &self,
+        row: u32,
+        node: &Node,
+        short: &'a mut [u32; MOST_SLOTS],
+        long: &'a mut Vec<u32>,
+    ) -> &'a [u32] {
+        if node.len as usize > MOST_SLOTS {
+            long.extend(self.zero(row, node));
+            return long;
+        }
+        for (to, v) in short.iter_mut().zip(self.zero(row, node)) {
+            *to = v;
+        }
+        &short[..node.len as usize]
     }
 
     /// appends the list of a row at one layer to `out` (nothing above the layers of the row)

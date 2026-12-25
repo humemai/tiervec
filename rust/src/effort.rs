@@ -566,22 +566,25 @@ impl Exact {
 /// rescored: a row of the exact top 10 that is among the rows that a search would rescore ends in its answer, so the recall of a beam is the
 /// share of the exact top 10 that is among the candidates of the walk (`graph::candidates_leaving_out`).
 #[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // used by the SQLite adapter (and the unit tests) only
-fn measure_codes(seg: &Segment, mut exact: Exact, threads: usize, all: bool) -> Measured {
+fn measure_codes(
+    seg: &Segment,
+    mut exact: Exact,
+    threads: usize,
+    all: bool,
+    stop: Stop<'_>,
+) -> Measured {
     let top = exact.finish();
     let (sample, queries) = (&exact.sample, &exact.queries);
     let hidden = (!exact.hidden.is_empty()).then_some(Hidden::Bits(exact.hidden.as_slice()));
     pick(all, |ef| {
-        recall_over(sample.len(), threads, |qi, s| match candidates_leaving_out(
-            seg,
-            &queries[qi],
-            sample[qi],
-            K,
-            ef,
-            hidden,
-            s,
-        ) {
-            Some(rows) => top[qi].iter().filter(|r| rows.contains(r)).count(),
-            None => top[qi].len(),
+        recall_over(sample.len(), threads, |qi, s| {
+            if stop() {
+                return 0; // the caller drops the measurement
+            }
+            match candidates_leaving_out(seg, &queries[qi], sample[qi], K, ef, hidden, s) {
+                Some(rows) => top[qi].iter().filter(|r| rows.contains(r)).count(),
+                None => top[qi].len(),
+            }
         })
     })
 }
@@ -696,6 +699,7 @@ pub(crate) type ReadRow<'a> = &'a mut dyn FnMut(usize, &mut Vec<f32>) -> bool;
 /// `sample_of`. `None` when fewer than `MIN_SAMPLE` rows could be used as queries. Memory: the queries, the lists, one block of rows, and one
 /// bit a row.
 #[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // used by the SQLite adapter (and the unit tests) only
+#[allow(clippy::too_many_arguments)]
 fn exact_of(
     built: &Built,
     dim: usize,
@@ -704,6 +708,7 @@ fn exact_of(
     order: SumOrder,
     threads: usize,
     read: ReadRow<'_>,
+    stop: Stop<'_>,
 ) -> Option<Exact> {
     let n = built.ids.len();
     let candidates = candidates_of(params.seed, n)?;
@@ -744,6 +749,9 @@ fn exact_of(
     let (sample, queries) = chosen.into_iter().unzip();
     let mut exact = Exact::new(sample, queries, kernel, metric, threads);
     for at in 0..n {
+        if at.is_multiple_of(256) && stop() {
+            return None; // the caller drops the build
+        }
         if next(at, &mut row) {
             exact.push(&row);
         } else {
@@ -771,20 +779,27 @@ pub(crate) fn measured_segment_on_codes(
     read: Option<ReadRow<'_>>,
     inherited: u32,
     carried: Option<Carried>,
+    stop: Stop<'_>,
 ) -> Result<Segment, Error> {
     let is_wanted = wanted(&built, &params);
     let carried = carried.filter(|c| is_wanted && c.holds(built.ids.len()));
     let exact = match read {
         // a number that is kept costs no second read of the rows
         Some(read) if is_wanted && carried.is_none() => {
-            exact_of(&built, dim, metric, &params, order, threads, read)
+            exact_of(&built, dim, metric, &params, order, threads, read, stop)
         }
         _ => None,
     };
+    if stop() {
+        return Err(Error::Closed);
+    }
     let mut seg = Segment::from_built(built, dim, metric, params, vers, true, order)?;
     match exact {
         Some(exact) => {
-            let chosen = measure_codes(&seg, exact, threads, false).chosen;
+            let chosen = measure_codes(&seg, exact, threads, false, stop).chosen;
+            if stop() {
+                return Err(Error::Closed);
+            }
             seg.set_measured(chosen as u32, 0);
         }
         // not measured on its own rows: the next merge that copies this graph measures
@@ -814,7 +829,7 @@ pub(crate) fn measured_image_on_codes(
     inherited: u32,
 ) -> Vec<u8> {
     measured_segment_on_codes(
-        built, dim, metric, params, vers, order, threads, read, inherited, None,
+        built, dim, metric, params, vers, order, threads, read, inherited, None, NEVER,
     )
     .expect("a segment")
     .to_image()
@@ -1396,7 +1411,7 @@ mod tests {
                 for row in again.as_chunks::<DIM>().0 {
                     exact.push(row);
                 }
-                let got = measure_codes(&seg, exact, threads, true);
+                let got = measure_codes(&seg, exact, threads, true, NEVER);
                 assert_eq!(got.recalls, want.recalls, "{metric:?} {threads} threads");
                 assert_eq!(got.chosen, want.chosen);
             }
@@ -1437,7 +1452,7 @@ mod tests {
             for row in again.as_chunks::<DIM>().0 {
                 exact.push(row);
             }
-            let got = measure_codes(&seg, exact, 1, true);
+            let got = measure_codes(&seg, exact, 1, true, NEVER);
             assert_eq!(got.recalls, want.recalls, "{metric:?}");
         }
     }
@@ -1466,7 +1481,7 @@ mod tests {
             for row in again.as_chunks::<DIM>().0 {
                 exact.push(row);
             }
-            let got = measure_codes(&seg, exact, 2, true);
+            let got = measure_codes(&seg, exact, 2, true, NEVER);
             assert!(got.recalls.iter().all(|r| (0.0..=1.0).contains(&r.1)));
         }
     }
@@ -1507,7 +1522,7 @@ mod tests {
                 for row in again.as_chunks::<DIM>().0 {
                     exact.push(row);
                 }
-                let got = measure_codes(&seg, exact, 1, true);
+                let got = measure_codes(&seg, exact, 1, true, NEVER);
                 // Rows at one distance are the same answer to a query. The scan over kept rows counts the walk's final top 10 against the
                 // ten that the row number picks among them, so it counts a tied row that the walk returned instead as a miss (0.2 against 0.99
                 // with 40 identical vectors). The codes only count the candidates against the same ten, which is never more than the rows
@@ -1585,7 +1600,17 @@ mod tests {
         let gone =
             |at: usize| at % 11 == 5 || first[..30].iter().skip(1).step_by(2).any(|&r| r == at);
         let mut read = reader(&v, &changed, &gone);
-        let exact = exact_of(&b, DIM, Metric::L2, &p, SumOrder::Scalar, 2, &mut read).unwrap();
+        let exact = exact_of(
+            &b,
+            DIM,
+            Metric::L2,
+            &p,
+            SumOrder::Scalar,
+            2,
+            &mut read,
+            NEVER,
+        )
+        .unwrap();
         assert_eq!(exact.sample.len(), SAMPLE);
         assert!(exact.sample.windows(2).all(|w| w[0] < w[1]));
         assert!(exact.sample.iter().all(|&r| !changed(r) && !gone(r)));
@@ -1614,7 +1639,17 @@ mod tests {
         let changed = |at: usize| first.binary_search(&at).is_ok();
         let none = |_: usize| false;
         let mut read = reader(&v, &changed, &none);
-        let exact = exact_of(&b, DIM, Metric::L2, &p, SumOrder::Scalar, 2, &mut read).unwrap();
+        let exact = exact_of(
+            &b,
+            DIM,
+            Metric::L2,
+            &p,
+            SumOrder::Scalar,
+            2,
+            &mut read,
+            NEVER,
+        )
+        .unwrap();
         assert_eq!(exact.sample.len(), SAMPLE);
         assert!(exact.sample.iter().all(|r| !first.contains(r)));
         assert_eq!(
@@ -1644,7 +1679,19 @@ mod tests {
         let changed = |at: usize| draw.contains(&at) && !keep.contains(&at);
         let none = |_: usize| false;
         let mut read = reader(&v, &changed, &none);
-        assert!(exact_of(&b, DIM, Metric::L2, &p, SumOrder::Scalar, 2, &mut read).is_none());
+        assert!(
+            exact_of(
+                &b,
+                DIM,
+                Metric::L2,
+                &p,
+                SumOrder::Scalar,
+                2,
+                &mut read,
+                NEVER
+            )
+            .is_none()
+        );
         for (inherited, want) in [(0u32, 0u32), (320, 320)] {
             let mut read = reader(&v, &changed, &none);
             assert_eq!(footer_effort(&run_image(&v, &mut read, inherited)), want);
@@ -1654,10 +1701,19 @@ mod tests {
         let changed = |at: usize| draw.contains(&at) && !keep.contains(&at);
         let mut read = reader(&v, &changed, &none);
         assert_eq!(
-            exact_of(&b, DIM, Metric::L2, &p, SumOrder::Scalar, 2, &mut read)
-                .unwrap()
-                .sample
-                .len(),
+            exact_of(
+                &b,
+                DIM,
+                Metric::L2,
+                &p,
+                SumOrder::Scalar,
+                2,
+                &mut read,
+                NEVER
+            )
+            .unwrap()
+            .sample
+            .len(),
             MIN_SAMPLE
         );
         // a row that cannot be read at all gives the same as a row that changed
@@ -1679,7 +1735,17 @@ mod tests {
         let (b, p) = code_build(&v);
         let none = |_: usize| false;
         let mut read = reader(&v, &none, &none);
-        let exact = exact_of(&b, DIM, Metric::L2, &p, SumOrder::Scalar, 2, &mut read).unwrap();
+        let exact = exact_of(
+            &b,
+            DIM,
+            Metric::L2,
+            &p,
+            SumOrder::Scalar,
+            2,
+            &mut read,
+            NEVER,
+        )
+        .unwrap();
         let first = sample_of(p.seed, n).unwrap();
         assert_eq!(exact.sample, first);
         assert!(exact.hidden.is_empty());
@@ -1714,7 +1780,7 @@ mod tests {
             exact.push(row);
         }
         assert_eq!(
-            measure_codes(&seg, exact, 2, false).chosen as u32,
+            measure_codes(&seg, exact, 2, false, NEVER).chosen as u32,
             seg.info.measured_effort
         );
         // the draw behind it: a longer draw only adds rows behind the sample

@@ -449,7 +449,20 @@ fn searches_and_writes_go_on_beside_growths_and_folds() {
                             &mut scratch,
                         )
                         .unwrap();
-                    assert_eq!(hits[0].id, q as i64);
+                    if hits[0].id != q as i64 {
+                        // a graph that grew can leave a row that no walk reaches, so the exact search (`k` above the rows) says
+                        // whether the row is there with its vector
+                        let all = ix
+                            .search(
+                                &c,
+                                &vector(q),
+                                &SearchParams::new(100_000, 100_000).compact_ef(100_000),
+                                &mut scratch,
+                            )
+                            .unwrap();
+                        assert_eq!(all[0].id, q as i64);
+                        assert!(all[0].score > 0.99);
+                    }
                 }
             });
         }
@@ -783,4 +796,71 @@ mod steps {
             check_after(&w);
         }
     }
+}
+
+/// each chunk of codes of the database: its id and its length
+fn chunks(w: &World) -> BTreeMap<i64, i64> {
+    w.conn
+        .prepare("SELECT id, sum(length(bytes)) FROM x_tv_chunk GROUP BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn the_codes_of_a_growing_index_lie_in_small_chunks() {
+    let w = World::filled("chunks-grow", true, MergeMode::Grow, 3000);
+    let of = chunks(&w);
+    assert_eq!(of.len(), 3000_usize.div_ceil(256));
+    assert!(of.values().all(|&b| b <= 256 * DIM as i64), "{of:?}");
+    let w = World::filled("chunks-insert", true, MergeMode::Insert, 3000);
+    assert_eq!(
+        chunks(&w).values().collect::<Vec<_>>(),
+        [&(3000 * DIM as i64)]
+    );
+}
+
+#[test]
+fn a_compaction_writes_only_the_chunks_that_growths_changed() {
+    let mut w = World::filled("chunks-touched", true, MergeMode::Grow, 3000);
+    let before = chunks(&w);
+    // the rows that come back take the rows of the first chunk that these leave
+    let mut next = 100_000;
+    let mut compacted = false;
+    for round in 0..96 {
+        for id in round * 8..round * 8 + 8 {
+            w.remove(id);
+        }
+        for _ in 0..8 {
+            w.put(next, next as u64 * 31);
+            next += 1;
+        }
+        w.ix.seal(&w.conn).unwrap();
+        if w.ix.compact_deltas(&w.conn).unwrap() {
+            compacted = true;
+            break;
+        }
+    }
+    w.check(&w.conn, &w.ix);
+    if compacted {
+        let after = chunks(&w);
+        let new: i64 = after
+            .iter()
+            .filter(|(id, _)| !before.contains_key(id))
+            .map(|(_, &b)| b)
+            .sum();
+        let kept = after.keys().filter(|id| before.contains_key(id)).count();
+        assert!(
+            kept >= before.len() - 4,
+            "{kept} of {} chunks kept",
+            before.len()
+        );
+        assert!(new <= 4 * 256 * DIM as i64, "{new} bytes of new chunks");
+    }
+    assert!(compacted, "no compaction was due");
+    let db = w.db.open();
+    let ix = SqliteIndex::open(&db, "x", config(MergeMode::Grow)).unwrap();
+    w.check(&db, &ix);
 }

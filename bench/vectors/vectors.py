@@ -4,10 +4,17 @@ benchmark of humemai/mmdbbench read.
     uv run python bench/vectors/vectors.py info DIR
     uv run python bench/vectors/vectors.py verify DIR [--skip-missing]
     uv run python bench/vectors/vectors.py download DIR [FILE ...]
+    uv run python bench/vectors/vectors.py verify DIR DERIVED_FILE --source BASE
 
 DIR holds the files of manifest.json at their `file` paths. `verify` checks the size and the sha256 of every file (and the md5 of the host,
 where the host sent one) and exits 1 on any difference. `download` fetches the files that are missing, a byte range for a prefix, checks them,
-and only then moves them into place. A prefix file is stored as it was served: its header still holds the row count of the whole file, so
+and only then moves them into place.
+
+The `derived` section of the manifest holds files of our own that no host serves (tiervec#338). `download` cannot fetch one: its `rebuild` commands
+make it. `verify` checks a derived file that is there; an absent one is a difference only when it is named. `--source BASE` also hashes the rows
+that the file was derived from: the first `source.bytes` bytes of BASE, which may be a longer prefix of the same base file.
+
+A prefix file is stored as it was served: its header still holds the row count of the whole file, so
 `rows_in_file` takes the count from the file size, as a loader has to.
 
 The files are `.fbin` (uint32 rows, uint32 dim, then rows x dim float32, little endian) or ground truth (uint32 queries, uint32 k, then queries x k
@@ -29,6 +36,10 @@ CHUNK = 1 << 20
 
 def load_manifest(path=MANIFEST):
     return json.loads(Path(path).read_text())["entries"]
+
+
+def load_derived(path=MANIFEST):
+    return json.loads(Path(path).read_text()).get("derived", [])
 
 
 def header(path):
@@ -83,12 +94,25 @@ def read_truth(path):
     return ids, scores, queries, k
 
 
-def digest(path, name):
+def digest(path, name, limit=None):
+    """of the whole file, or of its first `limit` bytes"""
     h = hashlib.new(name)
+    left = float("inf") if limit is None else limit
     with open(path, "rb") as f:
-        while block := f.read(CHUNK):
+        while left and (block := f.read(min(CHUNK, left))):
             h.update(block)
+            left -= len(block)
     return h.hexdigest()
+
+
+def check_source(path, source):
+    """the differences between the first `source["bytes"]` bytes of the file and the rows that a derived file was made from"""
+    size = Path(path).stat().st_size
+    if size < source["bytes"]:
+        return [f"source has {size} bytes, needs {source['bytes']}"]
+    if digest(path, "sha256", source["bytes"]) != source["sha256"]:
+        return [f"source sha256 of the first {source['bytes']} bytes differs"]
+    return []
 
 
 def check(path, entry):
@@ -131,11 +155,22 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("command", choices=["info", "verify", "download"])
     p.add_argument("dir", type=Path)
-    p.add_argument("files", nargs="*", help="download: only these manifest files")
+    p.add_argument("files", nargs="*", help="only these manifest files")
     p.add_argument("--skip-missing", action="store_true", help="verify: a missing file is not a difference")
     p.add_argument("--manifest", type=Path, default=MANIFEST)
+    p.add_argument(
+        "--source", type=Path, help="verify one derived file: also hash the rows it was derived from, in this file"
+    )
     a = p.parse_args(argv)
-    entries = load_manifest(a.manifest)
+    derived = load_derived(a.manifest)
+    ours = {e["file"] for e in derived}
+    entries = load_manifest(a.manifest) + derived
+    if a.source and (a.command != "verify" or len(a.files) != 1 or a.files[0] not in ours):
+        p.error("--source goes with `verify` and exactly one derived file")
+    if a.source and a.skip_missing:
+        p.error("--source with --skip-missing could pass without reading the source")
+    if a.source and not a.source.is_file():
+        p.error(f"--source {a.source} is not a file")
     if a.files:
         unknown = set(a.files) - {e["file"] for e in entries}
         if unknown:
@@ -144,6 +179,10 @@ def main(argv=None):
     failed = 0
     for e in entries:
         path = a.dir / e["file"]
+        if e["file"] in ours and not path.exists() and (e["file"] not in a.files or a.command == "download"):
+            print(f"absent   {e['file']} (derived, no host serves it: see `rebuild` in the manifest)")
+            failed += e["file"] in a.files
+            continue
         if a.command == "download" and not path.exists():
             fetch(e, path)
             print(f"downloaded {e['file']}")
@@ -160,6 +199,8 @@ def main(argv=None):
             )
         else:
             problems = check(path, e)
+            if a.source:
+                problems += check_source(a.source, e["source"])
             print(
                 ("DIFFERS  " if problems else "ok       ")
                 + e["file"]

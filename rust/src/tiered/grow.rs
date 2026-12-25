@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::effort::grown_effort;
-use crate::rows::CHUNK_ROWS;
+use crate::rows::GROW_CHUNK_ROWS;
 
 impl TieredIndex {
     /// whether this configuration grows its large graph
@@ -44,7 +44,7 @@ impl TieredIndex {
             // in: one a row that it takes back, and the last one
             let part = &w.segs[i];
             let all = part.rows() + rows;
-            let touched = all.min((rows + 1).saturating_mul(CHUNK_ROWS));
+            let touched = all.min((rows + 1).saturating_mul(GROW_CHUNK_ROWS));
             let records = if with_records && part.segment.one_bit_bytes() > 0 {
                 crate::rabitq::records::record_bytes(self.dim)
             } else {

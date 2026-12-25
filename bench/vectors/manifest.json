@@ -1,6 +1,6 @@
 {
  "version": 1,
- "source": "tiervec#338, verified 2026-12-02; the small size (first 1,000,000 rows and the published queries and answers); the 3 million and the large sizes follow with the gates of #321",
+ "source": "tiervec#338, verified 2026-12-02; the small size (first 1,000,000 rows and the published queries and answers); 'derived' holds our own 3 million answers (run of 2026-12-09); the large sizes follow with the gates of #321",
  "entries": [
   {
    "file": "wiki-cohere-768/wikipedia_query.bin",
@@ -185,6 +185,40 @@
      "sha256": "af88a71e694ab0c3f43bf7c6bbea74ba891dfe79e658c2bdba67cec7af19daed"
     }
    }
+  }
+ ],
+ "derived": [
+  {
+   "file": "wiki-cohere-768/wikipedia-3M-derived",
+   "kind": "gt",
+   "size": "3M",
+   "label": "our own derivation, not a published file",
+   "description": "exact top 100 of the 5,000 published queries over the first 3,000,000 rows of wikipedia_base.bin by brute force: uint32 ids then float32 negated inner products, lowest id first on ties",
+   "licence": "Embeddings: apache-2.0 reported second hand (HF card answered 401, not read first-hand); big-ann states no licence; source text Wikipedia CC BY-SA 4.0 and GFDL. Unconfirmed (tiervec#321).",
+   "bytes": 4000008,
+   "sha256": "c1f7aef7cea04f40e64235e9e226239f6b97d8377e131402ad10f02e45c14cf2",
+   "header_count": 5000,
+   "header_dim": 100,
+   "derived_on": "2026-12-09",
+   "source": {
+    "file": "wiki-cohere-768/wikipedia_base_prefix3M.bin",
+    "url": "https://comp21storage.z5.web.core.windows.net/wiki-cohere-35M/wikipedia_base.bin",
+    "rows": 3000000,
+    "range": [
+     0,
+     9216000007
+    ],
+    "bytes": 9216000008,
+    "sha256": "72382871b7800beb0664f2be30df227b94ea8c7dbc2299f3c1c93c0935fc049d"
+   },
+   "query": "wiki-cohere-768/wikipedia_query.bin",
+   "tool": "bench/vectors/derive_truth.py",
+   "rebuild": [
+    "uv run python bench/vectors/vectors.py download DIR wiki-cohere-768/wikipedia_query.bin",
+    "curl -f --max-filesize 9216000008 --create-dirs -r 0-9216000007 -o DIR/wiki-cohere-768/wikipedia_base_prefix3M.bin https://comp21storage.z5.web.core.windows.net/wiki-cohere-35M/wikipedia_base.bin",
+    "uv run --no-project --python 3.12 --with numpy==2.5.5 python bench/vectors/derive_truth.py DIR/wiki-cohere-768/wikipedia_base_prefix3M.bin DIR/wiki-cohere-768/wikipedia_query.bin DIR/wiki-cohere-768/wikipedia-3M-derived --rows 3000000 --k 100 --metric ip",
+    "uv run python bench/vectors/vectors.py verify DIR wiki-cohere-768/wikipedia-3M-derived --source DIR/wiki-cohere-768/wikipedia_base_prefix3M.bin"
+   ]
   }
  ]
 }

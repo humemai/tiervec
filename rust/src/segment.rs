@@ -16,7 +16,7 @@ use crate::kernel::{Kernel, SumOrder};
 use crate::mapped::{HalfWords, Map, Mapping, Vectors};
 use crate::quantkernel::{QuantKernel, Widen};
 use crate::rabitq::records::OneBit;
-use crate::rows::Rows;
+use crate::rows::{CHUNK_ROWS, ChunkTag, GROW_CHUNK_ROWS, Rows, Stored};
 use crate::sync::Cell;
 
 pub(crate) const MAGIC: &[u8; 8] = b"TVSEG001";
@@ -67,6 +67,12 @@ pub(crate) const RABITQ_CENTROID: u16 = 16;
 /// the mean vector that the SQ8 codes are taken about (`dim` floats, `graph.sq8Centered`, issue #779): required, because a reader that ignored
 /// it would decode other rows (docs/SEGMENT-FORMAT.md, "Centered SQ8 codes")
 pub(crate) const SQ8_MEAN: u16 = 17;
+/// instead of `SQ8_CODES`, in an image that a host keeps in its own storage (the SQLite adapter): the chunks of codes that the host holds beside
+/// the image (docs/SEGMENT-FORMAT.md, "Codes in chunks"). Required, so that a reader that does not know it refuses the image.
+pub(crate) const SQ8_CHUNKS: u16 = 18;
+/// beside `SQ8_CHUNKS`, the rows of a full chunk (one value), written when they are not `CHUNK_ROWS`: the chunks of a graph that grows hold
+/// `GROW_CHUNK_ROWS` (docs/SEGMENT-FORMAT.md, "Codes in chunks"). Required, so that a reader that does not know it refuses the image.
+pub(crate) const SQ8_CHUNK_ROWS: u16 = 19;
 /// the seed of the rotation of the RaBitQ codes of a segment; fixed, so a file need not record it
 pub(crate) const RABITQ_SEED: u64 = 0x5242_5154_0001;
 const REQUIRED: [u16; 9] = [
@@ -74,7 +80,7 @@ const REQUIRED: [u16; 9] = [
 ];
 
 fn section_name(id: u16) -> String {
-    const NAMES: [&str; 17] = [
+    const NAMES: [&str; 19] = [
         "IDS",
         "VERS",
         "BYID",
@@ -92,6 +98,8 @@ fn section_name(id: u16) -> String {
         "RABITQ_FACTORS",
         "RABITQ_CENTROID",
         "SQ8_MEAN",
+        "SQ8_CHUNKS",
+        "SQ8_CHUNK_ROWS",
     ];
     match NAMES.get(usize::from(id).wrapping_sub(1)) {
         Some(name) => (*name).to_string(),
@@ -104,7 +112,7 @@ fn width_of(id: u16) -> Option<u32> {
     match id {
         IDS | VERS => Some(8),
         BYID | VEC | L0_OFF | L0_EDGES | UP_IDX | UP_OFF | UP_EDGES | SQ8_PARAMS
-        | RABITQ_FACTORS | RABITQ_CENTROID | SQ8_MEAN => Some(4),
+        | RABITQ_FACTORS | RABITQ_CENTROID | SQ8_MEAN | SQ8_CHUNKS | SQ8_CHUNK_ROWS => Some(4),
         LEVEL | SQ8_CODES | RABITQ_CODES => Some(1),
         VEC16 => Some(2),
         _ => None,
@@ -507,6 +515,7 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
                     SQ8_PARAMS => Some(3 * n),
                     RABITQ_FACTORS => Some(5 * n),
                     RABITQ_CENTROID | SQ8_MEAN => Some(dim),
+                    SQ8_CHUNK_ROWS => Some(1),
                     _ => None,
                 };
                 if expected.is_some_and(|e| e != s.count) {
@@ -562,7 +571,14 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
             "the segment says its vectors are external and has some",
         ));
     }
-    if external && !(le_u32(&f, 48) & 1 != 0 && has(SQ8_CODES)) {
+    let has_codes = has(SQ8_CODES) || has(SQ8_CHUNKS);
+    if has(SQ8_CODES) && has(SQ8_CHUNKS) {
+        return Err(Error::corrupt(
+            "SQ8_CHUNKS",
+            "SQ8_CODES and SQ8_CHUNKS are both present",
+        ));
+    }
+    if external && !(le_u32(&f, 48) & 1 != 0 && has_codes) {
         return Err(Error::corrupt(
             "SQ8_CODES",
             "a segment with external vectors must carry SQ8 codes",
@@ -575,7 +591,7 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
                 "a codes-only segment holds no vector and has no external vectors",
             ));
         }
-        if !(le_u32(&f, 48) & 1 != 0 && has(SQ8_CODES)) || fp16 {
+        if !(le_u32(&f, 48) & 1 != 0 && has_codes) || fp16 {
             return Err(Error::corrupt(
                 "SQ8_CODES",
                 "a codes-only segment must carry SQ8 codes and no fp16 flag",
@@ -610,13 +626,19 @@ fn inspect<R: Read + Seek>(file: &mut R, path: &Path) -> Result<SegmentInfo, Err
             ));
         }
     }
-    if has(SQ8_CODES) != has(SQ8_PARAMS) {
+    if has_codes != has(SQ8_PARAMS) {
         return Err(Error::corrupt(
             "SQ8_PARAMS",
             "SQ8 codes and SQ8 parameters must both be present or both absent",
         ));
     }
-    if has(SQ8_MEAN) && !has(SQ8_CODES) {
+    if has(SQ8_CHUNK_ROWS) && !has(SQ8_CHUNKS) {
+        return Err(Error::corrupt(
+            "SQ8_CHUNK_ROWS",
+            "a size of chunk without chunks",
+        ));
+    }
+    if has(SQ8_MEAN) && !has_codes {
         return Err(Error::corrupt(
             "SQ8_MEAN",
             "a mean of SQ8 codes without the codes",
@@ -747,6 +769,44 @@ pub struct Segment {
     pub(crate) grown: Option<crate::rows::Rows<u32>>,
 }
 
+/// The codes of `n` rows from the chunks that a host kept and the list of `SQ8_CHUNKS`: the number of chunks, the rows and the CRC32C of
+/// each, and the slot of each row when the rows do not lie in order. A chunk that is not the one that the image was written with is refused.
+fn chunked_codes(
+    list: &[u32],
+    stored: Vec<(Vec<u8>, ChunkTag)>,
+    n: usize,
+    dim: usize,
+    per: usize,
+) -> Result<Rows<i8>, Error> {
+    if per != CHUNK_ROWS && per != GROW_CHUNK_ROWS {
+        return Err(Error::Unsupported(format!(
+            "the codes are kept in chunks of {per} rows, which this build does not know"
+        )));
+    }
+    let wrong = |what: &str| Error::corrupt("SQ8_CHUNKS", what);
+    let count = list.first().map_or(0, |&c| c as usize);
+    if list.is_empty() || count != stored.len() || list.len() < 1 + 2 * count {
+        return Err(wrong("the chunks of codes are not those of the image"));
+    }
+    let (each, slot) = list[1..].split_at(2 * count);
+    let mut chunks = Vec::with_capacity(count);
+    for (of, (bytes, tag)) in each.chunks(2).zip(stored) {
+        let (rows, crc) = (of[0], of[1]);
+        if bytes.len() != rows as usize * dim || crc32c(&bytes) != crc {
+            return Err(wrong("a chunk of codes is not the one of the image"));
+        }
+        let copy = Stored {
+            tag,
+            rows,
+            crc,
+            held: None,
+        };
+        chunks.push((bytes.into_iter().map(|b| b as i8).collect(), copy));
+    }
+    Rows::from_chunks(dim, chunks, slot.to_vec(), n, per)
+        .ok_or_else(|| wrong("a row lies outside the chunks"))
+}
+
 /// Row numbers or offsets as unsigned values, refused when one is not below `limit` (a negative number is above any limit).
 fn below(values: Vec<u32>, limit: usize, name: &str) -> Result<Vec<u32>, Error> {
     match values.iter().find(|&&v| v as usize >= limit) {
@@ -776,7 +836,7 @@ impl Segment {
     pub fn load_with(path: impl AsRef<Path>, order: SumOrder) -> Result<Segment, Error> {
         let path = path.as_ref();
         let mut file = File::open(path).map_err(Error::io(path))?;
-        Segment::read_from(&mut file, path, order, Mapping::Heap, false, false)
+        Segment::read_from(&mut file, path, order, Mapping::Heap, false, false, None)
     }
 
     /// Loads a segment file with its full-precision vectors mapped from the file, not read into memory, as far as `mapping` says. Every
@@ -789,7 +849,7 @@ impl Segment {
     ) -> Result<Segment, Error> {
         let path = path.as_ref();
         let mut file = File::open(path).map_err(Error::io(path))?;
-        Segment::read_from(&mut file, path, order, mapping, false, false)
+        Segment::read_from(&mut file, path, order, mapping, false, false, None)
     }
 
     /// The bytes that this segment owns: the length of every array that it holds (the vectors only when they are on the heap). With the
@@ -862,6 +922,7 @@ impl Segment {
             Mapping::Heap,
             false,
             false,
+            None,
         )
     }
 
@@ -879,6 +940,7 @@ impl Segment {
             Mapping::Heap,
             false,
             true,
+            None,
         )
     }
 
@@ -897,16 +959,19 @@ impl Segment {
             Mapping::Heap,
             hosted,
             false,
+            None,
         )
     }
 
     /// Like `from_image`, and accepts a segment with external vectors (issue #577): a host that keeps the image in its own storage and the
     /// vectors in its own column. A file of a directory never holds one (`load` refuses it), because nothing there could supply the vectors.
+    /// `chunks` are the chunks of codes that the host keeps beside an image of `emit_image_chunked`, in their order (empty for another image).
     #[cfg(feature = "sqlite")]
     pub(crate) fn from_hosted_image(
         image: Vec<u8>,
         path: &Path,
         order: SumOrder,
+        chunks: Vec<(Vec<u8>, ChunkTag)>,
     ) -> Result<Segment, Error> {
         Segment::read_from(
             &mut Cursor::new(image),
@@ -915,6 +980,7 @@ impl Segment {
             Mapping::Heap,
             true,
             false,
+            Some(chunks),
         )
     }
 
@@ -925,6 +991,7 @@ impl Segment {
         mapping: Mapping,
         hosted: bool,
         skip_vectors: bool,
+        stored: Option<Vec<(Vec<u8>, ChunkTag)>>,
     ) -> Result<Segment, Error> {
         let mut info = inspect(file, path)?;
         if info.external && !hosted {
@@ -999,9 +1066,27 @@ impl Segment {
         let up_idx = read_array(f, path, need(UP_IDX)?, i32::from_le_bytes)?;
         let up_off = read_array(f, path, need(UP_OFF)?, u32::from_le_bytes)?;
         let up_edges = read_array(f, path, need(UP_EDGES)?, u32::from_le_bytes)?;
-        let sq8 = match (section(SQ8_CODES), section(SQ8_PARAMS)) {
+        let codes = section(SQ8_CODES).or_else(|| section(SQ8_CHUNKS));
+        let sq8 = match (codes, section(SQ8_PARAMS)) {
             (Some(codes), Some(params)) => {
-                let codes = read_array(f, path, codes, i8::from_le_bytes)?;
+                let codes = if codes.id == SQ8_CHUNKS {
+                    let list = read_array(f, path, codes, u32::from_le_bytes)?;
+                    let stored = stored.ok_or_else(|| {
+                        Error::Unsupported(format!(
+                            "{} holds a segment whose codes are kept beside it by the host",
+                            path.display()
+                        ))
+                    })?;
+                    let per = match section(SQ8_CHUNK_ROWS) {
+                        Some(s) => read_array(f, path, s, u32::from_le_bytes)?
+                            .first()
+                            .map_or(0, |&v| v as usize),
+                        None => CHUNK_ROWS,
+                    };
+                    chunked_codes(&list, stored, n, dim, per)?
+                } else {
+                    Rows::from_vec(dim, read_array(f, path, codes, i8::from_le_bytes)?)
+                };
                 let mut base = read_array(f, path, params, f32::from_le_bytes)?;
                 let mut delta = base.split_off(n);
                 let norm = delta.split_off(n);
@@ -1011,7 +1096,7 @@ impl Segment {
                 };
                 Some(Sq8 {
                     mean,
-                    codes: Rows::from_vec(dim, codes),
+                    codes,
                     base,
                     delta,
                     norm,
@@ -1119,7 +1204,7 @@ impl Segment {
     }
 
     /// Sets the measured effort of the footer and the rows changed since it was measured (issue #810), with the `file_length` that goes with
-    /// them: the count lengthens the footer, and a staged write compares that length with the bytes that it wrote. The only way to set them.
+    /// them: the count lengthens the footer. The only way to set them.
     pub(crate) fn set_measured(&mut self, effort: u32, changed: u32) {
         let info = &mut self.info;
         info.file_length =
@@ -1228,6 +1313,24 @@ impl Segment {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_size_of_chunk_that_is_not_known_is_refused() {
+        use super::{CHUNK_ROWS, Error, GROW_CHUNK_ROWS};
+
+        for per in [0, 1, CHUNK_ROWS + 1, usize::MAX] {
+            assert!(
+                matches!(
+                    super::chunked_codes(&[0], Vec::new(), 0, 4, per),
+                    Err(Error::Unsupported(_))
+                ),
+                "{per}"
+            );
+        }
+        for per in [CHUNK_ROWS, GROW_CHUNK_ROWS] {
+            assert!(super::chunked_codes(&[0], Vec::new(), 0, 4, per).is_ok());
+        }
+    }
+
     use super::{Metric, Segment, SumOrder, VEC16, f16_to_f32, f32_to_f16};
 
     /// every fp16 value widens exactly and rounds back to its own bits (a NaN stays a NaN)

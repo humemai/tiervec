@@ -3,8 +3,10 @@
 # removed on 2026-12-17 (branch java-final), and with it the cross-implementation tests, in which Java wrote files that Rust had to read.
 # The jobs "loom", "shuttle" and "miri" check the write path (issue #426, docs/RUST-WRITE-PATH-DESIGN.md, "Test plan"): loom runs the publish core
 # under every interleaving of a few threads, shuttle runs whole schedules of writers, readers and a reconfigurer at random, and Miri runs the
-# safe core (tail, view, config) and a threaded test for undefined behavior and data races, in four parallel shards of the tests
-# (tail, config and tiered::maintain; tiered::tests; tiered::merge; the rest of tiered), so that every shard stays under the 10 minutes of a pull-request check (issue #614).
+# safe core (tail, view, config) and a threaded test for undefined behavior and data races, in five parallel shards of the tests
+# (tail, config and tiered::maintain; the one test of tiered::tests that splits a seal; the rest of tiered::tests; tiered::merge; the rest of
+# tiered), so that every shard stays within the 10 to 15 minutes of a pull-request check (issue #614). The shard "tiered rest" also checks that
+# the shards together list every test of tail::, config:: and tiered::, each once.
 # The model test (rust/tests/model.rs) runs in "test".
 # Actions are pinned to full commit SHAs (see lint-workflows.yml). The Rust toolchain is the one of rust/rust-toolchain.toml.
 name: Rust
@@ -193,6 +195,74 @@ jobs:
         working-directory: rust
         run: cargo test --release --locked --lib lock
 
+  # The SQLite adapter (#499) on the systems that the job "test" does not cover: a host ships it there. The tests of the adapter only, because
+  # the other tests of the crate do not depend on the feature. "musl" is a static Linux build. It also compiles the adapter with the oldest
+  # rusqlite that rust/Cargo.toml allows. Windows runs the test files one after another for about 13 minutes, so it has two jobs: "slow files" runs
+  # the files of SLOW_FILES and "other files" runs every other sqlite*.rs, so a new file is tested without an edit here.
+  sqlite:
+    name: SQLite adapter (${{ matrix.system }})
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: macOS
+            os: macos-latest
+            target: aarch64-apple-darwin
+          - system: Windows, slow files
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            part: slow
+          - system: Windows, other files
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            part: rest
+          - system: musl
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: rust
+    env:
+      CARGO_BUILD_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          rustup toolchain install
+          rustup target add "$CARGO_BUILD_TARGET"
+          cargo --version
+      - name: C compiler for musl
+        if: matrix.system == 'musl'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Tests of the adapter
+        env:
+          PART: ${{ matrix.part }}
+          SLOW_FILES: sqlite_seal_publish sqlite_stop sqlite_marks sqlite_default_effort
+        run: |
+          set -euo pipefail
+          # a renamed file would move to "other files" without a word
+          for name in $SLOW_FILES; do test -f "tests/$name.rs" || { echo "SLOW_FILES: no tests/$name.rs"; exit 1; }; done
+          tests=()
+          for file in tests/sqlite*.rs; do
+            name="$(basename "$file" .rs)"
+            case " $SLOW_FILES " in *" $name "*) part=slow ;; *) part=rest ;; esac
+            # macOS and musl have no part: they run every file
+            if [ -z "$PART" ] || [ "$PART" = "$part" ]; then tests+=(--test "$name"); fi
+          done
+          cargo test --release --locked -p tiervec --features sqlite-bundled,kill-points "${tests[@]}"
+      - name: The oldest rusqlite
+        if: matrix.system == 'musl'
+        run: |
+          cargo update -p rusqlite --precise 0.43.0
+          cargo check -p tiervec --all-targets --features sqlite-bundled,kill-points
+
   # Issue #426. loom and shuttle replace the primitives of rust/src/sync.rs (RUSTFLAGS selects them), so each has its own target directory and
   # its own build of the crate. Both stay far under the 10 minutes of a pull-request check: the build is most of the time.
   schedules:
@@ -266,8 +336,13 @@ jobs:
           - shard: tail, config, maintain
             filters: "tail:: config:: tiered::maintain::"
             key: tail-config-maintain
+          # two tests take almost all the time of tiered::tests under Miri, a_seal_with_the_outside_slot_splits_at_the_limit (about 9 minutes) and
+          # a_close_at_a_batch_boundary_stops_an_unpaced_seal_and_merge (about 8 minutes), so they run in different shards
+          - shard: tiered seal split
+            filters: "tiered::tests::a_seal_with_the_outside_slot_splits_at_the_limit"
+            key: tiered-seal-split
           - shard: tiered tests
-            filters: "tiered::tests::"
+            filters: "tiered::tests:: --skip tiered::tests::a_seal_with_the_outside_slot_splits_at_the_limit"
             key: tiered-tests
           - shard: tiered merge
             filters: "tiered::merge::"
@@ -303,6 +378,31 @@ jobs:
       - name: Miri sysroot
         working-directory: rust
         run: cargo +"$NIGHTLY" miri setup
+      # The filters above are read from this file. A test of tail::, config:: or tiered:: that no shard or two shards match fails the diff; a filter that matches no test
+      # (a renamed test or module) fails too. It only lists the tests (ignored ones too), in the shortest shard.
+      - name: The shards run every test once
+        if: matrix.key == 'tiered-rest'
+        working-directory: rust
+        run: |
+          set -euo pipefail
+          list() { cargo +"$NIGHTLY" miri test --locked --lib -- --list "$@" </dev/null | sed -n 's/: test$//p'; }
+          list tail:: config:: tiered:: | sort > "$RUNNER_TEMP/whole"
+          : > "$RUNNER_TEMP/parts"
+          while IFS= read -r filters; do
+            read -ra words <<<"$filters"
+            skip=
+            for word in "${words[@]}"; do
+              if [ "$word" = --skip ]; then skip=1
+              elif [ -n "$skip" ]; then skip=
+              else
+                found="$(list "$word")" # on its own line, so that a failed listing stops the step with its own error
+                [ -n "$found" ] || { echo "no test matches: $word"; exit 1; }
+              fi
+            done
+            list "${words[@]}" >>"$RUNNER_TEMP/parts"
+          done < <(sed -n 's/^ *filters: "\(.*\)"$/\1/p' ../.github/workflows/rust.yml)
+          sort "$RUNNER_TEMP/parts" | diff "$RUNNER_TEMP/whole" -
+          echo "$(wc -l <"$RUNNER_TEMP/whole") tests, each in one shard"
       - name: Miri
         working-directory: rust
         env:
@@ -364,16 +464,16 @@ jobs:
   # crate and blocks it. This job always runs and passes when every job above passed or was skipped.
   result:
     name: rust (all)
-    needs: [changes, test, lock, schedules, miri, fuzz]
+    needs: [changes, test, lock, sqlite, schedules, miri, fuzz]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Every Rust job passed or was skipped
         env:
-          RESULTS: ${{ needs.changes.result }} ${{ needs.test.result }} ${{ needs.lock.result }} ${{ needs.schedules.result }} ${{ needs.miri.result }} ${{ needs.fuzz.result }}
+          RESULTS: ${{ needs.changes.result }} ${{ needs.test.result }} ${{ needs.lock.result }} ${{ needs.sqlite.result }} ${{ needs.schedules.result }} ${{ needs.miri.result }} ${{ needs.fuzz.result }}
         run: |
-          echo "changes test lock schedules miri fuzz: $RESULTS"
+          echo "changes test lock sqlite schedules miri fuzz: $RESULTS"
           [ "${RESULTS%% *}" = success ] || exit 1
           for r in $RESULTS; do
             case "$r" in success|skipped) ;; *) exit 1 ;; esac

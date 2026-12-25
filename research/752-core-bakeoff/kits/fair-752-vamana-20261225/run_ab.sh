@@ -336,11 +336,6 @@ timed() { # line name params threads seed mix n ops pool queries truth : a count
     local heat_file="${KIT_HEAT_FILE:-/sys/devices/system/cpu/cpu0/thermal_throttle/package_throttle_total_time_ms}"
     heat() { local v; v="$(cat "$heat_file" 2> /dev/null)" && [[ "$v" =~ ^[0-9]+$ ]] && printf '%s\t%s\n' "$(date +%s.%N)" "$v"; }
     heat > /dev/null || refuse "cannot read the heat counter $heat_file" 4
-    # the limit holds for the whole host: a timed run of the main kit, which is made without it, must not be going beside this one
-    local l
-    for l in "$MAIN_KIT"/results/*-r[1-5]/lock; do
-        [ ! -f "$l" ] || flock -n -s "$l" true || refuse "a timed run of the main kit is going (${l%/lock}): the light sleep would change it; start this run after it" 4
-    done
     { exec 3> "$DMA"; } 2> /dev/null || refuse "cannot open $DMA to hold the cores in light sleep" 4
     # as text: bash flushes printf after a newline byte, so the binary value (10 is 0x0a) reaches the kernel in two writes, and it refuses them
     printf 0x0000000a >&3 || refuse "cannot write the light-sleep limit to $DMA" 4

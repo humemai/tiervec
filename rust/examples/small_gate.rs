@@ -49,7 +49,7 @@ mod gate_common;
 #[cfg(all(unix, not(any(loom, shuttle))))]
 mod gate {
     use std::alloc::{GlobalAlloc, Layout, System};
-    use std::collections::{BTreeMap, HashMap};
+    use std::collections::{BTreeMap, HashMap, HashSet};
     use std::fs::{self, File, OpenOptions};
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::fs::FileExt;
@@ -1305,6 +1305,8 @@ mod gate {
         say("PHASE unload");
         let mut unchanged: [Vec<u64>; 4] = Default::default();
         let mut changed_us: [Vec<u64>; 4] = Default::default();
+        // the collections that gate 4 wrote 5 percent more rows to: not the "one more vector" of the changed figure
+        let mut written_us: [Vec<u64>; 4] = Default::default();
         let mut cold: [Vec<u64>; 4] = Default::default();
         for c in 0..n {
             let t = tiers[c].take().expect("open");
@@ -1314,7 +1316,7 @@ mod gate {
             let took = us(a);
             drop(t); // the release of the memory is not part of the unload that the gate times (checkpoint and close)
             let bucket = if changed[c] {
-                &mut changed_us
+                &mut written_us
             } else {
                 &mut unchanged
             };
@@ -1363,9 +1365,10 @@ mod gate {
             changed_us[size_class(rows[c])].push(took);
         }
         for s in 0..SIZES.len() {
-            let (u, ch, co) = (
+            let (u, ch, wr, co) = (
                 sorted(std::mem::take(&mut unchanged[s])),
                 sorted(std::mem::take(&mut changed_us[s])),
+                sorted(std::mem::take(&mut written_us[s])),
                 sorted(std::mem::take(&mut cold[s])),
             );
             let large = SIZES[s] >= 20000;
@@ -1413,6 +1416,20 @@ mod gate {
                     "7",
                     &format!("unloadUnchangedP99Ms{sz}"),
                     percentile(&u, 0.99) / 1000.0,
+                    bars.d("unload.p99MaxMs"),
+                );
+            }
+            if !wr.is_empty() {
+                le(
+                    "7",
+                    &format!("unloadWrittenP50Ms{sz}"),
+                    percentile(&wr, 0.5) / 1000.0,
+                    bars.d("unload.p50MaxMs"),
+                );
+                le(
+                    "7",
+                    &format!("unloadWrittenP99Ms{sz}"),
+                    percentile(&wr, 0.99) / 1000.0,
                     bars.d("unload.p99MaxMs"),
                 );
             }
@@ -1543,6 +1560,12 @@ mod gate {
         adds: AtomicU64,
         dels: AtomicU64,
         opens: AtomicU64,
+        /// operations that ended after the window: their latency counts, "done of offered" does not count them
+        late_searches: AtomicU64,
+        late_adds: AtomicU64,
+        late_dels: AtomicU64,
+        /// deletes that found no live row: not counted as deletes
+        noop_dels: AtomicU64,
     }
 
     fn lock_poisoned<T>(r: std::sync::LockResult<T>) -> T {
@@ -1698,6 +1721,9 @@ mod gate {
                         self.search_open_small.add(l);
                     }
                     self.searches.fetch_add(1, Ordering::AcqRel);
+                    if Instant::now() > end {
+                        self.late_searches.fetch_add(1, Ordering::AcqRel);
+                    }
                     Ok(())
                 })();
                 if let Err(x) = one {
@@ -1714,6 +1740,8 @@ mod gate {
             let del_period = Duration::from_secs_f64(1.0 / dels_per_sec);
             let start = Instant::now();
             let (mut ia, mut id_) = (0u32, 0u32);
+            // the rows that this thread, the only one that deletes, has deleted: (collection, row)
+            let mut gone: HashSet<(usize, usize)> = HashSet::new();
             while !self.stop.load(Ordering::Acquire) {
                 // two schedules in one thread: whichever operation is due first goes first, each counted from its own scheduled start
                 let (due_add, due_del) = (start + add_period * ia, start + del_period * id_);
@@ -1730,18 +1758,22 @@ mod gate {
                 let c = self.pick(&mut r, active_share);
                 let s = &self.slots[c];
                 let extra = s.extra.load(Ordering::Acquire) as usize;
-                let rid = if is_del {
-                    id(
-                        c,
-                        if extra > 0 {
-                            self.rows[c] + r.next_int_bound(extra as i32) as usize
-                        } else {
-                            r.next_int_bound(self.rows[c] as i32) as usize
-                        },
-                    )
+                let row = if is_del {
+                    // a row that the mixed load added, else one of the first rows; a row that is gone already is passed over, so that the
+                    // delete deletes something
+                    let drawn = if extra > 0 {
+                        self.rows[c] + r.next_int_bound(extra as i32) as usize
+                    } else {
+                        r.next_int_bound(self.rows[c] as i32) as usize
+                    };
+                    let live = |row: usize| !gone.contains(&(c, row));
+                    live_victim(drawn, self.rows[c], extra, live)
+                        .or_else(|| live_victim(drawn, 0, self.rows[c], live))
+                        .unwrap_or(drawn)
                 } else {
-                    id(c, self.rows[c] + extra)
+                    self.rows[c] + extra
                 };
+                let rid = id(c, row);
                 let v = if is_del {
                     None
                 } else {
@@ -1751,25 +1783,33 @@ mod gate {
                 let one = (|| -> Res<()> {
                     let (g, _) = self.acquire(c)?;
                     let t = g.as_ref().expect("open");
+                    // Ok(false): a delete that found no row
                     let res = match &v {
-                        None => t.delete(rid).map(|_| ()).map_err(e),
-                        Some(v) => t.add(rid, v).map_err(e),
+                        None => t.delete(rid).map_err(e),
+                        Some(v) => t.add(rid, v).map(|()| true).map_err(e),
                     };
-                    if res.is_ok() {
+                    if matches!(res, Ok(true)) {
                         if !is_del {
                             s.extra.fetch_add(1, Ordering::AcqRel);
                         }
                         s.dirty.store(true, Ordering::Release);
                     }
                     self.release(c, g);
-                    res?;
+                    if !res? {
+                        self.noop_dels.fetch_add(1, Ordering::AcqRel);
+                        return Ok(());
+                    }
                     let l = us(due);
+                    let late = u64::from(Instant::now() > end);
                     if is_del {
+                        gone.insert((c, row));
                         self.del.add(l);
                         self.dels.fetch_add(1, Ordering::AcqRel);
+                        self.late_dels.fetch_add(late, Ordering::AcqRel);
                     } else {
                         self.add.add(l);
                         self.adds.fetch_add(1, Ordering::AcqRel);
+                        self.late_adds.fetch_add(late, Ordering::AcqRel);
                     }
                     Ok(())
                 })();
@@ -1778,6 +1818,21 @@ mod gate {
                 }
             }
         }
+    }
+
+    /// The first row of `lo..lo + n` that is `live`, looking from `drawn` on and around; none when `drawn` is outside or no row is live.
+    fn live_victim(
+        drawn: usize,
+        lo: usize,
+        n: usize,
+        live: impl Fn(usize) -> bool,
+    ) -> Option<usize> {
+        let from = if (lo..lo + n).contains(&drawn) {
+            drawn - lo
+        } else {
+            0
+        };
+        (0..n).map(|k| lo + (from + k) % n).find(|&row| live(row))
     }
 
     fn sleep_until(due: Instant) {
@@ -1844,6 +1899,10 @@ mod gate {
             adds: AtomicU64::new(0),
             dels: AtomicU64::new(0),
             opens: AtomicU64::new(0),
+            late_searches: AtomicU64::new(0),
+            late_adds: AtomicU64::new(0),
+            late_dels: AtomicU64::new(0),
+            noop_dels: AtomicU64::new(0),
         };
         let end = Instant::now() + Duration::from_secs(seconds);
         std::thread::scope(|sc| {
@@ -1873,13 +1932,17 @@ mod gate {
             m.unload.sorted(),
         );
         info(format!(
-            "SMALLGATE-MIXED seconds={seconds} active={active} searches={} adds={} deletes={} opens={} unloads={} errors={}",
+            "SMALLGATE-MIXED seconds={seconds} active={active} searches={} adds={} deletes={} opens={} unloads={} errors={} lateSearches={} lateAdds={} lateDeletes={} noopDeletes={}",
             m.searches.load(Ordering::Acquire),
             m.adds.load(Ordering::Acquire),
             m.dels.load(Ordering::Acquire),
             m.opens.load(Ordering::Acquire),
             ul.len(),
-            m.errors.load(Ordering::Acquire)
+            m.errors.load(Ordering::Acquire),
+            m.late_searches.load(Ordering::Acquire),
+            m.late_adds.load(Ordering::Acquire),
+            m.late_dels.load(Ordering::Acquire),
+            m.noop_dels.load(Ordering::Acquire)
         ));
         if let Some(x) = m.first_error.lock().unwrap().as_ref() {
             info(format!(
@@ -1971,19 +2034,22 @@ mod gate {
         ge(
             "8",
             "mixedSearchesDoneOfOffered",
-            m.searches.load(Ordering::Acquire) as f64 / (s_per * secs),
+            (m.searches.load(Ordering::Acquire) - m.late_searches.load(Ordering::Acquire)) as f64
+                / (s_per * secs),
             bars.d("mixed.operationsDoneMin"),
         );
         ge(
             "8",
             "mixedAddsDoneOfOffered",
-            m.adds.load(Ordering::Acquire) as f64 / (a_per * secs),
+            (m.adds.load(Ordering::Acquire) - m.late_adds.load(Ordering::Acquire)) as f64
+                / (a_per * secs),
             bars.d("mixed.operationsDoneMin"),
         );
         ge(
             "8",
             "mixedDeletesDoneOfOffered",
-            m.dels.load(Ordering::Acquire) as f64 / (d_per * secs),
+            (m.dels.load(Ordering::Acquire) - m.late_dels.load(Ordering::Acquire)) as f64
+                / (d_per * secs),
             bars.d("mixed.operationsDoneMin"),
         );
         Ok(())
@@ -2047,6 +2113,8 @@ mod gate {
             .append(true)
             .open(&ledger_path)
             .map_err(e)?;
+        // per collection the `high` of the rows that were applied and that no record of the ledger covers yet
+        let mut pending: Vec<Option<usize>> = vec![None; ncol];
         say("READY");
         loop {
             let c = r.next_int_bound(ncol as i32) as usize;
@@ -2074,27 +2142,54 @@ mod gate {
                     .map(|i| id(c, i))
                     .collect();
                 t.apply(&Batch::new(adds, dels)).map_err(e)?;
+                pending[c] = Some(nh);
                 if action < 6 {
                     if crash_rows(c) >= 1000 && r.next_int_bound(4) == 0 {
                         t.seal_now().map_err(e)?;
                     }
                     t.checkpoint(tier_dir(&dir, c)).map_err(e)?;
-                    ledger
-                        .write_all(format!("{c} {nh} {nh}\n").as_bytes())
-                        .map_err(e)?;
-                    st[c] = [nh, nh];
+                    record(&mut ledger, &mut st, &mut pending, c)?;
                 }
             } else {
                 t.checkpoint(tier_dir(&dir, c)).map_err(e)?;
+                record(&mut ledger, &mut st, &mut pending, c)?;
                 t.close();
                 open_tiers.remove(at);
             }
             while open_tiers.len() > 12 {
                 let (victim, v) = open_tiers.remove(0);
                 v.checkpoint(tier_dir(&dir, victim)).map_err(e)?;
+                record(&mut ledger, &mut st, &mut pending, victim)?;
                 v.close();
             }
         }
+    }
+
+    /// After a checkpoint of collection `c` returned: the rows that it covers and no record did, if any, go into the ledger.
+    fn record(
+        ledger: &mut impl Write,
+        st: &mut [[usize; 2]],
+        pending: &mut [Option<usize>],
+        c: usize,
+    ) -> Res<()> {
+        if let Some(nh) = pending[c].take() {
+            ledger
+                .write_all(format!("{c} {nh} {nh}\n").as_bytes())
+                .map_err(e)?;
+            st[c] = [nh, nh];
+        }
+        Ok(())
+    }
+
+    /// Whether `t` holds `rid`. The crate has no lookup of an id, so this is a search that allows that id alone and scans exactly (the
+    /// sample of the scan-first plan is taken before any walk, and every share is at or below 1).
+    fn holds(t: &Tier, rid: i64, q: &[f32], sc: &mut Scratch) -> Res<bool> {
+        let only = |x: i64| x == rid;
+        let p = SearchParams::new(1, 1)
+            .filter(&only)
+            .scan_below(1.0)
+            .walk_first(false);
+        Ok(!search(t, q, &p, sc)?.is_empty())
     }
 
     /// Returns {rows lost, deleted ids returned, collections that did not open} for every collection against the ledger.
@@ -2122,10 +2217,6 @@ mod gate {
                 }
             };
             let base = crash_rows(c);
-            // The crate has no lookup of an id, so a row is looked for by its own vector. `ef` is above every row that the collection can hold
-            // (the rows below `high`, and the 10 of a batch that the kill cut), so the graph search of a sealed segment visits all of its rows
-            // and the flat tail is scanned whole: the row is found when it is there, and its own vector is the nearest point (distance 0).
-            let p = SearchParams::new(K, high.max(base) + 100);
             // everything below the initial rows (never deleted before the first checkpoint) and below high is required, except the deleted kind
             let top = high.max(base);
             let step_req = (top / 200).max(1);
@@ -2133,10 +2224,7 @@ mod gate {
                 if is_deleted_kind(i) {
                     continue;
                 }
-                if !search(&t, &vec(CRASH_KEY + c, i, dim), &p, &mut sc)?
-                    .iter()
-                    .any(|h| h.id == id(c, i))
-                {
+                if !holds(&t, id(c, i), &vec(CRASH_KEY + c, i, dim), &mut sc)? {
                     lost += 1;
                 }
             }
@@ -2146,10 +2234,7 @@ mod gate {
                 if j >= del_high {
                     continue;
                 }
-                deleted += search(&t, &vec(CRASH_KEY + c, j, dim), &p, &mut sc)?
-                    .iter()
-                    .filter(|h| h.id == id(c, j))
-                    .count() as u64;
+                deleted += u64::from(holds(&t, id(c, j), &vec(CRASH_KEY + c, j, dim), &mut sc)?);
             }
             t.close();
         }
@@ -2493,6 +2578,27 @@ mod gate {
                 ex.len() == 5 && ex.contains(&id(2, 7)),
                 "exact finds the row itself"
             );
+        }
+
+        #[test]
+        fn a_delete_takes_a_live_row() {
+            let gone = |row: usize| row != 11 && row != 12;
+            assert_eq!(live_victim(12, 10, 4, gone), Some(13));
+            assert_eq!(live_victim(13, 10, 4, gone), Some(13));
+            assert_eq!(live_victim(11, 10, 3, |row| row == 10), Some(10), "around");
+            assert_eq!(live_victim(10, 10, 4, |_| false), None);
+            assert_eq!(live_victim(3, 10, 0, |_| true), None, "no rows");
+        }
+
+        #[test]
+        fn the_ledger_records_what_a_later_checkpoint_covers() {
+            let (mut out, mut st, mut pending) = (Vec::new(), [[0, 0]; 2], [None, Some(70)]);
+            record(&mut out, &mut st, &mut pending, 0).unwrap();
+            assert!(out.is_empty());
+            record(&mut out, &mut st, &mut pending, 1).unwrap();
+            record(&mut out, &mut st, &mut pending, 1).unwrap();
+            assert_eq!(out, b"1 70 70\n");
+            assert_eq!((st[1], pending[1]), ([70, 70], None));
         }
 
         #[test]

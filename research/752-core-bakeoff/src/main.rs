@@ -6,6 +6,7 @@
 //!   filtered     the stream with every search limited to the rows of one user (humemai/tiervec#800; `gen --layout` first)
 //!   conformance  what an adapter must pass before it may be measured
 //!   caps         print the capabilities of an adapter
+//!   small        many small indexes in one process: `small one|prepare|open` (humemai/tiervec#331)
 //! Options are `--key value`. See README.md.
 #![recursion_limit = "512"]
 mod beside;
@@ -16,6 +17,7 @@ mod ffi;
 mod filtered;
 mod maint;
 mod memstat;
+mod small;
 mod truth;
 
 use bakeoff_stream::Res;
@@ -116,10 +118,12 @@ fn gen_cmd(a: &Args) -> Res<()> {
 }
 
 fn main() {
-    let v: Vec<String> = std::env::args().collect();
+    let mut v: Vec<String> = std::env::args().collect();
     if v.len() < 2 {
-        die("usage: bakeoff gen|run|beside|filtered|conformance|caps --key value ...");
+        die("usage: bakeoff gen|run|beside|filtered|conformance|caps|small --key value ...");
     }
+    // `small` takes a word after it: which of its three phases
+    let phase = (v[1] == "small" && v.len() > 2).then(|| v.remove(2));
     if !v.len().is_multiple_of(2) {
         die("every --key needs a value");
     }
@@ -135,6 +139,7 @@ fn main() {
         "beside" => beside::beside_cmd(&a),
         "filtered" => filtered::filtered_cmd(&a),
         "conformance" => conformance::conformance_cmd(&a),
+        "small" => small::small_cmd(phase.as_deref().unwrap_or_default(), &a),
         "caps" => ffi::Adapter::load(&a.req("adapter"))
             .map(|x| println!("{}", x.caps.raw))
             .map_err(Into::into),

@@ -104,11 +104,17 @@ smoke)
     ;;
 diskann3-fresh-p-r[1-3] | diskann3-reuse-p-r[1-3] | tiervec-fresh-p-r[1-3] | tiervec-reuse-p-r[1-3])
     built; size main
-    [ ! -f "$R/RAN" ] || { echo "already run"; exit 0; }
-    env_txt; rm -f "$R/result.jsonl"
     IFS=- read -r lib form _ <<< "$OUT"
+    # what the run was made with: a diskann3 run does not depend on tiervec's lines
+    V="driver $DRIVER_SHA"
+    [ "$lib" != tiervec ] || V="$V tiervec $TIERVEC_COMMIT $TIERVEC_PARAMS"
+    if [ -f "$R/RAN" ]; then
+        [ "$(tail -n +2 "$R/RAN")" = "$V" ] || fail "results/$OUT was made with another version: move it away first" 4
+        echo "already run"; exit 0
+    fi
+    env_txt; rm -f "$R/result.jsonl"
     run "$lib" "$form" "$OUT" "$R" || fail "run"
-    date -u > "$R/RAN"
+    { date -u; echo "$V"; } > "$R/RAN"
     ;;
 *) fail "unknown label $OUT" 2 ;;
 esac

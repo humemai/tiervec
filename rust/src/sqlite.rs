@@ -1146,6 +1146,8 @@ pub struct SqliteIndex {
     cache: Mutex<HashMap<i64, (i64, Arc<Segment>)>>,
     /// see [`SqliteIndex::set_insert_limit`]
     insert_limit: f64,
+    /// see `REMEAN_SHARE`
+    remean_share: f64,
     /// what the last search read, with the tag of the snapshot it read it in (see `search`)
     kept: Mutex<Option<(Tag, Arc<Snapshot>)>>,
     /// how many searches read a snapshot instead of taking the kept one (for the tests)
@@ -1445,6 +1447,7 @@ impl SqliteIndex {
             stopping: AtomicBool::new(false),
             check_hook: OnceLock::new(),
             insert_limit: DEFAULT_INSERT_LIMIT,
+            remean_share: REMEAN_SHARE,
         })
     }
 
@@ -1596,6 +1599,13 @@ impl SqliteIndex {
     /// `limit` times the rows of its result builds from all rows instead. A setting of this handle, not stored in the database.
     pub fn set_insert_limit(&mut self, limit: f64) {
         self.insert_limit = limit;
+    }
+
+    /// Sets the share at which a build from all rows stops sharing codes and takes new means (`REMEAN_SHARE`; a test and the measurement
+    /// set it): 0 takes new means whenever the mean has moved at all, `f64::INFINITY` never.
+    #[doc(hidden)]
+    pub fn set_remean_share(&mut self, share: f64) {
+        self.remean_share = share;
     }
 
     /// the churn that is stored for segment `seg` (see `CHURN`), 0 for a segment that was built from all its rows
@@ -5149,9 +5159,17 @@ pub struct MergePlan {
     outputs: Vec<MergeOut>,
     /// set when the output is a copy of an input's graph that the other rows were inserted into
     insert: Option<InsertStats>,
+    /// set when the output was built over the codes of an input
+    shared_codes: bool,
 }
 
 impl MergePlan {
+    /// whether the build from all rows shares the codes of an input (issue #747)
+    #[doc(hidden)]
+    pub fn shared_codes(&self) -> bool {
+        self.shared_codes
+    }
+
     /// what the insert merge did, `None` for a build from all rows
     #[doc(hidden)]
     pub fn inserted(&self) -> Option<InsertStats> {
@@ -5188,6 +5206,40 @@ impl MergePlan {
 /// than this share of the rows of the result. See [`SqliteIndex::set_insert_limit`].
 pub const DEFAULT_INSERT_LIMIT: f64 = 1.0;
 
+/// A build from all rows over the codes of an input keeps the mean that they were made with. It reads every row again, and takes new means,
+/// when the mean of the rows of the result has moved away from that mean by more than this share of the spread of the rows: `|d|^2 >
+/// REMEAN_SHARE * E|x - m|^2`, with `m` the kept mean, `d` the mean of `x - m`, both estimated from the codes. That share of the spread is
+/// what a new mean would take off the values that are quantized.
+const REMEAN_SHARE: f64 = 0.05;
+
+/// The share of the spread of the rows about the mean of `seg` that their own mean accounts for (see `REMEAN_SHARE`): the rows of `seg`
+/// that `hidden` does not mark and the `added` rows, from their codes. 0 without centering.
+fn mean_moved(seg: &Segment, hidden: &[u64], added: &HalfRows, dim: usize) -> f64 {
+    let Some(q) = seg.sq8.as_ref().filter(|q| !q.mean.is_empty()) else {
+        return 0.0;
+    };
+    let mut sum = vec![0f64; dim];
+    let (mut squares, mut n) = (0f64, 0usize);
+    let mut row = |codes: &[i8], base: f32, delta: f32| {
+        for (s, &c) in sum.iter_mut().zip(codes) {
+            let x = f64::from(base) + f64::from(delta) * f64::from(c);
+            *s += x;
+            squares += x * x;
+        }
+        n += 1;
+    };
+    for r in (0..seg.info().n).filter(|r| hidden[r >> 6] >> (r & 63) & 1 == 0) {
+        row(q.codes.row(r), q.base[r], q.delta[r]);
+    }
+    for (k, codes) in added.codes.chunks_exact(dim).enumerate() {
+        row(codes, added.base[k], added.delta[k]);
+    }
+    if n == 0 || squares <= 0.0 {
+        return 0.0;
+    }
+    sum.iter().map(|s| s * s).sum::<f64>() / (n as f64 * squares)
+}
+
 /// `seg` of the rows of `<name>_tv_del` that count, per segment made by an insert merge (`id`), the rows hidden and inserted since its graph
 /// was last built from all rows (`ver`). No row of the table with a `seg` below 0 hides anything.
 const CHURN: i64 = -3;
@@ -5201,6 +5253,8 @@ struct InsertBase {
     added: Vec<i64>,
     /// the churn of the result (see `CHURN`)
     churn: u64,
+    /// the graph is not copied: every row is inserted into a new one, over the codes of `segment` (issue #747)
+    fresh: bool,
 }
 
 /// What an insert merge did, for tests and measurements.
@@ -5394,6 +5448,7 @@ impl SqliteIndex {
             inherited,
         } = read;
         if let Some(base) = insert {
+            let shared_codes = base.fresh;
             let (out, stats) = self.build_insert(conn, base, &rows, stored, inherited)?;
             return Ok(Some(MergePlan {
                 source: self.t_vec.clone(),
@@ -5401,7 +5456,8 @@ impl SqliteIndex {
                 inputs,
                 seen,
                 outputs: vec![out],
-                insert: Some(stats),
+                insert: stats,
+                shared_codes,
             }));
         }
         let cap = self.row_cap();
@@ -5551,6 +5607,7 @@ impl SqliteIndex {
             seen,
             outputs,
             insert: None,
+            shared_codes: false,
         }))
     }
 
@@ -5565,12 +5622,13 @@ impl SqliteIndex {
         rows: &[(i64, i64)],
         stored: MergeRows,
         inherited: u32,
-    ) -> Result<(MergeOut, InsertStats)> {
+    ) -> Result<(MergeOut, Option<InsertStats>)> {
         let InsertBase {
             segment,
             hidden,
             added,
             churn,
+            fresh,
         } = base;
         let graph = self.cfg.graph;
         let build = self.build_graph();
@@ -5579,7 +5637,11 @@ impl SqliteIndex {
         let tick = |_: &Pace, _: usize| self.build_tick();
         let stop = self.latched("effort");
         self.check_stop("build")?;
-        let copy = if on_codes {
+        let copy = if fresh {
+            |dim, metric, kernel, p: &crate::config::GraphParams, _: &Segment, _| {
+                GraphBuilder::new(dim, metric, kernel, p)
+            }
+        } else if on_codes {
             GraphBuilder::from_segment_codes
         } else {
             GraphBuilder::from_segment
@@ -5593,18 +5655,31 @@ impl SqliteIndex {
             added.len(),
         )?;
         // the hidden rows leave before the inserts: an added row may be the newer vector of the same id
-        builder.delete_rows(&hidden);
+        if !fresh {
+            builder.delete_rows(&hidden);
+        }
         self.check_stop("build")?;
         let dropped = hidden.iter().map(|b| b.count_ones() as usize).sum();
-        let stats = InsertStats {
+        let stats = (!fresh).then(|| InsertStats {
             kept: segment.ids.len() - dropped,
             dropped,
             added: added.len(),
             churn,
-        };
-        let carried = Some(Carried::over(segment.info(), dropped, added.len()));
-        drop(segment);
+        });
+        let carried = (!fresh).then(|| Carried::over(segment.info(), dropped, added.len()));
         stoppable(match stored {
+            MergeRows::Codes(h) if fresh => builder.add_over_codes(
+                &segment,
+                &hidden,
+                &added,
+                h.codes,
+                h.base,
+                h.delta,
+                h.norm,
+                threads,
+                &mut Pace::new(),
+                &tick,
+            ),
             MergeRows::Codes(h) => builder.add_many_codes(
                 &added,
                 h.codes,
@@ -5625,6 +5700,7 @@ impl SqliteIndex {
             ),
             MergeRows::Half(_) => unreachable!("an insert merge is not planned on fp16 rows"),
         })?;
+        drop(segment);
         self.check_stop("build")?;
         let built = self.finish(builder)?;
         // `rows` is in the order of the ids and holds every row of the graph (`plan_insert`)
@@ -5803,7 +5879,8 @@ impl SqliteIndex {
                 .as_ref()
                 .map_or_else(Vec::new, |q| q.mean.clone())
         });
-        let stored = if self.codes_on_read() {
+        let mut insert = insert;
+        let mut stored = if self.codes_on_read() {
             let means = match kept_mean {
                 Some(mean) => mean,
                 None => self.piece_means(conn, &mut read, read_rows, prec, pieces)?,
@@ -5823,6 +5900,15 @@ impl SqliteIndex {
                 None => MergeRows::F32(self.scan_f32(conn, &mut read, read_rows, prec)?),
             }
         };
+        // the rows have moved away from the mean of the shared codes: every row is read again, and coded about their own mean
+        if let (Some(base), MergeRows::Codes(added)) = (&insert, &stored)
+            && base.fresh
+            && mean_moved(&base.segment, &base.hidden, added, self.dim) > self.remean_share
+        {
+            insert = None;
+            let means = self.piece_means(conn, &mut read, &rows, prec, 1)?;
+            stored = self.scan_codes(conn, &mut read, &rows, prec, means)?;
+        }
         let inherited = idx
             .iter()
             .map(|&i| segments[i].1.info().measured_effort)
@@ -5850,7 +5936,9 @@ impl SqliteIndex {
         hidden: &[(Vec<u64>, usize)],
         rows: &[(i64, i64)],
     ) -> Result<Option<InsertBase>> {
-        if self.cfg.merge_mode != MergeMode::Insert {
+        let copy = self.cfg.merge_mode == MergeMode::Insert;
+        // a build from all rows shares codes over a host column only
+        if !copy && self.host.is_none() {
             return Ok(None);
         }
         let base = largest_of(shapes, idx.iter().copied());
@@ -5891,22 +5979,35 @@ impl SqliteIndex {
             .map(|r| r.0)
             .filter(|id| kept.binary_search(id).is_err())
             .collect();
-        let reuse = Reuse {
-            rows: rows.len(),
-            cap: self.row_cap(),
-            base_rows: shapes[base].n,
-            base_hidden: shapes[base].dead,
-            same_graph: same_graph(segment, &self.cfg.graph),
-            base_churn: self.churn_of(conn, *seg)?,
+        let churn = if copy {
+            let reuse = Reuse {
+                rows: rows.len(),
+                cap: self.row_cap(),
+                base_rows: shapes[base].n,
+                base_hidden: shapes[base].dead,
+                same_graph: same_graph(segment, &self.cfg.graph),
+                base_churn: self.churn_of(conn, *seg)?,
+            };
+            reuse.churn(self.cfg.dead_fraction, self.insert_limit)
+        } else {
+            None
         };
-        let Some(churn) = reuse.churn(self.cfg.dead_fraction, self.insert_limit) else {
+        // else a build from all rows, over the codes of the base when its result is one segment whose codes are of the configured kind
+        let share = self.host.is_some()
+            && rows.len() <= self.row_cap()
+            && segment
+                .sq8
+                .as_ref()
+                .is_some_and(|q| q.mean.is_empty() != self.cfg.graph.centered());
+        if churn.is_none() && !share {
             return Ok(None);
-        };
+        }
         Ok(Some(InsertBase {
             segment: Arc::clone(segment),
             hidden: bits.clone(),
             added,
-            churn,
+            fresh: churn.is_none(),
+            churn: churn.unwrap_or(0),
         }))
     }
 

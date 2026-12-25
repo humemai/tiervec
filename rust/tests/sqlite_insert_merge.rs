@@ -76,8 +76,12 @@ impl World {
     }
 
     fn with_segments(kind: Kind, max_segments: u32) -> World {
+        World::with_mode(kind, max_segments, MergeMode::Insert)
+    }
+
+    fn with_mode(kind: Kind, max_segments: u32, mode: MergeMode) -> World {
         let conn = Connection::open_in_memory().unwrap();
-        let mut cfg = kind.config(MergeMode::Insert);
+        let mut cfg = kind.config(mode);
         cfg.max_segments = max_segments;
         let ix = if kind.hosted() {
             conn.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)")
@@ -576,4 +580,54 @@ fn an_insert_merge_of_a_codes_only_index_measures_its_effort() {
         )
         .unwrap();
     assert_eq!(hits[0].id, 52_500);
+}
+
+/// A build from all rows over a host column shares the codes of the largest input and keeps their mean, so that the codes are never held
+/// twice (issue #747). Rows that moved away from that mean send the merge to a read of all rows and new means.
+#[test]
+fn a_build_from_all_rows_shares_the_codes_until_the_mean_moves() {
+    for kind in [Kind::Host, Kind::HostCodes] {
+        let mut w = World::with_mode(kind, 1, MergeMode::Rebuild);
+        for id in 0..600 {
+            w.put(id, id as u64);
+        }
+        assert!(w.ix.seal(&w.conn).unwrap());
+        for id in 600..700 {
+            w.put(id, id as u64);
+        }
+        for id in (0..700).step_by(11) {
+            w.remove(id);
+        }
+        for id in (1..700).step_by(13) {
+            if w.live.contains_key(&id) {
+                w.put(id, id as u64 + 10_000);
+            }
+        }
+        assert!(w.ix.seal(&w.conn).unwrap());
+        let plan = w.ix.prepare_merge(&w.conn, true).unwrap().unwrap();
+        assert!(plan.shared_codes(), "{kind:?}");
+        assert_eq!(plan.inserted(), None);
+        assert!(w.ix.publish_merge(&w.conn, &plan).unwrap());
+        w.check();
+    }
+
+    let mut w = World::with_mode(Kind::HostCodes, 1, MergeMode::Rebuild);
+    for id in 0..600 {
+        w.put(id, id as u64);
+    }
+    assert!(w.ix.seal(&w.conn).unwrap());
+    // a stream that moved: every new row lies around another point
+    for id in 600..900i64 {
+        let v: Vec<f32> = vector(id as u64).iter().map(|x| x + 1.0).collect();
+        w.conn
+            .execute(
+                "INSERT INTO h (id, v) VALUES (?1, ?2)",
+                rusqlite::params![id, blob(&v)],
+            )
+            .unwrap();
+    }
+    assert!(w.ix.seal(&w.conn).unwrap());
+    let plan = w.ix.prepare_merge(&w.conn, true).unwrap().unwrap();
+    assert!(!plan.shared_codes(), "the mean moved");
+    assert!(w.ix.publish_merge(&w.conn, &plan).unwrap());
 }

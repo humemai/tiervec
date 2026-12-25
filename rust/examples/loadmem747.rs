@@ -8,6 +8,8 @@
 //! ... --op rebuild --db X.db      (deletes 1 row in 20, then merges; `--insert 1` merges by insert, not by a new build)
 //! ... `--cap N` on `load` and `rebuild` caps the rows of a segment
 //! ... --op held --db X.db         (what a new handle holds after 100 searches)
+//! ... --op drift --base B.bin --queries Q.bin --rows 100000 --db Y.db [--remean X]
+//!     (half of the rows of one topic are sealed, the rows that move away from it follow; one forced merge; recall)
 //! ... --op intx --db X.db --cache MIB   (times a publish inside a host transaction, then rolls it back)
 //! ... --op oneshot --base B.bin --rows 300000 --cache MIB --db Y.db
 //!     (inserts and indexes in one process, as a host does; Y.db is removed before and after)
@@ -565,6 +567,73 @@ fn oneshot(o: &HashMap<String, String>) -> Res<()> {
     Ok(())
 }
 
+/// A stream that moves to new topics: the rows are taken in the order of their cosine to the first one. The nearer half is sealed, the
+/// farther half follows, and one forced merge makes the segment that is measured, with shared codes and the kept mean unless `--remean`
+/// (the share of `set_remean_share`) says otherwise.
+fn drift(o: &HashMap<String, String>) -> Res<()> {
+    let db = o["db"].clone();
+    let rows: usize = o["rows"].parse()?;
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{db}{suffix}"));
+    }
+    let mut base = fbin(&o["base"])?;
+    let dim = base.dim;
+    let mut bytes = Vec::new();
+    let mut all: Vec<Vec<f32>> = (0..rows)
+        .map(|_| base.row(&mut bytes))
+        .collect::<Res<_>>()?;
+    let first = unit(&all[0]);
+    all.sort_by_cached_key(|v| std::cmp::Reverse((dot(&unit(v), &first) * 1e6) as i64));
+    let conn = open(&db)?;
+    conn.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)")?;
+    let mut cfg = config(4);
+    cfg.tail_limit = 2000;
+    let mut ix = SqliteIndex::create_over(&conn, "x", "h", "v", dim, Metric::Cosine, cfg)?;
+    if let Some(share) = o.get("remean") {
+        ix.set_remean_share(share.parse()?);
+    }
+    for (from, to) in [(0, rows / 2), (rows / 2, rows)] {
+        conn.execute_batch("BEGIN")?;
+        for (id, v) in all.iter().enumerate().take(to).skip(from) {
+            let blob: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
+            conn.execute(
+                "INSERT INTO h VALUES (?1, ?2)",
+                rusqlite::params![id as i64, blob],
+            )?;
+        }
+        conn.execute_batch("COMMIT")?;
+        ix.seal(&conn)?;
+    }
+    let plan = ix.prepare_merge(&conn, true)?.ok_or("nothing to merge")?;
+    println!("SHARED_CODES {}", plan.shared_codes());
+    ix.publish_merge(&conn, &plan)?;
+    // half of the queries are rows of the new topics, each without itself among the answers
+    let mut scratch = Scratch::new();
+    let units: Vec<Vec<f32>> = all.iter().map(|v| unit(v)).collect();
+    let asked: Vec<usize> = (0..500).map(|k| rows / 2 + k * (rows / 2) / 500).collect();
+    for ef in [40, 80, 160] {
+        let mut hit = 0;
+        for &q in &asked {
+            let mut exact: Vec<(f32, usize)> = units
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| i != q)
+                .map(|(i, v)| (dot(v, &units[q]), i))
+                .collect();
+            exact.select_nth_unstable_by(9, |a, b| b.0.total_cmp(&a.0));
+            let got = ix.search(&conn, &all[q], &SearchParams::new(11, ef), &mut scratch)?;
+            hit += got
+                .iter()
+                .filter(|h| h.id != q as i64)
+                .take(10)
+                .filter(|h| exact[..10].iter().any(|e| e.1 == h.id as usize))
+                .count();
+        }
+        println!("RECALL10_EF{ef} {:.4}", hit as f64 / 5000.0);
+    }
+    Ok(())
+}
+
 fn main() -> Res<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut o = HashMap::new();
@@ -581,6 +650,7 @@ fn main() -> Res<()> {
         Some("held") => held(&o),
         Some("oneshot") => oneshot(&o),
         Some("intx") => intx(&o),
-        _ => Err("--op prepare|load|rebuild|held|oneshot|intx".into()),
+        Some("drift") => drift(&o),
+        _ => Err("--op prepare|load|rebuild|held|oneshot|intx|drift".into()),
     }
 }

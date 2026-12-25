@@ -446,7 +446,9 @@ mod sqlite {
                 let mut seen = Vec::new();
                 for host in [false, true] {
                     let conn = Connection::open_in_memory().unwrap();
-                    let ix = create(&conn, host, metric, cfg.clone());
+                    let mut ix = create(&conn, host, metric, cfg.clone());
+                    // a build from all rows over a host column takes new means, as one over own vectors does (else it shares the codes)
+                    ix.set_remean_share(0.0);
                     for id in 0..600 {
                         put(&conn, &ix, host, id, &vector(id));
                     }
@@ -502,7 +504,9 @@ mod sqlite {
         let mut seen = Vec::new();
         for host in [false, true] {
             let conn = Connection::open_in_memory().unwrap();
-            let ix = create(&conn, host, Metric::Cosine, cfg.clone());
+            let mut ix = create(&conn, host, Metric::Cosine, cfg.clone());
+            // a build from all rows over a host column takes new means, as one over own vectors does (else it shares the codes)
+            ix.set_remean_share(0.0);
             for batch in 0..3 {
                 for id in batch * 300..(batch + 1) * 300 {
                     put(&conn, &ix, host, id, &vector(id));

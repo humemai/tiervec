@@ -39,7 +39,8 @@ const WARM_MIN: usize = 4;
 const WARM_FAR: usize = 10;
 
 /// What a merge by insertion knows of the rows that it adds: the neighbors that each had in the graph of its own segment, as ordinals of this
-/// builder. The layer 0 walk of such a row starts from them too, with a smaller beam: they lie near the row already.
+/// builder. The layer 0 walk of such a row starts from them too, and with `WARM_MIN` of them in the graph takes a smaller beam, since they lie
+/// near the row already; not for a row that lies apart from the graph (`GraphBuilder::lies_apart`), which is inserted without them.
 struct Warm {
     /// the ordinal of the first row that has a list
     from: usize,

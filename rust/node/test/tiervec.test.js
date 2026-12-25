@@ -236,6 +236,26 @@ test('tier: the worker seals a full tail without sealNow', async () => {
   assert.notEqual(tier.health(), 'failed'); // a worker stopped by close is not a failure
 });
 
+test('tier: close stops a running merge and then frees the directory', async () => {
+  const dir = path.join(tmp(), 'index');
+  // at 100 rows a second, the merge of the 4,000 rows takes about 40 seconds
+  const tier = TieredIndex.create(8, 'dot', { maxSegments: '1', mergeRatePerSec: '100', tailAgeMs: '0', tailLimit: '100000' });
+  for (let i = 0; i < 2000; i++) tier.add(i, vec(1, i, 8));
+  assert.equal(tier.sealNow(), true);
+  tier.checkpoint(dir);
+  for (let i = 2000; i < 4000; i++) tier.add(i, vec(1, i, 8));
+  assert.equal(tier.sealNow(), true);
+  await new Promise((done) => setTimeout(done, 1000)); // the worker has started the merge
+  assert.equal(tier.metrics()['tiervec.merges'], 0);
+  assert.throws(() => TieredIndex.open(dir), /lock|held|another/i);
+  const start = Date.now();
+  tier.close();
+  assert.ok(Date.now() - start < 10000, `close took ${Date.now() - start} ms`);
+  const again = TieredIndex.open(dir);
+  assert.equal(again.size, 2000);
+  again.close();
+});
+
 test('tier: an opened tier has a worker too', async () => {
   const dir = path.join(tmp(), 'index');
   const first = TieredIndex.create(8, 'dot', SEAL_CFG);

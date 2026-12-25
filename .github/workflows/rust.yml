@@ -3,8 +3,10 @@
 # removed on 2026-12-17 (branch java-final), and with it the cross-implementation tests, in which Java wrote files that Rust had to read.
 # The jobs "loom", "shuttle" and "miri" check the write path (issue #426, docs/RUST-WRITE-PATH-DESIGN.md, "Test plan"): loom runs the publish core
 # under every interleaving of a few threads, shuttle runs whole schedules of writers, readers and a reconfigurer at random, and Miri runs the
-# safe core (tail, view, config) and a threaded test for undefined behavior and data races, in four parallel shards of the tests
-# (tail, config and tiered::maintain; tiered::tests; tiered::merge; the rest of tiered), so that every shard stays under the 10 minutes of a pull-request check (issue #614).
+# safe core (tail, view, config) and a threaded test for undefined behavior and data races, in five parallel shards of the tests
+# (tail, config and tiered::maintain; the one test of tiered::tests that splits a seal; the rest of tiered::tests; tiered::merge; the rest of
+# tiered), so that every shard stays within the 10 to 15 minutes of a pull-request check (issue #614). The shard "tiered rest" also checks that
+# the shards together list every test of tail::, config:: and tiered::, each once.
 # The model test (rust/tests/model.rs) runs in "test".
 # Actions are pinned to full commit SHAs (see lint-workflows.yml). The Rust toolchain is the one of rust/rust-toolchain.toml.
 name: Rust
@@ -334,8 +336,13 @@ jobs:
           - shard: tail, config, maintain
             filters: "tail:: config:: tiered::maintain::"
             key: tail-config-maintain
+          # two tests take almost all the time of tiered::tests under Miri, a_seal_with_the_outside_slot_splits_at_the_limit (about 9 minutes) and
+          # a_close_at_a_batch_boundary_stops_an_unpaced_seal_and_merge (about 8 minutes), so they run in different shards
+          - shard: tiered seal split
+            filters: "tiered::tests::a_seal_with_the_outside_slot_splits_at_the_limit"
+            key: tiered-seal-split
           - shard: tiered tests
-            filters: "tiered::tests::"
+            filters: "tiered::tests:: --skip tiered::tests::a_seal_with_the_outside_slot_splits_at_the_limit"
             key: tiered-tests
           - shard: tiered merge
             filters: "tiered::merge::"
@@ -371,6 +378,31 @@ jobs:
       - name: Miri sysroot
         working-directory: rust
         run: cargo +"$NIGHTLY" miri setup
+      # The filters above are read from this file. A test of tail::, config:: or tiered:: that no shard or two shards match fails the diff; a filter that matches no test
+      # (a renamed test or module) fails too. It only lists the tests (ignored ones too), in the shortest shard.
+      - name: The shards run every test once
+        if: matrix.key == 'tiered-rest'
+        working-directory: rust
+        run: |
+          set -euo pipefail
+          list() { cargo +"$NIGHTLY" miri test --locked --lib -- --list "$@" </dev/null | sed -n 's/: test$//p'; }
+          list tail:: config:: tiered:: | sort > "$RUNNER_TEMP/whole"
+          : > "$RUNNER_TEMP/parts"
+          while IFS= read -r filters; do
+            read -ra words <<<"$filters"
+            skip=
+            for word in "${words[@]}"; do
+              if [ "$word" = --skip ]; then skip=1
+              elif [ -n "$skip" ]; then skip=
+              else
+                found="$(list "$word")" # on its own line, so that a failed listing stops the step with its own error
+                [ -n "$found" ] || { echo "no test matches: $word"; exit 1; }
+              fi
+            done
+            list "${words[@]}" >>"$RUNNER_TEMP/parts"
+          done < <(sed -n 's/^ *filters: "\(.*\)"$/\1/p' ../.github/workflows/rust.yml)
+          sort "$RUNNER_TEMP/parts" | diff "$RUNNER_TEMP/whole" -
+          echo "$(wc -l <"$RUNNER_TEMP/whole") tests, each in one shard"
       - name: Miri
         working-directory: rust
         env:

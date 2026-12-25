@@ -1,7 +1,7 @@
 [package]
 name = "tiervec"
 version = "0.0.0"
-description = "Tiered vector index: read, search and write the segment files that the Java library tiervec shares"
+description = "Tiered vector index: an in-memory tail and sealed graph segments, with updates, deletes, and crash-safe persistence"
 edition = "2024"
 rust-version = "1.98"
 license = "Apache-2.0"

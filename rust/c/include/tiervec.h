@@ -240,9 +240,8 @@ int32_t tv_tier_seal_now(struct TvTier *h,
 int32_t tv_tier_merge_now(struct TvTier *h,
                           bool *merged);
 
-// Writes a generation to `dir` (segments, hidden rows, tail, manifest) that the Java build can open.
-int32_t tv_tier_checkpoint(struct TvTier *h,
-                           const char *dir);
+// Writes a generation to `dir` (segments, hidden rows, tail, manifest).
+int32_t tv_tier_checkpoint(struct TvTier *h, const char *dir);
 
 // The number of live vectors (0 for a null handle).
 size_t tv_tier_len(const struct TvTier *h);

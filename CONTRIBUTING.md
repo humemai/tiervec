@@ -6,7 +6,7 @@ tiervec is a Rust library of vector-index algorithms that is meant to run inside
 
 tiervec is licensed under the [Apache License 2.0](LICENSE). When you submit a contribution, you agree that it is licensed under the same terms (Section 5 of the licence). You keep your copyright. There is no separate contributor agreement.
 
-Do not copy code or text into the repository unless its licence is compatible with Apache 2.0. Papers and libraries that the work builds on are listed in [THIRD_PARTY.md](THIRD_PARTY.md). The library has no run-time dependencies, and a new one needs a strong reason.
+Do not copy code or text into the repository unless its licence is compatible with Apache 2.0. Papers and libraries that the work builds on are listed in [THIRD_PARTY.md](THIRD_PARTY.md). The library has few run-time dependencies (`memmap2`, `sha2`, `arc-swap`, `libc` on Unix, `windows-sys` on Windows, and `rusqlite` with the `sqlite` feature), and a new one needs a strong reason.
 
 ## Before you start
 

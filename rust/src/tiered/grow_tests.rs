@@ -684,3 +684,59 @@ fn a_flat_graph_with_pruned_lists_grows() {
     let r = recall(&s.t, &s.live, 96);
     assert!(r > 0.95, "recall {r}");
 }
+
+/// the research switches of a growth (tiervec#752): a stream of adds, replaced rows and deletes under `set`; returns the recall and the
+/// layer 0 lists of the grown segment
+fn grown_under(set: crate::grow::Research, flat: bool) -> (f64, Vec<Vec<u32>>) {
+    crate::grow::FORCED.set(Some(set));
+    let mut c = config();
+    c.graph.flat = flat;
+    c.graph.pruned_degree = 14;
+    c.graph.alpha = 1.1;
+    let mut s = Stream::new(c, 2000);
+    for round in 0..6 {
+        for i in 0..200 {
+            s.delete(round * 300 + i);
+        }
+        for i in 0..100 {
+            s.put(1000 + round * 100 + i);
+        }
+        s.adds(300);
+        assert!(s.t.seal_now().unwrap());
+    }
+    let found = recall(&s.t, &s.live, 64);
+    let part = Arc::clone(&lock(&s.t.write).segs[0]);
+    let seg = &part.segment;
+    let lists = (0..seg.info().n).map(|r| seg.links0(r).to_vec()).collect();
+    crate::grow::FORCED.set(None);
+    s.t.close();
+    (found, lists)
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn the_growth_switches_keep_recall_and_the_kept_in_degree_keeps_the_graph() {
+    use crate::grow::Research;
+    let off = Research::default();
+    for flat in [false, true] {
+        let (base, lists) = grown_under(off, flat);
+        let (_, same) = grown_under(Research { indeg: true, ..off }, flat);
+        assert!(
+            same == lists,
+            "the kept in-degree changed a list (flat {flat})"
+        );
+        let all = Research {
+            codes: true,
+            indeg: true,
+            entry: true,
+            int8_walk: true,
+        };
+        let (found, _) = grown_under(all, flat);
+        assert!(
+            found >= base - 0.02,
+            "recall {found} against {base} (flat {flat})"
+        );
+        // one thread: the same growths give the same graph
+        assert!(grown_under(all, flat).1 == grown_under(all, flat).1);
+    }
+}

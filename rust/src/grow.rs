@@ -18,6 +18,7 @@ use std::collections::{BinaryHeap, HashMap};
 use crate::build::{counted, level_of};
 use crate::error::Error;
 use crate::graph::{self, Scratch, SearchParams};
+use crate::phase::{Part, enter};
 use crate::rows::{GROW_CHUNK_ROWS, Rows};
 use crate::segment::{Metric, Segment, Sq8};
 use crate::sq8mean::{MeanSum, quantize_about};
@@ -42,7 +43,125 @@ pub(crate) fn takes(seg: &Segment) -> bool {
 const ENTRY_SAMPLE: usize = 2048;
 
 /// the rows of a segment as construction reads them, decoded once per step
-struct Decoded(HashMap<u32, Arc<[f32]>>);
+struct Decoded {
+    rows: HashMap<u32, Arc<[f32]>>,
+    /// research (`Research::codes`): the distance of two rows from their codes, so that no row is decoded for it
+    codes: Option<Codes>,
+}
+
+/// Research switches of a growth (tiervec#752), each off unless its environment variable is set and not `0`.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Research {
+    /// `TV_GROW_CODES`: the distance of two rows comes from their int8 codes, so that no row is decoded to choose or prune links
+    pub(crate) codes: bool,
+    /// `TV_GROW_INDEG`: the count of the links that lead to each row is kept from growth to growth (the same graph)
+    pub(crate) indeg: bool,
+    /// `TV_GROW_ENTRY`: the entry of a flat graph stays while it is visible and has a link, and until 4,096 more rows have come
+    pub(crate) entry: bool,
+    /// `TV_GROW_INT8WALK`: the insert walks read the int8 codes and not the 1-bit records
+    pub(crate) int8_walk: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// a test sets the switches of the growths of its thread here
+    pub(crate) static FORCED: std::cell::Cell<Option<Research>> = const { std::cell::Cell::new(None) };
+}
+
+impl Research {
+    fn current() -> Research {
+        #[cfg(test)]
+        if let Some(forced) = FORCED.get() {
+            return forced;
+        }
+        let on = |name: &str| std::env::var_os(name).is_some_and(|v| v != "0");
+        Research {
+            codes: on("TV_GROW_CODES"),
+            indeg: on("TV_GROW_INDEG"),
+            entry: on("TV_GROW_ENTRY"),
+            int8_walk: on("TV_GROW_INT8WALK"),
+        }
+    }
+}
+
+/// The symmetric distance of two rows of codes, as a build of codes takes it (`GraphBuilder::sym`): the int8 dot of the codes and a few
+/// numbers of each row, which give the dot of the two decoded rows.
+struct Codes {
+    kernel: crate::quantkernel::QuantKernel,
+    mean_norm: f64,
+    /// of the rows met so far: the sum of the codes, and the dot of the decoded row with the mean
+    of: HashMap<u32, (i32, f64), std::hash::BuildHasherDefault<RowHash>>,
+}
+
+/// a row number times a large odd constant: the keys are row numbers
+#[derive(Default)]
+struct RowHash(u64);
+
+impl std::hash::Hasher for RowHash {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u32(u32::from(b));
+        }
+    }
+    fn write_u32(&mut self, x: u32) {
+        self.0 = (self.0.rotate_left(32) ^ u64::from(x)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
+
+impl Codes {
+    fn new(seg: &Segment) -> Option<Codes> {
+        let q = seg.sq8.as_ref()?;
+        Some(Codes {
+            kernel: crate::quantkernel::QuantKernel::detect(),
+            mean_norm: q.mean.iter().map(|&m| f64::from(m) * f64::from(m)).sum(),
+            of: HashMap::default(),
+        })
+    }
+
+    fn of(&mut self, q: &Sq8, row: u32) -> (i32, f64) {
+        *self.of.entry(row).or_insert_with(|| {
+            let codes = q.codes.row(row as usize);
+            let (base, delta) = (
+                f64::from(q.base[row as usize]),
+                f64::from(q.delta[row as usize]),
+            );
+            let sum = codes.iter().map(|&c| i32::from(c)).sum();
+            let shift = codes
+                .iter()
+                .zip(&q.mean)
+                .map(|(&c, &m)| (base + delta * f64::from(c)) * f64::from(m))
+                .sum();
+            (sum, shift)
+        })
+    }
+
+    fn distance(&mut self, seg: &Segment, a: u32, b: u32) -> f32 {
+        counted(1);
+        let q = seg.sq8.as_ref().expect("a segment that grows has codes");
+        let ((sa, ha), (sb, hb)) = (self.of(q, a), self.of(q, b));
+        let (ai, bi) = (a as usize, b as usize);
+        let (ra, rb) = (q.codes.row(ai), q.codes.row(bi));
+        let dot = f64::from((self.kernel.dot_i8)(ra, rb));
+        let (b1, d1) = (f64::from(q.base[ai]), f64::from(q.delta[ai]));
+        let (b2, d2) = (f64::from(q.base[bi]), f64::from(q.delta[bi]));
+        let mut dv = seg.info.dim as f64 * b1 * b2
+            + b1 * d2 * f64::from(sb)
+            + b2 * d1 * f64::from(sa)
+            + d1 * d2 * dot;
+        if !q.mean.is_empty() && seg.info.metric != Metric::L2 {
+            dv += ha + hb + self.mean_norm;
+        }
+        let dv = dv as f32;
+        match seg.info.metric {
+            Metric::L2 => q.norm[ai] - 2.0 * dv + q.norm[bi],
+            Metric::Cosine => 1.0 - dv,
+            Metric::Dot => -dv,
+        }
+    }
+}
 
 /// the most rows that the cache of a growth holds; a growth that filled it would else hold much of the graph as fp32
 const DECODED_ROWS: usize = 8192;
@@ -50,14 +169,23 @@ const DECODED_ROWS: usize = 8192;
 impl Decoded {
     /// between two rows of a growth
     fn trim(&mut self) {
-        if self.0.len() > DECODED_ROWS {
-            self.0.clear();
+        if self.rows.len() > DECODED_ROWS {
+            self.rows.clear();
         }
+    }
+
+    /// the distance of row `a` to row `b`
+    fn between(&mut self, seg: &Segment, a: u32, b: u32) -> f32 {
+        if let Some(codes) = &mut self.codes {
+            return codes.distance(seg, a, b);
+        }
+        let (va, vb) = (self.get(seg, a), self.get(seg, b));
+        distance(seg, &va, &vb)
     }
 
     fn get(&mut self, seg: &Segment, row: u32) -> Arc<[f32]> {
         Arc::clone(
-            self.0
+            self.rows
                 .entry(row)
                 .or_insert_with(|| seg.row_vector(row as usize).into_owned().into()),
         )
@@ -73,11 +201,11 @@ fn distance(seg: &Segment, a: &[f32], b: &[f32]) -> f32 {
     }
 }
 
-/// the rows of `of` by their distance to `from`, nearest first
-fn ranked(seg: &Segment, cache: &mut Decoded, from: &[f32], of: &[u32]) -> Vec<(f32, u32)> {
+/// the rows of `of` by their distance to row `from`, nearest first
+fn ranked(seg: &Segment, cache: &mut Decoded, from: u32, of: &[u32]) -> Vec<(f32, u32)> {
     let mut near: Vec<(f32, u32)> = of
         .iter()
-        .map(|&x| (distance(seg, from, &cache.get(seg, x)), x))
+        .map(|&x| (cache.between(seg, from, x), x))
         .collect();
     near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     near
@@ -96,16 +224,15 @@ fn select(
     let alpha = seg.info.alpha;
     let two = alpha > 1.0;
     let scaled = |d: f32| if d >= 0.0 { d * alpha } else { d };
-    let mut taken: Vec<(u32, Arc<[f32]>)> = Vec::with_capacity(max);
+    let mut taken: Vec<u32> = Vec::with_capacity(max);
     let mut later: Vec<(f32, u32)> = Vec::new();
     for &(d, row) in near {
         if taken.len() >= max {
             break;
         }
-        let v = cache.get(seg, row);
         let (mut ok, mut maybe) = (true, two);
-        for (_, s) in &taken {
-            let between = distance(seg, &v, s);
+        for &s in &taken {
+            let between = cache.between(seg, row, s);
             if scaled(between) <= d {
                 (ok, maybe) = (false, false);
                 break;
@@ -115,7 +242,7 @@ fn select(
             }
         }
         if ok {
-            taken.push((row, v));
+            taken.push(row);
         } else if maybe {
             later.push((d, row));
         }
@@ -125,15 +252,14 @@ fn select(
         if taken.len() >= max {
             break;
         }
-        let v = cache.get(seg, row);
         if taken[first..]
             .iter()
-            .all(|(_, s)| scaled(distance(seg, &v, s)) > d)
+            .all(|&s| scaled(cache.between(seg, row, s)) > d)
         {
-            taken.push((row, v));
+            taken.push(row);
         }
     }
-    let mut out: Vec<u32> = taken.into_iter().map(|(row, _)| row).collect();
+    let mut out: Vec<u32> = taken;
     if fill {
         for &(_, row) in near {
             if out.len() >= max {
@@ -220,7 +346,27 @@ impl Segment {
         }
     }
 
+    /// the layer 0 links that lead to each row
+    fn count_indeg(&self) -> Vec<u32> {
+        let mut indeg = vec![0u32; self.info.n];
+        for r in 0..self.info.n {
+            for &x in self.links0(r) {
+                indeg[x as usize] += 1;
+            }
+        }
+        indeg
+    }
+
     fn set_links0(&mut self, r: u32, list: &[u32]) {
+        if let Some(mut indeg) = self.indeg.take() {
+            for &x in self.links0(r as usize) {
+                indeg[x as usize] -= 1;
+            }
+            for &x in list {
+                indeg[x as usize] += 1;
+            }
+            self.indeg = Some(indeg);
+        }
         let slot = self
             .grown
             .as_mut()
@@ -325,8 +471,8 @@ impl Segment {
         let mut list = self.list(x, l).to_vec();
         list.push(o);
         if list.len() > max {
-            let from = cache.get(self, x);
-            let near = ranked(self, cache, &from, &list);
+            crate::phase::count(4, 1);
+            let near = ranked(self, cache, x, &list);
             list = if l == 0 && pruned > 0 {
                 // the rule of DiskANN: back to fewer links than the cap, so that the next back links append with no prune
                 select(self, cache, &near, pruned.min(max), false)
@@ -418,6 +564,7 @@ impl Segment {
             one_bit: Cell::new(Arc::new(None)),
             dropped_code_bytes: self.dropped_code_bytes,
             grown: Some(links),
+            indeg: self.indeg.clone(),
         })
     }
 
@@ -450,6 +597,9 @@ impl Segment {
             }
             q.codes.push_zeroed();
             links.push_zeroed();
+        }
+        if let Some(indeg) = &mut self.indeg {
+            indeg.resize(end, 0);
         }
     }
 
@@ -551,12 +701,11 @@ impl Segment {
         params: &SearchParams<'_>,
     ) {
         let n = self.info.n;
-        let mut indeg = vec![0u32; n];
-        for r in 0..n {
-            for &x in self.links0(r) {
-                indeg[x as usize] += 1;
-            }
-        }
+        let mut indeg = match &self.indeg {
+            Some(kept) => kept.clone(),
+            None => self.count_indeg(),
+        };
+        debug_assert_eq!(indeg, self.count_indeg());
         let max = 2 * self.info.m as usize;
         let entry = self.info.entry_row;
         for row in 0..n {
@@ -580,15 +729,16 @@ impl Segment {
                     .find(|&x| x != row)
                     .map(|x| x as u32)
             } else {
-                ranked(self, cache, &from, own).first().map(|&(_, x)| x)
+                ranked(self, cache, row as u32, own)
+                    .first()
+                    .map(|&(_, x)| x)
             };
             let Some(x) = near else { continue };
             let mut list = self.links0(x as usize).to_vec();
             if list.len() < max {
                 list.push(row as u32);
             } else {
-                let at = cache.get(self, x);
-                let farthest = ranked(self, cache, &at, &list)
+                let farthest = ranked(self, cache, x, &list)
                     .into_iter()
                     .rev()
                     .find(|&(_, y)| indeg[y as usize] > 1);
@@ -655,7 +805,14 @@ impl Segment {
                 }
             }
         }
+        let part = enter(Part::Copy);
+        let research = Research::current();
         let mut out = self.extended(end)?;
+        if research.indeg && out.indeg.is_none() {
+            out.indeg = Some(out.count_indeg());
+        }
+        drop(part);
+        let part = enter(Part::Encode);
         let q_out = out.sq8.as_mut().expect("takes");
         for (&(id, ver, v), &r) in added.iter().zip(&at) {
             let r = r as usize;
@@ -670,13 +827,22 @@ impl Segment {
         }
         out.index_new_rows(n);
         // the records of the base, with those of the rows that are written: the walks below then take them, as a search does
+        // research (`Research::int8_walk`): they are put on the grown segment after the walks, which then take the int8 codes
+        let mut later = None;
         if let (Some(records), Some(q)) = (records, &out.sq8) {
             let mut changed = reused.clone();
             changed.extend(n as u32..end as u32);
             if let Some(records) = records.regrown(q, out.info.metric, &changed) {
-                out.one_bit = Cell::new(Arc::new(Some(Arc::new(records))));
+                let records = Cell::new(Arc::new(Some(Arc::new(records))));
+                if research.int8_walk {
+                    later = Some(records);
+                } else {
+                    out.one_bit = records;
+                }
             }
         }
+        drop(part);
+        let part = enter(Part::Unlink);
         // the rows that are hidden, the taken ones not
         let mut hidden = vec![0u64; end.div_ceil(64)];
         let words = dead.len().min(hidden.len());
@@ -704,7 +870,11 @@ impl Segment {
                     .unwrap_or(at[0] as usize);
             }
         }
-        let mut cache = Decoded(HashMap::new());
+        drop(part);
+        let mut cache = Decoded {
+            rows: HashMap::new(),
+            codes: research.codes.then(|| Codes::new(&out)).flatten(),
+        };
         let mut scratch = Scratch::new();
         scratch.reserve(end);
         let params = SearchParams::new(ef, ef).compact_ef(ef);
@@ -763,6 +933,7 @@ impl Segment {
                 out.set_links0(row, &seed);
             }
             // layer 0: the walk of a search, which sees the rows that are linked
+            let part = enter(Part::Walk);
             out.info.n = linked;
             if pruned > 0 {
                 scratch.record_expanded(true);
@@ -777,6 +948,8 @@ impl Segment {
                 &mut scratch,
                 true,
             );
+            drop(part);
+            let part = enter(Part::Rescore);
             out.info.n = end;
             let expanded = scratch.record_expanded(false);
             // a segment with few rows is scanned, which also finds the rows that are not linked yet
@@ -796,8 +969,7 @@ impl Segment {
                         .map(|x| x as u32)
                         .filter(|&x| new(x))
                         .collect();
-                    let from = cache.get(&out, row);
-                    ranked(&out, &mut cache, &from, &found)
+                    ranked(&out, &mut cache, row, &found)
                 }
             };
             if pruned > 0 {
@@ -815,23 +987,27 @@ impl Segment {
                     let to = graph::code_distances(&out, v, &mut scratch);
                     near.extend(more.iter().map(|&x| (to(x), x)));
                 } else {
-                    let from = cache.get(&out, row);
-                    near.extend(ranked(&out, &mut cache, &from, &more));
+                    near.extend(ranked(&out, &mut cache, row, &more));
                 }
                 near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
             }
+            drop(part);
+            let part = enter(Part::Forward);
             let forward = match pruned {
                 0 => m,
                 r => r.min(2 * m),
             };
             let chosen = select(&out, &mut cache, &near, forward, false);
             out.set_links0(row, &chosen);
+            drop(part);
+            let part = enter(Part::Reverse);
             for y in back {
                 out.add_link(&mut cache, row, 0, y, pruned);
             }
             for &x in &chosen {
                 out.add_link(&mut cache, x, 0, row, pruned);
             }
+            drop(part);
             done[row as usize >> 6] |= 1 << (row & 63);
             for (x, l) in up {
                 if l <= usize::from(out.level[x as usize]) {
@@ -844,10 +1020,21 @@ impl Segment {
                 out.info.entry_row = row as usize;
             }
         }
-        if out.info.flat {
+        // research (`Research::entry`)
+        let keeps = research.entry && {
+            let e = out.info.entry_row;
+            hidden[e >> 6] >> (e & 63) & 1 == 0 && !out.links0(e).is_empty() && n >> 12 == end >> 12
+        };
+        if out.info.flat && !keeps {
+            let _part = enter(Part::Entry);
             out.pick_entry(&mut cache, &hidden);
         }
+        let part = enter(Part::Orphans);
         out.link_orphans(&mut cache, &hidden, &mut scratch, &params);
+        drop(part);
+        if let Some(records) = later {
+            out.one_bit = records;
+        }
         tick(added.len() as u64)?;
         // the length of the file, which sizes a permit: nothing reads it as the length of a file that exists
         out.info.file_length =

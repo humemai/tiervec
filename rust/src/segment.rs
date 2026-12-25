@@ -776,6 +776,9 @@ pub struct Segment {
     pub(crate) dropped_code_bytes: u64,
     /// layer 0 of a segment that was grown (`grow.rs`): fixed slots, the length of a list and then its links; `off0` and `edges0` are empty
     pub(crate) grown: Option<crate::rows::Rows<u32>>,
+    /// research (`TV_GROW_INDEG`, tiervec#752): the layer 0 links that lead to each row of a grown segment, kept up to date by the growth.
+    /// Not stored: a growth of a segment without it counts it once
+    pub(crate) indeg: Option<Vec<u32>>,
 }
 
 /// The codes of `n` rows from the chunks that a host kept and the list of `SQ8_CHUNKS`: the number of chunks, the rows and the CRC32C of
@@ -1209,6 +1212,7 @@ impl Segment {
             one_bit: Cell::new(Arc::new(None)),
             dropped_code_bytes: 0,
             grown: None,
+            indeg: None,
         })
     }
 

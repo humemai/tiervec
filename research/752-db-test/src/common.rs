@@ -157,6 +157,14 @@ impl Maint {
     }
 }
 impl Maint {
+    /// Ends the thread and returns its failure, for a caller that must not go on after one (a drop only prints it).
+    pub(crate) fn stop(mut self) -> Res<()> {
+        self.stop.store(true, Relaxed);
+        if let Some(h) = self.h.take() {
+            h.join().map_err(|_| "bk_maintain panicked")??;
+        }
+        Ok(())
+    }
     /// The thread ends before it is told to only when `bk_maintain` failed: that fails the run.
     pub(crate) fn check(&mut self) -> Res<()> {
         if self.h.as_ref().is_some_and(JoinHandle::is_finished)

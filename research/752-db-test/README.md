@@ -39,7 +39,7 @@ Filtered searches: `post`, and `tag` (the owners held in memory) and `set` (the 
 
 The owners of `tag` are read once and then kept by this handle's writes, as in `own`. A maintenance step that fails ends the run: the memory copy is not loaded again.
 
-Against tiervec's native adapter it still lacks: an exact scan of a small allowed set in place of the walk; another handle that follows a rebuild (reopen it), and a second process that may open the file during one (its open drops the unfinished index, as in `own`); a build that survives a kill (an unfinished first build starts again); several processes maintaining one index (a step that finds another's work is thrown away and the memory loaded again, which is not tested); and tiervec's tuning. The build holds the whole graph in memory and writes it at the end, in short transactions.
+Against tiervec's native adapter it still lacks: an exact scan of a small allowed set in place of the walk; another handle that follows a rebuild (reopen it), and a second process that may open the file during one (its open drops the unfinished index, as in `own`); a build that survives a kill (a database whose first build was killed does not open: it is built again from nothing); several processes maintaining one index (a step that finds another's work is thrown away and the memory loaded again, which is not tested); and tiervec's tuning. The build holds the whole graph in memory and writes it at the end, in short transactions.
 
 ## What one `run` measures
 

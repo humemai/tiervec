@@ -100,6 +100,10 @@ def row(r, base):
     out["meets limits"] = "n/a" if none else ("yes" if r["meets_limits"] else "NO")
     out["rollback, mixed txn"] = "n/a" if none else ("ok" if checks and all(checks.values()) else "FAILED")
     out["opens: rows wrong or deleted returned"] = "n/a" if none else lost + sum(o["deleted_returned"] for o in opens)
+    # what an index that can list its ids holds against the table (qdrant-own); n/a for one that cannot
+    checked = [o["index_check"] for o in opens if o.get("index_check")]
+    wrong = ("ids_missing", "ids_extra", "ids_repeated", "result_ids_repeated", "vectors_stale")
+    out["opens: index errors"] = sum(c[k] for c in checked for k in wrong) if checked else "n/a"
     out["opens: rows not found by their own vector"] = "n/a" if none else f"{sum(o['self_not_found'] for o in opens)} of {sum(o['self_asked'] for o in opens)}"
     out["opens: lowest recall"] = "n/a" if none or not opens else f"{min(o['recall'] for o in opens):.3f}"
     out["stream: deleted returned, new rows not found"] = "n/a" if none else f"{s['deleted_returned']}, {s['probe_not_found']} of {s['probes']}"
@@ -115,7 +119,7 @@ def merge(runs):
         if k in ("recall min", "opens: lowest recall") and v[0] != "n/a":
             out[k] = min(v, key=float)
             continue
-        if k in ("visibility misses", "opens: rows wrong or deleted returned") and v[0] != "n/a":
+        if k in ("visibility misses", "opens: rows wrong or deleted returned", "opens: index errors") and v[0] != "n/a":
             out[k] = str(max(int(x) for x in v))
             continue
         if all(" of " in x for x in v):  # counts: the sums, also when every run says the same

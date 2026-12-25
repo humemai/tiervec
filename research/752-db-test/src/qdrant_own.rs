@@ -582,8 +582,10 @@ impl Engine for QdrantOwn {
     fn close(&mut self) -> Res<Value> {
         self.settle()?;
         let upto = self.max_seq()?;
-        // nothing may change the folder after it is marked clean
-        self.maint = None;
+        // nothing may change the folder after it is marked clean, and a folder whose maintenance failed is not
+        if let Some(m) = self.maint.take() {
+            m.stop()?;
+        }
         let t = Instant::now();
         self.live.as_ref().ok_or("no index")?.idx.flush()?;
         common::sync_wal(&db::file(&self.cfg.dir))?;

@@ -48,7 +48,7 @@ fn main() {
         "../752-core-bakeoff/include/bakeoff.h",
         "vendor",
     ];
-    for p in walked.iter().skip(1).chain(&["Cargo.lock"]) {
+    for p in walked.iter().chain(&["Cargo.lock"]) {
         println!("cargo:rerun-if-changed={p}");
     }
     let hash = hash(walked.map(Into::into).to_vec(), files);

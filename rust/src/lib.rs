@@ -72,6 +72,7 @@ mod pending;
 mod prefetch;
 mod quantkernel;
 mod rabitq;
+mod relayout;
 mod rows;
 mod segment;
 mod source;

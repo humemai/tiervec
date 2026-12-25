@@ -522,6 +522,9 @@ impl TieredIndex {
             }
         };
         let mut merged = merged;
+        if insert.is_none() {
+            self.renumber_built(&mut merged); // built from all rows: its chunks are its own
+        }
         self.cut_for_mode(&mut merged);
         // under the write lock: the swap
         let mut w = lock(&self.write);

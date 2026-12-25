@@ -240,6 +240,9 @@ impl Search<'_> {
                 }
             }
             count_walk(2, need.len());
+            if s.record {
+                s.coded.extend_from_slice(need);
+            }
             if !need.is_empty() {
                 let mut dist = std::mem::take(&mut s.dist);
                 self.score_rows(&s.query, need, &mut dist);

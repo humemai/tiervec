@@ -365,6 +365,8 @@ pub struct Scratch {
     /// the rows that walks expand, while a growth under the rule of DiskANN asks for them
     expanded: Vec<u32>,
     record: bool,
+    /// research only: the rows that the walk on 1-bit records scored in 8 bits, while `record` is set
+    coded: Vec<u32>,
 }
 
 impl Scratch {
@@ -390,6 +392,20 @@ impl Scratch {
     pub(crate) fn record_expanded(&mut self, on: bool) -> Vec<u32> {
         self.record = on;
         std::mem::take(&mut self.expanded)
+    }
+
+    /// Research only (tiervec#752): starts to record, and returns the rows of layer 0 that the searches since the last call expanded
+    /// and those that the walk on 1-bit records scored in 8 bits.
+    #[doc(hidden)]
+    pub fn research_record(&mut self) -> (Vec<u32>, Vec<u32>) {
+        (self.record_expanded(true), std::mem::take(&mut self.coded))
+    }
+
+    /// Research only: the visited marks of a graph of `n` rows, on huge pages
+    #[doc(hidden)]
+    pub fn research_huge_marks(&mut self, n: usize) {
+        self.reserve(n);
+        crate::relayout::huge(&self.stamp);
     }
 
     #[inline(always)]

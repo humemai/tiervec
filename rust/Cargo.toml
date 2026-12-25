@@ -129,3 +129,7 @@ required-features = ["sqlite-bundled"]
 [[example]]
 name = "vamana_count"
 required-features = ["dist-count", "walk-count"]
+
+# research only (issue #752): memory layouts of one built graph side by side (examples/layout_ab.rs)
+[[example]]
+name = "layout_ab"

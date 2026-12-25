@@ -138,6 +138,7 @@ mod onebit_tests;
 mod packed_tests;
 mod persist;
 mod rebuild;
+mod relayout;
 #[cfg(all(test, not(any(loom, shuttle))))]
 #[path = "tiered/shared_chunks_tests.rs"]
 mod shared_chunks_tests;

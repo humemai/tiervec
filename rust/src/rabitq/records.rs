@@ -151,6 +151,18 @@ impl OneBit {
         })
     }
 
+    /// research only (tiervec#752): the records in another row order (`crate::relayout`)
+    pub(crate) fn permuted(&self, metric: Metric, order: &[u32], one: bool, big: bool) -> OneBit {
+        let dim = self.rq.centroid.len();
+        let rq = Rabitq::new(dim, 1, metric, Some(&self.rq.centroid), RABITQ_SEED)
+            .expect("the quantizer of these records");
+        OneBit {
+            rq,
+            rows: crate::relayout::rows(&self.rows, order, one, big),
+            wide: self.wide,
+        }
+    }
+
     /// the bytes that the records hold
     pub(crate) fn held_bytes(&self) -> usize {
         self.rows.held_bytes() + 4 * self.rq.centroid.len()

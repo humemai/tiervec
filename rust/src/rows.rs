@@ -137,6 +137,11 @@ impl<T: Copy + Default> Rows<T> {
         Rows::cut(width, all, SHIFT)
     }
 
+    /// research only (tiervec#752): all the rows in one chunk
+    pub(crate) fn in_one(width: usize, all: Vec<T>) -> Rows<T> {
+        Rows::cut(width, all, 24)
+    }
+
     /// `from_vec` for an array of a graph that grows
     pub(crate) fn from_vec_to_grow(width: usize, all: Vec<T>) -> Rows<T> {
         Rows::cut(width, all, GROW_SHIFT)

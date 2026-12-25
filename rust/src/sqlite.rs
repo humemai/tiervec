@@ -2956,7 +2956,13 @@ impl SqliteIndex {
         ))?;
         let mut it = st.query([plan.watermark, plan.new_watermark])?;
         let mut found = Vec::new();
+        // the range of a first seal is the whole table: the page cache is let go of as in the scan of the build (issue #747)
+        let (mut cache_base, mut stepped) = (cache_used(conn), 0usize);
         while let Some(r) = it.next()? {
+            stepped += 1;
+            if stepped.is_multiple_of(SCAN_CHECK_ROWS) {
+                scan_step(conn, &mut cache_base);
+            }
             let id = r.get::<_, i64>(0)?;
             if !planned.contains(&id) {
                 found.push(id);
@@ -2983,7 +2989,12 @@ impl SqliteIndex {
             return Ok((changed, gone));
         };
         let mut read = conn.prepare(&format!("SELECT {c} FROM {t} WHERE {k} = ?1"))?;
-        for at in rows {
+        // every planned row is read again here: without this the page cache ends up with a copy of the whole table (issue #747)
+        let mut cache_base = cache_used(conn);
+        for (n, at) in rows.enumerate() {
+            if n > 0 && n.is_multiple_of(SCAN_CHECK_ROWS) {
+                scan_step(conn, &mut cache_base);
+            }
             let id = plan.rows[at].0;
             let same: Option<Option<bool>> = read
                 .query_row([id], |r| {

@@ -115,3 +115,8 @@ required-features = ["search-profile"]
 [[example]]
 name = "churn_bytes"
 required-features = ["sqlite-bundled"]
+
+# where the memory of a load and a rebuild goes (tiervec#747, examples/loadmem747.rs)
+[[example]]
+name = "loadmem747"
+required-features = ["sqlite-bundled"]

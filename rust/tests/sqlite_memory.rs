@@ -209,3 +209,62 @@ fn the_scan_of_a_merge_does_not_keep_the_table_in_the_page_cache() {
         "the scan of a merge brought {grew_merge} bytes into the page cache, the table is {table}"
     );
 }
+
+/// Issue #747: the publish of a seal reads every planned row of a host column again, to see that it still holds what the plan read. Those
+/// reads give their pages back as they go, as the scan of the build does: a first load on a connection with a large cache ended with a copy
+/// of the whole table in that cache, beside the new segment.
+#[test]
+fn the_publish_of_a_seal_does_not_keep_the_table_in_the_page_cache() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::var_os("TMPDIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let path = dir.join(format!("tiervec-publish-{}.db", std::process::id()));
+    let files = |p: &std::path::Path| {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let mut f = p.to_path_buf().into_os_string();
+            f.push(suffix);
+            let _ = std::fs::remove_file(f);
+        }
+    };
+    files(&path);
+    let mut cfg = Config::defaults();
+    cfg.graph.sq8 = true;
+    cfg.graph.m = 12;
+    cfg.graph.ef_construction = 60;
+    cfg.build_threads = 1;
+    let rows = 2 * SCAN_HALF;
+    {
+        let c = Connection::open(&path).unwrap();
+        c.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)")
+            .unwrap();
+        fill(&c, 0, rows);
+        SqliteIndex::create_over(&c, "ix", "h", "v", DIM, Metric::Cosine, cfg.clone()).unwrap();
+    }
+    let table = rows * DIM * 4;
+    let c = Connection::open(&path).unwrap();
+    c.pragma_update(None, "cache_size", -((table * 4 / 1024) as i64))
+        .unwrap();
+    let ix = SqliteIndex::open(&c, "ix", cfg).unwrap();
+    let plan = ix.prepare_seal(&c).unwrap().unwrap();
+    // SAFETY: the calls take no pointer
+    let now = unsafe {
+        rusqlite::ffi::sqlite3_memory_highwater(1);
+        rusqlite::ffi::sqlite3_memory_used()
+    };
+    assert!(ix.publish(&c, &plan).unwrap());
+    // SAFETY: as above
+    let grew = (unsafe { rusqlite::ffi::sqlite3_memory_highwater(0) } - now).max(0) as usize;
+    println!(
+        "table {table}: SQLite memory grew by {grew} at most during the publish ({:.2} of the table)",
+        grew as f64 / table as f64
+    );
+    drop(plan);
+    drop(ix);
+    drop(c);
+    files(&path);
+    assert!(
+        grew <= table * 3 / 4,
+        "the publish brought {grew} bytes into the page cache, the table is {table}"
+    );
+}

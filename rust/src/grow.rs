@@ -17,6 +17,7 @@ use crate::graph::{self, Scratch, SearchParams};
 use crate::rows::Rows;
 use crate::segment::{Metric, Segment, Sq8};
 use crate::sq8mean::quantize_about;
+use crate::writer::Edges0;
 use crate::sync::{Arc, Cell};
 
 /// A row to add: its id, its version and its vector in the stored form (normalized under cosine).
@@ -154,20 +155,20 @@ impl Segment {
         }
     }
 
-    /// layer 0 as the two arrays that a segment file holds
-    pub(crate) fn csr0(&self) -> (std::borrow::Cow<'_, [u32]>, std::borrow::Cow<'_, [u32]>) {
+    /// layer 0 as a writer takes it: the offsets, which a graph that grows has to sum up, and the links
+    pub(crate) fn layer0(&self) -> (std::borrow::Cow<'_, [u32]>, Edges0<'_>) {
         if self.grown.is_none() {
-            return (self.off0.as_slice().into(), self.edges0.as_slice().into());
+            return (self.off0.as_slice().into(), Edges0::Array(&self.edges0));
         }
         let n = self.info.n;
         let mut off0 = Vec::with_capacity(n + 1);
-        let mut edges0 = Vec::with_capacity((0..n).map(|r| self.links0(r).len()).sum());
-        off0.push(0);
+        let mut end = 0;
+        off0.push(end);
         for r in 0..n {
-            edges0.extend_from_slice(self.links0(r));
-            off0.push(edges0.len() as u32);
+            end += self.links0(r).len() as u32;
+            off0.push(end);
         }
-        (off0.into(), edges0.into())
+        (off0.into(), Edges0::Rows(self))
     }
 
     /// the list of row `r` at layer `l` of 1 and up, empty when the row has no such layer

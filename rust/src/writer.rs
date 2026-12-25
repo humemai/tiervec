@@ -42,6 +42,14 @@ pub(crate) enum StoredVectors<'a> {
     Half(&'a HalfWords),
 }
 
+/// The layer 0 links of the parts, of as many entries as the last offset says.
+pub(crate) enum Edges0<'a> {
+    /// one array, as a build makes it
+    Array(&'a [u32]),
+    /// the lists of a segment that grows (`grow.rs`), one by one, so that a writer holds no second copy of them
+    Rows(&'a Segment),
+}
+
 /// What a file holds: borrowed arrays, so that a built graph and a loaded segment write through the same code.
 pub(crate) struct Parts<'a> {
     pub(crate) dim: usize,
@@ -53,7 +61,7 @@ pub(crate) struct Parts<'a> {
     pub(crate) vectors: StoredVectors<'a>,
     pub(crate) level: &'a [u8],
     pub(crate) off0: &'a [u32],
-    pub(crate) edges0: &'a [u32],
+    pub(crate) edges0: Edges0<'a>,
     pub(crate) up_idx: &'a [i32],
     pub(crate) up_off: &'a [u32],
     pub(crate) up_edges: &'a [u32],
@@ -203,6 +211,11 @@ fn half_to_le(x: f32) -> [u8; 2] {
     crate::segment::f32_to_f16(x).to_le_bytes()
 }
 
+/// the number of layer 0 links
+fn edges_of(p: &Parts<'_>) -> usize {
+    p.off0.last().map_or(0, |&end| end as usize)
+}
+
 /// at least the length of the file of these parts, so that an image is allocated once
 fn capacity(p: &Parts<'_>) -> usize {
     let (n, dim) = (p.ids.len(), p.dim);
@@ -210,7 +223,7 @@ fn capacity(p: &Parts<'_>) -> usize {
         true => 0,
         false => n * dim * if p.params.fp16 { 2 } else { 4 },
     };
-    let links = p.off0.len() + p.edges0.len() + p.up_idx.len() + p.up_off.len() + p.up_edges.len();
+    let links = p.off0.len() + edges_of(p) + p.up_idx.len() + p.up_off.len() + p.up_edges.len();
     let sq8 = p.sq8.map_or(0, |q| n * dim + 4 * (3 * n + q.mean.len()));
     let rabitq = p.rabitq.map_or(0, |r| {
         r.codes.code_bytes().len() + 4 * (5 * r.codes.len() + r.rq.centroid().len())
@@ -307,8 +320,9 @@ pub(crate) fn emit<E>(p: &Parts<'_>, sink: impl FnMut(&[u8]) -> Result<(), E>) -
     img.section(L0_OFF, REQUIRED, 4, n64 + 1, |o| {
         o.le(p.off0, u32::to_le_bytes)
     });
-    img.section(L0_EDGES, REQUIRED, 4, p.edges0.len() as u64, |o| {
-        o.le(p.edges0, u32::to_le_bytes)
+    img.section(L0_EDGES, REQUIRED, 4, edges_of(p) as u64, |o| match p.edges0 {
+        Edges0::Array(edges) => o.le(edges, u32::to_le_bytes),
+        Edges0::Rows(seg) => o.le_rows((0..n).map(|r| seg.links0(r)), u32::to_le_bytes),
     });
     img.section(UP_IDX, REQUIRED, 4, n64, |o| {
         o.le(p.up_idx, i32::to_le_bytes)
@@ -465,7 +479,7 @@ pub(crate) fn built_image_with(
         },
         level: &built.level,
         off0: &built.off0,
-        edges0: &built.edges0,
+        edges0: Edges0::Array(&built.edges0),
         up_idx: &built.up_idx,
         up_off: &built.up_off,
         up_edges: &built.up_edges,
@@ -601,7 +615,7 @@ impl Segment {
                 },
                 level: &level,
                 off0: &off0,
-                edges0: &edges0,
+                edges0: Edges0::Array(&edges0),
                 up_idx: &up_idx,
                 up_off: &up_off,
                 up_edges: &up_edges,
@@ -651,11 +665,10 @@ impl Segment {
     }
 
     /// Passes the bytes of the file of this segment to `sink`, in order and a chunk at a time, so that a writer holds no image (`emit`).
-    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // used by the SQLite adapter (and the unit tests) only
     pub(crate) fn emit_image<E>(&self, sink: impl FnMut(&[u8]) -> Result<(), E>) -> Result<(), E> {
-        let (off0, edges0) = self.csr0();
+        let (off0, edges0) = self.layer0();
         emit(
-            &self.parts(self.sq8.as_ref(), self.info.sq8, &off0, &edges0),
+            &self.parts(self.sq8.as_ref(), self.info.sq8, &off0, edges0),
             sink,
         )
         .map(|_| ())
@@ -712,8 +725,8 @@ impl Segment {
 
     /// The bytes of this graph with other codes (or none): the same links and vectors, so a change of layout builds no graph.
     pub(crate) fn to_image_with(&self, sq8: Option<&crate::segment::Sq8>, flag: bool) -> Vec<u8> {
-        let (off0, edges0) = self.csr0();
-        image(&self.parts(sq8, flag, &off0, &edges0))
+        let (off0, edges0) = self.layer0();
+        image(&self.parts(sq8, flag, &off0, edges0))
     }
 
     /// what the file of this segment holds, with the codes `sq8`; `flag` is the footer's SQ8 flag
@@ -722,7 +735,7 @@ impl Segment {
         sq8: Option<&'a crate::segment::Sq8>,
         flag: bool,
         off0: &'a [u32],
-        edges0: &'a [u32],
+        edges0: Edges0<'a>,
     ) -> Parts<'a> {
         let i = &self.info;
         Parts {

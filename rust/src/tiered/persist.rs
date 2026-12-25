@@ -359,8 +359,7 @@ fn publish_generation(
                 let path = dir.join(manifest::segment_name(id));
                 // a segment that was opened with mapped vectors did not check them (issue #716), and the new file gets a checksum of its own
                 part.segment.verify_vectors()?;
-                fs.write_file(&path, &part.segment.to_image(), true)
-                    .map_err(io_error(&path))?;
+                write_segment(fs, &path, &part.segment).map_err(io_error(&path))?;
                 fs.sync_file(&path).map_err(io_error(&path))?;
                 // the header of the file that was written: a segment whose codes were made in memory at open has an image that differs from the
                 // file it was read from, and the manifest must name the length and the checksum of this one
@@ -416,6 +415,40 @@ fn publish_generation(
             Err(e)
         }
     }
+}
+
+/// The new file of a segment, written a piece at a time so that a checkpoint holds no image of it (which for a million rows of codes is near
+/// 1 GB). The first piece makes the file, so a small segment is one write.
+fn write_segment(fs: &dyn Fs, path: &Path, segment: &Segment) -> io::Result<()> {
+    const PIECE: usize = 1 << 20;
+    let mut piece = Vec::new();
+    let mut at = 0u64;
+    let put = |piece: &mut Vec<u8>, at: &mut u64| {
+        match *at {
+            0 => fs.write_file(path, piece, true)?,
+            from => fs.write_at(path, from, piece)?,
+        }
+        *at += piece.len() as u64;
+        piece.clear();
+        Ok::<(), io::Error>(())
+    };
+    let done = segment
+        .emit_image(|chunk| {
+            piece.extend_from_slice(chunk);
+            if piece.len() >= PIECE {
+                put(&mut piece, &mut at)?;
+            }
+            Ok(())
+        })
+        .and_then(|()| match piece.is_empty() {
+            true => Ok(()),
+            false => put(&mut piece, &mut at),
+        });
+    // as a single write does, a segment that could not be written completely is removed
+    if done.is_err() && at > 0 {
+        let _ = fs.remove(path);
+    }
+    done
 }
 
 /// the steps of `Manifest.publish`; the segment files are written already

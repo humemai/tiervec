@@ -322,7 +322,8 @@ pub fn killtest(a: &Args, rounds: usize) -> Res<Value> {
                 }
             }
         });
-        if rx.recv_timeout(Duration::from_secs(600))? != "ready" {
+        // a library without a save builds 1,000,000 rows again before it is ready; a child that exits ends the wait at once
+        if rx.recv_timeout(Duration::from_secs(4 * 3600))? != "ready" {
             return Err("the writer did not start".into());
         }
         seed ^= seed << 13;

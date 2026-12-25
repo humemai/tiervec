@@ -137,13 +137,26 @@ pub fn apply(c: &Connection, ch: &Change) -> Res<()> {
 }
 
 /// Runs `changes` as one durable transaction.
-pub fn transaction(c: &Connection, changes: &[Change]) -> Res<()> {
-    let mut begin = c.prepare_cached("BEGIN IMMEDIATE")?;
-    while let Err(e) = begin.execute([]) {
-        if e.sqlite_error_code() != Some(rusqlite::ErrorCode::DatabaseBusy) {
-            return Err(e.into());
+/// Runs `f` again while another writer holds the lock longer than the busy timeout.
+pub fn retry<T, E: std::borrow::Borrow<rusqlite::Error>>(
+    mut f: impl FnMut() -> Result<T, E>,
+) -> Result<T, E> {
+    loop {
+        match f() {
+            Err(e) if e.borrow().sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) => {
+            }
+            done => return done,
         }
     }
+}
+fn begin(c: &Connection) -> Res<()> {
+    let mut s = c.prepare_cached("BEGIN IMMEDIATE")?;
+    retry(|| s.execute([]))?;
+    Ok(())
+}
+
+pub fn transaction(c: &Connection, changes: &[Change]) -> Res<()> {
+    begin(c)?;
     for ch in changes {
         if let Err(e) = apply(c, ch) {
             c.execute_batch("ROLLBACK")?;
@@ -195,7 +208,7 @@ pub fn rolled_back(
     changes: &[Change],
     inside: impl FnOnce() -> Res<()>,
 ) -> Res<()> {
-    c.execute_batch("BEGIN IMMEDIATE")?;
+    begin(c)?;
     let did = changes
         .iter()
         .try_for_each(|ch| apply(c, ch))

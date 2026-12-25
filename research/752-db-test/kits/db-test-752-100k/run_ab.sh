@@ -20,6 +20,9 @@ DATA="$WORK/data-$(printf '%s' "$inputs" | sha256sum | cut -c1-16)"
 BIN="$CARGO_TARGET_DIR/release/dbtest"
 say() { echo "$*" | tee -a "$R/console.txt"; }
 need() { [ -f "$1" ] || { say "missing $1: run the label $2 first"; exit 4; }; }
+# milliseconds that the processor package was held back by heat since boot
+THROTTLE="${KIT_THROTTLE_FILE:-/sys/devices/system/cpu/cpu0/thermal_throttle/package_throttle_total_time_ms}"
+need_throttle() { [ -r "$THROTTLE" ] || { say "MISSING $THROTTLE: heat throttling cannot be read on this host, so nothing here can be counted"; exit 4; }; }
 
 common() { # mix
     if [ "$1" = write ]; then
@@ -44,7 +47,7 @@ one() { # engine mix out [extra arguments of dbtest run]
     shift 3
     # shellcheck source=../../engines.sh
     adapters="$SRC/../752-core-bakeoff/adapters" && . "$SRC/engines.sh"
-    engine_args "$e"
+    engine_args "$e" || return 2
     common "$mix"
     local rc=0
     local run=("$BIN" run "${ARGS_MIX[@]}" --engine "$e" --dir "$w" --out "$out" "${ARGS[@]}" "$@")
@@ -68,6 +71,7 @@ data)
     ;;
 smoke)
     need "$DATA/done" data
+    need_throttle
     # small streams on rows of the first 1,000,000, every engine, the sampler outside the program comparing its figures
     N=5000 WRITE_OPS=4000 AGING_OPS=20000 SETTLE=3000 FIRST_ROW=0 DATA="$DATA/smoke"
     generate >> "$R/console.txt" 2>&1
@@ -100,6 +104,7 @@ summary)
     engine="${BASH_REMATCH[1]}" mix="${BASH_REMATCH[2]}"
     [ ! -f "$R/RAN" ] || { say "$OUT has a counted run already"; exit 2; }
     need "$DATA/done" data
+    need_throttle
     # the label's core type is the claim's: on a host with two types, every allowed CPU is of it
     kind=core
     [ "${BASH_REMATCH[3]}" = p ] || kind=atom
@@ -118,7 +123,34 @@ PY
     { nproc && grep Cpus_allowed_list /proc/self/status && uname -r; } > "$R/env.txt"
     kills=3
     [ "$engine" != none ] || kills=0
-    one "$engine" "$mix" "$R/result.jsonl" --kills "$kills" || { say "the program failed"; exit 3; }
+    # the same rule for every engine: a run whose package was throttled by heat for more than 1% of its measured time is not counted
+    (
+        trap 'kill "${s:-}" 2> /dev/null; exit 0' TERM
+        while :; do
+            read -r ms < "$THROTTLE"
+            printf '%(%s)T %s\n' -1 "$ms"
+            sleep 5 &
+            s=$!
+            wait "$s"
+        done
+    ) > "$R/throttle.tsv" &
+    sampler=$!
+    trap 'kill "$sampler" 2> /dev/null || true' EXIT
+    read -r before < "$THROTTLE"
+    start=$(date +%s.%N)
+    rc=0
+    one "$engine" "$mix" "$R/result.jsonl" --kills "$kills" || rc=$?
+    end=$(date +%s.%N)
+    read -r after < "$THROTTLE"
+    kill "$sampler" 2> /dev/null || true
+    measured=$(awk -v a="$start" -v b="$end" 'BEGIN { printf "%.1f", b - a }')
+    echo "package_throttle_ms=$((after - before)) measured_s=$measured" > "$R/throttle.txt"
+    [ "$rc" = 0 ] || { say "the program failed"; exit 3; }
+    if awk -v ms="$((after - before))" -v s="$measured" 'BEGIN { exit !(ms / 1000 > 0.01 * s) }'; then
+        mv "$R/result.jsonl" "$R/result.throttled-${end%.*}.jsonl"
+        say "NOT COUNTED: the package was throttled by heat for $((after - before)) ms of $measured s; run this label again"
+        exit 5
+    fi
     echo "$SHA" > "$R/RAN"
     ;;
 esac

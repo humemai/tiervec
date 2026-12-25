@@ -133,7 +133,7 @@ fn metric(m: &str) -> Res<i32> {
 fn adapter_params(a: &Adapter, cfg: &Config, rows: usize) -> Res<Value> {
     let mut p: Value = serde_json::from_str(&cfg.params)?;
     // room for the stream's growth and the rows added during a rebuild; the library test gives 1.05 of the most live rows
-    p["capacity_hint"] = json!(rows + (rows / 4).max(10_000));
+    p["capacity_hint"] = json!(rows + (rows * 2 / 5).max(10_000));
     // Qdrant's segment keeps its live files in a directory of its own, /tmp unless told: inside the database's directory they are on the
     // same disk and counted in the disk figure
     if a.caps.name.contains("qdrant") {

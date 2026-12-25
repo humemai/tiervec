@@ -53,6 +53,8 @@ The same for every engine, one process per engine in its own control group.
 | Versions | every line carries a hash of the harness's sources and of the adapter; `summary.py` refuses mixed versions or groups |
 | Cross-check | `crosscheck.py` reads `/proc` and the group from a separate process and compares peaks, CPU, and bytes with the line |
 
+Heat: in a kit, a timed run whose processor package was throttled by heat for more than 1% of its measured time is not counted and runs again, the same for every engine; the summary shows the throttled seconds of every counted run.
+
 Limits as in the clean kit: recall at least 0.95, search p99 at most 100 ms, no operation of 1 s or more. Sizes later: 100K, 1M, 10M, on 2 cores with the library test's memory limit. Memory is that of the whole process, because the other data needs room too.
 
 ## Filtered search
@@ -69,6 +71,7 @@ Limits as in the clean kit: recall at least 0.95, search p99 at most 100 ms, no 
 
 - The `own` way exists for tiervec only, and was developed in this repository. It was built for this database, the common way is a small generic layer.
 - tiervec had more tuning than the libraries (see the clean kit). Each engine runs one setting here.
+- Common way: an engine that sets its size in advance is told 1.4 times the rows it is built from (a rebuild goes on while the old index takes adds), more than the library driver's 1.05 times the peak.
 - Common way: a save blocks writes and searches (the interface allows nothing beside `bk_save`), so a library with a slow or large save pays in the slowest operation. One save interval for all.
 - Common way: a build first writes all vectors from the table to a file and reads that through a mapping, so its bytes written include the file and its peak includes the pages in use. The own way reads the table in parts.
 - Common way: the index is private to the writer's process, so a second connection sees the rows but cannot search them through it. The own way and `vec1` are checked from a second handle too.

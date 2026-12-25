@@ -360,10 +360,12 @@ impl Engine for Tiervec {
             return Ok(false);
         }
         let next = self.next.take().ok_or("no build")?;
-        self.w.execute(
-            "INSERT INTO meta(k, v) VALUES('index', ?1) ON CONFLICT(k) DO UPDATE SET v = ?1",
-            [&next.name],
-        )?;
+        db::retry(|| {
+            self.w.execute(
+                "INSERT INTO meta(k, v) VALUES('index', ?1) ON CONFLICT(k) DO UPDATE SET v = ?1",
+                [&next.name],
+            )
+        })?;
         if let Some(old) = self.cur.replace(next) {
             drop(old.maint);
             SqliteIndex::drop_index(&self.w, &old.name)?;

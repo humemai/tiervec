@@ -35,7 +35,7 @@ run() {
   [ -f "$out/truth/tune.json" ] || "$bin" gen "${common[@]}" > "$out/gen.log" 2>&1
   local lines=() failed=0
   for e in ${ENGINES:-$ENGINES_ALL}; do
-    engine_args "$e"
+    engine_args "$e" || exit 2
     local args=("${ARGS[@]}")
     [ "$e" = none ] || args+=(--kills "${KILLS:-3}")
     rm -f "$out/$e.jsonl"

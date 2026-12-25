@@ -2,6 +2,7 @@
 """Table of `dbtest run` result lines. Refuses to mix harness versions or groups (size, stream, settings)."""
 
 import json
+import pathlib
 import sys
 
 GROUP = ("version", "n", "ops", "seed", "mix", "rate", "sync", "metric", "save_every", "sqlite", "data")
@@ -68,11 +69,11 @@ def merge(runs):
         if k in ("visibility misses", "opens: rows wrong or deleted returned") and v[0] != "n/a":
             out[k] = str(max(int(x) for x in v))
             continue
+        if all(" of " in x for x in v):  # counts: the sums, also when every run says the same
+            out[k] = f"{sum(int(x.split(' of ')[0].split()[-1]) for x in v)} of {sum(int(x.split()[-1]) for x in v)}" if "," not in v[0] else "; ".join(dict.fromkeys(v))
+            continue
         if len(set(v)) == 1:
             out[k] = v[0]
-            continue
-        if all(" of " in x for x in v):  # counts: the sums
-            out[k] = f"{sum(int(x.split(' of ')[0].split()[-1]) for x in v)} of {sum(int(x.split()[-1]) for x in v)}" if "," not in v[0] else "; ".join(v)
             continue
         try:
             n = sorted(float(x.split()[0].split("/")[0]) for x in v)
@@ -87,6 +88,23 @@ def merge(runs):
             parts = [sorted(float(x.split("/")[i]) for x in v) for i in range(len(v[0].split("/")))]
             out[k] = "/".join(f"{p[len(p) // 2]:g}" for p in parts)
     return out
+
+
+def heat(paths):
+    """The heat throttling of every counted run of a kit (a file result.jsonl with throttle.txt beside it, which the kit requires)."""
+    runs = [pathlib.Path(p) for p in paths if pathlib.Path(p).name == "result.jsonl"]
+    if not runs:
+        return
+    hosts = {(p.parent / "HOST").read_text().strip() for p in runs}
+    if len(hosts) != 1:
+        sys.exit(f"refused: the counted runs are of several hosts: {sorted(hosts)}")
+    print("\n| counted run | measured s | package throttled by heat, s | runs not counted for heat |\n|---|---|---|---|")
+    for p in runs:
+        figures = dict(f.split("=") for f in (p.parent / "throttle.txt").read_text().split())
+        ms, s = int(figures["package_throttle_ms"]), float(figures["measured_s"])
+        if ms / 1000 > 0.01 * s:
+            sys.exit(f"refused: {p} was throttled for more than 1% of its time")
+        print(f"| {p.parent.name} | {s:.0f} | {ms / 1000:.3f} | {len(list(p.parent.glob('result.throttled-*.jsonl')))} |")
 
 
 def main(paths):
@@ -125,6 +143,7 @@ def main(paths):
     print("|---" * (len(runs) + 1) + "|")
     for k in table[0]:
         print(f"| {k} | " + " | ".join(str(t[k]) for t in table) + " |")
+    heat(paths)
 
 
 if __name__ == "__main__":

@@ -246,7 +246,12 @@ impl Engine for DiskAnn {
 
     fn pending(&mut self) -> Res<u64> {
         match &self.next {
-            Some(n) => Ok(n.ix.tail_rows(&self.r)? as u64),
+            // counted in the table: `tail_rows` brings the memory copy up to date, which is work of the index and not the harness's to do
+            Some(n) => Ok(self.r.query_row(
+                &format!("SELECT count(*) FROM {}_new", n.ix.name),
+                [],
+                |r| r.get::<_, i64>(0),
+            )? as u64),
             None => Ok(0),
         }
     }

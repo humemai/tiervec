@@ -385,6 +385,11 @@ impl Engine for Tiervec {
             return Ok(true);
         };
         next.maint.check()?;
+        // before the first segment every row of the table is the tail: `tail_rows` would read the whole table, here on the thread that
+        // serves the writes and searches
+        if next.ix.segment_count(&self.r)? == 0 {
+            return Ok(false);
+        }
         // current once maintenance has sealed the rows down to an ordinary tail
         if next.ix.tail_rows(&self.r)? > 2 * self.tv.tail_limit as usize {
             return Ok(false);
@@ -404,10 +409,8 @@ impl Engine for Tiervec {
     }
 
     fn pending(&mut self) -> Res<u64> {
-        match &self.next {
-            Some(n) => Ok(n.ix.tail_rows(&self.r)? as u64),
-            None => Ok(0),
-        }
+        // not reported for this way (`run.rs`): before the first segment the answer is the whole table, and to count it reads every page
+        Ok(0)
     }
 
     fn settle(&mut self) -> Res<()> {

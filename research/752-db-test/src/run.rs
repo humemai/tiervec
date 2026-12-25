@@ -173,8 +173,9 @@ fn build_under_load(
         data.vec(add_row(k as u64));
     }
     let t0 = Instant::now();
-    e.start_build()?;
+    // before `start_build`: what an engine does in it on this thread keeps the writes waiting, and counts
     let mut pace = Pacer::start(rate);
+    e.start_build()?;
     let mut looked = Instant::now();
     loop {
         i += 1;

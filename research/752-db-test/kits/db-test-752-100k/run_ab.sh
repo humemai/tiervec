@@ -41,7 +41,7 @@ need_throttle() { [ -r "$THROTTLE" ] || { say "MISSING $THROTTLE: heat throttlin
 picks() {
     local rc=0
     uv run --no-project python -I "$SRC/picks.py" check "$ENGINES_FILE" 2>&1 | tee -a "$R/console.txt" || rc=$?
-    [ "$rc" != 4 ] || say "engines.tsv is not the library test's picks"
+    [ "$rc" != 4 ] || say "engines.tsv or the adapters are not those of the library test"
     [ "$rc" = 0 ] || { say "picks.py check: exit $rc"; exit 4; }
 }
 
@@ -93,11 +93,16 @@ order)
     mapfile -t list < <(uv run --no-project python -c '
 import random, sys
 engines, mixes, core = sys.argv[1].split(), sys.argv[2].split(), sys.argv[3]
+together = ["none", "vec1"] if sys.argv[4] == "1" and {"none", "vec1"} <= set(engines) else []
 for r in (1, 2, 3):
     for mix in mixes:
-        for e in random.Random(f"{r}-{mix}").sample(engines, len(engines)):
+        rest = [e for e in engines if e not in together]
+        order = random.Random(f"{r}-{mix}").sample(rest, len(rest))
+        at = 2 * random.Random(f"{r}-{mix}-together").randrange(len(order) // 2 + 1)
+        order[at:at] = together
+        for e in order:
             print(f"{e}-{mix}-{core}-r{r}")
-' "$RUN_ENGINES" "$MIXES" "${CORE:-p}")
+' "$RUN_ENGINES" "$MIXES" "${CORE:-p}" "$PAIR")
     [ "${#list[@]}" != 0 ] || { say "no order: see the message above, or RUN_ENGINES is empty"; exit 3; }
     # a pair is one line: the two labels start together
     [ "$PAIR" != 1 ] || { [ "$LANES" = 2 ] && [ $(($(wc -w <<< "$RUN_ENGINES") % 2)) = 0 ]; } || { say "PAIR=1 takes LANES=2 and an even number of engines"; exit 3; }
@@ -215,7 +220,8 @@ PY
     pair=()
     if [ "$PAIR" = 1 ]; then
         # the other label of this one's line in the order (KIT_PARTNER for a rerun: both runs name each other)
-        partner="${KIT_PARTNER:-$(awk -v me="$OUT" '!/^#/ && NF == 2 && ($1 == me || $2 == me) { print ($1 == me ? $2 : $1); exit }' "$HERE/results/order/order-${BASH_REMATCH[3]}.txt")}"
+        order="$HERE/results/order/order-${BASH_REMATCH[3]}.txt"
+        partner="${KIT_PARTNER:-$([ ! -f "$order" ] || awk -v me="$OUT" '!/^#/ && NF == 2 && ($1 == me || $2 == me) { print ($1 == me ? $2 : $1); exit }' "$order")}"
         [ -n "$partner" ] || { say "no partner for $OUT: run the label order first, or set KIT_PARTNER"; exit 4; }
         pair=(--pair "$WORK/pair/$(printf '%s\n' "$OUT" "$partner" | sort | paste -sd+)" --me "$OUT" --partner "$partner")
     fi
@@ -241,6 +247,11 @@ PY
     read -r after < "$THROTTLE"
     kill "$sampler" 2> /dev/null || true
     measured=$(awk -v a="$start" -v b="$end" 'BEGIN { printf "%.1f", b - a }')
+    # the waits for the partner of a pair are not measured time (the heat limit is a share of it)
+    if [ "$rc" = 0 ] && [ "$PAIR" = 1 ]; then
+        waited=$(uv run --no-project python -I "$SRC/summary.py" waited "$R/result.jsonl")
+        measured=$(awk -v m="$measured" -v w="$waited" 'BEGIN { printf "%.1f", m - w }')
+    fi
     echo "package_throttle_ms=$((after - before)) measured_s=$measured load_start=$load_start load_end=$(cut -d' ' -f1 /proc/loadavg)" > "$R/throttle.txt"
     [ "$rc" = 0 ] || { echo "exit $rc" > "$R/FAILED-${end%.*}"; say "the program failed"; exit 3; }
     if awk -v ms="$((after - before))" -v s="$measured" 'BEGIN { exit !(ms / 1000 > 0.01 * s) }'; then

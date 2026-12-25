@@ -144,8 +144,6 @@ fn build_under_load(
     let (mut pending_max, mut i, mut held) = (0u64, 0usize, false);
     // the added rows are held to a twentieth of the table: however long a build takes, it stays inside the room an engine was told
     let most_temps = (live.len() / 20).max(1000);
-    let t0 = Instant::now();
-    e.start_build()?;
     // the rows of the next operations are asked for ahead: the updates' from the same generator run ahead, the adds' in their order
     let window = prefetch::ahead(rate);
     let add_row = |k: u64| spare + k as usize % data.rows.saturating_sub(spare).max(1);
@@ -174,6 +172,8 @@ fn build_under_load(
         data.vec(live[(first >> 8) as usize % live.len()].1);
         data.vec(add_row(k as u64));
     }
+    let t0 = Instant::now();
+    e.start_build()?;
     let mut pace = Pacer::start(rate);
     let mut looked = Instant::now();
     loop {
@@ -634,9 +634,10 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     };
 
     // ---- the stream
-    if let Some(p) = &pair {
-        p.start(pair_appear, pair_wait)?;
-    }
+    let waited_for_start = match &pair {
+        Some(p) => p.start(pair_appear, pair_wait)?,
+        None => 0.0,
+    };
     let phase = Meter::start();
     let mut cls: [Lat; 4] = Default::default();
     let (mut deleted_returned, mut probes, mut not_found) = (0u64, 0u64, 0u64);
@@ -793,7 +794,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     if let Some(p) = pair.as_mut() {
         let (whole, alone_s) = p.stream_done(aborted)?;
         let waited = p.rebuild_turn(pair_wait)?;
-        line["pair"] = json!({"partner": p.partner, "partner_whole_stream": whole, "alone_s": alone_s, "waited_before_rebuild_s": waited});
+        line["pair"] = json!({"partner": p.partner, "partner_whole_stream": whole, "alone_s": alone_s, "waited_before_stream_s": waited_for_start, "waited_before_rebuild_s": waited});
     }
     if !aborted && a.get("rebuild").as_deref() != Some("no") {
         let live: Vec<(u32, usize)> = {

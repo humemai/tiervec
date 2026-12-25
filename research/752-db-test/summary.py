@@ -99,7 +99,9 @@ def not_counted(r):
         late = ((r.get(part) or {}).get("reads") or {}).get("made_late", 0)
         if late:
             why.append(f"{late} operations of {part} started late because of a read from disk")
-    if "pair" in r and not r["pair"]["partner_whole_stream"]:
+    # not asked of a run that gave up itself (it has failed the limits as it is), nor of the baseline without an index (it is paired with
+    # vec1, whose exact search gives up at large sizes, and its figures are of memory and bytes)
+    if "pair" in r and not r["pair"]["partner_whole_stream"] and r.get("mode") != "none" and not (r.get("stream") or {}).get("aborted"):
         why.append(f"its partner {r['pair']['partner']} did not run beside its whole stream")
     return why
 
@@ -175,6 +177,10 @@ def main(paths):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["waited"]:  # seconds that a run of a pair only waited for its partner
+        pairs = [json.loads(x).get("pair") or {} for x in open(sys.argv[2]) if x.strip()]
+        print(f"{sum(p.get('waited_before_stream_s', 0) + p.get('waited_before_rebuild_s', 0) for p in pairs):.1f}")
+        sys.exit()
     if sys.argv[1:2] == ["why"]:  # the kit asks before it counts a run
         reasons = [w for x in open(sys.argv[2]) if x.strip() for w in not_counted(json.loads(x))]
         print("; ".join(reasons))

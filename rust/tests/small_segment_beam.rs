@@ -16,9 +16,13 @@ fn vector(i: u64) -> Vec<f32> {
 }
 
 fn run(t: &TieredIndex, on: bool) -> (Vec<Vec<i64>>, u64) {
+    run_at(t, on, 240)
+}
+
+fn run_at(t: &TieredIndex, on: bool, ef: usize) -> (Vec<Vec<i64>>, u64) {
     let mut s = Scratch::new();
-    let params = SearchParams::new(10, 240)
-        .compact_ef(240)
+    let params = SearchParams::new(10, ef)
+        .compact_ef(ef)
         .small_segment_beam(on);
     let hits = (0..50)
         .map(|q| {
@@ -69,6 +73,12 @@ fn narrows_only_the_smaller_segments() {
         .map(|(a, b)| a.iter().filter(|id| b.contains(id)).count())
         .sum();
     assert!(kept * 100 >= 50 * 10 * 95, "{kept} of 500");
+
+    assert_eq!(
+        run_at(&t, true, 128),
+        run_at(&t, false, 128),
+        "a beam of 128 or less is not narrowed"
+    );
 
     // a filter keeps the full beams
     let filtered = |on: bool| {

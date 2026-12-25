@@ -59,7 +59,7 @@ use qdrant_edge::{
 
 #[path = "../../rust-shim/shim.rs"]
 mod shim;
-use shim::{Backend, E_IO, Filtered, Params, R, arg, internal};
+use shim::{Backend, BySource, E_IO, Filtered, Params, R, arg, internal};
 
 /// The payload field that holds a row's owner.
 const OWNER: &str = "owner";
@@ -502,6 +502,10 @@ impl Qdrant {
                     .collect(),
             )?;
         }
+        self.finish_load()
+    }
+
+    fn finish_load(&self) -> R<()> {
         self.optimize()?;
         let t = Instant::now();
         self.flush()?;
@@ -841,6 +845,30 @@ impl Backend for Qdrant {
 
 export!(Qdrant);
 export_filtered!();
+export_by_source!();
+
+impl BySource for Qdrant {
+    fn build_from(&self, ids: &[u64], rows: &mut shim::Source) -> R<()> {
+        // the same upserts as `load_rows`: BUILD_BATCH rows each (fewer when the caller's block is smaller)
+        let step = BUILD_BATCH.min(rows.block);
+        // every row is checked before the first one is written: a refused build leaves the shard empty
+        for (i, chunk) in ids.chunks(step).enumerate() {
+            rows.rows(i * step, chunk.len())?;
+        }
+        for (i, chunk) in ids.chunks(step).enumerate() {
+            let dim = rows.dim;
+            let vs = rows.rows(i * step, chunk.len())?;
+            self.upsert(
+                chunk
+                    .iter()
+                    .zip(vs.chunks_exact(dim))
+                    .map(|(id, v)| point(*id, v, None))
+                    .collect(),
+            )?;
+        }
+        self.finish_load()
+    }
+}
 
 impl Filtered for Qdrant {
     fn build_tagged(&self, ids: &[u64], vectors: &[f32], tags: &[u32]) -> R<()> {

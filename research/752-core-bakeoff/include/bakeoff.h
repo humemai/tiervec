@@ -201,9 +201,17 @@ int bk_search(bk_index* h, const float* query, uint32_t k, double effort, uint64
 /* Optional, all three or none: see "Filtered search" above. The arguments and errors are those of bk_build, bk_add and bk_search; `tags` has
  * one entry per row. */
 int bk_build_tagged(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors, const uint32_t* tags);
+
 int bk_add_tagged(bk_index* h, uint64_t id, const float* vector, uint32_t tag);
 int bk_search_filtered(bk_index* h, const float* query, uint32_t k, double effort, uint32_t tag, uint64_t* out_ids, float* out_distances,
                        uint32_t* out_n);
+
+/* Optional: bk_build of the same rows in the same order, the vectors read from the caller a part at a time, so that no one holds all of them
+ * (`run --load-block`). `rows(ctx, first, count)` returns rows first .. first + count - 1 (count <= block), valid until the next call of it,
+ * or NULL when they cannot be read (the build then fails with BK_E_INTERNAL). Only the thread inside bk_build_from calls it. The adapter does with the rows what bk_build does
+ * with them, whatever rows it asks for first (a training sample spread over all n). ids has all n. */
+typedef const float* (*bk_rows_fn)(void* ctx, uint64_t first, uint64_t count);
+int bk_build_from(bk_index* h, uint64_t n, const uint64_t* ids, bk_rows_fn rows, void* ctx, uint64_t block);
 
 /* See "Threads" above. */
 int bk_maintain(bk_index* h, uint64_t budget_us, uint32_t* did_work);

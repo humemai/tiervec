@@ -142,6 +142,17 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* v) {
     nap(h->flush_us); /* a flush to disk after the rows are searchable */
     return BK_OK;
 }
+/* the rows a block at a time, the last row first, as an adapter that takes a sample spread over all rows does */
+int bk_build_from(bk_index* h, uint64_t n, const uint64_t* ids, bk_rows_fn rows, void* ctx, uint64_t block) {
+    if (n && !rows(ctx, n - 1, 1)) return BK_E_IO;
+    for (uint64_t at = 0; at < n; at += block) {
+        uint64_t count = n - at < block ? n - at : block;
+        const float* v = rows(ctx, at, count);
+        if (!v) return BK_E_IO;
+        if (bk_build(h, count, ids + at, v) != BK_OK) return BK_E_FULL;
+    }
+    return BK_OK;
+}
 int bk_add(bk_index* h, uint64_t id, const float* v) {
     pthread_mutex_lock(&h->mu);
     int rc = put(h, id, v, ++h->writes);

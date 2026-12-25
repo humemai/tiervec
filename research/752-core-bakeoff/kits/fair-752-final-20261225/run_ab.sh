@@ -89,7 +89,7 @@ while IFS=$'\t' read -r name lib params || [ -n "$name" ]; do # name<TAB>library
 done < settings.tsv
 # tiervec's candidates are the versions of versions.tsv: each is a setting of library tiervec, run with its own commit
 for v in "${VERSIONS[@]}"; do SETTING[tiervec-$v]="${PARAMS[$v]}"; SETLIB[tiervec-$v]=tiervec; SETVERSION[tiervec-$v]="$v"; done
-# a DiskANN3 setting on diskann3-store, beside the plain one (the A/B that decides DISKANN3)
+# a DiskANN3 setting on diskann3-store, beside the plain one (config.env DISKANN3)
 for s in "${!SETTING[@]}"; do
     [ "${SETLIB[$s]}" != diskann3 ] || { SETTING[$s-store]="${SETTING[$s]}"; SETLIB[$s-store]=diskann3; STORE_OF[$s-store]=1; }
 done

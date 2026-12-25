@@ -378,7 +378,7 @@ jobs:
       - name: Miri sysroot
         working-directory: rust
         run: cargo +"$NIGHTLY" miri setup
-      # The filters above are read from this file. A test that no filter matches, or that two shards match, fails the diff; a filter that matches no test
+      # The filters above are read from this file. A test of tail::, config:: or tiered:: that no shard or two shards match fails the diff; a filter that matches no test
       # (a renamed test or module) fails too. It only lists the tests (ignored ones too), in the shortest shard.
       - name: The shards run every test once
         if: matrix.key == 'tiered-rest'

@@ -22,6 +22,7 @@ diskann-inmem = { git = "https://github.com/microsoft/DiskANN", rev = "b5030451c
 diskann-quantization = { git = "https://github.com/microsoft/DiskANN", rev = "b5030451cabbba0bd66cc3f7155a0d99051317ce", default-features = false }
 diskann-utils = { git = "https://github.com/microsoft/DiskANN", rev = "b5030451cabbba0bd66cc3f7155a0d99051317ce", default-features = false }
 diskann-vector = { git = "https://github.com/microsoft/DiskANN", rev = "b5030451cabbba0bd66cc3f7155a0d99051317ce" }
+half = "2.7.1"
 rand = "0.9.5"
 serde_json = "1.0.149"
 

@@ -38,7 +38,7 @@ jobs:
           path: |
             ~/.cargo/registry
             driver/target
-            adapters/diskann3-store/target
+            adapters/diskann3/target
           key: cargo-${{ runner.os }}-${{ hashFiles('**/Cargo.lock', '**/rust-toolchain.toml') }}
       - name: Format and lint
         run: |
@@ -50,7 +50,7 @@ jobs:
         run: |
           # the test adapter takes 8 dimensions only and is covered by the driver's tests above
           bash adapters/hnswlib/fetch.sh && make -C adapters/hnswlib
-          (cd adapters/diskann3-store && cargo build --release --locked)
-          for so in adapters/hnswlib/build/libbk_hnswlib.so adapters/diskann3-store/target/release/libbk_diskann3_store.so; do
+          (cd adapters/diskann3 && cargo build --release --locked)
+          for so in adapters/hnswlib/build/libbk_hnswlib.so adapters/diskann3/target/release/libbk_diskann3.so; do
               driver/target/release/churn-bench conformance --adapter "$PWD/$so" --work "$RUNNER_TEMP"
           done

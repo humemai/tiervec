@@ -42,6 +42,7 @@ COLUMNS = [
     ("recall@10, last", lambda r: r["checkpoints"][-1]["recall"], 4, False),
     ("search p50 (ms)", idle("p50"), 3, True),
     ("search p99 (ms)", idle("p99"), 3, True),
+    ("search p99 in the stream, waits included (ms)", ms("search", "p99"), 1, False),
     ("add p50 (ms)", ms("add", "p50"), 3, True),
     ("update p50 (ms)", ms("update", "p50"), 3, True),
     ("slowest operation (ms)", slowest, 1, False),

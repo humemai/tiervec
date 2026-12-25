@@ -35,6 +35,7 @@ dependencies = [
  "diskann-quantization",
  "diskann-utils",
  "diskann-vector",
+ "half",
  "rand",
  "serde_json",
 ]

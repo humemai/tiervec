@@ -36,7 +36,7 @@ No results yet.
 ## How to read the tables
 
 - A cell is the median of the counted runs of one library, with the lowest and the highest in brackets.
-- Every library is shown. One that missed a limit, crashed, or ran out of memory is shown with what happened: recall@10 of at least 0.95 at every checkpoint, search p99 of at most 100 ms, no operation above 1 s, and no deleted row returned.
+- Every library is shown. One that missed a limit, crashed, or ran out of memory is shown with what happened: recall@10 of at least 0.95 at every checkpoint, search p99 in the stream of at most 100 ms, no operation above 1 s, and no deleted row returned.
 - Read recall first: the times of a library that lost recall are not comparable.
 - "Peak memory in use" is the library's own memory without what the test program holds. "Rows not found" counts new rows that a search for their own vector did not return.
 - A line marked "reference" is there to compare against and is not a competitor.

@@ -4,7 +4,7 @@ The version pins are in each adapter's `PIN` file or `Cargo.toml`. Settings and 
 
 | Library | Version | Vector form | Add | Update | Delete | Clean-up |
 | --- | --- | --- | --- | --- | --- | --- |
-| DiskANN3 (my store around the core crate) | commit `b503045` | 8-bit scalar codes | Library's insert | Delete and add | Library's in-place graph repair | Slots reused after a maintenance call |
+| DiskANN3 (`diskann-inmem`) | commit `b503045` | 16-bit floats | Library's insert | Delete and add | Library's in-place graph repair | Slots reused after a maintenance call |
 | FAISS (HNSW) | 1.16.1 | 8-bit scalar | Library's add | Mark dead and add | No delete in FAISS HNSW: marked and filtered at search | Adapter rebuilds at a tenth dead |
 | hnswlib | commit `ca42672` | float32 (only form) | Library's add | Library's in-place update | `markDelete` | A later add reuses a dead slot |
 | JVector | 4.1.0-rc.2 | float32 in the graph | Library's add | Remove and add: the library has no update call | Marked | Library's `cleanup()`; writes wait for it, as the library requires |
@@ -22,12 +22,17 @@ The version pins are in each adapter's `PIN` file or `Cargo.toml`. Settings and 
 
 The rule for the vector form: a library starts with its 8-bit form. If no search effort reaches recall .97 right after the load, it takes its next wider form (16 bit, then 32 bit). Build values stay the library's defaults. What happens to recall while the vectors change is the result, and nothing is tuned for it.
 
-- **NGT**: its 8-bit form does not reach the recall limit right after the load at any search effort, so it takes its 16-bit form.
-- **ScaNN**: its 8-bit form does not reach the recall limit right after the load at any search effort, so it takes its bfloat16 reorder.
-- **SVS**: its 8-bit form does not reach the recall limit right after the load at any search effort, so it takes its 16-bit form.
-- **USearch**: its 8-bit form does not reach the recall limit right after the load at any search effort, so it takes its 16-bit form.
-- **zvec**: its 8-bit form does not reach the recall limit right after the load at any search effort, so it takes its 16-bit form.
-- **Lance**: its 8-bit form does not reach the recall limit right after the load at any search effort, so it takes its 32-bit form, because its HNSW index has no 16-bit one.
+These libraries did not reach .97 in their 8-bit form, at any search effort:
+
+| Library | Best recall@10 in 8 bits, 100,000 vectors | Form in the tables |
+| --- | --- | --- |
+| DiskANN3 | .964 | 16-bit floats |
+| Lance | .960 | float32: its HNSW index has no 16-bit form |
+| ScaNN | .959 | bfloat16 reorder |
+| zvec | .951 | 16-bit floats |
+| SVS | .947 | 16-bit floats |
+| NGT | .922 | 16-bit floats |
+| USearch | .861 | 16-bit floats |
 
 ## Not in the test, and why
 

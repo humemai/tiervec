@@ -17,7 +17,7 @@
 //!   the adapter can call (`diskann::graph::algorithms::consolidate` needs the crate-private accessors). `bk_maintain` therefore only reclaims
 //!   slots, and may run beside searches and writes (the library says: "called with some regularity on a non-critical thread", index/mod.rs).
 //! - Representations through `params` (all `repr` values train on `train_rows` rows spread over the rows of `bk_build`, so they need a build first):
-//!   `full` (float32, no training, `add_before_build` works), `scalar` (`bits` 1, 2, 4, 8; mean and standard deviations from the data),
+//!   `full` (`bits` 32, the default, or 16: the library's float32 or float16 index; no training, `add_before_build` works), `scalar` (`bits` 1, 2, 4, 8; mean and standard deviations from the data),
 //!   `spherical` (`bits` 1, 2, 4; a random Hadamard rotation, no data-dependent codebook), `product` (`pq_chunks` x 8 bits, k-means).
 //!   `rerank` is `f16` (a float16 copy in RAM, used to rank the candidates of a search) or `none`.
 //! - Cosine: the adapter normalizes every vector and query (the stream is not unit length) and uses the library's normalized-cosine forms.
@@ -38,6 +38,8 @@ use diskann_inmem::repr::quantized::{self, Backend, Quantized, Rerank};
 use diskann_utils::sampling::medoid::ComputeMedoid;
 use diskann_utils::views::rowmajor;
 use diskann_vector::distance::Metric as VMetric;
+use half::f16;
+use half::slice::HalfFloatSliceExt;
 use std::collections::HashSet;
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -64,7 +66,7 @@ fn arg<T>(m: &str) -> R<T> {
     Err((E_ARG, m.into()))
 }
 
-/// What the adapter needs of one index type; implemented for `Index<Full<f32>, u64>` and `Index<Quantized, u64>`.
+/// What the adapter needs of one index type; implemented for the library's float32, float16, and quantized index.
 trait Core: Send + Sync {
     fn insert(&self, v: &[f32], id: u64) -> Result<(), String>;
     fn delete(&self, id: u64) -> Result<(), String>;
@@ -83,12 +85,22 @@ trait Core: Send + Sync {
     ) -> Result<usize, String>;
 }
 
+fn as_given(v: &[f32]) -> &[f32] {
+    v
+}
+fn to_f16(v: &[f32]) -> Vec<f16> {
+    let mut out = vec![f16::ZERO; v.len()];
+    out.convert_from_f32_slice(v);
+    out
+}
+
+/// The index type, and how a vector is turned into its element type.
 macro_rules! impl_core {
-    ($r:ty) => {
+    ($r:ty, $form:path) => {
         impl Core for Index<$r, u64> {
             fn insert(&self, v: &[f32], id: u64) -> Result<(), String> {
                 let w = self.write().map_err(|e| e.to_string())?;
-                w.insert(v, id).map_err(|e| e.to_string())
+                w.insert(&$form(v)[..], id).map_err(|e| e.to_string())
             }
             fn delete(&self, id: u64) -> Result<(), String> {
                 let w = self.write().map_err(|e| e.to_string())?;
@@ -103,7 +115,8 @@ macro_rules! impl_core {
             ) -> Result<usize, String> {
                 let r = self.read().map_err(|e| e.to_string())?;
                 let mut out = IdDistance::new(ids, d);
-                r.search(q, knn, &mut out).map_err(|e| e.to_string())?;
+                r.search(&$form(q)[..], knn, &mut out)
+                    .map_err(|e| e.to_string())?;
                 Ok(out.current_len())
             }
             fn search_filtered(
@@ -115,7 +128,10 @@ macro_rules! impl_core {
                 d: &mut [f32],
             ) -> Result<usize, String> {
                 let r = self.read().map_err(|e| e.to_string())?;
-                let mut f = r.filtered(q, |id| allows(*id)).map_err(|e| e.to_string())?;
+                let q = $form(q);
+                let mut f = r
+                    .filtered(&q[..], |id| allows(*id))
+                    .map_err(|e| e.to_string())?;
                 let adaptive = AdaptiveL::new(100, 16.0).map_err(|e| e.to_string())?;
                 let mut out = IdDistance::new(ids, d);
                 f.inline_filtered(InlineFilterSearch::new(knn, Some(adaptive)), &mut out)
@@ -128,8 +144,9 @@ macro_rules! impl_core {
         }
     };
 }
-impl_core!(Full<f32>);
-impl_core!(Quantized);
+impl_core!(Full<f32>, as_given);
+impl_core!(Full<f16>, to_f16);
+impl_core!(Quantized, as_given);
 
 #[derive(Clone, Debug)]
 struct Params {
@@ -177,7 +194,14 @@ fn parse_params(text: &str) -> R<Params> {
         _ => return arg("params: `rerank` is \"f16\" or \"none\""),
     };
     let p = Params {
-        bits: num(o, "bits")?.map_or(if repr == "spherical" { 4 } else { 8 }, |x| x as usize),
+        bits: num(o, "bits")?.map_or(
+            match repr.as_str() {
+                "full" => 32,
+                "spherical" => 4,
+                _ => 8,
+            },
+            |x| x as usize,
+        ),
         rerank_f16: rerank.unwrap_or(true),
         pq_chunks: num(o, "pq_chunks")?.map_or(96, |x| x as usize),
         degree: num(o, "R")?.map_or(64, |x| x as usize),
@@ -194,7 +218,11 @@ fn parse_params(text: &str) -> R<Params> {
         repr,
     };
     match (p.repr.as_str(), p.bits) {
-        ("full" | "product", _) | ("scalar", 1 | 2 | 4 | 8) | ("spherical", 1 | 2 | 4) => {}
+        ("full", 16 | 32)
+        | ("product", _)
+        | ("scalar", 1 | 2 | 4 | 8)
+        | ("spherical", 1 | 2 | 4) => {}
+        ("full", _) => return arg("params: `bits` is 16 or 32 for full"),
         ("scalar" | "spherical", _) => {
             return arg("params: `bits` is 1, 2, 4 or 8 for scalar and 1, 2 or 4 for spherical");
         }
@@ -335,7 +363,6 @@ fn make_core(ix: &bk_index, sample: &[f32], capacity: usize) -> R<Box<dyn Core>>
             s
         }
     };
-    let start_point = rowmajor::Owned::row_vector(start.into_boxed_slice());
     let max_degree_of = |g: &graph::Config| MaxDegree::new(g.max_degree().get());
     // the metric of the graph and of the codes: cosine runs on unit vectors, as the library's normalized forms expect
     let gm = if ix.cosine {
@@ -344,6 +371,14 @@ fn make_core(ix: &bk_index, sample: &[f32], capacity: usize) -> R<Box<dyn Core>>
         VMetric::L2
     };
     let g = graph_config(p, gm)?;
+    if p.repr == "full" && p.bits == 16 {
+        let start_point = rowmajor::Owned::row_vector(to_f16(&start).into_boxed_slice());
+        let cfg =
+            Full::config(cap, max_degree_of(&g), gm, start_point).map_err(lib("full config"))?;
+        let index = Index::<Full<f16>, u64>::new(cfg, g).map_err(lib("index"))?;
+        return Ok(Box::new(index));
+    }
+    let start_point = rowmajor::Owned::row_vector(start.into_boxed_slice());
     if p.repr == "full" {
         let cfg =
             Full::config(cap, max_degree_of(&g), gm, start_point).map_err(lib("full config"))?;
@@ -483,8 +518,8 @@ pub extern "C" fn bk_capabilities() -> *const c_char {
             "cpu_features": cpu::cpu_features(),
             "name": "diskann3", "version": "0.64.0+main", "commit": COMMIT, "license": "MIT", "language": "rust",
             "metrics": ["l2", "cosine"], "code_widths": [32, 16, 8, 4, 2, 1],
-            "code_note": "params repr=full (float32 graph, vectors float32 in RAM), scalar (bits 1,2,4,8), spherical (bits 1,2,4; rotation, no data-dependent codebook), product (pq_chunks x 8 bits, trained k-means); rerank=f16 keeps a float16 copy in RAM that ranks the candidates, none ranks by code distance; scalar, spherical and product train on the rows of bk_build and answer a bk_add before it with BK_E_STATE (add_before_build is true for the default repr full)",
-            "rerank": "fp32 in ram (repr full); fp16 in ram (quantized, rerank f16); codes (rerank none)",
+            "code_note": "params repr=full (bits 32 or 16: the graph and the vectors in RAM are float32 or float16), scalar (bits 1,2,4,8), spherical (bits 1,2,4; rotation, no data-dependent codebook), product (pq_chunks x 8 bits, trained k-means); rerank=f16 keeps a float16 copy in RAM that ranks the candidates, none ranks by code distance; scalar, spherical and product train on the rows of bk_build and answer a bk_add before it with BK_E_STATE (add_before_build is true for the default repr full)",
+            "rerank": "none needed (repr full: the graph ranks by the stored float32 or float16); fp16 in ram (quantized, rerank f16); codes (rerank none)",
             "vectors": "ram", "borrows_vectors": false,
             "native_update": false, "native_delete": true,
             "delete_note": "Write::delete: the library's in-place two-hop repair with 3 replacements, the slot is retired at once and reusable after an epoch advance (bk_maintain = Index::try_reclaim); edges into a deleted slot that the repair did not reach stay (diskann-inmem has no public consolidation sweep); capacity is fixed at open",
@@ -747,7 +782,10 @@ unsafe fn add_row(h: *mut bk_index, id: u64, vector: *const f32, tag: u32) -> c_
             if live.len() >= cap || e.contains(NO_SLOT) {
                 (
                     E_FULL,
-                    format!("insert: the index is full ({} live rows, capacity {cap}): {e}", live.len()),
+                    format!(
+                        "insert: the index is full ({} live rows, capacity {cap}): {e}",
+                        live.len()
+                    ),
                 )
             } else {
                 (E_INTERNAL, format!("insert: {e}"))
@@ -1075,6 +1113,8 @@ mod tests {
         assert!(super::parse_params(r#"{"repr":"scalar","bits":3}"#).is_err());
         assert!(super::parse_params(r#"{"repr":"spherical","bits":8}"#).is_err());
         assert!(super::parse_params(r#"{"repr":"nope"}"#).is_err());
+        assert!(super::parse_params(r#"{"repr":"full","bits":16}"#).is_ok());
+        assert!(super::parse_params(r#"{"repr":"full","bits":8}"#).is_err());
         assert!(super::parse_params("").is_ok());
     }
 
@@ -1213,7 +1253,11 @@ mod tests {
                 for i in 0..3 * n {
                     assert_eq!(bk_remove(h, i as u64 + 1), 0);
                     let v = data.as_ptr().add((n + i) * dim);
-                    assert_eq!(bk_add(h, (n + i) as u64 + 1, v), 0, "row {i}, margin {margin}");
+                    assert_eq!(
+                        bk_add(h, (n + i) as u64 + 1, v),
+                        0,
+                        "row {i}, margin {margin}"
+                    );
                 }
             });
             // the drain, as the driver calls it: after it no removed row is left
@@ -1228,7 +1272,10 @@ mod tests {
             let ix = handle(h).unwrap();
             assert!(
                 ix.removed.load(Ordering::Relaxed)
-                    <= ix.reclaimed.load(Ordering::Relaxed).max(ix.settled.load(Ordering::Relaxed)),
+                    <= ix
+                        .reclaimed
+                        .load(Ordering::Relaxed)
+                        .max(ix.settled.load(Ordering::Relaxed)),
                 "removed rows left after the drain, margin {margin}"
             );
             // full: margin more rows fit, the next one is refused with BK_E_FULL, and a remove makes room again
@@ -1254,6 +1301,7 @@ mod tests {
         for cosine in [false, true] {
             for p in [
                 r#"{"repr":"full","capacity":3000}"#,
+                r#"{"repr":"full","bits":16,"capacity":3000}"#,
                 r#"{"repr":"scalar","bits":8,"capacity":3000}"#,
                 r#"{"repr":"scalar","bits":4,"rerank":"none","capacity":3000}"#,
                 r#"{"repr":"spherical","bits":4,"capacity":3000}"#,

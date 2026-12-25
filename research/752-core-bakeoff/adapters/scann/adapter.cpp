@@ -46,6 +46,7 @@
 #include "scann/utils/threads.h"
 
 #include "bakeoff.h"
+#include "cpu.h"
 
 #ifndef SCANN_COMMIT
 #define SCANN_COMMIT "unknown"
@@ -293,7 +294,7 @@ const char* bk_capabilities(void) {
          "\"delete_note\":\"the row is removed at once, the last row moves into its place; partitions are reassigned, split and shrunk inline by IncrementalMaintenance after each write\","
          "\"filters\":true,\"add_before_build\":false,\"maintain\":false,\"maintain_concurrent\":false,\"persist\":true,"
          "\"effort_name\":\"leaves_to_search (partitions searched)\",\"effort_grid\":[1,2,4,8,12,16,24,32,48,64,96,128,192,256,384,512,768,1024,2048,5000],"
-         "\"effort_auto\":true,\"abi\":1}";
+         "\"effort_auto\":true,\"abi\":1," BK_CPU_FEATURES_JSON "}";
 }
 
 int bk_open(uint32_t dim, int metric, const char* params_json, uint32_t threads, bk_index** out) {

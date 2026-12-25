@@ -19,5 +19,5 @@ export PATH="$ROOT/bin:$PATH"
 export CC="$ROOT/llvm-$LLVM_VERSION/bin/clang" BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=0
 cd "$ROOT/google-research/scann"
 exec "$ROOT/bin/bazel-$BAZEL_VERSION" --batch --output_user_root="$ROOT/bazel" "$CMD" \
-  -c opt --copt=-mavx2 --copt=-mfma --cxxopt=-std=c++17 --host_cxxopt=-std=c++17 --copt=-fsized-deallocation --copt=-w --host_copt=-w \
+  -c opt --copt=-march=x86-64-v3 --cxxopt=-std=c++17 --host_cxxopt=-std=c++17 --copt=-fsized-deallocation --copt=-w --host_copt=-w \
   --lockfile_mode=off --repo_env=CC="$CC" --jobs="${JOBS:-4}" --noshow_progress "$@"

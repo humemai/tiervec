@@ -6,6 +6,7 @@ cc_binary(
     srcs = [
         "adapter.cpp",
         "bakeoff.h",
+        "cpu.h",
     ],
     linkshared = 1,
     deps = [

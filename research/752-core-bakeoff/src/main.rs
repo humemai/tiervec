@@ -9,15 +9,17 @@
 //! Options are `--key value`. See README.md.
 #![recursion_limit = "512"]
 mod beside;
+mod callstats;
 mod conformance;
 mod driver;
 mod ffi;
 mod filtered;
+mod maint;
 mod memstat;
+mod truth;
 
 use bakeoff_stream::Res;
-use bakeoff_stream::aging::{AgingSpec, ROWS_PER_CLUSTER, build_pool, write_truth_aging};
-use bakeoff_stream::data::{TruthSpec, write_truth};
+use bakeoff_stream::aging::{AgingSpec, ROWS_PER_CLUSTER, build_pool};
 use bakeoff_stream::filter::{FilterSpec, Spread, write_truth_filter};
 
 pub struct Args(Vec<(String, String)>);
@@ -60,6 +62,7 @@ fn aging_pool_cmd(a: &Args) -> Res<()> {
         &a.req("out"),
         aging_spec(a),
         a.num("rows-per-cluster", Some(ROWS_PER_CLUSTER)),
+        a.num("first-row", Some(0)),
     )?;
     eprintln!("{rep:#?}");
     println!(
@@ -91,19 +94,23 @@ fn gen_cmd(a: &Args) -> Res<()> {
             &a.req("out"),
         );
     }
-    if mix == "aging" {
-        return write_truth_aging(&pool, &queries, aging_spec(a), name == "l2", &a.req("out"));
+    // `--tune-only 1`: only the file of the tuning answers, beside a truth file that is there already and was made with these arguments
+    if a.num("tune-only", Some(0u8)) != 0 {
+        let s = truth::Stream::from_args(a, &mix)?;
+        let r = truth::Ranges::from_args(a)?;
+        let out = a.req("out");
+        truth::read(
+            &out,
+            &truth::header(&s, &s.shape(), &r, &pool, &queries, name)?,
+        )?;
+        return truth::write_tune_of(s.n, &r, &pool, &queries, name, &out);
     }
-    write_truth(
-        &TruthSpec {
-            pool: &pool,
-            queries: &queries,
-            n: a.num("n", None),
-            ops: a.num("ops", None),
-            seed: a.num("seed", Some(1)),
-            mix: &mix,
-            l2: name == "l2",
-        },
+    truth::write(
+        &truth::Stream::from_args(a, &mix)?,
+        &truth::Ranges::from_args(a)?,
+        &pool,
+        &queries,
+        name,
         &a.req("out"),
     )
 }

@@ -16,11 +16,13 @@
 //! 20th write, about 9 a second at the default rates) run beside the measured searches. And a `quiet` or `beside` phase searches about
 //! half of the block's searches of the stream: as many as fit into the time of the writes that run in it.
 use crate::Args;
-use crate::driver::{self, MaintThread, Pool, as_json, recall_on, scored_ids};
+use crate::callstats;
+use crate::driver::{self, MaintThread, Pool, as_json, scored_ids};
 use crate::ffi::{Adapter, Caps, Index};
 use crate::memstat::{self, Sampler};
+use crate::truth;
 use bakeoff_stream::Res;
-use bakeoff_stream::data::{Bin, K, NCK, Op, Workload, check_ops, exact, read_queries, read_truth};
+use bakeoff_stream::data::{Bin, K, Op, Workload, exact, read_queries};
 use bakeoff_stream::pace::Pacer;
 use bakeoff_stream::score::{Lat, meets_limits, pct};
 use serde_json::{Value, json};
@@ -288,6 +290,10 @@ fn write_phase(
         if let Op::Add(id, _) = op {
             c.seen.issued.store(id as u64, SeqCst);
         }
+        // the row is read in before the timer: a page of the pool file that is not in memory is not the library's wait
+        if let Op::Add(_, pi) | Op::Update(_, pi) = op {
+            callstats::touch(c.pool.row(pi));
+        }
         let t = Instant::now();
         let guard = c.gate.write();
         let wait = t.elapsed().as_micros() as u64;
@@ -396,16 +402,19 @@ fn over(beside: &[u64], without: &[u64]) -> Value {
 pub fn beside_cmd(a: &Args) -> Res<()> {
     let adapter = Adapter::load(&a.req("adapter"))?;
     let caps = &adapter.caps;
-    let (n, ops): (usize, usize) = (a.num("n", None), a.num("ops", None));
-    let (seed, rep): (u64, usize) = (a.num("seed", Some(1)), a.num("rep", Some(1)));
-    let target: f64 = a.num("target", Some(0.97));
     let mix = a.get("mix").unwrap_or_else(|| "write".into());
+    if !["write", "read", "even"].contains(&mix.as_str()) {
+        return Err("beside: --mix is write, read or even".into());
+    }
+    let stream = truth::Stream::from_args(a, &mix)?;
+    let (n, ops, seed) = (stream.n, stream.ops, stream.seed);
+    let rep: usize = a.num("rep", Some(1));
+    let target: f64 = a.num("target", Some(0.97));
     // the share of searches among the operations of the stream
     let share = match mix.as_str() {
         "write" => 0.111,
         "read" => 0.8,
-        "even" => 0.5,
-        _ => return Err("beside: --mix is write, read or even".into()),
+        _ => 0.5,
     };
     // the default rates add up to what `run` does: the same totals of the same stream
     let rate: f64 = a.num("rate", Some(200.0));
@@ -416,7 +425,8 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
     }
     let max_lag_s: f64 = a.num("max-lag-s", Some(30.0));
     let threads: u32 = a.num("threads", Some(3));
-    let tune_n: usize = a.num("tune-queries", Some(1000));
+    let ranges = truth::Ranges::from_args(a)?;
+    let tune_n = ranges.tune;
     let (metric, metric_name) =
         driver::metric_code(&a.get("metric").unwrap_or_else(|| "cos".into()))?;
     if !caps.metrics.iter().any(|m| m == metric_name) {
@@ -427,7 +437,7 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
     if !pj.is_object() {
         return Err("--params is a JSON object".into());
     }
-    pj["capacity_hint"] = json!(n + ops);
+    pj["capacity_hint"] = json!(truth::capacity_hint(stream.peak_live()));
     let label = a.get("label").unwrap_or_else(|| caps.name.clone());
     let fixed_effort: Option<f64> = match a.get("effort").as_deref() {
         None | Some("tune") => None,
@@ -447,35 +457,23 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
         memstat::pin_cpus(c)?;
     }
 
-    let pool = Pool::open(&a.req("pool"))?;
-    let bin = Bin::open(&a.req("pool"))?;
+    let head = truth::header(
+        &stream,
+        &stream.shape(),
+        &ranges,
+        &a.req("pool"),
+        &a.req("queries"),
+        metric_name,
+    )?;
+    let truth = truth::read(&a.req("truth"), &head)?;
+    let pool = Pool::open_from(&a.req("pool"), ranges.first_row)?;
+    let bin = Bin::open_from(&a.req("pool"), ranges.first_row)?;
     let dim = pool.d;
-    if n + ops > pool.rows && n + (ops as f64 * 0.72) as usize > pool.rows {
-        return Err(format!(
-            "the pool file holds {} rows: {n} to load and up to {ops} fresh vectors do not fit",
-            pool.rows
-        )
-        .into());
-    }
-    check_ops(ops)?;
     let qs = read_queries(&a.req("queries"), 5000)?;
-    if qs.first().is_none_or(|q| q.len() != dim) {
-        return Err(format!("the query file has another dimension than the pool ({dim})").into());
-    }
-    if tune_n == 0 || qs.len() < NCK + tune_n {
-        return Err("--tune-queries does not fit the query file".into());
-    }
-    let truth = read_truth(&a.req("truth"))?;
-    if truth.len() != 11 {
-        return Err(format!(
-            "the truth file has {} checkpoints, 11 expected",
-            truth.len()
-        )
-        .into());
-    }
+    let (scored, tune) = ranges.queries(&qs);
+    let asked = ranges.stream_queries();
     let mut w = Workload::new(seed, n, 5000, &mix);
     let ids0: Vec<u64> = w.initial().iter().map(|(id, _)| *id as u64).collect();
-    let tune: Vec<Vec<f32>> = qs[qs.len() - tune_n..].to_vec();
     let tune_truth = exact(&bin, &tune, &w.map, metric == 0);
 
     let sampler = Sampler::start();
@@ -495,7 +493,7 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
         &idx.caps().effort_grid,
     )?;
     let score = |c: usize, live: usize| -> Res<Value> {
-        let (r, mut lat) = recall_on(&idx, &qs[..NCK], &truth[c], effort, 3)?;
+        let (r, mut lat) = driver::score(&idx, &scored, &truth[c], effort)?;
         Ok(
             json!({"ckpt": c, "live": live, "recall": r, "idle_p50_us": pct(&mut lat, 0.5), "idle_p99_us": pct(&mut lat, 0.99)}),
         )
@@ -559,7 +557,7 @@ pub fn beside_cmd(a: &Args) -> Res<()> {
         let (mut writes, mut searches) = (Vec::new(), Vec::new());
         for i in (c - 1) * (ops / 10) + 1..=c * (ops / 10) {
             match w.next_op() {
-                Op::Search(qi) => searches.push((i, qi)),
+                Op::Search(qi) => searches.push((i, asked[qi % asked.len()])),
                 op => writes.push((i, op)),
             }
         }

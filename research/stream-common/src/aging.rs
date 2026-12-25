@@ -7,11 +7,12 @@
 //! * About 20 percent of the operations are searches, 80 percent writes (an add and its delete are two operations).
 //! * Halfway through, the oldest `n/10` rows are deleted back to back (the burst, operations `ops/2 + 1` to `ops/2 + n/10`); the adds that follow
 //!   refill the collection to `n` without deletes.
+//! * The exact answers of this stream are written by the bake-off driver (research/752-core-bakeoff/src/truth.rs).
 //! * The rows arrive in the order of the derived pool file made by `build_pool`: similar vectors in blocks, the blocks in a drifting order.
 //!   The updated vectors are in the same file, after the rows. The stream itself is only ids and pool row numbers, so the driver and the exact
 //!   answers read vectors the same way as for the other mixes.
 use crate::Res;
-use crate::data::{Bin, K, Op, dot, exact};
+use crate::data::{Bin, Op, dot};
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::Write;
@@ -28,7 +29,6 @@ const BLEND_MIN: f32 = 0.10;
 const BLEND_SPAN: f32 = 0.20;
 /// Rows per cluster of the arrival order: the number of clusters is the number of rows needed divided by this.
 pub const ROWS_PER_CLUSTER: usize = 4000;
-const MAGIC: u32 = 0x4147_5452; // "AGTR"
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AgingSpec {
@@ -370,15 +370,16 @@ pub fn build_pool(
     out_path: &str,
     spec: AgingSpec,
     rows_per_cluster: usize,
+    first_row: usize,
 ) -> Res<PoolReport> {
     spec.validate()?;
-    let src = Bin::open(src_path)?;
+    let src = Bin::open_from(src_path, first_row)?;
     let d = src.d;
     let layout = Aging::layout(spec);
     let src_rows = (std::fs::metadata(src_path)?.len() as usize - 8) / (d * 4);
-    if src_rows < layout.ordered {
+    if src_rows < first_row + layout.ordered {
         return Err(format!(
-            "{src_path} holds {src_rows} rows, the stream needs {}",
+            "{src_path} holds {src_rows} rows, the stream needs {} from row {first_row} on",
             layout.ordered
         )
         .into());
@@ -437,113 +438,6 @@ pub fn build_pool(
     };
     std::fs::rename(&tmp, out_path)?;
     Ok(rep)
-}
-
-/// `gen` for the aging stream: a 20-byte header (magic, scored queries, ops, settle ops, n) and then, for the load and for each checkpoint of
-/// `spec.checkpoints()` in stream order, `SCORED * K` u32 ids: the exact top ten of queries 0..500 over the live set.
-pub fn write_truth_aging(
-    pool: &str,
-    queries: &str,
-    spec: AgingSpec,
-    l2: bool,
-    out_path: &str,
-) -> Res<()> {
-    spec.validate()?;
-    let bin = Bin::open(pool)?;
-    let layout = Aging::layout(spec);
-    let rows = (std::fs::metadata(pool)?.len() as usize - 8) / (bin.d * 4);
-    if rows != layout.total() {
-        return Err(format!("{pool} holds {rows} rows, the aging stream needs {} (made by `aging-pool` for the same --n, --ops, --seed)", layout.total()).into());
-    }
-    let qs = crate::data::read_queries(queries, 5000)?;
-    if qs[0].len() != bin.d {
-        return Err("the query file has another dimension than the pool".into());
-    }
-    let mut w = Aging::new(spec, layout.ordered);
-    let mut out = File::create(out_path)?;
-    for h in [
-        MAGIC,
-        SCORED as u32,
-        spec.ops as u32,
-        spec.settle_ops as u32,
-        spec.n as u32,
-    ] {
-        out.write_all(&h.to_le_bytes())?;
-    }
-    let mut write = |w: &Aging, name: &str| -> Res<()> {
-        let t = std::time::Instant::now();
-        for q in exact(&bin, &qs[..SCORED], &w.map, l2) {
-            for i in 0..K {
-                out.write_all(&q.get(i).copied().unwrap_or(0).to_le_bytes())?;
-            }
-        }
-        eprintln!(
-            "checkpoint {name}: live {} exact in {:.1}s",
-            w.len(),
-            t.elapsed().as_secs_f64()
-        );
-        Ok(())
-    };
-    write(&w, "load")?;
-    let cks = spec.checkpoints();
-    let mut next = 0;
-    for i in 1..=spec.ops {
-        w.next_op();
-        if next < cks.len() && cks[next].0 == i {
-            write(&w, &format!("{} at operation {i}", cks[next].1))?;
-            next += 1;
-        }
-    }
-    Ok(())
-}
-
-/// The truth of `write_truth_aging`: one list per checkpoint (the load first), each `SCORED` lists of ten ids. Returns the `settle_ops` that it
-/// was made with. Fails when the header does not match `n` and `ops`.
-pub fn read_truth_aging(path: &str, n: usize, ops: usize) -> Res<(usize, Vec<Vec<Vec<u32>>>)> {
-    let b = std::fs::read(path)?;
-    if b.len() < 20 {
-        return Err(format!("{path}: shorter than the header of an aging truth file").into());
-    }
-    let h: Vec<u32> = b[..20]
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|c| u32::from_le_bytes(*c))
-        .collect();
-    if h[0] != MAGIC || h[1] as usize != SCORED {
-        return Err(format!("{path}: not a truth file of the aging stream").into());
-    }
-    if h[2] as usize != ops || h[4] as usize != n {
-        return Err(format!(
-            "{path}: made for n={} ops={}, this run has n={n} ops={ops}",
-            h[4], h[2]
-        )
-        .into());
-    }
-    let settle = h[3] as usize;
-    let spec = AgingSpec {
-        n,
-        ops,
-        settle_ops: settle,
-        seed: 0,
-    };
-    spec.validate()?;
-    let want = (1 + spec.checkpoints().len()) * SCORED * K * 4;
-    if b.len() != 20 + want {
-        return Err(format!("{path}: {} bytes of answers, {want} expected", b.len() - 20).into());
-    }
-    let u: Vec<u32> = b[20..]
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|c| u32::from_le_bytes(*c))
-        .collect();
-    Ok((
-        settle,
-        u.chunks(SCORED * K)
-            .map(|c| c.chunks(K).map(|q| q.to_vec()).collect())
-            .collect(),
-    ))
 }
 
 #[cfg(test)]
@@ -771,27 +665,21 @@ mod tests {
         }
     }
 
-    /// The derived pool file, the truth file and their readers agree: the file has the rows of the layout, an updated vector is the blend of
-    /// the two rows it names, the truth file carries one answer set per checkpoint, and a truth file of another size is refused.
+    /// The derived pool file has the rows of the layout, an updated vector is the blend of the two rows it names, and a first row moves the
+    /// rows of the source that it is made from.
     #[test]
-    fn pool_truth_and_reader_round_trip() {
+    fn pool_file_holds_the_rows_of_the_layout() {
         let dir = std::env::temp_dir().join(format!("aging-round-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (src, qs, der, tr) = (
-            dir.join("s.bin"),
-            dir.join("q.bin"),
-            dir.join("d.bin"),
-            dir.join("t.bin"),
-        );
+        let (src, der) = (dir.join("s.bin"), dir.join("d.bin"));
         write_bin(&src, 3000, 12, 5);
-        write_bin(&qs, 5000, 12, 6);
         let s = AgingSpec {
             n: 300,
             ops: 3000,
             settle_ops: 300,
             seed: 3,
         };
-        let rep = build_pool(src.to_str().unwrap(), der.to_str().unwrap(), s, 100).unwrap();
+        let rep = build_pool(src.to_str().unwrap(), der.to_str().unwrap(), s, 100, 0).unwrap();
         assert_eq!(rep.layout, Aging::layout(s));
         let d = Bin::open(der.to_str().unwrap()).unwrap();
         let mut w = Aging::new(s, rep.layout.ordered);
@@ -804,33 +692,30 @@ mod tests {
             assert!((got[j] - ((1.0 - b.t) * o[j] + b.t * f[j])).abs() < 1e-6);
         }
         assert!(rep.update_cos_mean > 0.5);
-        write_truth_aging(
-            der.to_str().unwrap(),
-            qs.to_str().unwrap(),
-            s,
-            false,
-            tr.to_str().unwrap(),
+        // from a later row on, the derived file holds other rows of the source and no row before it
+        let later = dir.join("later.bin");
+        build_pool(src.to_str().unwrap(), later.to_str().unwrap(), s, 100, 2900).unwrap_err();
+        let small = AgingSpec {
+            ops: 1000,
+            settle_ops: 100,
+            ..s
+        };
+        let rep = build_pool(
+            src.to_str().unwrap(),
+            later.to_str().unwrap(),
+            small,
+            100,
+            1000,
         )
         .unwrap();
-        let (settle, truth) = read_truth_aging(tr.to_str().unwrap(), 300, 3000).unwrap();
-        assert_eq!(
-            (settle, truth.len(), truth[0].len(), truth[0][0].len()),
-            (300, 13, SCORED, K)
+        let (l, all) = (
+            Bin::open(later.to_str().unwrap()).unwrap(),
+            Bin::open(src.to_str().unwrap()).unwrap(),
         );
-        assert!(read_truth_aging(tr.to_str().unwrap(), 301, 3000).is_err());
-        assert!(read_truth_aging(tr.to_str().unwrap(), 300, 3010).is_err());
-        // a pool file of another stream is refused
-        let other = AgingSpec { ops: 2000, ..s };
-        assert!(
-            write_truth_aging(
-                der.to_str().unwrap(),
-                qs.to_str().unwrap(),
-                other,
-                false,
-                tr.to_str().unwrap()
-            )
-            .is_err()
-        );
+        let from: std::collections::HashSet<Vec<u8>> = (1000..1000 + rep.layout.ordered)
+            .map(|i| all.bytes(i))
+            .collect();
+        assert!((0..rep.layout.ordered).all(|i| from.contains(&l.bytes(i))));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -117,14 +117,14 @@ impl TieredIndex {
             if k == 0 {
                 let list = seg.links0(r);
                 listed += list.len() as u64;
-                mark(0, list.as_ptr().cast(), 4 * list.len());
+                mark(0, list.as_ptr().cast::<u8>(), 4 * list.len());
             } else if k == 1 {
                 if let Some(one) = one.as_ref() {
                     let rec = one.rows.row(r);
                     mark(1, rec.as_ptr(), rec.len());
                 }
             } else if let Some(sq8) = seg.sq8.as_ref() {
-                mark(2, sq8.codes.row(r).as_ptr().cast(), seg.info.dim);
+                mark(2, sq8.codes.row(r).as_ptr().cast::<u8>(), seg.info.dim);
             }
         }
         let t: Vec<usize> = touched.iter().flatten().map(|s| s.len()).collect();

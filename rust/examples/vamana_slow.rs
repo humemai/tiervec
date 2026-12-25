@@ -199,12 +199,11 @@ fn main() {
         ops: arg("--ops", "810000").parse().unwrap(),
         settle_ops: arg("--settle", "36000").parse().unwrap(),
         seed: 1,
-        reuse_after: 0,
     };
     let layout = Aging::layout(spec);
     let path = arg("--pool", "aging-pool.bin");
     if !std::path::Path::new(&path).exists() {
-        build_pool(&arg("--src", ""), &path, spec, 4000, 0).unwrap();
+        build_pool(&arg("--src", ""), &path, spec, 4000).unwrap();
     }
     let pool = std::fs::File::open(&path).unwrap();
     let mut head = [0u8; 4];

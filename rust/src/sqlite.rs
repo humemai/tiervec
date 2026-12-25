@@ -5225,7 +5225,8 @@ pub const DEFAULT_INSERT_LIMIT: f64 = 1.0;
 const REMEAN_SHARE: f64 = 0.1;
 
 /// The share of the spread of the rows about the mean of `seg` that their own mean accounts for (see `REMEAN_SHARE`): the rows of `seg`
-/// that `hidden` does not mark and the `added` rows, from their codes. 0 without centering.
+/// that `hidden` does not mark and the `added` rows, from their codes. 0 without centering. A row whose codes hold no finite values (an
+/// infinite component under L2 or dot) is left out, as it is left out of a mean: it would make the share NaN, which is above no limit.
 fn mean_moved(seg: &Segment, hidden: &[u64], added: &HalfRows, dim: usize) -> f64 {
     let Some(q) = seg.sq8.as_ref().filter(|q| !q.mean.is_empty()) else {
         return 0.0;
@@ -5233,6 +5234,9 @@ fn mean_moved(seg: &Segment, hidden: &[u64], added: &HalfRows, dim: usize) -> f6
     let mut sum = vec![0f64; dim];
     let (mut squares, mut n) = (0f64, 0usize);
     let mut row = |codes: &[i8], base: f32, delta: f32| {
+        if !(base.is_finite() && delta.is_finite()) {
+            return;
+        }
         for (s, &c) in sum.iter_mut().zip(codes) {
             let x = f64::from(base) + f64::from(delta) * f64::from(c);
             *s += x;

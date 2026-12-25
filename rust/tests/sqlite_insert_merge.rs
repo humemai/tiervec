@@ -582,6 +582,41 @@ fn an_insert_merge_of_a_codes_only_index_measures_its_effort() {
     assert_eq!(hits[0].id, 52_500);
 }
 
+/// an infinite component in one row (L2 takes any value a host writes) does not switch the drift test off: rows far from the kept mean are
+/// still coded about a new one
+#[test]
+fn a_row_with_an_infinite_value_does_not_hide_that_the_mean_moved() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)")
+        .unwrap();
+    let mut cfg = config(MergeMode::Rebuild, 0);
+    cfg.graph.sq8_centered = Some(true);
+    cfg.max_segments = 1000;
+    let ix = SqliteIndex::create_over(&conn, "x", "h", "v", DIM, Metric::L2, cfg).unwrap();
+    let put = |id: i64, v: &[f32]| {
+        conn.execute(
+            "INSERT INTO h (id, v) VALUES (?1, ?2)",
+            rusqlite::params![id, blob(v)],
+        )
+        .unwrap();
+    };
+    for id in 0..600 {
+        let mut v = vector(id as u64);
+        if id == 7 {
+            v[3] = f32::INFINITY;
+        }
+        put(id, &v);
+    }
+    assert!(ix.seal(&conn).unwrap());
+    for id in 600..900 {
+        let v: Vec<f32> = vector(id as u64).iter().map(|x| x + 5.0).collect();
+        put(id, &v);
+    }
+    assert!(ix.seal(&conn).unwrap());
+    let plan = ix.prepare_merge(&conn, true).unwrap().unwrap();
+    assert!(!plan.shared_codes(), "share {}", plan.mean_share());
+}
+
 /// every row of the inputs deleted: the merge drops them and makes no segment, so there is nothing left for another merge
 #[test]
 fn a_merge_of_deleted_rows_only_makes_no_segment() {

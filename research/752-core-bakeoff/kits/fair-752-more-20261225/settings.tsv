@@ -17,3 +17,7 @@ zvec	{"quantize":"int8","M":50,"ef_construction":500}	https://github.com/alibaba
 usearch.e256	{"dtype":"i8","connectivity":16,"expansion_add":256}	https://github.com/unum-cloud/usearch/blob/v2.26.6/include/usearch/index.hpp (default_connectivity, default_expansion_add)
 usearch.e512	{"dtype":"i8","connectivity":16,"expansion_add":512}	https://github.com/unum-cloud/usearch/blob/v2.26.6/include/usearch/index.hpp (default_connectivity, default_expansion_add)
 usearch.f16	{"dtype":"f16","connectivity":16,"expansion_add":128}	https://github.com/unum-cloud/usearch/blob/v2.26.6/include/usearch/index.hpp (default_connectivity, default_expansion_add)
+ngt.f16	{"object":"f16","edges":10,"epsilon_build":0.1}	fallback: wider vector form
+svs.f16	{"repr":"f16","R":32,"L_build":200}	fallback: wider vector form
+usearch.f16e256	{"dtype":"f16","connectivity":16,"expansion_add":256}	fallback: build effort doubled
+zvec.efc1000	{"quantize":"int8","M":50,"ef_construction":1000}	fallback: build effort doubled

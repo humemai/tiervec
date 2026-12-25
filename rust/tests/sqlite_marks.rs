@@ -709,14 +709,44 @@ fn a_row_changed_after_the_read_ahead_is_settled_as_it_is_now() {
     }
 }
 
+fn log_rows(c: &Connection) -> Vec<(i64, i64, i64)> {
+    c.prepare("SELECT seq, id, token FROM ix_tv_log ORDER BY seq")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+fn one_number(c: &Connection, sql: &str) -> i64 {
+    c.query_row(sql, [], |r| r.get(0)).unwrap()
+}
+
+fn stamp_of(c: &Connection) -> i64 {
+    one_number(c, "SELECT stamp FROM ix_tv_manifest WHERE k = 1")
+}
+
+fn writes_of(c: &Connection) -> i64 {
+    one_number(c, "SELECT total_changes()")
+}
+
 /// A cut of the change log keeps the last entry of each tail row as it was, both when the log is dropped and written again (few tail rows)
 /// and when it is cut in place (more than 10,000). A connection that cannot read the watermark drops none of those entries.
+/// A connection whose authorizer denies or ignores an insert into the log, and a trigger of the host on the log that keeps some entries, get
+/// the cut in place, as before; and a cut that has nothing to remove writes nothing.
 #[test]
 #[cfg_attr(miri, ignore = "builds graphs")]
 fn a_cut_of_the_log_keeps_the_last_entry_of_each_tail_row() {
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
-    for (rows, masked) in [(200i64, false), (200, true), (10_500, false)] {
-        let db = Db::new(&format!("cut-{rows}-{masked}"));
+    for (rows, case) in [
+        (200i64, "plain"),
+        (200, "masked"),
+        (200, "insert-denied"),
+        (200, "insert-ignored"),
+        (200, "trigger"),
+        (10_500, "plain"),
+    ] {
+        let db = Db::new(&format!("cut-{rows}-{case}"));
         let mut c = db.open();
         c.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)")
             .unwrap();
@@ -740,23 +770,19 @@ fn a_cut_of_the_log_keeps_the_last_entry_of_each_tail_row() {
             assert!(ix.seal(&c).unwrap());
             insert(200, 210);
         }
-        for id in [60i64, 61, 61] {
+        // 61 twice with another vector each time, so that it has a superseded entry
+        for (id, seed) in [(60i64, 1_060u64), (61, 1_061), (61, 2_061)] {
             c.execute(
                 "UPDATE h SET v = ?2 WHERE id = ?1",
-                params![id, blob(&vector(1_000 + id as u64))],
+                params![id, blob(&vector(seed))],
             )
             .unwrap();
         }
-        c.execute_batch("DELETE FROM h WHERE id < 50").unwrap();
+        // a settle of a deleted row logs a change, so a connection that may not insert into the log never could run it: none there
+        if !case.starts_with("insert-") {
+            c.execute_batch("DELETE FROM h WHERE id < 50").unwrap();
+        }
 
-        let log = || -> Vec<(i64, i64, i64)> {
-            c.prepare("SELECT seq, id, token FROM ix_tv_log ORDER BY seq")
-                .unwrap()
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-                .unwrap()
-                .collect::<rusqlite::Result<_>>()
-                .unwrap()
-        };
         let tail = |id: i64| {
             if small {
                 id == 60 || id == 61 || id >= 200
@@ -764,7 +790,7 @@ fn a_cut_of_the_log_keeps_the_last_entry_of_each_tail_row() {
                 id >= 50
             }
         };
-        let before = log();
+        let before = log_rows(&c);
         let want: Vec<(i64, i64, i64)> = before
             .iter()
             .enumerate()
@@ -775,45 +801,65 @@ fn a_cut_of_the_log_keeps_the_last_entry_of_each_tail_row() {
             .unwrap();
         c.execute("DELETE FROM h WHERE id = 1000000", []).unwrap();
         let rowid = c.last_insert_rowid();
-        if masked {
-            c.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
-                AuthAction::Read {
-                    table_name: "ix_tv_manifest",
-                    column_name: "watermark",
-                } => Authorization::Ignore,
-                _ => Authorization::Allow,
-            }))
-            .unwrap();
+        match case {
+            "masked" => c
+                .authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+                    AuthAction::Read {
+                        table_name: "ix_tv_manifest",
+                        column_name: "watermark",
+                    } => Authorization::Ignore,
+                    _ => Authorization::Allow,
+                }))
+                .unwrap(),
+            "insert-denied" | "insert-ignored" => {
+                let answer = if case == "insert-denied" {
+                    Authorization::Deny
+                } else {
+                    Authorization::Ignore
+                };
+                c.authorizer(Some(move |ctx: AuthContext<'_>| match ctx.action {
+                    AuthAction::Insert {
+                        table_name: "ix_tv_log",
+                    } => answer,
+                    _ => Authorization::Allow,
+                }))
+                .unwrap();
+            }
+            // it keeps the superseded entry of a tail row: the cut in place still drops the ids that are no tail row, and restamps
+            "trigger" => c
+                .execute_batch(
+                    "CREATE TRIGGER host_keeps BEFORE DELETE ON ix_tv_log WHEN old.id = 61 BEGIN SELECT RAISE(IGNORE); END",
+                )
+                .unwrap(),
+            _ => {}
         }
+        let stamped = stamp_of(&c);
         let settled = ix.settle(&c);
         c.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
             .unwrap();
-        if masked {
+        if case == "masked" {
             // whether it settles or refuses, the entries of the tail rows stay
-            let after = c
-                .prepare("SELECT seq, id, token FROM ix_tv_log")
-                .unwrap()
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-                .unwrap()
-                .collect::<rusqlite::Result<Vec<(i64, i64, i64)>>>()
-                .unwrap();
+            let after = log_rows(&c);
             assert!(want.iter().all(|e| after.contains(e)), "{settled:?}");
             continue;
         }
-        assert!(settled.unwrap());
-        assert_eq!(c.last_insert_rowid(), rowid);
-        assert_eq!(
-            c.query_row("SELECT count(*) FROM ix_tv_log", [], |r| r.get::<_, i64>(0))
-                .unwrap(),
-            want.len() as i64
-        );
-        let after: Vec<(i64, i64, i64)> = c
-            .prepare("SELECT seq, id, token FROM ix_tv_log ORDER BY seq")
-            .unwrap()
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        assert_eq!(after, want, "{rows} rows");
+        assert!(settled.expect(case), "{case}");
+        assert_ne!(stamp_of(&c), stamped, "{case}");
+        if case == "trigger" {
+            let after = log_rows(&c);
+            assert!(want.iter().all(|e| after.contains(e)));
+            assert!(
+                after.iter().all(|e| tail(e.1)),
+                "an id that is no tail row stayed"
+            );
+            assert!(after.len() > want.len(), "the trigger kept nothing");
+            continue;
+        }
+        assert_eq!(c.last_insert_rowid(), rowid, "{case}");
+        assert_eq!(log_rows(&c), want, "{rows} rows, {case}");
+        // nothing to cut: nothing is written, not even to be rolled back
+        let written = writes_of(&c);
+        assert!(!ix.settle(&c).unwrap(), "{case}");
+        assert_eq!(writes_of(&c), written, "{rows} rows, {case}");
     }
 }

@@ -3269,9 +3269,10 @@ impl SqliteIndex {
     /// [`SqliteIndex::cut_log`] when at most `LOG_ENTRIES_WRITTEN_AGAIN` entries are of tail rows, as after a load or a seal: one scan reads
     /// those, a delete with no condition drops the whole log (SQLite frees the table's pages without visiting an index entry by entry), and
     /// the last entry of each id is written back as it was. The two statements of `cut_log` group and test every entry, which after a load of
-    /// 1,000,000 rows held the write lock for most of the publish (issue #747). None, with nothing changed, when more entries than that are
-    /// needed or a column cannot be read. It writes to the log (the connection must be allowed to insert there, as for any logged change),
-    /// and the second number it returns counts the removed entries of ids that are no tail row, not the ids.
+    /// 1,000,000 rows held the write lock for most of the publish (issue #747). None, with nothing changed, when the two statements have to
+    /// do it: more entries than that are needed, a column cannot be read, the connection may not insert into the log, or the log has a
+    /// trigger of the host. Nothing is written when there is nothing to cut. The second number it returns counts the removed entries of ids
+    /// that are no tail row, not the ids.
     fn cut_log_whole(&self, conn: &Connection) -> Result<Option<(usize, usize)>> {
         let log = &self.t_log;
         // the rows that the second statement of `cut_log` keeps, those of a NULL test included (a masked watermark); the marks and the
@@ -3290,17 +3291,32 @@ impl SqliteIndex {
                 self.t_vec
             ),
         };
-        let read = || -> rusqlite::Result<Vec<(i64, i64, i64)>> {
-            conn.prepare(&format!(
-                "SELECT seq, id, token FROM {log} AS tv_log WHERE ({tail_row}) IS NOT FALSE ORDER BY seq LIMIT ?1"
-            ))?
-            .query_map([LOG_ENTRIES_WRITTEN_AGAIN as i64 + 1], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            })?
-            .collect()
+        // the entries to keep and how many there are in all; None when the log has a trigger, whose effect on a delete or an insert the two
+        // statements do not depend on
+        type Read = Option<(Vec<(i64, i64, i64)>, i64)>;
+        let read = || -> rusqlite::Result<Read> {
+            let triggered: bool = conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM main.sqlite_master WHERE type = 'trigger' AND tbl_name = ?1 COLLATE NOCASE
+                 UNION ALL SELECT 1 FROM temp.sqlite_master WHERE type = 'trigger' AND tbl_name = ?1 COLLATE NOCASE)",
+                [local(log).trim_matches('"')],
+                |r| r.get(0),
+            )?;
+            if triggered {
+                return Ok(None);
+            }
+            let needed = conn
+                .prepare(&format!(
+                    "SELECT seq, id, token FROM {log} AS tv_log WHERE ({tail_row}) IS NOT FALSE ORDER BY seq LIMIT ?1"
+                ))?
+                .query_map([LOG_ENTRIES_WRITTEN_AGAIN as i64 + 1], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            let all = conn.query_row(&format!("SELECT count(*) FROM {log}"), [], |r| r.get(0))?;
+            Ok(Some((needed, all)))
         };
-        let needed = match read() {
-            Ok(needed) if needed.len() <= LOG_ENTRIES_WRITTEN_AGAIN => needed,
+        let (needed, all) = match read() {
+            Ok(Some((needed, all))) if needed.len() <= LOG_ENTRIES_WRITTEN_AGAIN => (needed, all),
             Ok(_) | Err(rusqlite::Error::InvalidColumnType(..)) => return Ok(None),
             Err(rusqlite::Error::SqliteFailure(e, _))
                 if e.code == rusqlite::ErrorCode::AuthorizationForStatementDenied =>
@@ -3314,30 +3330,56 @@ impl SqliteIndex {
             .iter()
             .map(|&(seq, id, token)| (id, (seq, token)))
             .collect();
-        let removed = conn.execute(&format!("DELETE FROM {log}"), [])?;
-        if !last.is_empty() {
-            // the host's `last_insert_rowid` is not ours to move
-            let host_rowid = conn.last_insert_rowid();
-            // OR REPLACE: a trigger of the host may have kept an entry from the delete
-            let mut put = conn.prepare(&format!(
-                "INSERT OR REPLACE INTO {log} (seq, id, token) VALUES (?1, ?2, ?3)"
-            ))?;
-            // appended in the order of `seq`, so that the pages of the log fill as they are written
-            let mut kept: Vec<(i64, i64, i64)> = last
-                .iter()
-                .map(|(&id, &(seq, token))| (seq, id, token))
-                .collect();
-            kept.sort_unstable();
-            for (seq, id, token) in kept {
-                let written = put.execute([seq, id, token]);
-                // SAFETY: the handle is open and owned by `conn` for the whole call
-                unsafe { rusqlite::ffi::sqlite3_set_last_insert_rowid(conn.handle(), host_rowid) };
-                // a trigger that ignores the insert would take a tail row out of the log
-                one_row(written?, log)?;
+        let superseded = needed.len() - last.len();
+        let dropped = usize::try_from(all).map_or(0, |all| all.saturating_sub(needed.len()));
+        if superseded == 0 && dropped == 0 {
+            return Ok(Some((0, 0)));
+        }
+        // appended in the order of `seq`, so that the pages of the log fill as they are written
+        let mut kept: Vec<(i64, i64, i64)> = last
+            .iter()
+            .map(|(&id, &(seq, token))| (seq, id, token))
+            .collect();
+        kept.sort_unstable();
+        // the host's `last_insert_rowid` is not ours to move
+        let host_rowid = conn.last_insert_rowid();
+        let insert = format!("INSERT OR REPLACE INTO {log} (seq, id, token) VALUES (?1, ?2, ?3)");
+        let put = |st: &mut rusqlite::Statement<'_>, (seq, id, token): (i64, i64, i64)| {
+            let written = st.execute([seq, id, token]);
+            // SAFETY: the handle is open and owned by `conn` for the whole call
+            unsafe { rusqlite::ffi::sqlite3_set_last_insert_rowid(conn.handle(), host_rowid) };
+            written
+        };
+        // asked before the delete, by writing one entry over itself: an authorizer may deny the insert, or ignore it. An ignored statement
+        // leaves `changes()` at the count of the one before it, so the total is compared
+        // SAFETY: the handle is open and owned by `conn` for the whole call
+        let changed = || unsafe { rusqlite::ffi::sqlite3_total_changes(conn.handle()) };
+        let mut st = match kept.first() {
+            None => None,
+            Some(&first) => {
+                let before = changed();
+                let asked = conn
+                    .prepare(&insert)
+                    .and_then(|mut st| put(&mut st, first).map(|_| st));
+                match asked {
+                    Ok(st) if changed() != before => Some(st),
+                    Ok(_) => return Ok(None),
+                    Err(rusqlite::Error::SqliteFailure(e, _))
+                        if e.code == rusqlite::ErrorCode::AuthorizationForStatementDenied =>
+                    {
+                        return Ok(None);
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            }
+        };
+        conn.execute(&format!("DELETE FROM {log}"), [])?;
+        if let Some(st) = st.as_mut() {
+            for entry in kept {
+                one_row(put(st, entry)?, log)?;
             }
         }
-        let superseded = needed.len() - last.len();
-        Ok(Some((superseded, removed.saturating_sub(needed.len()))))
+        Ok(Some((superseded, dropped)))
     }
 
     /// Host-column mode, at a publish: the marks of `<name>_tv_del` with `seg = 0` whose row the plan read as it still is (same `ver`) are

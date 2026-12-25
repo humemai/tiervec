@@ -377,8 +377,8 @@ jobs:
       - name: Miri sysroot
         working-directory: rust
         run: cargo +"$NIGHTLY" miri setup
-      # The filters above are read from this file. A test that no filter matches, or that two match, fails the diff; a filter that matches no test
-      # (a renamed test) fails too. It only lists the tests, in the shortest shard.
+      # The filters above are read from this file. A test that no filter matches, or that two shards match, fails the diff; a filter that matches no test
+      # (a renamed test or module) fails too. It only lists the tests, in the shortest shard.
       - name: The shards run every test once
         if: matrix.key == 'tiered-rest'
         working-directory: rust
@@ -389,9 +389,14 @@ jobs:
           : > "$RUNNER_TEMP/parts"
           while IFS= read -r filters; do
             read -ra words <<<"$filters"
-            part="$(list "${words[@]}")"
-            [ -n "$part" ] || { echo "no test matches: $filters"; exit 1; }
-            printf '%s\n' "$part" >>"$RUNNER_TEMP/parts"
+            skip=
+            for word in "${words[@]}"; do
+              if [ "$word" = --skip ]; then skip=1
+              elif [ -n "$skip" ]; then skip=
+              elif [ -z "$(list "$word")" ]; then echo "no test matches: $word"; exit 1
+              fi
+            done
+            list "${words[@]}" >>"$RUNNER_TEMP/parts"
           done < <(sed -n 's/^ *filters: "\(.*\)"$/\1/p' ../.github/workflows/rust.yml)
           sort "$RUNNER_TEMP/parts" | diff "$RUNNER_TEMP/whole" -
           echo "$(wc -l <"$RUNNER_TEMP/whole") tests, each in one shard"

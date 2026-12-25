@@ -28,12 +28,18 @@ use crate::writer::Edges0;
 /// the most free slots and few chunks of codes are copied
 const FREE_RESERVE: usize = 50;
 
+/// the live rows that the walk through deleted rows keeps, and the most deleted rows that it expands (research: `TIERVEC_HEAL`)
+pub(crate) const SHORTCUTS: usize = 32;
+pub(crate) const EXPANDED: usize = 64;
+
 /// Research only (tiervec#752): how a repair picks, read once from the environment.
 pub(crate) struct RepairKnobs {
     /// replacements that an in-neighbor takes for each deleted row in its list (`TIERVEC_REPAIR_IN`, 3 as DiskANN3)
     pub(crate) per_in: usize,
     /// the rows that get a link to each out-neighbor of a deleted row (`TIERVEC_REPAIR_OUT`, 3 as DiskANN3)
     pub(crate) per_out: usize,
+    /// candidates from a walk through the deleted rows and not from one hop (`TIERVEC_HEAL`, as Qdrant's healer)
+    pub(crate) heal: bool,
     /// `near` (the nearest), `rule` (the neighbor rule over the candidates, one for each lost link) or `full` (the neighbor rule over the
     /// kept links and the candidates) (`TIERVEC_REPAIR_PICK`)
     pub(crate) pick: u8,
@@ -61,6 +67,7 @@ pub(crate) fn repair_knobs() -> &'static RepairKnobs {
             min: n("TIERVEC_REPAIR_MIN", usize::MAX),
             per_in: n("TIERVEC_REPAIR_IN", 3),
             per_out: n("TIERVEC_REPAIR_OUT", 3),
+            heal: n("TIERVEC_HEAL", 0) != 0,
             pick: match std::env::var("TIERVEC_REPAIR_PICK").as_deref() {
                 Ok("rule") => PICK_RULE,
                 Ok("full") => PICK_FULL,
@@ -422,15 +429,59 @@ impl Segment {
         out
     }
 
+    /// The live rows that a walk from the deleted rows `from_rows` through deleted rows alone reaches, the nearest to `from` first (Qdrant's
+    /// `search_shortcuts_on_level`, Apache-2.0, written anew). `old` are the vectors of the deleted rows from before this growth.
+    fn shortcuts(
+        &self,
+        cache: &mut Decoded,
+        old: (&Segment, &mut Decoded),
+        from: &[f32],
+        from_rows: &[u32],
+        is: &dyn Fn(u32) -> bool,
+    ) -> Vec<(f32, u32)> {
+        let (base, then) = old;
+        let mut seen: std::collections::HashSet<u32> = from_rows.iter().copied().collect();
+        // deleted rows to expand, the nearest last
+        let mut pending: Vec<(f32, u32)> = from_rows
+            .iter()
+            .map(|&d| (distance(self, from, &then.get(base, d)), d))
+            .collect();
+        let mut found: Vec<(f32, u32)> = Vec::new();
+        let mut expanded = 0;
+        while expanded < EXPANDED {
+            pending.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
+            let Some((d, at)) = pending.pop() else { break };
+            if found.len() >= SHORTCUTS && d > found[SHORTCUTS - 1].0 {
+                break;
+            }
+            expanded += 1;
+            for &x in self.links0(at as usize) {
+                if !seen.insert(x) {
+                    continue;
+                }
+                if is(x) {
+                    pending.push((distance(self, from, &then.get(base, x)), x));
+                } else {
+                    let d = distance(self, from, &cache.get(self, x));
+                    let i = found.partition_point(|f| f.0 <= d);
+                    found.insert(i, (d, x));
+                    found.truncate(SHORTCUTS);
+                }
+            }
+        }
+        found
+    }
+
     /// Repairs the links around the rows of `gone` (deleted, or about to hold a new vector), after the in-place delete of DiskANN3
     /// (arXiv 2502.13826): a row that links to a deleted row drops it and takes near rows of the deleted row's live neighbours; each of
     /// those neighbours gets links from the others nearest to it; the deleted row keeps no link. One pass over the lists finds every row
-    /// that links to one, so none is left.
-    fn repair_gone(&mut self, cache: &mut Decoded, gone: &[u64], pruned: usize) {
+    /// that links to one, so none is left. `base` is the segment before this growth.
+    fn repair_gone(&mut self, cache: &mut Decoded, base: &Segment, gone: &[u64], pruned: usize) {
         let knobs = repair_knobs();
         let is = |x: u32| gone[x as usize >> 6] >> (x & 63) & 1 != 0;
         let n = self.info.n as u32;
         let max = 2 * self.info.m as usize;
+        let mut then = Decoded(HashMap::new());
         let outs: HashMap<u32, Vec<u32>> = (0..n)
             .filter(|&d| is(d))
             .map(|d| {
@@ -443,13 +494,14 @@ impl Segment {
                 continue;
             }
             cache.trim();
+            then.trim();
             let old = self.links0(a as usize).to_vec();
             let mut list: Vec<u32> = old.iter().copied().filter(|&x| !is(x)).collect();
             let from = cache.get(self, a);
             let lost: Vec<u32> = old.iter().copied().filter(|&x| is(x)).collect();
             if list.len() >= knobs.min {
                 // it keeps enough links
-            } else if knobs.pick == PICK_NEAR {
+            } else if knobs.pick == PICK_NEAR && !knobs.heal {
                 for d in &lost {
                     let other: Vec<u32> = outs[d]
                         .iter()
@@ -461,11 +513,15 @@ impl Segment {
                     list.extend(near.iter().take(knobs.per_in).map(|x| x.1));
                 }
             } else {
-                let mut other: Vec<u32> =
-                    lost.iter().flat_map(|d| outs[d].iter().copied()).collect();
-                other.sort_unstable();
-                other.dedup();
-                let mut near = ranked(self, cache, &from, &other);
+                let mut near = if knobs.heal {
+                    self.shortcuts(cache, (base, &mut then), &from, &lost, &is)
+                } else {
+                    let mut other: Vec<u32> =
+                        lost.iter().flat_map(|d| outs[d].iter().copied()).collect();
+                    other.sort_unstable();
+                    other.dedup();
+                    ranked(self, cache, &from, &other)
+                };
                 near.retain(|&(_, x)| x != a && !list.contains(&x));
                 let want = (knobs.per_in * lost.len()).min(max.saturating_sub(list.len()));
                 match knobs.pick {
@@ -890,7 +946,7 @@ impl Segment {
                 false => Vec::new(),
             };
             if repair {
-                out.repair_gone(&mut cache, &gone, pruned);
+                out.repair_gone(&mut cache, self, &gone, pruned);
                 // the walks below read the new vectors of the taken rows
                 cache.0.clear();
             } else {

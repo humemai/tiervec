@@ -2416,7 +2416,11 @@ impl GraphBuilder {
         }
         work.cn.clear();
         work.cd.clear();
-        for &v in &regular {
+        let heal = crate::grow::repair_knobs().heal;
+        if heal {
+            self.shortcuts(work, x, layer, &regular);
+        }
+        for &v in regular.iter().filter(|_| !heal) {
             if !self.dead[v as usize] {
                 if work.visit(v) {
                     work.cn.push(v);
@@ -2468,6 +2472,47 @@ impl GraphBuilder {
             }
         }
         self.set_list(x, &mut node, layer, &new);
+    }
+
+    /// Research (`TIERVEC_HEAL`): the live rows of `regular`, then the ones that a walk from its deleted rows through deleted rows alone
+    /// reaches, the nearest to `x` first (Qdrant's healer, Apache-2.0, written anew). Into `work.cn`.
+    fn shortcuts(&self, work: &mut Work, x: u32, layer: usize, regular: &[u32]) {
+        use crate::grow::{EXPANDED, SHORTCUTS};
+        let from_x = self.node_probe(x);
+        let mut pending: Vec<(f32, u32)> = Vec::new();
+        for &v in regular {
+            if work.visit(v) {
+                if self.dead[v as usize] {
+                    pending.push((self.dist_from(&from_x, v), v));
+                } else {
+                    work.cn.push(v);
+                }
+            }
+        }
+        let mut found: Vec<(f32, u32)> = Vec::new();
+        let mut expanded = 0;
+        while expanded < EXPANDED {
+            pending.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
+            let Some((d, at)) = pending.pop() else { break };
+            if found.len() >= SHORTCUTS && d > found[SHORTCUTS - 1].0 {
+                break;
+            }
+            expanded += 1;
+            for w in self.list(at, layer) {
+                if !work.visit(w) {
+                    continue;
+                }
+                let d = self.dist_from(&from_x, w);
+                if self.dead[w as usize] {
+                    pending.push((d, w));
+                } else {
+                    let i = found.partition_point(|f| f.0 <= d);
+                    found.insert(i, (d, w));
+                    found.truncate(SHORTCUTS);
+                }
+            }
+        }
+        work.cn.extend(found.into_iter().map(|f| f.1));
     }
 
     /// `GraphIndex.seal`: the arrays of a segment

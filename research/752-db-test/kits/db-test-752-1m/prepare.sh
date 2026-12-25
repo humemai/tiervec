@@ -7,6 +7,7 @@ dest="${1:?usage: prepare.sh DEST}"
 [ ! -e "$dest/results" ] || { echo "$dest has results already: install into a new folder" >&2; exit 2; }
 git -C "$here" diff --quiet HEAD -- "$here" || { echo "the kit folder differs from its commit" >&2; exit 2; }
 mkdir -p "$dest"
+dest="$(cd "$dest" && pwd)" # the copy below runs from the kit folder
 (cd "$here" && git ls-files -z . | xargs -0 cp -t "$dest")
 (cd "$here" && git ls-files -z . | xargs -0 sha256sum) | (cd "$dest" && sha256sum --quiet --strict -c -)
 # shellcheck source=config.env
@@ -22,7 +23,7 @@ build                        4    12         8          no     0.5        -     
 data                         2    24         12         no     0.7        -          -
 smoke                        2    5          3          no     0.7        -          -
 order, summary               1    1          1          no     0.1        -          -
-<engine>-write-p-r<1..3>     2    12         8          yes    1.0        p          8
+<engine>-write-p-r<1..3>     2    12         8          yes    1.5        p          8
 <engine>-aging-p-r<1..3>     2    12         8          yes    4.5        p          8
 floor_gb: the memory that must still be free for a run late in its life (the rebuild beside the live index, the reopen, the crash check).
 CLAIMS

@@ -130,7 +130,7 @@ for line in lines:
 ' "$RUN_ENGINES" "$MIXES" "${CORE:-p}" "$PAIR" "$LANES" > "$R/order.body" || { say "no order: see the message above"; exit 3; }
     [ "$PAIR" != 1 ] || [ "$LANES" = 2 ] || { say "PAIR=1 takes LANES=2"; exit 3; }
     {
-        echo "# $PLACE: at most $LANES runs at once, each line after the one before it has finished"
+        echo "# $PLACE: lines of $LANES runs, in the order to start them; how many go side by side follows from the load and the memory"
         cat "$R/order.body"
     } | tee "$R/order-${CORE:-p}.txt"
     rm "$R/order.body"

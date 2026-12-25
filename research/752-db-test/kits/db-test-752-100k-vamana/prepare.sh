@@ -7,6 +7,7 @@ dest="${1:?usage: prepare.sh DEST}"
 [ ! -e "$dest/results" ] || { echo "$dest has results already: install into a new folder" >&2; exit 2; }
 git -C "$here" diff --quiet HEAD -- "$here" || { echo "the kit folder differs from its commit" >&2; exit 2; }
 mkdir -p "$dest"
+dest="$(cd "$dest" && pwd)" # the copy below runs from the kit folder
 (cd "$here" && git ls-files -z . | xargs -0 cp -t "$dest")
 (cd "$here" && git ls-files -z . | xargs -0 sha256sum) | (cd "$dest" && sha256sum --quiet --strict -c -)
 # shellcheck source=config.env

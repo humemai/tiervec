@@ -1334,6 +1334,9 @@ fn local(qualified: &str) -> &str {
     qualified.trim_start_matches("\"main\".")
 }
 
+/// The most entries of tail rows that a cut of the change log holds to write them again after it dropped the log whole
+const LOG_ENTRIES_WRITTEN_AGAIN: usize = 10_000;
+
 /// Checks that a column of tiervec's own tables reads as what it holds, on this connection. An SQLite authorizer that answers `Ignore` to
 /// a column read makes the column read as NULL, and one that answers `Deny` fails the statement. The columns checked here are `NOT NULL`
 /// integers, so the type of the first row says it: a masked column reads as `null`. A table with no row has nothing to hide. The error
@@ -3216,6 +3219,9 @@ impl SqliteIndex {
                 "a call that cannot read it would remove entries of the change log that searches need",
             )?;
         }
+        if let Some(cut) = self.cut_log_whole(conn)? {
+            return Ok(cut);
+        }
         let superseded = conn.execute(
             &format!("DELETE FROM {log} WHERE seq NOT IN (SELECT max(seq) FROM {log} GROUP BY id)"),
             [],
@@ -3241,12 +3247,77 @@ impl SqliteIndex {
         Ok((superseded, left))
     }
 
+    /// [`SqliteIndex::cut_log`] when at most `LOG_ENTRIES_WRITTEN_AGAIN` entries are of tail rows, as after a load or a seal: one scan reads
+    /// those, a delete with no condition drops the whole log (SQLite frees the table's pages without visiting an index entry by entry), and
+    /// the last entry of each id is written back as it was. The two statements of `cut_log` group and test every entry, which after a load of
+    /// 1,000,000 rows held the write lock for most of the publish (issue #747). None, with nothing changed, when more entries than that are
+    /// needed or a column cannot be read.
+    fn cut_log_whole(&self, conn: &Connection) -> Result<Option<(usize, usize)>> {
+        let log = &self.t_log;
+        // the same rows as the second statement of `cut_log`; the marks and the watermark are read once, not for each entry
+        let tail_row = match &self.host {
+            Some(Host {
+                table: t, id: k, ..
+            }) => format!(
+                "tv_log.id IN (SELECT id FROM {d} WHERE seg = 0)
+                 OR (tv_log.id > (SELECT watermark FROM {m} WHERE k = 1) AND EXISTS (SELECT 1 FROM {t} AS tv_host WHERE tv_host.{k} = tv_log.id))",
+                d = self.t_del,
+                m = self.t_manifest
+            ),
+            None => format!(
+                "tv_log.id IN (SELECT id FROM {} WHERE seg = 0)",
+                self.t_vec
+            ),
+        };
+        let read = || -> rusqlite::Result<Vec<(i64, i64, i64)>> {
+            conn.prepare(&format!(
+                "SELECT seq, id, token FROM {log} AS tv_log WHERE {tail_row} ORDER BY seq LIMIT ?1"
+            ))?
+            .query_map([LOG_ENTRIES_WRITTEN_AGAIN as i64 + 1], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect()
+        };
+        let needed = match read() {
+            Ok(needed) if needed.len() <= LOG_ENTRIES_WRITTEN_AGAIN => needed,
+            Ok(_) | Err(rusqlite::Error::InvalidColumnType(..)) => return Ok(None),
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::AuthorizationForStatementDenied =>
+            {
+                return Ok(None);
+            }
+            Err(e) => return Err(e.into()),
+        };
+        // in the order of `seq`, so the last entry of an id wins
+        let last: HashMap<i64, (i64, i64)> = needed
+            .iter()
+            .map(|&(seq, id, token)| (id, (seq, token)))
+            .collect();
+        let removed = conn.execute(&format!("DELETE FROM {log}"), [])?;
+        if !last.is_empty() {
+            // the host's `last_insert_rowid` is not ours to move
+            let host_rowid = conn.last_insert_rowid();
+            // OR REPLACE: a trigger of the host may have kept an entry from the delete
+            let mut put = conn.prepare(&format!(
+                "INSERT OR REPLACE INTO {log} (seq, id, token) VALUES (?1, ?2, ?3)"
+            ))?;
+            for (&id, &(seq, token)) in &last {
+                let written = put.execute([seq, id, token]);
+                // SAFETY: the handle is open and owned by `conn` for the whole call
+                unsafe { rusqlite::ffi::sqlite3_set_last_insert_rowid(conn.handle(), host_rowid) };
+                // a trigger that ignores the insert would take a tail row out of the log
+                one_row(written?, log)?;
+            }
+        }
+        let superseded = needed.len() - last.len();
+        Ok(Some((superseded, removed.saturating_sub(needed.len()))))
+    }
+
     /// Host-column mode, at a publish: the marks of `<name>_tv_del` with `seg = 0` whose row the plan read as it still is (same `ver`) are
     /// absorbed by the new segment, so they become marks on the older segments that hold a stale copy. A mark of a row that changed after the
     /// plan read it stays: it hides every segment, the new one included, and the tail scans the row from the host. A mark above the old
     /// watermark whose row is not in the plan belongs to a row that no segment holds, and goes.
     fn absorb_marks(&self, conn: &Connection, plan: &SealPlan, gone: Vec<i64>) -> Result<()> {
-        let planned: HashMap<i64, i64> = plan.rows.iter().copied().collect();
         let marks: HashMap<i64, i64> = {
             let mut st =
                 conn.prepare(&format!("SELECT id, ver FROM {} WHERE seg = 0", self.t_del))?;
@@ -3256,10 +3327,11 @@ impl SqliteIndex {
         // The rows of the plan at or below the old watermark are the ones that an older segment may hold a copy of (the plan has them
         // because of a mark). They move to the new segment unless their mark now has another `ver`: an absent mark is a write that a
         // rollback undid, and the row holds what the plan read (`refresh_changed`), so the older copy is hidden all the same.
-        let moved: Vec<i64> = plan
-            .rows
+        // the rows are in the order of the ids, so a first load or an append has none at or below the watermark and is not walked
+        let below = plan.rows.partition_point(|r| r.0 <= plan.watermark);
+        let moved: Vec<i64> = plan.rows[..below]
             .iter()
-            .filter(|&&(id, ver)| id <= plan.watermark && marks.get(&id).is_none_or(|&m| m == ver))
+            .filter(|&&(id, ver)| marks.get(&id).is_none_or(|&m| m == ver))
             .map(|r| r.0)
             .collect();
         // the older images are read only when a row needs a mark on them: an append-only seal does not load them under the write lock
@@ -3280,8 +3352,13 @@ impl SqliteIndex {
             self.t_del
         ))?;
         for (id, ver) in marks {
-            let absorbed = planned.get(&id) == Some(&ver);
-            let unheld = !planned.contains_key(&id) && id > plan.watermark;
+            let planned = plan
+                .rows
+                .binary_search_by_key(&id, |r| r.0)
+                .ok()
+                .map(|at| plan.rows[at].1);
+            let absorbed = planned == Some(ver);
+            let unheld = planned.is_none() && id > plan.watermark;
             if absorbed || unheld {
                 remove.execute([id])?;
             }

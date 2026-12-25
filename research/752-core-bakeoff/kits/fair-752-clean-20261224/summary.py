@@ -245,7 +245,7 @@ def read(kit, names):
         r = json.loads((d / "result.jsonl").read_text())
         r["label"] = d.name
         # the driver says how long the save after the load took on stderr only, which the run's console.txt holds
-        console = (d / "console.txt").read_text() if (d / "console.txt").is_file() else ""
+        console = (d / "console.txt").read_text(errors="replace") if (d / "console.txt").is_file() else ""
         said = re.findall(r"^saved after the load: \d+ bytes in ([0-9.]+)s$", console, re.M)
         r["save_s"] = float(said[-1]) if said else None
         if r.get("result_version") != 2:
@@ -421,7 +421,7 @@ DROP_RULE = (
     "ranking there."
 )
 ORDER_RULE = (
-    "Order for the places of the database test: the candidates that meet every limit in both tests of a size and are not dropped by the drop rule, at that size "
+    "Order for the places of the database test: the candidates that meet every limit in every run of both tests of a size and are not dropped by the drop rule, at that size "
     "or at 100k (the lead stays while it meets the limits), ordered by the geometric mean of three equal "
     "parts, the smaller the better. Search time: the geometric mean of the write test's back-to-back search p50 and the aging test's search p50 inside the "
     "stream. CPU: the geometric mean of the CPU per 1,000 operations of both tests. Peak memory: the highest of normal use after aging, build peak, and aging "

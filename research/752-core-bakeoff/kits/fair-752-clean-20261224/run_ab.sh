@@ -124,6 +124,7 @@ read_dropped() {
         return 0
     fi
     while IFS= read -r n || [ -n "$n" ]; do
+        n="${n//[[:space:]]/}" # a stray space or carriage return is not part of a name
         case "$n" in '' | '#'*) continue ;; esac
         [[ " ${NAMES[*]} " == *" $n "* && "$n" != *b200 ]] || refuse "dropped-100k.txt: no name $n at 100k" 2
         dropped+="$n "
@@ -251,6 +252,7 @@ timed() { # line name params threads seed mix n ops pool queries truth : a count
     # not ignored by the programs started here, and a stop from outside still ends them
     trap : TERM
     LABEL="$OUT" run_one "$@" "$R/result.jsonl" --cpus "$allowed" "${EXTRA[@]}" 9>&- || rc=$?
+    trap '' TERM # from here to the verdict, what is started ignores the stop too: a late one must not empty a reading
     b="$(snap)"; held "after the run"; kill "$mon" 2> /dev/null || true; wait "$mon" 2> /dev/null || true
     echo "other cores during the run: mean $(other_cores "$a" "$b"), loadavg after $(cat /proc/loadavg)" >> "$R/env.txt"
     echo "driver exit $rc; memory.events: $(tr '\n' ' ' < "$cg/memory.events" 2> /dev/null)" >> "$R/env.txt"

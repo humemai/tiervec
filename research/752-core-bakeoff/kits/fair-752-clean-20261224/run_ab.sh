@@ -160,8 +160,25 @@ main_runs() { # one on this host or, copied to peers/, on another
     local h; ! local_runs || return 0; for h in "$HERE"/peers/*/; do ! runs_in "${h%/}" || return 0; done; return 1; }
 # the data line without the folders of the pool and the queries: they differ by host, the files and everything else may not
 data_anywhere() { sed -E 's#^pool ([^ ]*/)?([^ ]+) queries ([^ ]*/)?([^ ]+) #pool \2 queries \4 #'; }
-# what the files are, beside what data_line says of them: the queries by content, the pool (too large to read each time) by its size
-files_line() { echo "queries sha256 $(sha256sum < "$QUERIES_SOURCE" | cut -c1-64) pool bytes $(stat -c %s "$POOL_SOURCE")"; }
+# what the files are, beside what data_line says of them: the queries by content, and a fixed sample of the pool rows the kit uses (4096 of them, evenly
+# spread from the first to the last; hashing all of them would take as long as the check)
+files_line() {
+    local queries pool
+    queries="$(sha256sum < "$QUERIES_SOURCE")" || return 1
+    pool="$(uv run --no-project python -I -c 'import hashlib, struct, sys
+start, rows = int(sys.argv[2]), int(sys.argv[3])
+with open(sys.argv[1], "rb") as f:
+    _, d = struct.unpack("<II", f.read(8))
+    k, h = min(rows, 4096), hashlib.sha256()
+    for i in range(k):
+        f.seek(8 + (start + i * (rows - 1) // max(k - 1, 1)) * d * 4)
+        row = f.read(d * 4)
+        if len(row) != d * 4:
+            sys.exit(f"{sys.argv[1]}: the file ends before the rows the kit uses")
+        h.update(row)
+print(d, h.hexdigest())' "$POOL_SOURCE" "$NEW_START" "$NEW_ROWS")" || return 1
+    echo "queries sha256 ${queries:0:64} pool dimension ${pool% *} rows sample sha256 ${pool#* }"
+}
 peers_differ() { # files line of this host : prints why another host's data is not this one's, or nothing
     local h
     for h in "$HERE"/peers/*/; do
@@ -175,7 +192,9 @@ peers_differ() { # files line of this host : prints why another host's data is n
         fi
     done
 }
-data_checked() { [ "$(cat "$HERE/results/data/OK" 2> /dev/null)" = "$(data_line)" ] && [ -z "$(peers_differ "$(cat "$HERE/results/data/FILES" 2> /dev/null)")" ]; }
+agree_with_peers() { # refuses with the reason, which names the folder in peers/
+    local differ; differ="$(peers_differ "$(cat "$HERE/results/data/FILES" 2> /dev/null)")"; [ -z "$differ" ] || refuse "$differ"; }
+data_checked() { [ "$(cat "$HERE/results/data/OK" 2> /dev/null)" = "$(data_line)" ] || return 1; agree_with_peers; }
 # the exact answers and the aging pools: one folder for each form of the driver's own sources. A commit that moves the pins and leaves these alone reuses them.
 TRUTHS="$WORK/truth-$(cat "$TREE/KEY" 2> /dev/null || echo unbuilt)"
 # A truth file's name carries its rows and query ranges: one made with other ranges is not found (the driver would refuse it as the run's own failure)
@@ -720,6 +739,7 @@ case "$KIND_OF_OUT" in
     summary)
         [ -s "$HERE/results/build/cpu.txt" ] || refuse "run OUT=build first: no record of the CPU level"
         picked_is_current || refuse "run OUT=pick first (or copy results/pick of $PICK_HOST here)"
+        agree_with_peers # no table of hosts whose data differ
         for size in $SIZES; do
             size_vars "$size"; long="$LONG_OPS"
             for s in "${NAMES[@]}"; do

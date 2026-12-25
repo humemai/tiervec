@@ -5,6 +5,7 @@
 import importlib.util
 import json
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -17,12 +18,12 @@ spec.loader.exec_module(summary)
 VERBOSE = "-v" in sys.argv[1:]
 
 
-def row(search_ms=1.0, cpu=1.0, mib=1000, meets=True, kept_mib=0, saves=True):
-    """A result line. Its peak memory is mib in the build, the stream, and at the last checkpoint."""
-    kib = int(mib * 1024)
-    tenth = {"recall": 0.97, "idle_p50_us": search_ms * 1000, "idle_p99_us": search_ms * 2000, "label": "tenth", "op": 1, "mem": {"rss_anon_kib": kib + 100}, "adapter_stats": {}}
+def row(search_ms=1.0, cpu=1.0, mib=1000, meets=True, kept_mib=0, saves=True, mapped_mib=0):
+    """A result line. Its anonymous memory is mib, and its mapped file pages mapped_mib, in the build, the stream, and at the last checkpoint."""
+    kib, mapped = int(mib * 1024), int(mapped_mib * 1024)
+    tenth = {"recall": 0.97, "idle_p50_us": search_ms * 1000, "idle_p99_us": search_ms * 2000, "label": "tenth", "op": 1, "mem": {"rss_anon_kib": kib + 100, "rss_file_kib": mapped + 50}, "adapter_stats": {}}
     op = {"n": 10, "sched_p50_us": 500, "sched_p99_us": 900, "sched_max_us": 2000, "call_runq_wait_max_us": 0}
-    peak = {"anon_kib": kib, "file_kib": 0}
+    peak = {"anon_kib": kib, "file_kib": mapped, "total_kib": kib + mapped}
     return {
         "result_version": 2, "setting": 64, "checkpoints": [tenth] * 10, "search_by_tenth": [{"sched_p50_us": search_ms * 1000}] * 10,
         "search": op, "add": op, "update": op, "delete": op, "load_s": 10.0, "cpu_s_per_1000_ops": cpu, "aborted_at_op": 0, "ops_done": 9, "ops": 9,
@@ -30,7 +31,7 @@ def row(search_ms=1.0, cpu=1.0, mib=1000, meets=True, kept_mib=0, saves=True):
         "vectors_caller_must_keep_bytes_end": kept_mib * 2**20, "size_after_load": 5_000_000 if saves else 0, "size_end": 6_000_000 if saves else 0,
         "maintain": {"drain": {"complete": True, "wall_s": 0, "cpu_s": 0}, "full_cleanups": 0},
         "mem": {
-            "driver_before_open": {"rss_anon_kib": 100}, "library_peak_load": peak, "library_peak_save_and_tune": peak, "library_peak_stream": peak,
+            "driver_before_open": {"rss_anon_kib": 100, "rss_file_kib": 50}, "library_peak_load": peak, "library_peak_save_and_tune": peak, "library_peak_stream": peak,
             "library_end_anon_trimmed_kib": kib,
         },
     }  # fmt: skip
@@ -207,11 +208,47 @@ def test_kept_vectors_change_the_places():
     assert "**Places: faiss, tiervec, rabitq.**" in places and "would be: rabitq, faiss, tiervec." in places
 
 
+def test_mapped_files_count_and_are_named():
+    # qdrant holds little anonymous memory and maps much: it wins only on the anonymous figure
+    cases = {("tiervec", "100k"): both(mib=500, search_ms=2), ("faiss", "100k"): both(mib=300, search_ms=1.2), ("qdrant", "100k"): both(mib=100, mapped_mib=900)}
+    out = say(cases)
+    places = part(out, "### Places in the database test from 100k")
+    show("mapped files", part(out, "### Memory at 100k") + places)
+    assert "| qdrant | 1000 | 1000 | 1000 | 2000 | 1000 | 100 | 0 |" in out, part(out, "### Memory at 100k")
+    assert "**Places: faiss, tiervec, qdrant.**" in places, places
+    assert "**Decided in the database test under equal memory: faiss, qdrant" in places, places
+    # without mapped files nobody is named
+    plain = say({("tiervec", "100k"): both(mib=500), ("faiss", "100k"): both(mib=300)})
+    assert "**Decided in the database test under equal memory: none.**" in plain
+
+
+def test_pick_names_what_the_anonymous_figure_would_change():
+    spec = importlib.util.spec_from_file_location("pick", HERE / "pick.py")
+    pick = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pick)
+
+    def settings_run(mib, mapped_mib):
+        r = row(mib=mib, mapped_mib=mapped_mib)
+        r["violations_deleted_returned"], r["maintain"]["error"] = 0, None
+        return r
+
+    # a version of another design qualifies only when it beats base somewhere: here only in the anonymous memory, not with the pages it maps
+    runs = [("base", settings_run(500, 0)), ("mapped", settings_run(100, 900))]
+    design = {"base": "segments", "mapped": "bulk"}
+    large = {v: (0.97, 1.0, 1.0, 10, 500) for v in design}
+    ranked = pick.rank_versions(runs, {v: (0.97, 1.0) for v in design}, large)
+    assert pick.entered(pick.by_design(ranked, design, runs, large), design, 5) == ["base"]
+    note = pick.anonymous_note(ranked, design, runs, large, 5)
+    assert note.startswith("Pick of the versions: mapped decided in the database test under equal memory"), note
+    assert pick.MEMORY == "total_kib"
+    assert pick.anonymous_note(ranked[:1], design, runs[:1], large, 5) == ""
+
+
 def test_memory_and_save():
     cases = {("tiervec", "100k"): both(mib=500), ("diskann3", "100k"): both(mib=300, saves=False)}
     out = say(cases)
     show("memory, save, and open", part(out, "### Memory at 100k") + part(out, "### Save and open at 100k"))
-    assert "| tiervec | 500 | 500 | 500 | 1000 | 500 | 0 |" in out
+    assert "| tiervec | 500 | 500 | 500 | 1000 | 500 | 500 | 0 |" in out
     assert "| tiervec | 1.5 | 5.0 | 6.0 | measured in the database test |" in out
     assert "| diskann3 | cannot save | cannot save | cannot save | cannot save |" in out
 
@@ -242,7 +279,7 @@ timed line name params 2
         return done.returncode, ran
 
 
-def data_step(peer=None, peer_run=False, local_run=False, after=False):
+def data_step(peer=None, peer_run=False, local_run=False, after=False, pool_rows=40):
     """OUT=data of a copy of the kit, with data.py replaced by one that checks nothing and small files as the pool and the queries. peer: f(name, this
     host's text) -> peers/mini/data/<name> for OK and FILES. after: the peer comes after this host's check has passed.
     Returns (exit, results/data/OK or None, what it printed, whether a run would still take the check)."""
@@ -258,9 +295,10 @@ def data_step(peer=None, peer_run=False, local_run=False, after=False):
         (kit / "SHA256SUMS").write_text(sums)
         env = {k: v for k, v in summary.os.environ.items() if not k.startswith("KIT_")}
         env |= {"OUT": "data", "KIT_WORK": str(Path(tmp) / "work")}
-        for key, name in (("KIT_POOL_SOURCE", "pool.bin"), ("KIT_QUERIES_SOURCE", "queries.bin")):
-            (Path(tmp) / name).write_text(name)
-            env[key] = str(Path(tmp) / name)
+        # a pool of 40 rows of 2 numbers, of which the kit uses rows 10 to 29
+        (Path(tmp) / "pool.bin").write_bytes(struct.pack("<II", 40, 2) + bytes(range(256))[: pool_rows * 8] * 1)
+        (Path(tmp) / "queries.bin").write_text("queries")
+        env |= {"KIT_POOL_SOURCE": str(Path(tmp) / "pool.bin"), "KIT_QUERIES_SOURCE": str(Path(tmp) / "queries.bin"), "KIT_NEW_START": "10", "KIT_NEW_ROWS": "20"}
 
         def run():
             done = subprocess.run(["bash", str(kit / "run_ab.sh")], capture_output=True, text=True, env=env)
@@ -276,9 +314,14 @@ def data_step(peer=None, peer_run=False, local_run=False, after=False):
             text = (kit / "run_ab.sh").read_text()
             functions = text[text.index("data_line() {") : text.index("\n", text.index("data_checked() {"))]
             script = f'set -a; . ./config.env; set +a; HERE={kit}\n{functions}\ndata_checked'
-            return subprocess.run(["bash", "-c", script], cwd=kit, env=env).returncode == 0
+            done = subprocess.run(["bash", "-c", f'refuse() {{ echo "$1"; exit 4; }}\n{script}'], cwd=kit, env=env, capture_output=True, text=True)
+            # when it refuses for another host's data, it names the folder
+            assert done.returncode in (0, 1) or "peers/mini" in done.stdout, done
+            return done.returncode == 0
 
         first = run()
+        if pool_rows < 30:
+            return (*first, False)
         assert first[0] == 0, first
         if peer:
             (kit / "peers" / "mini" / "data").mkdir(parents=True)
@@ -305,8 +348,8 @@ def test_data_after_another_hosts_runs():
         code, ok, said, taken = data_step(**kw)
         assert code == 0 and ok and taken, (kw, said)
     other = {
-        "OK": lambda name, text: elsewhere(name, text).replace("rows 5000000+", "rows 6000000+"),
-        "FILES": lambda name, text: re.sub("sha256 [0-9a-f]{8}", "sha256 00000000", elsewhere(name, text)),
+        "OK": lambda name, text: elsewhere(name, text).replace("rows 10+", "rows 11+"),
+        "FILES": lambda name, text: re.sub("rows sample sha256 [0-9a-f]{8}", "rows sample sha256 00000000", text),
     }
     for name, change in other.items():
         code, ok, said, taken = data_step(peer=change, peer_run=True)
@@ -315,6 +358,8 @@ def test_data_after_another_hosts_runs():
         assert not data_step(peer=change, after=True)[3]
     code, ok, said, taken = data_step(peer_run=True)
     assert code == 4 and ok is None and "has main runs and no data/OK" in said and not taken, said
+    code, ok, said, _ = data_step(pool_rows=20)  # the file ends before the rows the kit uses
+    assert code == 3 and ok is None and "the file ends before the rows" in said, said
     code, ok, said, _ = data_step(local_run=True)
     assert code == 4 and "main runs exist" in said, said
 

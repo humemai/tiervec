@@ -52,6 +52,8 @@ AGING_RECALL, AGING_SEARCH = 0.005, 1.10
 LARGE_RECALL, LARGE_SLOWEST_MS = 0.95, 1000.0  # the driver's own limits that tiervec-1m.tsv can show
 VERSIONS_OF_A_DESIGN = 2
 BASE_DESIGN = "segments"
+# the memory of the rules: the largest sum of anonymous memory and the library's own mapped file pages (anon_kib: only to say what it would change)
+MEMORY = "total_kib"
 NOISE_ONE_RUN, NOISE_MEDIANS = 1.10, 1.05  # the drop rule's margins
 EQUAL_MS, EQUAL_DIFF_MS = 0.1, 0.02
 
@@ -131,7 +133,7 @@ def measures(r):
         ("add p50", paced("add"), True),
         ("update p50", paced("update"), True),
         ("CPU", r["cpu_s_per_1000_ops"], False),
-        ("own memory", max(r["mem"][f"library_peak_{p}"]["anon_kib"] for p in ("load", "save_and_tune", "stream")) / 1024, False),
+        ("own memory", max(r["mem"][f"library_peak_{p}"][MEMORY] for p in ("load", "save_and_tune", "stream")) / 1024, False),
         ("disk", r["size_end"] / 1e6 if r["size_end"] else None, False),  # 0: the index cannot be saved
         ("build time", r["load_s"], False),
     ]
@@ -182,6 +184,23 @@ def entered(ranked, design, n):
             if len(out) < n and v not in out and sum(design[x] == design[v] for x in out) < limit:
                 out.append(v)
     return [out[0], *[v for v in good if v in out[1:]]]
+
+
+def anonymous_note(ranked, design, runs, large, n):
+    """A line when the anonymous memory alone, in the settings runs, would let other versions enter (the 1m table holds one memory figure), else ""."""
+    global MEMORY
+    now = entered(by_design(ranked, design, runs, large), design, n)
+    MEMORY = "anon_kib"
+    try:
+        other = entered(by_design(ranked, design, runs, large), design, n)
+    finally:
+        MEMORY = "total_kib"
+    if now == other:
+        return ""
+    return (
+        f"Pick of the versions: {', '.join(sorted(set(now) ^ set(other)))} decided in the database test under equal memory (with the anonymous memory "
+        f"alone the versions that enter would be {', '.join(other)}, not {', '.join(now)})."
+    )
 
 
 def doublings(r):
@@ -237,7 +256,8 @@ def merged(runs):
         if out[kind]["n"]:
             out[kind]["sched_p50_us"] = mid(lambda r: r[kind]["sched_p50_us"])
     for phase in ("load", "save_and_tune", "stream"):
-        out["mem"][f"library_peak_{phase}"]["anon_kib"] = mid(lambda r: r["mem"][f"library_peak_{phase}"]["anon_kib"])
+        for key in ("total_kib", "anon_kib"):
+            out["mem"][f"library_peak_{phase}"][key] = mid(lambda r: r["mem"][f"library_peak_{phase}"][key])
     out["size_end"] = mid(lambda r: r["size_end"])
     out["load_s"] = mid(lambda r: r["load_s"])
     return out
@@ -430,7 +450,12 @@ def main(argv):
             by_version = [(mine[n][1], r) for n, r in runs]
             design = {x.split("\t")[0]: x.split("\t")[3] for x in Path(argv[6]).read_text().splitlines() if x and not x.startswith("#")}
             large = version_table(argv[5], versions, 5)
-            ranked = by_design(rank_versions(by_version, version_table(argv[4], versions, 2), large), design, by_version, large)
+            first_order = rank_versions(by_version, version_table(argv[4], versions, 2), large)
+            ranked = by_design(first_order, design, by_version, large)
+            note = anonymous_note(first_order, design, by_version, large, int(argv[7]))
+            Path(argv[3]).with_name("anon.txt").write_text(f"{note}\n" if note else "")
+            if note:
+                print(note)
             for place, (v, ok, why) in enumerate(ranked, 1):
                 print(f"tiervec version {place}: {v}, design {design[v]} ({'qualifies' if ok else 'does not qualify'}{': ' + why if why else ''})")
             for i, v in enumerate(entered(ranked, design, int(argv[7]))):

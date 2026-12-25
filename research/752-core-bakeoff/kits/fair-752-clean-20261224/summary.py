@@ -38,8 +38,7 @@ def still_worse(r):
         return None
     search = tuple(r["search_by_tenth"][i]["sched_p50_us"] / 1000 for i in (4, 9))
     recall = tuple(mean(c["recall"] for c in part) for part in (tenths[3:6], tenths[7:10]))
-    base = r["mem"]["driver_before_open"]["rss_anon_kib"]
-    memory = tuple((tenths[i]["mem"]["rss_anon_kib"] - base) / 1024 for i in (4, 9))
+    memory = tuple(held_at(r, tenths[i]) for i in (4, 9))
     worse = [("search", search[1] > search[0] * WORSE_SEARCH), ("recall", recall[1] < recall[0] - TIE - 1e-9), ("memory", memory[1] > memory[0] * WORSE_MEMORY)]
     return search, recall, memory, [name for name, is_worse in worse if is_worse]
 
@@ -54,7 +53,21 @@ def library_peak(key):
     return lambda r: max(r["mem"][f"library_peak_{p}"][key] for p in ("load", "save_and_tune", "stream")) / 1024
 
 
-own_memory = library_peak("anon_kib")
+# the figure that the rules take: total_kib, the anonymous memory and the library's own mapped file pages, the largest sum at one time. anon_kib is used
+# for one thing only: to name the candidates whose drop or place would be another without the mapped pages (anonymous_differs)
+MEMORY = "total_kib"
+
+
+def own_memory(r):
+    return library_peak(MEMORY)(r)
+
+
+def held_at(r, checkpoint):
+    """MiB of its own at a checkpoint, without the driver's share. A checkpoint records the anonymous and the file pages, not a total: the sum of the
+    two (shared memory, which the peaks' total also counts, is not in it)."""
+    keys = ("rss_anon_kib",) if MEMORY == "anon_kib" else ("rss_anon_kib", "rss_file_kib")
+    base = r["mem"]["driver_before_open"]
+    return max(sum(checkpoint["mem"][k] - base[k] for k in keys), 0) / 1024
 
 
 def calls(key, how=sum):
@@ -134,8 +147,9 @@ ROWS = [
     (*LOAD_S, 1, "rule"),
     (*CPU, 3, "rule"),
     ("peak own memory (MiB)", own_memory, 0, "rule"),
-    ("its own file pages at the peak (MiB)", library_peak("file_kib"), 0, ""),
-    ("own memory at the end after malloc_trim (MiB)", lambda r: r["mem"]["library_end_anon_trimmed_kib"] / 1024, 0, ""),
+    ("of it anonymous: the largest anonymous peak (MiB)", library_peak("anon_kib"), 0, ""),
+    ("its own file pages at their peak (MiB)", library_peak("file_kib"), 0, ""),
+    ("own anonymous memory at the end after malloc_trim (MiB)", lambda r: r["mem"]["library_end_anon_trimmed_kib"] / 1024, 0, ""),
     ("vectors the caller must keep, beside memory and disk (MiB)", lambda r: kept(r) / 2**20, 0, ""),
     (*DISK, 1, ""),
     ("dead rows at the end of the stream", lambda r: (r["checkpoints"][-1].get("adapter_stats") or {}).get("dead_rows"), 0, ""),
@@ -411,7 +425,7 @@ DROP_RULE = (
     "Drop rule: X is dropped when another candidate that meets all limits is, in the write test and in the aging test of the same size, no worse than X "
     "in every main measure and at least 1.3 times better in at least two. Main measures: lowest recall (no worse: within 0.005; not one of the two), "
     "search p50 (write test: the back-to-back searches at the checkpoints; aging test: inside the paced stream, the median of the last six tenths), add p50, update p50, CPU per 1,000 operations, peak own memory, disk, build time. CPU is the library's, with the maintenance owed "
-    "at the end; own memory is its largest anonymous peak without the driver's share. No worse allows 10% when one of the two "
+    "at the end; own memory is the largest sum at one time of its anonymous memory and its own mapped file pages, without the driver's share. No worse allows 10% when one of the two "
     "has one run, 5% on medians later; times under 0.1 ms are equal when they differ by less than 0.02 ms. A limit failed in the only run is repeated "
     "once. A candidate is dropped by its limits when two or more runs of one test miss one, or when any run crashed, was killed by its memory limit, or "
     "returned a deleted row. An index that cannot be saved has no disk figure: not a reason to drop. A run whose cleanup was not finished when the driver "
@@ -427,7 +441,7 @@ ORDER_RULE = (
     "In the order: the other candidates with runs of both tests that are not dropped by the drop rule, at that size "
     "or at 100k (the lead stays while its limits do not put it out), ordered by the geometric mean of three equal "
     "parts, the smaller the better. Search time: the geometric mean of the write test's back-to-back search p50 and the aging test's search p50 inside the "
-    "stream. CPU: the geometric mean of the CPU per 1,000 operations of both tests. Peak memory: the highest of normal use after aging, build peak, and aging "
+    "stream. CPU: the geometric mean of the CPU per 1,000 operations of both tests. Peak memory (anonymous memory and its own mapped file pages): the highest of normal use after aging, build peak, and aging "
     "peak. A database that uses a library has to hold the vectors that the library makes its caller keep, so they are added to the peak memory, and that view "
     "decides the places; the view without them is printed for information. For each place all candidates within 10% of the best one left count as equal, and the one with the lowest peak memory gets it. At most two are "
     "versions of tiervec. The lead and the first other library always have a place while their limits do not put them out, also when the drop rule drops them (the library: when it leaves no other library in). 100k fills 4 places, 1m fills 3."
@@ -653,12 +667,12 @@ def judge(groups, names, chosen):
 
 
 def normal_use(r):
-    """MiB of its own at the last checkpoint: the anonymous memory less what the driver held before the library was opened."""
-    return (r["checkpoints"][-1]["mem"]["rss_anon_kib"] - r["mem"]["driver_before_open"]["rss_anon_kib"]) / 1024
+    """MiB of its own at the last checkpoint."""
+    return held_at(r, r["checkpoints"][-1])
 
 
-def phase_peak(phase):
-    return lambda r: r["mem"][f"library_peak_{phase}"]["anon_kib"] / 1024
+def phase_peak(phase, key=None):
+    return lambda r: r["mem"][f"library_peak_{phase}"][key or MEMORY] / 1024
 
 
 def memory(groups, size, name):
@@ -674,22 +688,23 @@ def memory(groups, size, name):
         "normal": mid(normal_use, aging),
         "build": max(builds, default=None),
         "aging": mid(phase_peak("stream"), aging),
+        "anonymous": max((mid(phase_peak(p, "anon_kib"), runs) for p, runs in (("load", write), ("load", aging), ("stream", aging)) if runs), default=None),
         "kept": mid(lambda r: kept(r) / 2**20, aging or write),
     }
 
 
 def memory_table(groups, size, names, gone):
-    print(f"### Memory at {size} (MiB, medians; its own anonymous memory, without the driver's share)\n")
+    print(f"### Memory at {size} (MiB, medians; its anonymous memory and its own mapped file pages, without the driver's share)\n")
     print(
         "| candidate | normal use after aging | build peak | aging peak | live rebuild (calculated: normal use + build peak) "
-        "| highest of the three measured | vectors the caller must keep, not in the columns before |\n|---|---|---|---|---|---|---|"
+        "| highest of the three measured | of it anonymous: the highest anonymous figure | vectors the caller must keep, not in the columns before |\n|---|---|---|---|---|---|---|---|"
     )
     for n in names:
         m = memory(groups, size, n)
         if m["build"] is None:
             continue
         whole = m["normal"] is not None
-        values = [m["normal"], m["build"], m["aging"], m["normal"] + m["build"] if whole else None, max(m["normal"], m["build"], m["aging"]) if whole else None, m["kept"]]
+        values = [m["normal"], m["build"], m["aging"], m["normal"] + m["build"] if whole else None, max(m["normal"], m["build"], m["aging"]) if whole else None, m["anonymous"], m["kept"]]
         print(f"| {marked(n, gone)} | " + " | ".join("not measured" if v is None else f"{v:.0f}" for v in values) + " |")
     print()
 
@@ -777,8 +792,9 @@ def not_final(groups, size, names):
     return [n for n in names if any(repeat_state(pooled(groups, size, test, n), rows_for(test))[0] for test in ("write", "aging"))]
 
 
-def order_section(groups, size, judgement):
-    here, said, judged, gone = judgement[size]
+def decide(groups, size, judgement):
+    """The order of one size: the parts of each name, who is dropped and who stays in all the same, and the places without and with the kept vectors."""
+    here, said, judged, _ = judgement[size]
     names = [n for n in here if n not in said]
     dropped = {n for n, v in judged.items() if "**dropped**" in v[0]}
     parts = order_parts(groups, size, names)
@@ -786,6 +802,34 @@ def order_section(groups, size, judgement):
     for n in dropped - stay:
         if isinstance(parts[n], dict):
             parts[n] = f"dropped at {size} by the drop rule"
+    scores = [scored(parts, with_kept) for with_kept in (False, True)]
+    return names, dropped, parts, stay, scores, [places(s, PLACES[size]) for s in scores]
+
+
+def anonymous_differs(groups, names, chosen, judgement):
+    """size -> the names whose drop or place would be another if the anonymous memory alone were the measure, without their mapped file pages."""
+    global MEMORY
+
+    def outcome(j, size):
+        _, dropped, _, _, _, got = decide(groups, size, j)
+        return dropped, {n: i for i, (n, _) in enumerate(got[1])}
+
+    with_total = {size: outcome(judgement, size) for size in judgement if size in PLACES}
+    MEMORY = "anon_kib"
+    try:
+        other = judge(groups, names, chosen)
+        out = {}
+        for size, (dropped, at) in with_total.items():
+            dropped_2, at_2 = outcome(other, size)
+            out[size] = sorted((dropped ^ dropped_2) | {n for n in set(at) | set(at_2) if at.get(n) != at_2.get(n)})
+    finally:
+        MEMORY = "total_kib"
+    return out
+
+
+def order_section(groups, size, judgement, mapped):
+    here, said, judged, gone = judgement[size]
+    names, dropped, parts, stay, scores, got = decide(groups, size, judgement)
     count = PLACES[size]
     print(f"### Places in the database test from {size} ({count} places)\n")
     # every name, the dropped ones too: the runs still due can change who is dropped
@@ -796,8 +840,6 @@ def order_section(groups, size, judgement):
         waiting += [f"{n} (100k)" for n in not_final(groups, "100k", at_100k)]
     if waiting:
         print(f"**Not final**, nothing is picked from an unfinished step: runs are due for {', '.join(waiting)}.\n")
-    scores = [scored(parts, with_kept) for with_kept in (False, True)]
-    got = [places(s, count) for s in scores]
     for title, s, p in zip(("With the vectors that the caller keeps (this view decides)", "Without them, for information"), scores[::-1], got[::-1]):
         print(f"{title}:\n")
         print("| candidate | search time (ms) | CPU s per 1,000 operations | peak memory (MiB) | geometric mean | place | limit misses |\n|---|---|---|---|---|---|---|")
@@ -824,9 +866,13 @@ def order_section(groups, size, judgement):
         print("Without the kept vectors the places are the same.\n")
     else:
         print(f"For information, without the kept vectors the places would be: {', '.join(without) or 'none'}.\n")
+    print(
+        f"**Decided in the database test under equal memory: {', '.join(mapped) or 'none'}.** Their drop or place would be another with the anonymous "
+        "memory alone, without the file pages they map, which the kernel can take back under pressure.\n"
+    )
 
 
-def rules(groups, judgement):
+def rules(groups, judgement, mapped):
     print(f"## Rules\n\n{PICK_RULE}\n\n{DROP_RULE}\n\n{ORDER_RULE}\n\n{SAFETY_RULE}\n")
     for size, (here, said, judged, gone) in judgement.items():
         print(f"## Results of the rules at {size}\n")
@@ -841,7 +887,7 @@ def rules(groups, judgement):
         memory_table(groups, size, here, gone)
         save_table(groups, size, here, gone)
         if size in PLACES:
-            order_section(groups, size, judgement)
+            order_section(groups, size, judgement, mapped[size])
 
 
 def main():
@@ -873,7 +919,10 @@ def main():
         if test != "aginglong":  # one run each
             repeats(cells, asked(names, chosen, size), rows_for(test), gone if settled else ())
         neighbourhood(cells, every)
-    rules(groups, judgement)
+    rules(groups, judgement, anonymous_differs(groups, names, chosen, judgement))
+    note = kit / "results" / "pick" / "anon.txt"  # what the pick found of the same question
+    if note.is_file() and note.read_text().strip():
+        print(note.read_text())
     overridden = sorted(d.parent.name for d in [*(kit / "results").glob("*-r[1-5]/env.txt"), *(kit / "peers").glob("*/*-r[1-5]/env.txt")] if re.search(r"^KIT overrides: \S", d.read_text(), re.M))
     if overridden:
         print(f"**Runs made with KIT_ overrides, not to be compared:** {', '.join(overridden)}\n")

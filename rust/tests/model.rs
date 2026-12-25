@@ -377,7 +377,7 @@ fn run_in(
                     &expected,
                     &search(&view, &q, *k, *modulus),
                 )
-                .map_err(&at)?;
+                .map_err(at)?;
             }
             Op::Close => {
                 tier.close();

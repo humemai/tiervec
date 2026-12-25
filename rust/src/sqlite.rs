@@ -3321,13 +3321,17 @@ impl SqliteIndex {
                 .query_map([LOG_ENTRIES_WRITTEN_AGAIN as i64 + 1], |r| {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?))
                 })?
-                .collect::<rusqlite::Result<_>>()?;
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            // more than are written again: the two statements do it, and the entries are not counted for nothing
+            if needed.len() > LOG_ENTRIES_WRITTEN_AGAIN {
+                return Ok(None);
+            }
             let all = conn.query_row(&format!("SELECT count(*) FROM {log}"), [], |r| r.get(0))?;
             Ok(Some((needed, all)))
         };
         let (needed, all) = match read() {
-            Ok(Some((needed, all))) if needed.len() <= LOG_ENTRIES_WRITTEN_AGAIN => (needed, all),
-            Ok(_) | Err(rusqlite::Error::InvalidColumnType(..)) => return Ok(None),
+            Ok(Some(found)) => found,
+            Ok(None) | Err(rusqlite::Error::InvalidColumnType(..)) => return Ok(None),
             Err(rusqlite::Error::SqliteFailure(e, _))
                 if e.code == rusqlite::ErrorCode::AuthorizationForStatementDenied =>
             {

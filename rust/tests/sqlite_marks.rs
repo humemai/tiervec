@@ -611,8 +611,9 @@ fn a_search_needs_no_right_to_read_the_token() {
 #[test]
 fn a_row_changed_after_the_read_ahead_is_settled_as_it_is_now() {
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
-    // "masked": a merge on a connection that cannot read the id of the change log, so it reads every mark under the lock
-    for case in ["settle", "merge", "seal", "masked"] {
+    // "masked": a merge on a connection that cannot read the id of the change log, so it reads every mark under the lock; "masked-seal":
+    // a seal there is refused by the message that names the column, not by a column type error
+    for case in ["settle", "merge", "seal", "masked", "masked-seal"] {
         let db = Db::new(&format!("ahead-{case}"));
         let mut c = db.open();
         c.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)")
@@ -630,7 +631,8 @@ fn a_row_changed_after_the_read_ahead_is_settled_as_it_is_now() {
         }
         assert!(ix.seal(&c).unwrap());
         c.execute_batch("DELETE FROM h WHERE id < 50").unwrap();
-        let last = if case == "seal" { 260 } else { 200 };
+        let sealing = matches!(case, "seal" | "masked-seal");
+        let last = if sealing { 260 } else { 200 };
         for id in 200..last {
             c.execute(
                 "INSERT INTO h VALUES (?1, ?2)",
@@ -640,7 +642,7 @@ fn a_row_changed_after_the_read_ahead_is_settled_as_it_is_now() {
         }
         let merge = matches!(case, "merge" | "masked")
             .then(|| ix.prepare_merge(&c, true).unwrap().unwrap());
-        let seal = (case == "seal").then(|| {
+        let seal = sealing.then(|| {
             let mut plan = ix.prepare_seal(&c).unwrap().expect("a tail to seal");
             ix.stage_seal(&c, &mut plan).unwrap();
             plan
@@ -658,7 +660,7 @@ fn a_row_changed_after_the_read_ahead_is_settled_as_it_is_now() {
                 other.execute("DELETE FROM h WHERE id = 120", []).unwrap();
             }
         });
-        if case == "masked" {
+        if case.starts_with("masked") {
             c.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
                 AuthAction::Read {
                     table_name: "ix_tv_log",
@@ -667,6 +669,11 @@ fn a_row_changed_after_the_read_ahead_is_settled_as_it_is_now() {
                 _ => Authorization::Allow,
             }))
             .unwrap();
+        }
+        if case == "masked-seal" {
+            let refused = ix.publish(&c, seal.as_ref().unwrap()).unwrap_err();
+            assert!(refused.to_string().contains("ix_tv_log"), "{refused}");
+            continue;
         }
         match (&merge, &seal) {
             (Some(plan), _) => assert!(ix.publish_merge(&c, plan).unwrap(), "{case}"),
@@ -699,5 +706,160 @@ fn a_row_changed_after_the_read_ahead_is_settled_as_it_is_now() {
             .chain((50..last).filter(|&id| id != 120))
             .collect();
         assert_eq!(found, live, "{case}");
+    }
+}
+
+fn log_rows(c: &Connection) -> Vec<(i64, i64, i64)> {
+    c.prepare("SELECT seq, id, token FROM ix_tv_log ORDER BY seq")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+fn one_number(c: &Connection, sql: &str) -> i64 {
+    c.query_row(sql, [], |r| r.get(0)).unwrap()
+}
+
+fn stamp_of(c: &Connection) -> i64 {
+    one_number(c, "SELECT stamp FROM ix_tv_manifest WHERE k = 1")
+}
+
+fn writes_of(c: &Connection) -> i64 {
+    one_number(c, "SELECT total_changes()")
+}
+
+/// A cut of the change log keeps the last entry of each tail row as it was, both when the log is dropped and written again (few tail rows)
+/// and when it is cut in place (more than 10,000). A connection that cannot read the watermark drops none of those entries.
+/// A connection whose authorizer denies or ignores an insert into the log, and a trigger of the host on the log that keeps some entries, get
+/// the cut in place, as before; and a cut that has nothing to remove writes nothing.
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_cut_of_the_log_keeps_the_last_entry_of_each_tail_row() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    for (rows, case) in [
+        (200i64, "plain"),
+        (200, "masked"),
+        (200, "insert-denied"),
+        (200, "insert-ignored"),
+        (200, "trigger"),
+        (10_500, "plain"),
+    ] {
+        let db = Db::new(&format!("cut-{rows}-{case}"));
+        let mut c = db.open();
+        c.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)")
+            .unwrap();
+        let ix = SqliteIndex::create_over(&c, "ix", "h", "v", DIM, Metric::Cosine, config(20_000))
+            .unwrap();
+        let insert = |from: i64, to: i64| {
+            c.execute_batch("BEGIN").unwrap();
+            for id in from..to {
+                c.execute(
+                    "INSERT INTO h VALUES (?1, ?2)",
+                    params![id, blob(&vector(id as u64))],
+                )
+                .unwrap();
+            }
+            c.execute_batch("COMMIT").unwrap();
+        };
+        insert(0, rows);
+        // the small index has a segment below its watermark, the large one is all tail
+        let small = rows == 200;
+        if small {
+            assert!(ix.seal(&c).unwrap());
+            insert(200, 210);
+        }
+        // 61 twice with another vector each time, so that it has a superseded entry
+        for (id, seed) in [(60i64, 1_060u64), (61, 1_061), (61, 2_061)] {
+            c.execute(
+                "UPDATE h SET v = ?2 WHERE id = ?1",
+                params![id, blob(&vector(seed))],
+            )
+            .unwrap();
+        }
+        // a settle of a deleted row logs a change, so a connection that may not insert into the log never could run it: none there
+        if !case.starts_with("insert-") {
+            c.execute_batch("DELETE FROM h WHERE id < 50").unwrap();
+        }
+
+        let tail = |id: i64| {
+            if small {
+                id == 60 || id == 61 || id >= 200
+            } else {
+                id >= 50
+            }
+        };
+        let before = log_rows(&c);
+        let want: Vec<(i64, i64, i64)> = before
+            .iter()
+            .enumerate()
+            .filter(|&(at, e)| tail(e.1) && !before[at + 1..].iter().any(|later| later.1 == e.1))
+            .map(|(_, &e)| e)
+            .collect();
+        c.execute("INSERT INTO h VALUES (?1, NULL)", [1_000_000])
+            .unwrap();
+        c.execute("DELETE FROM h WHERE id = 1000000", []).unwrap();
+        let rowid = c.last_insert_rowid();
+        match case {
+            "masked" => c
+                .authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+                    AuthAction::Read {
+                        table_name: "ix_tv_manifest",
+                        column_name: "watermark",
+                    } => Authorization::Ignore,
+                    _ => Authorization::Allow,
+                }))
+                .unwrap(),
+            "insert-denied" | "insert-ignored" => {
+                let answer = if case == "insert-denied" {
+                    Authorization::Deny
+                } else {
+                    Authorization::Ignore
+                };
+                c.authorizer(Some(move |ctx: AuthContext<'_>| match ctx.action {
+                    AuthAction::Insert {
+                        table_name: "ix_tv_log",
+                    } => answer,
+                    _ => Authorization::Allow,
+                }))
+                .unwrap();
+            }
+            // it keeps the superseded entry of a tail row: the cut in place still drops the ids that are no tail row, and restamps
+            "trigger" => c
+                .execute_batch(
+                    "CREATE TRIGGER host_keeps BEFORE DELETE ON ix_tv_log WHEN old.id = 61 BEGIN SELECT RAISE(IGNORE); END",
+                )
+                .unwrap(),
+            _ => {}
+        }
+        let stamped = stamp_of(&c);
+        let settled = ix.settle(&c);
+        c.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+            .unwrap();
+        if case == "masked" {
+            // whether it settles or refuses, the entries of the tail rows stay
+            let after = log_rows(&c);
+            assert!(want.iter().all(|e| after.contains(e)), "{settled:?}");
+            continue;
+        }
+        assert!(settled.expect(case), "{case}");
+        assert_ne!(stamp_of(&c), stamped, "{case}");
+        if case == "trigger" {
+            let after = log_rows(&c);
+            assert!(want.iter().all(|e| after.contains(e)));
+            assert!(
+                after.iter().all(|e| tail(e.1)),
+                "an id that is no tail row stayed"
+            );
+            assert!(after.len() > want.len(), "the trigger kept nothing");
+            continue;
+        }
+        assert_eq!(c.last_insert_rowid(), rowid, "{case}");
+        assert_eq!(log_rows(&c), want, "{rows} rows, {case}");
+        // nothing to cut: nothing is written, not even to be rolled back
+        let written = writes_of(&c);
+        assert!(!ix.settle(&c).unwrap(), "{case}");
+        assert_eq!(writes_of(&c), written, "{rows} rows, {case}");
     }
 }

@@ -23,6 +23,7 @@ The bake-off compares vector index **libraries** (cores), not databases, at 100,
 | Adapter, Rust: Lance, IVF-HNSW-SQ | [`adapters/lance`](adapters/lance) |
 | The C boundary the Qdrant and Lance adapters share | [`adapters/rust-shim`](adapters/rust-shim) |
 | The results of the runs: tables ([`RESULTS.md`](RESULTS.md)), one file per run, and the scripts that add a run | [`results/`](results) |
+| What is learned while the comparison runs: fair conditions, changes after the first results, and mistakes found in the code | [`FINDINGS.md`](FINDINGS.md) |
 | End-to-end check at 100,000 vectors (and the smaller `aging` check) | [`run_check.sh`](run_check.sh) |
 | The two kits of the fair round (tuning at 100,000, final at 1,000,000); [its rules](#the-fair-round-the-rules-written-before-its-runs) | [`kits/`](kits) |
 

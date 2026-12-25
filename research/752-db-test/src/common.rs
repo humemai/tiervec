@@ -526,7 +526,10 @@ impl Common {
             let mut sums = String::new();
             for (rel, p) in files(&data)? {
                 sync_path(&p)?;
-                sync_path(p.parent().ok_or("no parent")?)?;
+                // every folder between the file and the save's own
+                for folder in p.ancestors().skip(1).take_while(|f| f.starts_with(&data)) {
+                    sync_path(folder)?;
+                }
                 let (len, h) = checksum(&p)?;
                 sums += &format!("{len} {h} {}\n", rel.to_str().ok_or("path")?);
             }

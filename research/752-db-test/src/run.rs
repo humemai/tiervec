@@ -168,12 +168,18 @@ fn build_under_load(
         };
         // the catch-up of a new index runs on the writer's thread, so its time is part of the operation that waits for it
         let mut done = false;
-        if looked.elapsed() >= Duration::from_millis(50) {
+        let step = looked.elapsed() >= Duration::from_millis(50);
+        if step {
             done = e.build_step()?;
             looked = Instant::now();
-            pending_max = pending_max.max(e.pending()?);
         }
         let us = pace.latency_us(t.elapsed().as_micros() as u64);
+        // the harness's own question, whose cost differs by engine: in no operation's time
+        if step {
+            let asked = Instant::now();
+            pending_max = pending_max.max(e.pending()?);
+            pace.untimed(asked.elapsed());
+        }
         if is_search {
             found.push(us)
         } else {

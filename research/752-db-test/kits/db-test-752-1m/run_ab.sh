@@ -113,6 +113,7 @@ smoke)
     exit "$failed"
     ;;
 summary)
+    : > "$R/summary.md"
     for mix in $MIXES; do
         for c in p e; do
             files=("$HERE"/results/*-"$mix"-"$c"-r*/result.jsonl)

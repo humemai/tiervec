@@ -32,7 +32,7 @@ run() {
   local inputs="$POOL $(stat -c %s "$POOL") $QUERIES $(stat -c %s "$QUERIES") $n ${OPS:-20000}"
   [ ! -f "$out/inputs" ] || [ "$(cat "$out/inputs")" = "$inputs" ] || { echo "$out holds answers of other inputs" >&2; exit 2; }
   echo "$inputs" > "$out/inputs"
-  [ -f "$out/truth/tune.json" ] || "$bin" gen "${common[@]}" > "$out/gen.log" 2>&1
+  [ -f "$out/truth/key.json" ] || "$bin" gen "${common[@]}" > "$out/gen.log" 2>&1
   local lines=() failed=0
   for e in ${ENGINES:-$ENGINES_ALL}; do
     engine_args "$e" || exit 2

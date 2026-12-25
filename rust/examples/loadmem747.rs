@@ -4,8 +4,11 @@
 //!
 //! ```text
 //! cargo run --release --features sqlite-bundled --example loadmem747 -- --op prepare --base B.bin --queries Q.bin --rows 100000 --db X.db
-//! ... --op load --db X.db [--threads 4] [--limit BYTES]
+//! ... --op load --db X.db [--threads 4]
 //! ... --op rebuild --db X.db      (deletes 1 row in 20, then merges)
+//! ... --op held --db X.db         (what a new handle holds after 100 searches)
+//! ... --op oneshot --base B.bin --rows 300000 --cache MIB --db Y.db
+//!     (inserts and indexes in one process, as a host does; Y.db is removed before and after)
 //! ```
 //!
 //! Output lines are `KEY value`. The connection has the settings of HumemDB. `--owners 1` also prints the large allocations at the peak
@@ -82,7 +85,7 @@ fn owner() -> String {
         let line = line.trim();
         if let Some(at) = line.strip_prefix("at ") {
             if let Some(p) = at.find("/src/")
-                && at.contains("tv-load")
+                && at.contains(env!("CARGO_MANIFEST_DIR"))
                 && !at.contains("examples")
                 && out.len() < 3
             {
@@ -515,6 +518,6 @@ fn main() -> Res<()> {
         Some("rebuild") => measure(&o, true),
         Some("held") => held(&o),
         Some("oneshot") => oneshot(&o),
-        _ => Err("--op prepare|load|rebuild".into()),
+        _ => Err("--op prepare|load|rebuild|held|oneshot".into()),
     }
 }

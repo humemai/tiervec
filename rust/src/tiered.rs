@@ -831,6 +831,11 @@ impl TieredIndex {
         Ok(index)
     }
 
+    #[cfg(test)]
+    pub(crate) fn inplace_index(&self) -> Option<Arc<crate::inplace::InplaceIndex>> {
+        self.inplace.as_ref().map(|t| t.index())
+    }
+
     pub fn dim(&self) -> usize {
         self.dim
     }

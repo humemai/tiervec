@@ -41,7 +41,8 @@ impl<R: Read> In<R> {
 }
 
 impl InplaceIndex {
-    /// Writes the index to `dir`. No other write runs beside it (the caller's lock).
+    /// Writes the index to `dir`, and nothing of a deleted row: a slot without one is a
+    /// single byte, and of the tails the live rows are written. No other write runs beside it (the caller's lock).
     pub(crate) fn save(&self, dir: &Path) -> Result<(), Error> {
         self.repair_now(usize::MAX);
         let path = dir.join(FILE);
@@ -182,7 +183,7 @@ impl InplaceIndex {
         let index = InplaceIndex {
             view: Cell::new(Arc::new(View {
                 table: Arc::new(table),
-                dropped: 0,
+                linked: Vec::new(),
                 tails: vec![Arc::new(Tail::new(dim, tail_rows))],
             })),
             graph,
@@ -190,6 +191,7 @@ impl InplaceIndex {
             writer: Mutex::new(Writer {
                 slots,
                 tail_of: HashMap::new(),
+                linked_at: Vec::new(),
             }),
             sealing: Mutex::new(Scratch::default()),
             repairing: Mutex::new(Scratch::default()),

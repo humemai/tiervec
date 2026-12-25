@@ -8,7 +8,8 @@
 //! and scans the tails for what came. So an update that lands during the walk is seen as the new row, which is in a tail, and never as no row,
 //! and a deleted row is not returned by a search that ends its walk after the delete. The walk is not a snapshot: it reads each link list
 //! whole, as it was before or after an edit; it passes through a deleted row until the graph is repaired around it; and a slot is
-//! reused only after every search that could read its old row has ended (`store.rs`).
+//! reused only after every search that could read its old row has ended (`store.rs`). In the same way a tail whose rows are all in the graph
+//! stays listed, and is marked by updates and deletes, until every search that began before that has ended. So a search never starts again.
 
 mod graph;
 mod idmap;
@@ -97,11 +98,12 @@ impl Tail {
 }
 
 /// What a search needs beside the slots: the blocks and the tails, oldest first. Published anew when a block or a tail comes or goes.
+#[derive(Clone)]
 struct View {
     table: Arc<Table>,
-    /// how many tails were dropped before the first of `tails`
-    dropped: u64,
     tails: Vec<Arc<Tail>>,
+    /// tails whose rows are all in the graph, for the searches that began before that; a search that finds a tail here as it begins skips it
+    linked: Vec<Arc<Tail>>,
 }
 
 /// where the newest row of an id lies while a tail holds it
@@ -113,6 +115,8 @@ struct InTail {
 struct Writer {
     slots: IdMap,
     tail_of: HashMap<i64, InTail>,
+    /// for each tail of `View::linked`, when it came there (`Store::now`)
+    linked_at: Vec<usize>,
 }
 
 /// What the index holds, for a measurement.
@@ -192,14 +196,15 @@ impl InplaceIndex {
         InplaceIndex {
             view: Cell::new(Arc::new(View {
                 table: Arc::new(table),
-                dropped: 0,
                 tails: vec![Arc::new(Tail::new(dim, tail_rows))],
+                linked: Vec::new(),
             })),
             graph,
             version: AtomicU64::new(1),
             writer: Mutex::new(Writer {
                 slots: IdMap::new(),
                 tail_of: HashMap::new(),
+                linked_at: Vec::new(),
             }),
             sealing: Mutex::new(Scratch::default()),
             repairing: Mutex::new(Scratch::default()),
@@ -294,19 +299,17 @@ impl InplaceIndex {
             drop(inside);
             self.graph.store.retire(&table(), slot);
         }
-        self.graph.store.settle(&self.view.load().table);
+        drop(s);
+        self.let_go();
         done
     }
 
     /// the caller holds the writer's lock
     fn new_tail(&self, view: &View) -> Arc<View> {
-        let mut tails = view.tails.clone();
-        tails.push(Arc::new(Tail::new(self.dim(), self.tail_rows)));
-        let next = Arc::new(View {
-            table: Arc::clone(&view.table),
-            dropped: view.dropped,
-            tails,
-        });
+        let mut next = view.clone();
+        next.tails
+            .push(Arc::new(Tail::new(self.dim(), self.tail_rows)));
+        let next = Arc::new(next);
         self.view.store(Arc::clone(&next));
         next
     }
@@ -338,6 +341,18 @@ impl InplaceIndex {
         let view = self.view.load();
         let len = |t: &Arc<Tail>| t.len.load(Ordering::Acquire);
         view.tails.iter().map(len).sum()
+    }
+
+    /// For a count of what a save has to write: per slot a number that changes with its list, and the version that brought its row (0: none).
+    pub fn marks(&self) -> Vec<(u32, u64)> {
+        let t = Arc::clone(&self.view.load().table);
+        let slots = 0..self.graph.store.counts().0 as u32;
+        slots
+            .map(|x| match t.died(x) == LIVE {
+                true => (t.mark(x), t.version(x)),
+                false => (0, 0),
+            })
+            .collect()
     }
 
     /// whether no row was ever linked into the graph
@@ -389,8 +404,7 @@ impl InplaceIndex {
             }
             self.view.store(Arc::new(View {
                 table: Arc::new(self.graph.store.grown(&view.table)),
-                dropped: view.dropped,
-                tails: view.tails.clone(),
+                ..View::clone(&view)
             }));
         }
     }
@@ -456,16 +470,32 @@ impl InplaceIndex {
                 );
             }
             let mut w = lock(&self.writer);
-            w.tail_of.retain(|_, t| !Arc::ptr_eq(&t.tail, &tail));
-            let view = self.view.load();
-            let mut tails = view.tails.clone();
-            tails.retain(|t| !Arc::ptr_eq(t, &tail));
-            self.view.store(Arc::new(View {
-                table: Arc::clone(&view.table),
-                dropped: view.dropped + 1,
-                tails,
-            }));
+            let mut next = View::clone(&self.view.load());
+            next.tails.retain(|t| !Arc::ptr_eq(t, &tail));
+            next.linked.push(tail);
+            self.view.store(Arc::new(next));
+            w.linked_at.push(self.graph.store.now());
         }
+        self.let_go();
+    }
+
+    /// Clears what no search is left for: the slots of repaired rows, and the tails whose rows were all in the graph when every search of now
+    /// began.
+    fn let_go(&self) {
+        let store = &self.graph.store;
+        store.settle(|| Arc::clone(&self.view.load().table));
+        let mut w = lock(&self.writer);
+        let past = w.linked_at.iter().take_while(|&&at| store.is_past(at));
+        let past = past.count();
+        if past == 0 {
+            return;
+        }
+        w.linked_at.drain(..past);
+        let mut next = View::clone(&self.view.load());
+        let gone: Vec<_> = next.linked.drain(..past).collect();
+        self.view.store(Arc::new(next));
+        w.tail_of
+            .retain(|_, t| !gone.iter().any(|g| Arc::ptr_eq(g, &t.tail)));
     }
 
     /// Links many rows into an index that no search reads yet, on `threads` threads; of an id that comes twice
@@ -507,6 +537,10 @@ impl InplaceIndex {
     }
 
     /// The `k` nearest rows, nearest first, as of the version at the end of the walk (see the top of this file).
+    ///
+    /// What a caller may count on: a row whose delete had returned before the search began is never in the answer, and an updated row is never
+    /// scored by the vector that it had before an update that had returned by then. A write that runs beside the search is seen whole or not at
+    /// all, with all the rows of its batch, and no id is in the answer twice.
     pub fn search(&self, q: &[f32], k: usize, ef: usize, s: &mut Scratch) -> Vec<Hit> {
         self.search_where(q, k, ef, None, s)
     }
@@ -531,24 +565,6 @@ impl InplaceIndex {
             let slots = self.view.load().table.slots();
             beam = beam.saturating_mul(slots / (allowed as usize).clamp(1, slots));
         }
-        loop {
-            // `None`: tails came and went during the walk
-            if let Some(best) = self.search_once(&v, &query, k, &mut beam, filter, s) {
-                return best;
-            }
-        }
-    }
-
-    fn search_once(
-        &self,
-        v: &[f32],
-        query: &graph::Query,
-        k: usize,
-        beam: &mut usize,
-        filter: Option<&dyn IdFilter>,
-        s: &mut Scratch,
-    ) -> Option<Vec<Hit>> {
-        let g = &self.graph;
         let allows = |id: i64| filter.is_none_or(|f| f.allows(id));
         // the order matters: the epoch, the view, the version that says what the walk may read, the walk, and only then the version of the answer
         let inside = g.store.enter();
@@ -557,11 +573,11 @@ impl InplaceIndex {
         let start = self.version.load(Ordering::Acquire);
         let mut near: Vec<(f32, i64)> = Vec::with_capacity(k);
         let (last, see) = loop {
-            let scan = filter.is_some() && *beam > table.slots() / 8;
+            let scan = filter.is_some() && beam > table.slots() / 8;
             if scan {
-                g.scan(table, &inside, query, k, start, s, &allows);
+                g.scan(table, &inside, &query, k, start, s, &allows);
             } else {
-                g.walk(table, &inside, query, *beam, start, s, false);
+                g.walk(table, &inside, &query, beam, start, s, false);
             }
             // the view that was there when the version was read
             let now = loop {
@@ -583,17 +599,15 @@ impl InplaceIndex {
             if filter.is_none() || scan || near.len() == k {
                 break now;
             }
-            *beam *= 4;
+            beam *= 4;
         };
-        // A row that the walk could not know is in a tail of the view before the walk or of the one after it, unless its tail was made and
-        // dropped between the two
-        if last.dropped > first.dropped + first.tails.len() as u64 {
-            return None;
-        }
-        let new = first.dropped + first.tails.len() as u64 - last.dropped;
-        let new = last.tails.iter().skip(new as usize);
+        // A row that the walk could not know is in a tail of the last view: a tail that was linked since this search began is still listed there,
+        // for the search holds up `let_go`. Of the versions of an id exactly one is live as of `see`, so where the graph and a tail both have the
+        // id they have the same row.
+        let known = |t: &Arc<Tail>| first.linked.iter().any(|f| Arc::ptr_eq(f, t));
+        let tails = last.linked.iter().filter(|t| !known(t)).chain(&last.tails);
         let mut best: Vec<(f32, i64)> = Vec::with_capacity(2 * k + 1);
-        for tail in first.tails.iter().chain(new) {
+        for tail in tails {
             for at in 0..tail.len.load(Ordering::Acquire) {
                 if tail.versions[at].load(Ordering::Relaxed) > see
                     || tail.died[at].load(Ordering::Acquire) <= see
@@ -603,9 +617,9 @@ impl InplaceIndex {
                 }
                 let r = tail.row(at);
                 let d = match g.metric {
-                    Metric::L2 => (g.kernel.l2)(v, r),
-                    Metric::Cosine => 1.0 - (g.kernel.dot)(v, r),
-                    Metric::Dot => -(g.kernel.dot)(v, r),
+                    Metric::L2 => (g.kernel.l2)(&v, r),
+                    Metric::Cosine => 1.0 - (g.kernel.dot)(&v, r),
+                    Metric::Dot => -(g.kernel.dot)(&v, r),
                 };
                 if best.len() < k || d < best[k - 1].0 {
                     let i = best.partition_point(|x| x.0 <= d);
@@ -629,7 +643,7 @@ impl InplaceIndex {
                 Metric::L2 | Metric::Dot => -d,
             },
         };
-        Some(best.into_iter().map(hit).collect())
+        best.into_iter().map(hit).collect()
     }
 
     /// the work of batches and of repairs since the last call
@@ -709,6 +723,6 @@ impl InplaceIndex {
             + self.graph.store.bytes()
             + w.slots.bytes()
             + lock(&self.waiting).capacity() * 4
-            + view.tails.len() * self.tail_rows * (self.dim() * 4 + 24)
+            + (view.tails.len() + view.linked.len()) * self.tail_rows * (self.dim() * 4 + 24)
     }
 }

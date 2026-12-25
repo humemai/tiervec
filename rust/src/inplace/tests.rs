@@ -362,3 +362,99 @@ fn a_deleted_vector_leaves_no_code() {
     t.repair_now(0);
     assert!(code().iter().all(|&c| c == 0));
 }
+
+/// One person's rows go, 1% and then 10% of all: after the maintenance, a save, and a close, no file holds a code, a vector, or an id of them.
+#[test]
+#[cfg_attr(miri, ignore)] // files
+fn a_removed_person_is_in_no_file() {
+    use crate::{Config, IdVector, SearchParams, TieredIndex};
+    let cfg = Config::from_map([
+        ("graph.inPlace", "true"),
+        ("graph.sq8", "true"),
+        ("graph.sq8Only", "true"),
+        ("graph.prunedDegree", "28"),
+        ("tailLimit", "300"),
+    ])
+    .unwrap();
+    let (dim, n) = (64, 4000i64);
+    let id = |i: i64| 0x5EED_1DEA_0000_0000 + i;
+    let mut x = 21;
+    let mut rows: Vec<(i64, Vec<f32>)> = (0..n).map(|i| (id(i), vector(&mut x, dim))).collect();
+    let dir = std::env::temp_dir().join(format!("tiervec-person-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut t = TieredIndex::create(dim, Metric::Cosine, cfg.clone()).unwrap();
+    // the last rows stay in the tail
+    let (built, added) = rows.split_at(3800);
+    let each = built.iter().map(|(id, v)| IdVector {
+        id: *id,
+        v: v.clone(),
+    });
+    t.rebuild_from(each).unwrap();
+    for (id, v) in added {
+        t.add(*id, v).unwrap();
+    }
+    for every in [100, 10] {
+        let index = t.inplace_index().unwrap();
+        // what a file could hold of a row: its code, or its vector as the tail keeps it, and its id
+        let mut parts: Vec<Vec<u8>> = Vec::new();
+        let tail: HashMap<i64, Vec<f32>> = index.tail_live().into_iter().collect();
+        let mut kept = Vec::new();
+        let mut gone = 0;
+        for (i, (id, v)) in rows.drain(..).enumerate() {
+            if i % every != 0 {
+                kept.push((id, v));
+                continue;
+            }
+            match tail.get(&id) {
+                Some(v) => parts.push(v.iter().flat_map(|x| x.to_le_bytes()).collect()),
+                None => {
+                    let table = Arc::clone(&index.view.load().table);
+                    let slot = lock(&index.writer).slots.get(id, |s| table.id(s)).unwrap();
+                    // SAFETY: nothing writes in this test
+                    let code = unsafe { table.code(slot) };
+                    parts.push(code.iter().map(|&c| c as u8).collect());
+                }
+            }
+            parts.push(id.to_le_bytes().to_vec());
+            assert!(t.delete(id).unwrap());
+            gone += 1;
+        }
+        rows = kept;
+        assert!(gone * every >= rows.len());
+        drop(index);
+        // how many of the parts are somewhere in the files
+        let found = |parts: &[Vec<u8>]| -> usize {
+            let mut by: HashMap<&[u8], Vec<usize>> = HashMap::new();
+            for (i, p) in parts.iter().enumerate() {
+                by.entry(&p[..8]).or_default().push(i);
+            }
+            let mut seen = std::collections::HashSet::new();
+            for f in std::fs::read_dir(&dir).unwrap() {
+                let bytes = std::fs::read(f.unwrap().path()).unwrap();
+                for at in 0..bytes.len().saturating_sub(7) {
+                    for &i in by.get(&bytes[at..at + 8]).into_iter().flatten() {
+                        if bytes[at..].starts_with(&parts[i]) {
+                            seen.insert(i);
+                        }
+                    }
+                }
+            }
+            seen.len()
+        };
+        while t.maintain_step().unwrap().is_some() {}
+        t.checkpoint(&dir).unwrap();
+        t.close();
+        drop(t);
+        assert_eq!(found(&parts), 0, "{gone} rows are gone");
+        // the search for them works: an id that stays is there
+        assert_eq!(found(&[rows[5].0.to_le_bytes().to_vec()]), 1);
+        t = TieredIndex::open(&dir, cfg.clone()).unwrap();
+        assert_eq!(t.len(), rows.len());
+        let mut s = crate::Scratch::default();
+        for (id, v) in rows.iter().step_by(97) {
+            let hit = t.search(v, &SearchParams::new(1, 60), &mut s).unwrap();
+            assert_eq!(hit[0].id, *id);
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

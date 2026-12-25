@@ -149,6 +149,32 @@ pub fn a_batch_never_hides_the_row() {
     }
 }
 
+/// A batch and then a write, which can both fall into one search: the row is in the tail that the search began with and in the graph, and the
+/// write has to reach both. The search finds one version: row 7 as it was or as it is after an update, or either row 7 or row 8 when one write
+/// puts 8 in the place of 7.
+pub fn a_write_after_a_batch_is_one_step(swap: bool) {
+    let t = small(&[(7, 1.0)], 0);
+    let writer = {
+        let t = t.clone();
+        thread::spawn(move || {
+            t.seal_now();
+            match swap {
+                true => t.apply(&[(8, &[2.0])], &[7]),
+                false => t.apply(&[(7, &[2.0])], &[]),
+            }
+        })
+    };
+    let seen = found(&t);
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(writer.join().unwrap(), 1);
+    let seen = found(&t);
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(
+        seen[0].0 == 7 + i64::from(swap) && seen[0].1 > 2.5,
+        "{seen:?}"
+    );
+}
+
 /// A delete: the row never comes back, and the row behind it, which only it leads to, is found all the while.
 pub fn a_deleted_row_stays_away(linked: bool) {
     let t = small(&[(5, 1.0), (7, 2.0)], if linked { 2 } else { 0 });

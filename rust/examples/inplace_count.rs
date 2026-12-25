@@ -204,6 +204,7 @@ impl Arm {
             repair_in: num("--rin", base.repair_in),
             repair_out: num("--rout", base.repair_out),
             repair_two_hops: !has("--onehop"),
+            renew_part: num("--renew-part", base.renew_part),
             degree: num("--degree", base.degree),
             cap: num("--cap", base.cap),
             ef_build: num("--efc", base.ef_build),
@@ -514,6 +515,7 @@ fn reach(pool: &Vectors, queries: &[Vec<f32>], n: usize) {
             live.sort_by_cached_key(like);
             let count = live.len() * percent / 100;
             let gone: Vec<i64> = live.drain(..count).map(|r| r.0).collect();
+            let marks = index.marks();
             index.apply(&[], &gone);
             both(&format!("{step} {percent}% gone"), &live, None);
             let cost = Instructions::new();
@@ -522,7 +524,20 @@ fn reach(pool: &Vectors, queries: &[Vec<f32>], n: usize) {
             old.seal();
             if seed == 0 {
                 let each = cost.k() / count as f64;
-                println!("REACH-REPAIR {n} {percent}%: {each:.0} kinstr per deleted row");
+                // what a save writes: the lists that changed and the cleared codes, by rows and by pages of 4096 bytes (5 codes, 31 lists)
+                let after = index.marks();
+                let pages = |per: usize, of: &dyn Fn(usize) -> bool| -> (usize, usize) {
+                    let all: Vec<usize> = (0..marks.len()).filter(|&i| of(i)).collect();
+                    let mut pages: Vec<usize> = all.iter().map(|i| i / per).collect();
+                    pages.dedup();
+                    (all.len(), pages.len())
+                };
+                let lists = pages(31, &|i| marks[i].0 != after[i].0);
+                let codes = pages(5, &|i| marks[i].1 != 0 && after[i].1 == 0);
+                let bytes = (lists.1 + codes.1) * 4096 / count;
+                println!(
+                    "REACH-REPAIR {n} {percent}%: {each:.0} kinstr per deleted row; of {count} rows: lists changed and pages {lists:?}, codes cleared and pages {codes:?}, {bytes} bytes of pages per deleted row"
+                );
             }
             both(
                 &format!("{step} {percent}% repaired"),

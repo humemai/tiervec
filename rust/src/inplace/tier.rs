@@ -56,6 +56,11 @@ impl Tier {
         Ok(Tier::of(index.dim(), index.graph.metric, cfg, index))
     }
 
+    #[cfg(test)]
+    pub(crate) fn index(&self) -> Arc<InplaceIndex> {
+        self.index.load()
+    }
+
     pub(crate) fn dim(&self) -> usize {
         self.dim
     }

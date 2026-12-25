@@ -45,6 +45,8 @@ pub struct GraphSettings {
     pub repair_out: usize,
     /// the rows that led to it are looked for among its neighbors, and with this also among their neighbors
     pub repair_two_hops: bool,
+    /// a row that led to a deleted one is linked again as a new row is when fewer than `degree` / this of its links are left
+    pub renew_part: usize,
 }
 
 impl Default for GraphSettings {
@@ -57,6 +59,7 @@ impl Default for GraphSettings {
             repair_in: 1,
             repair_out: 1,
             repair_two_hops: true,
+            renew_part: 4,
         }
     }
 }
@@ -634,7 +637,10 @@ impl Graph {
         for a in into {
             t.links(a, &mut out);
             let left = out.iter().filter(|&&x| t.readable(x, NOW)).count();
-            if a != START && left < self.set.degree / 4 && left + 1 < self.store.live() {
+            if a != START
+                && left < self.set.degree / self.set.renew_part
+                && left + 1 < self.store.live()
+            {
                 self.renew(t, inside, a, s);
             }
         }

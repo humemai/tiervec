@@ -26,6 +26,16 @@ fn a_batch_never_hides_the_row() {
 }
 
 #[test]
+fn an_update_after_a_batch_is_one_step() {
+    model(2, || models::a_write_after_a_batch_is_one_step(false));
+}
+
+#[test]
+fn a_swap_after_a_batch_is_one_step() {
+    model(2, || models::a_write_after_a_batch_is_one_step(true));
+}
+
+#[test]
 fn an_update_never_hides_the_row_in_the_graph() {
     model(2, || models::an_update_never_hides_the_row(true));
 }

@@ -278,6 +278,11 @@ impl Table {
         out.extend(unsafe { self.code(slot) }.iter().map(|&c| c as u8));
     }
 
+    /// The first word of the list, which every change of the list changes.
+    pub(crate) fn mark(&self, slot: u32) -> u32 {
+        self.list(slot)[0].load(Ordering::Relaxed)
+    }
+
     /// The bytes that the blocks hold.
     pub(crate) fn bytes(&self) -> usize {
         self.blocks.len()
@@ -403,8 +408,13 @@ impl Store {
             self.advance(&mut free, table);
             self.advance(&mut free, table);
         }
-        if let Some(s) = free.ready.pop() {
-            return Some(s);
+        // one given back by another thread can lie in a block that the caller does not have yet
+        if let Some(i) = free
+            .ready
+            .iter()
+            .rposition(|&s| (s as usize) < table.slots())
+        {
+            return Some(free.ready.swap_remove(i));
         }
         (free.minted < table.slots()).then(|| {
             free.minted += 1;
@@ -412,13 +422,24 @@ impl Store {
         })
     }
 
-    /// Clears the slots that no reader is left for.
-    pub(crate) fn settle(&self, table: &Table) {
+    /// Lets the epoch move on by two when no reader holds it up, and clears the slots that no reader is left for. `table` gives the blocks of now.
+    pub(crate) fn settle(&self, table: impl FnOnce() -> Arc<Table>) {
         let mut free = lock(&self.free);
-        if !(free.current.is_empty() && free.previous.is_empty()) {
-            self.advance(&mut free, table);
-            self.advance(&mut free, table);
-        }
+        let table = table();
+        self.advance(&mut free, &table);
+        self.advance(&mut free, &table);
+    }
+
+    /// For something that a reader can find until now and not from now on: once `is_past` says so of this number, no reader is left that found it.
+    pub(crate) fn now(&self) -> usize {
+        let _free = lock(&self.free);
+        fence(Ordering::SeqCst);
+        self.epoch.load(Ordering::Relaxed)
+    }
+
+    /// The readers that were inside at `then` had entered in that epoch or the one before, as in `advance`.
+    pub(crate) fn is_past(&self, then: usize) -> bool {
+        self.epoch.load(Ordering::Acquire) >= then + 2
     }
 
     /// The epoch moves on when no reader of the epoch before is left. What was deleted in epoch `e` is ready when the epoch is `e + 2`: a
@@ -433,7 +454,7 @@ impl Store {
         for &s in &ripe {
             let (b, i) = table.at(s);
             b.meta[i].died.store(FREE, Ordering::Release);
-            // a deleted vector does not wait in memory for the next row
+            // nothing of a deleted row waits in memory for the next one
             #[cfg(loom)]
             b.seen[i].0.with_mut(|_| ());
             for line in &b.codes[i * table.lines..(i + 1) * table.lines] {
@@ -444,6 +465,12 @@ impl Store {
                 .factors
                 .iter()
                 .for_each(|f| f.store(0, Ordering::Relaxed));
+            b.ids[i].store(0, Ordering::Relaxed);
+            // a walk can still come by here over a stale link: it gets the old list or an empty one, and then every word is cleared
+            table.set_links(s, &[]);
+            table.list(s)[1..]
+                .iter()
+                .for_each(|w| w.store(0, Ordering::Relaxed));
         }
         free.ready.extend(ripe);
         self.epoch.store(e + 1, Ordering::Release);

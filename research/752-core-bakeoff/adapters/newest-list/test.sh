@@ -13,9 +13,9 @@ build() { # features, name
   cargo build --release --locked --target-dir "$TARGET/list" --features "$1"
   cp "$TARGET/list/release/libbk_newest_list.so" "$out/$2.so"
 }
-build "" wrapper-plain
+build "by-source" wrapper-plain
 build "filtered,by-source" wrapper-full
-build "test-panic" wrapper-panic
+build "by-source,test-panic" wrapper-panic
 disk=$TARGET/diskann3-store/release/libbk_diskann3_store.so
 bash wrap.sh "$out/wrapper-full.so" "$FAISS_SO" "$out/libbk_faiss_list.so"
 bash wrap.sh "$out/wrapper-plain.so" "$disk" "$out/libbk_diskann3_list.so"

@@ -150,15 +150,16 @@ impl Index {
         }
     }
 
-    /// Trains the quantizer on `train_rows` rows spread evenly over the build (the plain adapter's sample), picks the start point, and allocates the slots.
-    fn train(&self, vectors: &[f32], rows: usize) -> R<Graph> {
+    /// Where the `k`-th of the `m` training rows of a build of `rows` rows is: spread evenly over the build (the plain adapter's sample).
+    fn sample_row(k: usize, m: usize, rows: usize) -> usize {
+        (k as u128 * rows as u128 / m as u128) as usize
+    }
+
+    /// Trains the quantizer on `sample` (the training rows of the build, prepared), picks the start point, and allocates the slots for
+    /// `rows` rows.
+    fn train(&self, sample: Vec<f32>, rows: usize) -> R<Graph> {
         let dim = self.dim;
-        let m = rows.min(self.options.train_rows);
-        let mut sample = Vec::with_capacity(m * dim);
-        for k in 0..m {
-            let i = (k as u128 * rows as u128 / m as u128) as usize;
-            sample.extend_from_slice(&prepared(self.cosine, &vectors[i * dim..(i + 1) * dim]));
-        }
+        let m = sample.len() / dim;
         let view = rowmajor::Ref::try_from_data(&sample, m, dim)
             .map_err(|e| (E_ARG, format!("sample: {e}")))?;
         let std = Positive::<f64>::new(self.options.scalar_std)
@@ -183,6 +184,42 @@ impl Index {
         )?;
         freeze_start(&graph, &start).map_err(internal("start point"))?;
         Ok(graph)
+    }
+
+    /// Inserts `ids` and their vectors on `threads` threads (the library is built for concurrent inserts).
+    fn insert_all(&self, graph: &Graph, ids: &[u64], vectors: &[f32]) -> R<()> {
+        let n = ids.len();
+        let next = AtomicUsize::new(0);
+        let failed = parking_lot::Mutex::new(None);
+        std::thread::scope(|s| {
+            for _ in 0..self.threads.min(n).max(1) {
+                s.spawn(|| {
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        if i >= n || failed.lock().is_some() {
+                            return;
+                        }
+                        let v = &vectors[i * self.dim..(i + 1) * self.dim];
+                        if let Err(e) = self.insert(graph, ids[i], v) {
+                            failed.lock().get_or_insert(e);
+                        }
+                    }
+                });
+            }
+        });
+        failed.into_inner().map_or(Ok(()), Err)
+    }
+
+    /// The built graph becomes the index.
+    fn publish(&self, graph: Graph) -> R<()> {
+        if let Some(c) = &graph.changes {
+            c.reset();
+        }
+        self.graph
+            .set((graph, self.options.settings))
+            .map_err(|_| (E_STATE, "bk_build needs an empty index".into()))?;
+        trim_heap();
+        Ok(())
     }
 
     fn insert(&self, graph: &Graph, id: u64, v: &[f32]) -> R<()> {
@@ -277,36 +314,15 @@ impl Backend for Index {
             return Err((E_STATE, "bk_build needs an empty index".into()));
         }
         let n = ids.len();
-        let graph = self.train(vectors, n)?;
-        let next = AtomicUsize::new(0);
-        let failed = parking_lot::Mutex::new(None);
-        std::thread::scope(|s| {
-            for _ in 0..self.threads.min(n).max(1) {
-                s.spawn(|| {
-                    loop {
-                        let i = next.fetch_add(1, Ordering::Relaxed);
-                        if i >= n || failed.lock().is_some() {
-                            return;
-                        }
-                        let v = &vectors[i * self.dim..(i + 1) * self.dim];
-                        if let Err(e) = self.insert(&graph, ids[i], v) {
-                            failed.lock().get_or_insert(e);
-                        }
-                    }
-                });
-            }
-        });
-        if let Some(e) = failed.into_inner() {
-            return Err(e);
+        let m = n.min(self.options.train_rows);
+        let mut sample = Vec::with_capacity(m * self.dim);
+        for k in 0..m {
+            let i = Self::sample_row(k, m, n);
+            sample.extend_from_slice(&prepared(self.cosine, &vectors[i * self.dim..][..self.dim]));
         }
-        if let Some(c) = &graph.changes {
-            c.reset();
-        }
-        self.graph
-            .set((graph, self.options.settings))
-            .map_err(|_| (E_STATE, "bk_build needs an empty index".into()))?;
-        trim_heap();
-        Ok(())
+        let graph = self.train(sample, n)?;
+        self.insert_all(&graph, ids, vectors)?;
+        self.publish(graph)
     }
 
     fn add(&self, id: u64, v: &[f32]) -> R<()> {
@@ -428,6 +444,29 @@ fn trim_heap() {
 }
 
 export!(Index);
+export_by_source!();
+
+impl shim::BySource for Index {
+    /// `build` with the rows a block at a time: the same training rows, then the inserts block by block.
+    fn build_from(&self, ids: &[u64], rows: &mut shim::Source) -> R<()> {
+        if self.graph.get().is_some() {
+            return Err((E_STATE, "bk_build needs an empty index".into()));
+        }
+        let n = ids.len();
+        let m = n.min(self.options.train_rows);
+        let mut sample = Vec::with_capacity(m * self.dim);
+        for k in 0..m {
+            let row = rows.rows(Self::sample_row(k, m, n), 1)?;
+            sample.extend_from_slice(&prepared(self.cosine, row));
+        }
+        let graph = self.train(sample, n)?;
+        for (i, chunk) in ids.chunks(rows.block).enumerate() {
+            let vectors = rows.rows(i * rows.block, chunk.len())?;
+            self.insert_all(&graph, chunk, vectors)?;
+        }
+        self.publish(graph)
+    }
+}
 
 #[cfg(test)]
 mod tests {

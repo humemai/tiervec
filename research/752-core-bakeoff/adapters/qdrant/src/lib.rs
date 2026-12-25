@@ -59,7 +59,9 @@ use qdrant_edge::{
 
 #[path = "../../rust-shim/shim.rs"]
 mod shim;
-use shim::{Backend, E_IO, Filtered, Params, R, arg, internal};
+use shim::{
+    Backend, BySource, E_IO, Filtered, FilteredBySource, Params, R, arg, internal,
+};
 
 /// The payload field that holds a row's owner.
 const OWNER: &str = "owner";
@@ -502,6 +504,10 @@ impl Qdrant {
                     .collect(),
             )?;
         }
+        self.finish_load()
+    }
+
+    fn finish_load(&self) -> R<()> {
         self.optimize()?;
         let t = Instant::now();
         self.flush()?;
@@ -841,6 +847,48 @@ impl Backend for Qdrant {
 
 export!(Qdrant);
 export_filtered!();
+export_by_source!();
+
+impl Qdrant {
+    /// The upserts of `load_rows` from blocks: BUILD_BATCH rows each (fewer when the caller's block is smaller).
+    fn load_source(&self, ids: &[u64], tags: Option<&[u32]>, rows: &mut shim::Source) -> R<()> {
+        let step = BUILD_BATCH.min(rows.block);
+        // every row is checked before the first one is written: a refused build leaves the shard empty
+        for (i, chunk) in ids.chunks(step).enumerate() {
+            rows.rows(i * step, chunk.len())?;
+        }
+        for (i, chunk) in ids.chunks(step).enumerate() {
+            let dim = rows.dim;
+            let vs = rows.rows(i * step, chunk.len())?;
+            self.upsert(
+                chunk
+                    .iter()
+                    .zip(vs.chunks_exact(dim))
+                    .enumerate()
+                    .map(|(j, (id, v))| point(*id, v, tags.map(|t| t[i * step + j])))
+                    .collect(),
+            )?;
+        }
+        self.finish_load()
+    }
+}
+
+impl BySource for Qdrant {
+    fn build_from(&self, ids: &[u64], rows: &mut shim::Source) -> R<()> {
+        self.load_source(ids, None, rows)
+    }
+}
+
+export_filtered_by_source!();
+
+impl FilteredBySource for Qdrant {
+    fn build_tagged_from(&self, ids: &[u64], tags: &[u32], rows: &mut shim::Source) -> R<()> {
+        self.index_owner()?;
+        self.owners()
+            .extend(ids.iter().copied().zip(tags.iter().copied()));
+        self.load_source(ids, Some(tags), rows)
+    }
+}
 
 impl Filtered for Qdrant {
     fn build_tagged(&self, ids: &[u64], vectors: &[f32], tags: &[u32]) -> R<()> {

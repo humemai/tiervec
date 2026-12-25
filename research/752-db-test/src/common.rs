@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use std::fs;
 use std::io::Read;
 use std::io::{BufWriter, Write as _};
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, TryLockError};
@@ -20,6 +21,8 @@ use std::time::{Duration, Instant};
 
 /// log entries replayed per step while a new index catches up beside the writes
 const CATCH_UP: u64 = 256;
+/// rows of one block of a build that reads its rows a part at a time (`bk_build_from`)
+const BUILD_BLOCK: u64 = 10_000;
 
 /// One index of the library with what belongs to it.
 struct Live {
@@ -30,6 +33,35 @@ struct Live {
     base: Option<memmap2::Mmap>,
     /// the index knows the owner of each row (a loaded one does not: the interface does not save tags)
     tags: bool,
+    /// how its rows reached it: "blocks" (bk_build_from), "mapped" (one mapping of all rows, for an adapter without that), or "load"
+    built_by: &'static str,
+}
+
+/// What `block_rows` reads from: the build's file and the block of it that the adapter holds.
+struct BlockRows {
+    file: fs::File,
+    dim: usize,
+    buf: Vec<f32>,
+}
+
+/// The `bk_rows_fn` of a build: rows `first .. first + count` of the file, read into the one block.
+///
+/// # Safety
+/// `ctx` is the `BlockRows` of the running build, used by one call at a time.
+unsafe extern "C" fn block_rows(ctx: *mut std::ffi::c_void, first: u64, count: u64) -> *const f32 {
+    // SAFETY: the caller's promise
+    let r = unsafe { &mut *ctx.cast::<BlockRows>() };
+    r.buf.resize(count as usize * r.dim, 0.0);
+    // SAFETY: the bytes of the f32 values just sized; every bit pattern is a value
+    let bytes =
+        unsafe { std::slice::from_raw_parts_mut(r.buf.as_mut_ptr().cast::<u8>(), r.buf.len() * 4) };
+    match r.file.read_exact_at(bytes, first * r.dim as u64 * 4) {
+        Ok(()) => r.buf.as_ptr(),
+        Err(e) => {
+            eprintln!("build rows {first}+{count}: {e}");
+            std::ptr::null()
+        }
+    }
 }
 
 struct Maint {
@@ -170,7 +202,7 @@ fn new_index(a: &Arc<Adapter>, cfg: &Config, rows: usize) -> Res<Index> {
     )?)
 }
 
-/// Reads the whole table in one snapshot, then builds. The snapshot is closed before the build, so the WAL can be checkpointed while it runs.
+/// Reads the whole table in one snapshot, then builds. The vectors go through a file that the library reads a block at a time. The snapshot is closed before the build, so the WAL can be checkpointed while it runs.
 fn build(adapter: Arc<Adapter>, cfg: Config) -> Res<Built> {
     let c = db::open(&db::file(&cfg.dir), cfg.sync, false)?;
     c.execute_batch("BEGIN")?;
@@ -180,8 +212,8 @@ fn build(adapter: Arc<Adapter>, cfg: Config) -> Res<Built> {
         Vec::with_capacity(n as usize),
         Vec::with_capacity(n as usize),
     );
-    // the vectors go to a file that the build reads through a mapping, not to a copy in memory: at 10M the copy alone is 30 GB. The file
-    // is removed at once; the mapping keeps it until the index no longer needs it
+    // the vectors go to a file, not to a copy in memory: at 10M the copy alone is 30 GB. The file is removed at once and lives as long as it
+    // is open
     let path = cfg.dir.join("build.f32");
     let mut out = BufWriter::new(fs::File::create(&path)?);
     {
@@ -204,26 +236,60 @@ fn build(adapter: Arc<Adapter>, cfg: Config) -> Res<Built> {
     if ids.is_empty() {
         return Err("no rows to build from".into());
     }
-    // SAFETY: the file has no name any more and nothing writes to it
-    let map = unsafe { memmap2::Mmap::map(&file)? };
-    // SAFETY: a mapping is page aligned, holds whole little-endian f32 values (checked row by row), and the target is little-endian
-    let flat: &[f32] = unsafe { std::slice::from_raw_parts(map.as_ptr().cast(), map.len() / 4) };
     c.execute_batch("COMMIT")?;
     drop(c);
     let idx = new_index(&adapter, &cfg, ids.len())?;
     let tagged = adapter.tagged.is_some();
-    if tagged {
-        idx.build_tagged(&ids, flat, &tags)?;
-    } else {
-        idx.build(&ids, flat)?;
+    let borrows = adapter.caps.borrows_vectors;
+    // a library that keeps pointers into the rows needs all of them at one address
+    let mut by_blocks = !borrows
+        && if tagged {
+            adapter.build_tagged_from.is_some()
+        } else {
+            adapter.build_from.is_some()
+        };
+    let mut base = None;
+    let mut rows = BlockRows {
+        file,
+        dim: cfg.dim,
+        buf: Vec::new(),
+    };
+    if by_blocks {
+        let ctx = (&raw mut rows).cast();
+        // SAFETY: block_rows gives `count` rows that stay until its next call, or null; `rows` outlives the call
+        let built = unsafe {
+            if tagged {
+                idx.build_tagged_from(&ids, &tags, block_rows, ctx, BUILD_BLOCK)
+            } else {
+                idx.build_from(&ids, block_rows, ctx, BUILD_BLOCK)
+            }
+        };
+        match built {
+            Ok(()) => {}
+            Err(e) if e.code == crate::ffi::E_UNSUPPORTED => by_blocks = false,
+            Err(e) => return Err(e.into()),
+        }
     }
-    let base = adapter.caps.borrows_vectors.then_some(map);
+    if !by_blocks {
+        // SAFETY: the file has no name any more and nothing writes to it
+        let map = unsafe { memmap2::Mmap::map(&rows.file)? };
+        // SAFETY: a mapping is page aligned, holds whole little-endian f32 values (checked row by row), and the target is little-endian
+        let flat: &[f32] =
+            unsafe { std::slice::from_raw_parts(map.as_ptr().cast(), map.len() / 4) };
+        if tagged {
+            idx.build_tagged(&ids, flat, &tags)?;
+        } else {
+            idx.build(&ids, flat)?;
+        }
+        base = borrows.then_some(map);
+    }
     Ok(Built {
         live: Live {
             idx: Arc::new(idx),
             held: Vec::new(),
             base,
             tags: tagged,
+            built_by: if by_blocks { "blocks" } else { "mapped" },
         },
         upto,
     })
@@ -495,6 +561,7 @@ impl Common {
             held: Vec::new(),
             base: None,
             tags: false,
+            built_by: "load",
         })
     }
 
@@ -787,6 +854,7 @@ impl Engine for Common {
         let max = self.saves.iter().map(|s| s.0).fold(0.0, f64::max);
         Ok(
             json!({"held_vector_bytes": self.live.as_ref().map_or(0, |l| if self.adapter.caps.borrows_vectors { l.base.as_ref().map_or(0, |m| m.len() as u64) + l.held.iter().map(|v| v.capacity() as u64 * 4).sum::<u64>() } else { 0 }), "adapter": self.adapter.caps.raw, "adapter_stats": adapter, "log_rows": logged, "saves": self.saves.len(), "saves_deferred": self.deferred,
+                  "build_path": self.live.as_ref().map(|l| l.built_by),
                   "save_max_s": max, "save_total_s": self.saves.iter().map(|s| s.0).sum::<f64>()}),
         )
     }

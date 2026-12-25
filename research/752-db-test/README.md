@@ -75,7 +75,7 @@ Limits as in the clean kit: recall at least 0.95, search p99 at most 100 ms, no 
 - tiervec had more tuning than the libraries (see the clean kit). Each engine runs one setting here.
 - Common way: an engine that sets its size in advance is told the rows it is built from plus 40% for the write mix (the table grows while a rebuild goes on) and plus 15% for the aging stream (`--headroom`); the library driver tells it 1.05 times the peak.
 - Common way: a save blocks writes and searches (the interface allows nothing beside `bk_save`), so a library with a slow or large save pays in the slowest operation. One save interval for all.
-- Common way: a build first writes all vectors from the table to a file and reads that through a mapping, so its bytes written include the file and its peak includes the pages in use. The own way reads the table in parts.
+- Common way: a build first writes all vectors from the table to a file and gives them to the library in blocks of 10,000 rows (`bk_build_from`, or `bk_build_tagged_from`), so its bytes written include the file and its peak one block. An adapter without these gets the whole file through a mapping, and the line says which way it was (`build_path`). The own way reads the table in parts.
 - Common way: the index is private to the writer's process, so a second connection sees the rows but cannot search them through it. The own way and `vec1` are checked from a second handle too.
 - Common way: the interface does not save owner tags, so after a load only `post` works.
 - Common way: a search does not see the changes of the transaction that is still open, and another process cannot see the index at all. The own way has neither limit.

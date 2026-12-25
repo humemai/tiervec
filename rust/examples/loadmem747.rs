@@ -297,7 +297,8 @@ fn prepare(o: &HashMap<String, String>) -> Res<()> {
     Ok(())
 }
 
-fn recall(ix: &SqliteIndex, conn: &Connection, db: &str) -> Res<()> {
+/// `deleted`: the rows that the rebuild step deleted leave the exact answers, and recall is over what is left of them
+fn recall(ix: &SqliteIndex, conn: &Connection, db: &str, deleted: bool) -> Res<()> {
     let qs = queries(&fs::read_to_string(format!("{db}.queries"))?, QUERIES)?;
     let truth: Vec<Vec<i64>> = fs::read_to_string(format!("{db}.truth"))?
         .lines()
@@ -309,9 +310,16 @@ fn recall(ix: &SqliteIndex, conn: &Connection, db: &str) -> Res<()> {
         let t = Instant::now();
         for (q, want) in qs.iter().zip(&truth) {
             let got = ix.search(conn, q, &SearchParams::new(10, ef), &mut scratch)?;
-            hit += got.iter().filter(|h| want.contains(&h.id)).count();
+            hit += got
+                .iter()
+                .filter(|h| want.contains(&h.id) && !(deleted && h.id % 20 == 7))
+                .count();
         }
-        println!("RECALL10_EF{ef} {:.4}", hit as f64 / (qs.len() * 10) as f64);
+        let want: usize = truth
+            .iter()
+            .map(|t| t.iter().filter(|&&id| !(deleted && id % 20 == 7)).count())
+            .sum();
+        println!("RECALL10_EF{ef} {:.4}", hit as f64 / want as f64);
         println!(
             "SEARCH_MS_EF{ef} {:.2}",
             t.elapsed().as_secs_f64() * 1e3 / qs.len() as f64
@@ -326,6 +334,14 @@ fn measure(o: &HashMap<String, String>, rebuild: bool) -> Res<()> {
     let conn = open(&db)?;
     let mut cfg = config(threads);
     cfg.tail_limit = 2000;
+    // for the rebuild design: a merge that keeps the graph, and segments of at most `--cap` rows
+    if o.contains_key("insert") {
+        cfg.merge_mode = tiervec::MergeMode::Insert;
+    }
+    if let Some(c) = o.get("cap") {
+        cfg.max_segment_rows = c.parse()?;
+        cfg.max_segments = 64;
+    }
     let ix = SqliteIndex::open(&conn, "x", cfg)?;
     if rebuild {
         conn.execute_batch("DELETE FROM h WHERE id % 20 = 7")?;
@@ -347,13 +363,24 @@ fn measure(o: &HashMap<String, String>, rebuild: bool) -> Res<()> {
             let probe = Connection::open(&db).unwrap();
             probe.busy_timeout(Duration::ZERO).unwrap();
             let mut since: Option<Instant> = None;
+            let mut said = false;
             while !done.load(Ordering::Relaxed) {
                 match probe.execute_batch("BEGIN IMMEDIATE; ROLLBACK") {
-                    Ok(()) => since = None,
+                    Ok(()) => {
+                        if let (true, Some(f)) = (said, since) {
+                            eprintln!("HELD ended after {} ms", f.elapsed().as_millis());
+                        }
+                        said = false;
+                        since = None;
+                    }
                     Err(_) => {
                         let from = *since.get_or_insert_with(Instant::now);
                         locked_ms
                             .fetch_max(from.elapsed().as_millis() as usize + 1, Ordering::Relaxed);
+                        if !said && from.elapsed() > Duration::from_millis(100) {
+                            eprintln!("HELD over 100 ms");
+                            said = true;
+                        }
                     }
                 }
                 wal.fetch_max(
@@ -370,8 +397,11 @@ fn measure(o: &HashMap<String, String>, rebuild: bool) -> Res<()> {
                     println!("MERGED false");
                     return Ok(());
                 };
+                eprintln!("PHASE stage");
                 ix.stage_merge(&conn, &mut plan)?;
+                eprintln!("PHASE publish");
                 println!("MERGED {}", ix.publish_merge(&conn, &plan)?);
+                eprintln!("PHASE done");
                 Ok::<(), tiervec::SqliteError>(())
             })()
         } else {
@@ -418,13 +448,19 @@ fn measure(o: &HashMap<String, String>, rebuild: bool) -> Res<()> {
     // what the finished index holds: a new handle after one search
     drop(ix);
     let before = LIVE.load(Ordering::Relaxed);
-    let ix = SqliteIndex::open(&conn, "x", config(threads))?;
+    let mut cfg = config(threads);
+    if let Some(c) = o.get("cap") {
+        cfg.max_segment_rows = c.parse()?;
+        cfg.max_segments = 64;
+    }
+    let ix = SqliteIndex::open(&conn, "x", cfg)?;
     let mut scratch = Scratch::new();
     let q = queries(&fs::read_to_string(format!("{db}.queries"))?, 1)?;
     ix.search(&conn, &q[0], &SearchParams::new(10, 40), &mut scratch)?;
     println!("HELD_HEAP_MB {}", mb(LIVE.load(Ordering::Relaxed) - before));
-    if !rebuild {
-        recall(&ix, &conn, &db)?;
+    recall(&ix, &conn, &db, rebuild)?;
+    if o.contains_key("cap") {
+        println!("CAPPED_SEGMENTS {}", ix.segment_count(&conn)?);
     }
     // the database is left in one file, so that it can be copied for the next step
     conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;

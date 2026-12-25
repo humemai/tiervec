@@ -13,7 +13,7 @@
 #   pick-1m            chooses between <lib> and <lib>b200 after their round 1 of the 1m write test (untimed)
 #   truth-<size>, truth-aging-<size>
 #                      the exact answers of the main streams on the new files, and beside each the tuning queries' answers (<truth>.tune) (untimed)
-#   warm               reads the rows that the main runs of this host use into the page cache (untimed; any number may run side by side). A main run
+#   warm-<size>        reads the rows that the main runs of this size use into the page cache (untimed; any number may run side by side). A main run
 #                      refuses (exit 4) when they are not in memory
 #   smoke              every name on a small write stream and a small aging stream of the development rows (untimed)
 #   order              prints what runs on this host (PLAN): the claims and the rounds of each block; the names in dropped-100k.txt are left out at 1m (and of pick-1m)
@@ -546,7 +546,7 @@ case "$KIND_OF_OUT" in
         read -r -a timed_ones <<< "$REHEARSAL_RUNS"
         [[ " $REHEARSAL_RUNS " != *-1m-write-* ]] || labels+=(truth-1m)
         [[ " $REHEARSAL_RUNS " != *-1m-aginglong-* ]] || labels+=(truth-aginglong-1m)
-        labels+=(warm "${timed_ones[@]}" summary)
+        labels+=(warm-100k warm-1m "${timed_ones[@]}" summary)
         step() { # label
             local began=$SECONDS
             "${under[@]}" "OUT=$1" bash "$d/kit/run_ab.sh" < /dev/null >> "$R/console.txt" 2>&1 || { local st=$?; tail -n 15 "$R/console.txt"; fail "rehearsal: $1 (its files: $d/kit/results/$1)" "$st"; }
@@ -669,20 +669,15 @@ case "$KIND_OF_OUT" in
         gen "$POOL_SOURCE" "$QUERIES_SOURCE" "$N" "$WRITE_OPS" write "$SEED" "$TRUTH" --first-row "$NEW_START" "${MAIN_RANGES[@]}" || fail truth
         took="$(truth_rows "$TRUTH")"
         [ -n "$took" ] && [ "$took" -le "$NEW_ROWS" ] || { rm -f "${TRUTH:?}" "${TRUTH:?}.tune"; fail "the write stream takes ${took:-?} rows, NEW_ROWS is $NEW_ROWS"; } ;;
-    warm)
+    warm-*)
         [ -x "$D" ] || refuse "run OUT=build first"
+        size="${OUT#warm-}"; size_vars "$size"
+        [ "$(host_of "$size")" = "$HOST_LABEL" ] || refuse "$size runs on $(host_of "$size") (config.env HOST_$size)" 2
         spans=()
-        for size in $SIZES; do
-            [ "$(host_of "$size")" = "$HOST_LABEL" ] || continue
-            size_vars "$size"
-            found=()
-            [ ! -s "$TRUTH" ] || found+=("$POOL_SOURCE:$NEW_START:$(truth_rows "$TRUTH")")
-            [ ! -s "$AGING_POOL" ] || found+=("$AGING_POOL:0:all")
-            if [ -n "$LONG_OPS" ]; then long_stream "$size"; [ ! -s "$AGING_POOL" ] || found+=("$AGING_POOL:0:all"); fi
-            [ "${#found[@]}" -gt 0 ] || refuse "no truth file of $size here: run the truth steps first"
-            spans+=("${found[@]}")
-        done
-        [ "${#spans[@]}" -gt 0 ] || refuse "config.env: no size of SIZES runs on $HOST_LABEL" 2
+        [ ! -s "$TRUTH" ] || spans+=("$POOL_SOURCE:$NEW_START:$(truth_rows "$TRUTH")")
+        [ ! -s "$AGING_POOL" ] || spans+=("$AGING_POOL:0:all")
+        if [ -n "$LONG_OPS" ]; then long_stream "$size"; [ ! -s "$AGING_POOL" ] || spans+=("$AGING_POOL:0:all"); fi
+        [ "${#spans[@]}" -gt 0 ] || refuse "no truth file of $size here: run the truth steps first"
         need="$(warmth need "${spans[@]}")" || fail warm
         max="$(cat "$cg/memory.max" 2> /dev/null || echo max)"
         # the pages that this job reads count against its limit: below it, the first ones would leave memory again
@@ -826,8 +821,13 @@ case "$KIND_OF_OUT" in
         base=(); extra=(); use=()
         for n in "${NAMES[@]}"; do if [[ "$n" == *b200 ]]; then extra+=("$n"); else base+=("$n"); fi; done
         for l in "${!CHOSEN[@]}"; do use+=("$l=${CHOSEN[$l]}"); done
-        has_1m=""
-        for block in $PLAN; do [[ "$block" != "$HOST_LABEL":*:1m-* ]] || has_1m=1; done
+        has_1m=""; has_100k=""
+        for block in $PLAN; do
+            [[ "$block" != "$HOST_LABEL":*:1m-* ]] || has_1m=1
+            [[ "$block" != "$HOST_LABEL":*:100k-* ]] || has_100k=1
+        done
+        # a host with both sizes prints the 100k rounds before 100k has said what it drops, and the 1m rounds only after
+        later=""; [ -z "$has_1m" ] || [ -z "$has_100k" ] || [ -f dropped-100k.txt ] || [ "${KIT_1M_EARLY:-}" = 1 ] || { later=1; has_1m=""; }
         [ -z "$has_1m" ] || read_dropped
         kept_extra=() # the b200 forms run at 1m only: none of a name that 100k dropped
         for n in "${extra[@]}"; do [[ "$dropped" == *" ${n%b200} "* ]] || kept_extra+=("$n"); done
@@ -837,6 +837,7 @@ case "$KIND_OF_OUT" in
         for block in $PLAN; do
             IFS=: read -r host core lanes what <<< "$block"
             [ "$host" = "$HOST_LABEL" ] || continue
+            [ -z "$later" ] || [[ "$what" != 1m-* ]] || { echo "$what: no rounds yet. Write dropped-100k.txt after the summary of 100k, then OUT=order again"; continue; }
             args=(); names=()
             for n in "${base[@]}"; do [[ "$what" == 1m-* && "$dropped" == *" $n "* ]] || names+=("$n"); done
             [ "$what" != 1m-write ] || args+=(--first "$(IFS=,; echo "${extra[*]}")")
@@ -847,7 +848,7 @@ case "$KIND_OF_OUT" in
             tm="MEM_truth_$size"; tx="EXPECT_truth_$size"; [ "$mix" != aging ] || { tm="MEM_truth_aging_$size"; tx="EXPECT_truth_aging_$size"; }
             echo "claim of $([ "$mix" = aging ] && echo "truth-aging-$size" || echo "truth-$size"): cpu 4, memory_gb ${!tm}, expect_gb ${!tx}"
             wm="MEM_warm_$size"; wx="EXPECT_warm_$size"
-            [ "$mix" != write ] || echo "claim of warm on $host ($size), after its truth files and before its main runs: cpu 1, memory_gb ${!wm}, expect_gb ${!wx}"
+            [ "$mix" != write ] || echo "claim of warm-$size on $host, after its truth files and before its main runs: cpu 1, memory_gb ${!wm}, expect_gb ${!wx}"
             v="AGING_LONG_OPS_$size"
             [ "$mix" != aging ] || [ -z "${!v:-}" ] || echo "only for a name that summary says needs the long run: truth-aginglong-$size (the claim of truth-aging-$size), then <name>-$size-aginglong-$core-r1 (the claim of a $what run)"
             uv run --no-project python -I -B "$HERE/order.py" "${args[@]}" "$lanes" "$what" "$core" "${names[@]}" || fail order
@@ -900,7 +901,7 @@ case "$KIND_OF_OUT" in
         read -r mem expect <<< "$(claim_gb "${LIB[$s]:-tiervec}" "$size" "$mix")" # the long aging run claims what the aging run does, and rabitq's more rows
         claim "$CLAIM_CPU" "$core" "$mem" "$expect"
         SPAN="$span"
-        warmth check "$span" >> "$R/console.txt" 2>&1 || refuse "the pool rows of this run are not in memory ($(tail -n 1 "$R/console.txt")): run OUT=warm"
+        warmth check "$span" >> "$R/console.txt" 2>&1 || refuse "the pool rows of this run are not in memory ($(tail -n 1 "$R/console.txt")): run OUT=warm-$size"
         timed "${LINE[$s]} $(sizes "$size" "$mix")" "$s" "${PARAMS[$s]}" "${THREADS_OF[$s]:-$THREADS}" "$SEED" "${mix%long}" "$N" "$ops" "$p" "$QUERIES_SOURCE" "$t" ;;
 esac
 echo "CLEAN PASS $OUT" | tee -a "$R/console.txt"

@@ -54,7 +54,7 @@ PHASES = ("load", "save", "stream", "end")  # the phases whose peaks are the lib
 
 
 def library_peak(key):
-    """MiB of the library's own peak, without what the driver held before the adapter opened: the largest of the load, the save and effort sweep, and the stream."""
+    """MiB of the library's own peak, without what the driver held before the adapter opened: the largest of the load, the save, the stream, and the end."""
     return lambda r: max(r["mem"][f"library_peak_{p}"][key] for p in PHASES) / 1024
 
 

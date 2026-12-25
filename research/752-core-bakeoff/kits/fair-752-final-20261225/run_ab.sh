@@ -787,17 +787,25 @@ case "$KIND_OF_OUT" in
         gen "$POOL_DEV" "$QUERIES_SOURCE" "$SMOKE_N" "$SMOKE_OPS" write "$TUNE_SEED" "$t" "${DEV_RANGES[@]}" || fail truth
         aging_pool "$POOL_DEV" "$SMOKE_N" "$SMOKE_AGING_OPS" "$TUNE_SEED" "$SMOKE_SETTLE_OPS" "$p" || fail "aging pool"
         gen "$p" "$QUERIES_SOURCE" "$SMOKE_N" "$SMOKE_AGING_OPS" aging "$TUNE_SEED" "$ta" --settle-ops "$SMOKE_SETTLE_OPS" "${DEV_RANGES[@]}" || fail "truth of the aging stream"
-        bad=()
-        for s in "${NAMES[@]}"; do
-            [ "$(cat "$R/$s.pass" 2> /dev/null)" != "${LINE[$s]}" ] || continue
-            [ -s "$(so_of "$s")" ] || { bad+=("$s"); continue; }
+        smoke_one() { # name : its two small runs; the .pass file says that both are good
+            local s="$1" threads="${THREADS_OF[$1]:-$THREADS}"
+            [ -s "$(so_of "$s")" ] || return 1
             rm -f "${R:?}/${s:?}.pass" "${R:?}/${s:?}.jsonl"
-            threads="${THREADS_OF[$s]:-$THREADS}"
             run_one "$s" "${PARAMS[$s]}" "$threads" "$TUNE_SEED" write "$SMOKE_N" "$SMOKE_OPS" "$POOL_DEV" "$QUERIES_SOURCE" "$t" "$R/$s.jsonl" "${DEV_RANGES[@]}" &&
                 run_one "$s" "${PARAMS[$s]}" "$threads" "$TUNE_SEED" aging "$SMOKE_N" "$SMOKE_AGING_OPS" "$p" "$QUERIES_SOURCE" "$ta" "$R/$s.jsonl" "${DEV_RANGES[@]}" &&
-                [ "$(wc -l < "$R/$s.jsonl")" = 2 ] && version_3 "$R/$s.jsonl" && ! deleted_back "$R/$s.jsonl" || { bad+=("$s"); continue; }
+                [ "$(wc -l < "$R/$s.jsonl")" = 2 ] && version_3 "$R/$s.jsonl" && ! deleted_back "$R/$s.jsonl" || return 1
             echo "${LINE[$s]}" > "$R/$s.pass"
+        }
+        # untimed, so names go side by side: one for every 2 cores of the claim
+        lanes="${HUMEM_HOST_CPU:-2}"; lanes=$((${lanes%.*} / 2)); [ "$lanes" -ge 1 ] || lanes=1
+        for s in "${NAMES[@]}"; do
+            [ "$(cat "$R/$s.pass" 2> /dev/null)" != "${LINE[$s]}" ] || continue
+            while [ "$(jobs -rp | wc -l)" -ge "$lanes" ]; do wait -n || true; done
+            smoke_one "$s" &
         done
+        wait || true
+        bad=()
+        for s in "${NAMES[@]}"; do [ "$(cat "$R/$s.pass" 2> /dev/null)" = "${LINE[$s]}" ] || bad+=("$s"); done
         [ "${#bad[@]}" = 0 ] || fail "smoke failed: ${bad[*]}" ;;
     order)
         # the settings step: the settings of all libraries and the tiervec versions in one mixed order, each library's runs spread evenly over it, so that

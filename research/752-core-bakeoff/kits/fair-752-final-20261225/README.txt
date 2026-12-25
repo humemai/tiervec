@@ -112,7 +112,7 @@ Labels, in order (on each host: build, data, the truth files of its blocks, warm
   truth-aging-1m                   4 cpu, 24 GB (expect 10), 1 to 2 h (the full stream's reached a limit of 16 GB)
   truth-aginglong-1m               4 cpu, 24 GB (expect 10), about 2 h; only when summary names a long run
   warm-100k, warm-1m               1 cpu; 100k: 5 GB (expect 3), 1m: 32 GB (expect 28); a few minutes, after the truth files of the size
-  smoke                            2 cpu, 5 GB (expect 2.5), about 5 min a candidate
+  smoke                            2 cpu and 5 GB (expect 2.5) for each candidate that goes side by side (cpu 16, 20 GB, expect 8 for all), about 5 min a candidate
   pick-1m (EX63)                   1 cpu, 1 GB, after round 1 of the 1m write test
   order                            1 cpu, 1 GB
   rehearsal (EX63)                 2 cpu, performance cores, 24 GB (expect 10), after build; some hours (not measured). Below

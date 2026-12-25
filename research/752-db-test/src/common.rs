@@ -11,6 +11,7 @@ use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::Read;
+use std::io::{BufWriter, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -25,6 +26,8 @@ struct Live {
     idx: Arc<Index>,
     /// vectors an adapter keeps pointers to ("borrows_vectors"): they must live as long as the index
     held: Vec<Vec<f32>>,
+    /// the mapped vectors of the build, for a library that keeps pointers into them
+    base: Option<memmap2::Mmap>,
     /// the index knows the owner of each row (a loaded one does not: the interface does not save tags)
     tags: bool,
 }
@@ -132,7 +135,10 @@ fn build(adapter: Arc<Adapter>, cfg: Config) -> Res<Built> {
         Vec::with_capacity(n as usize),
         Vec::with_capacity(n as usize),
     );
-    let mut flat: Vec<f32> = Vec::with_capacity(n as usize * cfg.dim);
+    // the vectors go to a file that the build reads through a mapping, not to a copy in memory: at 10M the copy alone is 30 GB. The file
+    // is removed at once; the mapping keeps it until the index no longer needs it
+    let path = cfg.dir.join("build.f32");
+    let mut out = BufWriter::new(fs::File::create(&path)?);
     {
         let mut s = c.prepare("SELECT id, owner, v FROM items ORDER BY id")?;
         let mut rows = s.query([])?;
@@ -140,27 +146,38 @@ fn build(adapter: Arc<Adapter>, cfg: Config) -> Res<Built> {
             ids.push(r.get::<_, i64>(0)? as u64);
             tags.push(r.get::<_, u32>(1)?);
             let b = r.get_ref(2)?.as_blob()?;
-            flat.extend(b.as_chunks::<4>().0.iter().map(|x| f32::from_le_bytes(*x)));
+            if b.len() != cfg.dim * 4 {
+                return Err("a vector of another length".into());
+            }
+            out.write_all(b)?;
         }
     }
+    out.flush()?;
+    drop(out);
+    let file = fs::File::open(&path)?;
+    fs::remove_file(&path)?;
+    if ids.is_empty() {
+        return Err("no rows to build from".into());
+    }
+    // SAFETY: the file has no name any more and nothing writes to it
+    let map = unsafe { memmap2::Mmap::map(&file)? };
+    // SAFETY: a mapping is page aligned, holds whole little-endian f32 values (checked row by row), and the target is little-endian
+    let flat: &[f32] = unsafe { std::slice::from_raw_parts(map.as_ptr().cast(), map.len() / 4) };
     c.execute_batch("COMMIT")?;
     drop(c);
     let idx = new_index(&adapter, &cfg, ids.len())?;
     let tagged = adapter.tagged.is_some();
     if tagged {
-        idx.build_tagged(&ids, &flat, &tags)?;
+        idx.build_tagged(&ids, flat, &tags)?;
     } else {
-        idx.build(&ids, &flat)?;
+        idx.build(&ids, flat)?;
     }
-    let held = if adapter.caps.borrows_vectors {
-        vec![flat]
-    } else {
-        Vec::new()
-    };
+    let base = adapter.caps.borrows_vectors.then_some(map);
     Ok(Built {
         live: Live {
             idx: Arc::new(idx),
-            held,
+            held: Vec::new(),
+            base,
             tags: tagged,
         },
         upto,
@@ -412,6 +429,7 @@ impl Common {
         Ok(Live {
             idx: Arc::new(idx),
             held: Vec::new(),
+            base: None,
             tags: false,
         })
     }
@@ -655,7 +673,7 @@ impl Engine for Common {
         };
         let max = self.saves.iter().map(|s| s.0).fold(0.0, f64::max);
         Ok(
-            json!({"held_vector_bytes": self.live.as_ref().map_or(0, |l| l.held.iter().map(|v| v.capacity() as u64 * 4).sum::<u64>()), "adapter": self.adapter.caps.raw, "adapter_stats": adapter, "log_rows": logged, "saves": self.saves.len(),
+            json!({"held_vector_bytes": self.live.as_ref().map_or(0, |l| if self.adapter.caps.borrows_vectors { l.base.as_ref().map_or(0, |m| m.len() as u64) + l.held.iter().map(|v| v.capacity() as u64 * 4).sum::<u64>() } else { 0 }), "adapter": self.adapter.caps.raw, "adapter_stats": adapter, "log_rows": logged, "saves": self.saves.len(),
                   "save_max_s": max, "save_total_s": self.saves.iter().map(|s| s.0).sum::<f64>()}),
         )
     }

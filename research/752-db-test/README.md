@@ -65,7 +65,7 @@ Limits as in the clean kit: recall at least 0.95, search p99 at most 100 ms, no 
 - The `own` way exists for tiervec only, and was developed in this repository. It was built for this database, the common way is a small generic layer.
 - tiervec had more tuning than the libraries (see the clean kit). Each engine runs one setting here, given by `--params`.
 - Common way: a save blocks writes and searches (the interface allows nothing beside `bk_save`), so a library with a slow or large save pays in the slowest operation. One save interval for all.
-- Common way: a build first reads all vectors from the table into one buffer, so its peak memory includes that copy. The own way reads the table in parts.
+- Common way: a build first writes all vectors from the table to a file and reads that through a mapping, so its bytes written include the file and its peak includes the pages in use. The own way reads the table in parts.
 - Common way: the index is private to the writer's process, so a second connection sees the rows but cannot search them through it. The own way and `vec1` are checked from a second handle too.
 - Common way: the interface does not save owner tags, so after a load only `post` works.
 - Common way: a search does not see the changes of the transaction that is still open, and another process cannot see the index at all. The own way has neither limit.

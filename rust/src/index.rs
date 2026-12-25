@@ -216,6 +216,10 @@ pub(crate) fn cancelled(lists: Vec<Vec<Hit>>, params: &SearchParams<'_>) -> Erro
     Error::SearchCancelled { partial }
 }
 
+/// `small_segment_beam` narrows a beam to no less than this (or keeps a beam that is smaller already). A small segment can hold most of the
+/// true neighbors, for example the rows of a new topic, and a walk with a beam near `k` misses some of them (issue #752).
+const SMALL_BEAM_FLOOR: usize = 128;
+
 /// What `search_sources` did: the segments that it searched and whether a scan ran on SQ8 codes (so the answer is not exact).
 pub(crate) struct Searched {
     pub(crate) segments: usize,
@@ -277,7 +281,9 @@ pub(crate) fn search_sources<'a>(
                     let ratio = source.live as f64 / largest as f64;
                     // ratio^0.75, from square roots, which give the same bits on every target
                     let share = (ratio * ratio * ratio).sqrt().sqrt();
-                    ((beam as f64 * share).ceil() as usize).max(params.k)
+                    ((beam as f64 * share).ceil() as usize)
+                        .max(beam.min(SMALL_BEAM_FLOOR))
+                        .max(params.k)
                 } else {
                     beam
                 };

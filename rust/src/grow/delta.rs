@@ -195,8 +195,11 @@ impl Replay {
             return Err(bad("a delta of a segment that does not grow"));
         }
         base.check_upper()?;
+        let mut out = base.copy_to_grow(link_rows)?;
+        // a delta says nothing of parents: the next growth walks the graph that the deltas made
+        out.tree = None;
         Ok(Replay {
-            out: base.copy_to_grow(link_rows)?,
+            out,
             from: base.info.n,
         })
     }

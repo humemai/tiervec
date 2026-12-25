@@ -335,6 +335,12 @@ impl<T: Copy + Default> Rows<T> {
     /// (`DEAD_SHARE`, `SPARE_DEAD_SHARE`) or it is less than half full: then its live rows are copied to a chunk of this array, and it is
     /// let go.
     pub(crate) fn retain(&mut self, keep: impl Fn(usize) -> bool) {
+        self.retain_beside(0, keep);
+    }
+
+    /// [`Self::retain`] for a merge that will append `added` rows afterwards: they count against the spare allowance first, as rows that
+    /// were added before the call do.
+    pub(crate) fn retain_beside(&mut self, added: usize, keep: impl Fn(usize) -> bool) {
         let slots: Vec<usize> = (0..self.len)
             .filter(|&r| keep(r))
             .map(|r| self.slot_of(r))
@@ -362,7 +368,7 @@ impl<T: Copy + Default> Rows<T> {
         let mut copy = vec![false; self.chunks.len()];
         let mut shared = Vec::new();
         let allowance = (rows.iter().sum::<usize>() / COPY_SHARE).max(2 * CHUNK_ROWS);
-        let mut spent = 0; // the rows that this array holds beside the one that it was cloned from
+        let mut spent = added; // the rows that this array holds beside the one that it was cloned from
         for (c, chunk) in self.chunks.iter_mut().enumerate() {
             if Arc::get_mut(chunk).is_some() {
                 spent += used[c].len();
@@ -496,6 +502,17 @@ mod tests {
 
     fn of(n: usize) -> Rows<u16> {
         Rows::from_vec(W, (0..n).flat_map(row).collect())
+    }
+
+    #[test]
+    fn rows_to_be_appended_count_against_the_spare_allowance() {
+        let old = of(8 * CHUNK_ROWS);
+        // one row in 10: within the bound, above the spare share
+        let (mut few, mut many) = (old.clone(), old.clone());
+        few.retain_beside(0, |r| r % 10 != 0);
+        many.retain_beside(8 * CHUNK_ROWS, |r| r % 10 != 0);
+        assert!(few.shared_with(&old) < 8);
+        assert_eq!(many.shared_with(&old), 8);
     }
 
     #[test]

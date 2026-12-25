@@ -1446,7 +1446,7 @@ impl GraphBuilder {
         };
         let live = |r: usize| hidden[r >> 6] >> (r & 63) & 1 == 0;
         self.codes = q.codes.clone();
-        self.codes.retain(live);
+        self.codes.retain_beside(k, live);
         self.set_mean(q.mean.clone());
         let ids: Vec<i64> = (0..seg.info().n)
             .filter(|&r| live(r))

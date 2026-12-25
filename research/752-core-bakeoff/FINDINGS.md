@@ -36,7 +36,7 @@ The difference between the slowest and the fastest of the repeated runs, for the
 
 In the write test, one slow period hit nearly every library about once, so the median of five leaves it out. In the aging test, the later runs were slower for most libraries.
 
-**What follows:** the places in the next step follow [the written rule](../../docs/ROADMAP.md#how-the-libraries-are-tested) (within 10% counts as equal, then the lowest peak memory), which uses medians of several measures and not one search time. For a claim that one of the last two is faster, these runs are not enough. Those two run again side by side, in turn, with a control that compares a candidate with itself.
+**What follows:** the places in the next step follow [the written rule](../../docs/ROADMAP.md#how-the-libraries-are-tested) (within 10% counts as equal, then the lowest peak memory), which uses medians of several measures and not one search time. For a claim that one of the last two engines in the comparison is faster, these runs are not enough. Those two run again side by side, in turn, with a control that compares a candidate with itself.
 
 ### Qdrant's index can lose its vectors from memory because of a neighbour
 
@@ -59,7 +59,7 @@ None of the 76 finished runs of the other libraries read from disk in any operat
 - The repeats are made before any decision to drop or place a library uses those runs.
 - The repeat takes the place of the run in the median and in the check of the limits. Both are shown, with the reason.
 - When the repeat has the same trouble, it is not counted either, and the runs wait until the files stay in memory.
-- The repeats are made only while Qdrant is still in the comparison.
+- Repeats of Qdrant's runs are made only while Qdrant is still in the comparison.
 
 From now on a small job keeps the files of Qdrant's index in memory during its 1M runs and while it is repeated. The runs inside SQLite record their reads from disk too, for every engine.
 
@@ -69,8 +69,9 @@ This is also a property of the design: on a machine with little free memory, an 
 
 | Change | Why | How it stays fair |
 |---|---|---|
-| A new version of tiervec with a Vamana graph (one flat graph, linked by DiskANN3's rule) is being tried | DiskANN3 did well at 100K, and tiervec had never been tested with the same kind of graph and a low build effort together | It was added after the first results, and every table will say so. It is tuned on practice vectors only, with at most 10 settings (the libraries had 7 to 10). It enters a step only beside new runs of DiskANN3 and of the lead version of tiervec, and no running step waits for it. It is not the lead: it can take the lead's place only after fresh runs on vectors not used before, the same rule as for every other version |
-| A small separate job keeps Qdrant's files in memory while Qdrant is repeated: it touches the mapped files every 2 seconds | The operating system dropped these file pages when large jobs beside Qdrant started or ended | The pages are still counted as Qdrant's memory, because Qdrant writes them first. The help is disclosed here |
+| A new version of tiervec with a Vamana graph (one flat graph, linked by DiskANN3's rule) is being tried | DiskANN3 did well at 100K, and tiervec had never been tested with the same kind of graph and a low build effort together | It was added after the first results, and every table will say so. It is tuned on practice vectors only, with at most 10 settings (each library had 13 to 15). It enters a step only beside new runs of DiskANN3 and of the lead version of tiervec, and no running step waits for it. It is not the lead: it can take the lead's place only after fresh runs on vectors not used before, the same rule as for every other version |
+| A run whose searches read from disk is repeated, by [the rule above](#qdrants-index-can-lose-its-vectors-from-memory-because-of-a-neighbour) | The operating system had dropped Qdrant's file pages because of a neighbour | The rule was written after those runs were seen. It holds for every library, does not look at the speed, and both runs are shown |
+| A small separate job keeps Qdrant's files in memory during its 1M runs and while Qdrant is repeated: it touches the mapped files every 2 seconds | The operating system dropped these file pages when large jobs beside Qdrant started or ended | The pages are still counted as Qdrant's memory, because Qdrant writes them first. The help is disclosed here |
 
 ## What was found in the code
 
@@ -82,4 +83,4 @@ None of these change a finished run. Each was found by a test or a review before
 | The same | After a save that was put off, the background cleanup of every library stayed off until the next write | Fixed |
 | tiervec with one graph, inside SQLite (not released) | Tables left over from a dropped index could be taken for live ones, with an error or a wrong answer | Being fixed before the database test |
 | Our way to store DiskANN3 | A change log in another format is started again without an error, which could lose data. The log is off in the database test | Must be fixed before any use outside the test |
-| tiervec's rebuild with little memory ([#747](https://github.com/humemai/tiervec/issues/747)) | The codes of some deleted rows can stay in memory and in the database after such a rebuild | Needs a way to force a full rebuild before tiervec is used where deleted data must be gone |
+| tiervec's rebuild with little memory, in a change that is not on `main` yet ([#747](https://github.com/humemai/tiervec/issues/747)) | The codes of some deleted rows can stay in memory and in the database after such a rebuild | Needs a way to force a full rebuild before tiervec is used where deleted data must be gone |

@@ -135,7 +135,12 @@ pub fn save(graph: &Graph, settings: Settings, path: &Path) -> io::Result<()> {
         return done;
     }
     let dir = path.parent().filter(|p| !p.as_os_str().is_empty());
-    File::open(dir.unwrap_or(Path::new(".")))?.sync_all()
+    let synced = File::open(dir.unwrap_or(Path::new("."))).and_then(|d| d.sync_all());
+    if synced.is_err() {
+        // a save that returns an error leaves no file: the older log must not be followed by a file it does not belong to
+        let _ = std::fs::remove_file(path);
+    }
+    synced
 }
 
 struct In<R: Read>(R);

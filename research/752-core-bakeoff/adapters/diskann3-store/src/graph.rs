@@ -167,6 +167,13 @@ impl Graph {
         Ok(())
     }
 
+    /// The graph has a change that the log lacks: writes are refused until a save.
+    fn lose_log(&self) {
+        if self.log.lock().is_some() {
+            self.log_broken.store(true, Ordering::SeqCst);
+        }
+    }
+
     fn writable(&self) -> ANNResult<()> {
         if self.log_broken.load(Ordering::SeqCst) {
             return Err(ANNError::message(
@@ -205,6 +212,9 @@ impl Graph {
             self.store.set_state(slot, RETIRED);
             self.store.retire(slot);
         }
+        if done.is_err() {
+            self.lose_log();
+        }
         done?;
         self.logged(slot, id, true)?;
         Ok(true)
@@ -229,6 +239,9 @@ impl Graph {
         let mut workspace = inplace_delete::Workspace::new();
         let done = now(workspace.two_hop_and_one_hop(&mut access, &kind, &self.config, slot));
         self.store.retire(slot);
+        if !matches!(done, Ok(Ok(_))) {
+            self.lose_log();
+        }
         done??;
         self.logged(slot, id, false)?;
         Ok(true)
@@ -248,9 +261,15 @@ impl Graph {
     }
 
     /// One epoch advance; returns the slots that became free.
-    pub fn reclaim(&self) -> usize {
+    /// One epoch advance: the slots that became free, and whether there was work (the same as the plain adapter's: the epoch moved and removed
+    /// slots still wait, or slots became free). Searches that hold the epoch back are not work, so a caller sleeps instead of spinning.
+    pub fn reclaim(&self) -> (usize, bool) {
         let mut free = self.store.free.lock();
-        self.store.advance(&mut free)
+        let before = self.store.epochs.current();
+        let n = self.store.advance(&mut free);
+        let moved = self.store.epochs.current() != before;
+        let waiting = !free.current.is_empty() || !free.previous.is_empty();
+        (n, n > 0 || (moved && waiting))
     }
 }
 

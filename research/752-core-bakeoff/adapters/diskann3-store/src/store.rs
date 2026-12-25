@@ -33,7 +33,9 @@ unsafe impl Zeroed for AtomicU32 {}
 // SAFETY: as above
 unsafe impl Zeroed for AtomicU64 {}
 
-#[repr(C, align(64))]
+/// 64 bytes of codes. Aligned to 16 only, so that `alloc_zeroed` is the allocator's `calloc`: pages that are never written are never resident
+/// (above the allocator's own alignment it is an allocation and a `memset`). The store starts its codes at the first 64-byte boundary.
+#[repr(C, align(16))]
 struct Line(UnsafeCell<[u8; 64]>);
 // SAFETY: bytes; who may write them and when is the module's rule above
 unsafe impl Zeroed for Line {}
@@ -76,6 +78,10 @@ impl Drop for Guard<'_> {
 }
 
 impl Epochs {
+    pub fn current(&self) -> usize {
+        self.now.load(Ordering::SeqCst)
+    }
+
     pub fn enter(&self) -> Guard<'_> {
         loop {
             let e = self.now.load(Ordering::SeqCst);
@@ -108,7 +114,9 @@ pub struct Store {
     pub slots: usize,
     pub code_bytes: usize,
     lines_per_slot: usize,
+    /// one line more than the slots need: the codes start `lead` bytes in, at a 64-byte boundary
     codes: Box<[Line]>,
+    lead: usize,
     state: Box<[AtomicU8]>,
     ids: Box<[AtomicU64]>,
     /// `max_degree + 1` words per slot: the length, then the neighbors
@@ -127,11 +135,17 @@ impl Store {
         }
         let lines_per_slot = code_bytes.div_ceil(64);
         let size = |per: usize| slots.checked_mul(per).ok_or("the index is too large");
+        let lines = size(lines_per_slot)?
+            .checked_add(1)
+            .ok_or("the index is too large")?;
+        let codes: Box<[Line]> = zeroed(lines)?;
+        let lead = codes.as_ptr().addr().wrapping_neg() % 64;
         Ok(Self {
             slots,
             code_bytes,
             lines_per_slot,
-            codes: zeroed(size(lines_per_slot)?)?,
+            codes,
+            lead,
             state: zeroed(slots)?,
             ids: zeroed(slots)?,
             links: zeroed(size(max_degree + 1)?)?,
@@ -168,7 +182,11 @@ impl Store {
     }
 
     fn code_ptr(&self, slot: usize) -> *mut u8 {
-        UnsafeCell::raw_get(&raw const self.codes[slot * self.lines_per_slot].0).cast()
+        let at = slot * self.lines_per_slot;
+        assert!(at + self.lines_per_slot < self.codes.len());
+        let base = self.codes.as_ptr().cast::<UnsafeCell<u8>>();
+        // SAFETY: `lead` is below one line, and the slice has one line more than the slots need
+        UnsafeCell::raw_get(unsafe { base.add(self.lead + at * 64) })
     }
 
     /// The code of a slot, `None` if it has none to read. The caller holds a [`Guard`] for as long as it uses the slice.
@@ -220,13 +238,21 @@ impl Store {
         let row = self.row(slot);
         let _g = self.locks[slot as usize / LOCK_GROUP].write();
         let old = (row[0].load(Ordering::Relaxed) as usize).min(self.max_degree);
-        let at = if replace { 0 } else { old };
-        let n = new.len().min(self.max_degree - at);
-        let mut changed = at + n != old;
-        for (w, v) in row[1 + at..].iter().zip(&new[..n]) {
-            changed |= w.swap(*v, Ordering::Relaxed) != *v;
+        let mut n = if replace { 0 } else { old };
+        let mut changed = false;
+        // never a neighbor twice (an appended back edge can be there already, a stale link to a reused slot): a load refuses such a list
+        for &v in new {
+            if n == self.max_degree {
+                break;
+            }
+            if row[1..=n].iter().any(|w| w.load(Ordering::Relaxed) == v) {
+                continue;
+            }
+            changed |= row[1 + n].swap(v, Ordering::Relaxed) != v;
+            n += 1;
         }
-        row[0].store((at + n) as u32, Ordering::Relaxed);
+        changed |= n != old;
+        row[0].store(n as u32, Ordering::Relaxed);
         LinkWrite { changed }
     }
 

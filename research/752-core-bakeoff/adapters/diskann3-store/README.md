@@ -59,28 +59,22 @@ The changed bytes are small (3.6 kB per changed row), but they are spread over m
 
 ## In SQLite at 100,000 rows
 
-The database test of #752 (`research/752-db-test`, its `common` way, a copy of 2026-12-25 while it was still in work): rows in SQLite, the index in memory, changed after the commit, saved every 10,000 changed rows and at close, opened from the newest save plus the log. 30,000 operations of the write mix at 200 a second, 768-d development rows, 2 threads, the setting of `diskann3-s12`, x86-64-v3, one run of each, the two one after the other. **The laptop was heavily loaded (load average about 20), so every time is a hint only,** and the difference in latency between the columns says nothing. The redo log was off.
+The database test of #752 (`research/752-db-test`, its `common` way, a copy of 2026-12-25 while it was still in work): rows in SQLite, the index in memory, changed after the commit, saved every 10,000 changed rows and at close, opened from the newest save plus the log. 30,000 operations of the write mix at 200 a second, 768-d development rows, 2 threads, the setting of `diskann3-s12`, x86-64-v3, the redo log off. **The two columns were not run one after the other** (`diskann3` about an hour before `diskann3-store`), on a heavily loaded laptop, so no times are quoted here: the kit [`store-vs-plain-752-20261225`](../../kits/store-vs-plain-752-20261225/) measures them.
 
 | | `diskann3-store` | `diskann3` |
 | --- | ---: | ---: |
 | lowest recall@10 (10 checkpoints and the load) | 0.963 | 0.974 |
-| search p50 / p99 in the stream, ms | 0.60 / 5.70 | 0.80 / 23.48 |
-| add p50 / p99, ms | 0.35 / 19.09 | 0.31 / 22.33 |
-| update p50 / p99, ms | 0.67 / 14.69 | 1.23 / 42.83 |
-| delete p50 / p99, ms | 0.45 / 25.29 | 1.83 / 48.75 |
-| CPU s per 1,000 operations (whole process) | 0.55 | 0.55 |
 | peak anonymous memory in the stream, MiB | 250 | 260 |
 | peak during first build / rebuild under load, MiB | 782 / 1042 | 792 / 1044 |
 | bytes written in the stream, kB per changed row | 32.8 | 26.1 |
 | index files after close, MB | 94 | 0 |
-| saves at close (the last 4 kept), s each at most | 0.62 | none |
-| open after a clean close, to first correct search, s | 0.45 | 7.61 |
-| open after `kill -9` (3 kills), s | 0.35 to 0.58 | 6.65 to 10.31 |
 | open source | save+replay | rebuild (the library has no save) |
 | after kills: committed rows wrong / deleted returned | 0 / 0 | 0 / 0 |
 | after kills: rows not found by their own vector | 2 of 899 | 9 of 700 |
 | rolled back change leaves no trace | yes | yes |
-| all limits met in this run | no | no |
+| all limits met in this run (see below) | no | no |
+
+**Two of three runs of `diskann3-store` missed the limits** (the table is the last one). The limit they missed is the search p99 from the paced schedule (at most 100 ms); recall and the slowest operation were inside theirs. The adapter's own locks waited for nothing: operations queued behind a stalled one. A save is such a stall: it blocks every write and search for the whole save step (the file, its sync and checksum, the rename, the log trim), once every 10,000 changed rows here, and in the second run the slowest operations sit at the first save. In the third run they sit where there is no save, and the cause was not found. The first run, at a higher tuned search effort, met every limit.
 
 ## The index alone, and what is checked
 
@@ -91,7 +85,7 @@ The database test of #752 (`research/752-db-test`, its `common` way, a copy of 2
 | | copy only (saved after the changes) | older copy plus redo log |
 | --- | ---: | ---: |
 | file | 92 MB | 86 MB plus a 59 MB log (2.9 kB per changed row) |
-| save | 0.29 s | 0.14 s |
-| open to first search | 0.23 s | 0.42 s |
 
-Not measured yet: the open time at 1,000,000 vectors (target about 2 s), and three rounds of the two adapters in the bake-off driver.
+Not measured yet: the open time at 1,000,000 vectors with the file out of the page cache (target about 2 s) and the two adapters in the bake-off driver, both in the kit above.
+
+The redo log lies beside the saved file (`<path>.log`), so size, copy, and removal must take both. A load without `"log": true` beside a log with writes is an error.

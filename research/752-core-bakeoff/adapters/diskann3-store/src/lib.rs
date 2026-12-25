@@ -73,7 +73,7 @@ fn options(o: &Params) -> R<Options> {
             alpha: shim::num(o, "alpha", 1.2)? as f32,
         },
         scalar_std: shim::num(o, "scalar_std", 3.0)?,
-        train_rows: count("train_rows", 100_000.0)?,
+        train_rows: count("train_rows", 25_000.0)?,
         capacity: capacity.map(|k| count(k, 0.0)).transpose()?,
         count_changes: shim::flag(o, "count_changes", false)?,
         log: shim::flag(o, "log", false)?,
@@ -150,14 +150,16 @@ impl Index {
         }
     }
 
-    /// Trains the quantizer on the first rows, picks the start point, and allocates the slots.
-    fn train(&self, vectors: &[f32], rows: usize) -> R<Graph> {
+    /// Where the `k`-th of the `m` training rows of a build of `rows` rows is: spread evenly over the build (the plain adapter's sample).
+    fn sample_row(k: usize, m: usize, rows: usize) -> usize {
+        (k as u128 * rows as u128 / m as u128) as usize
+    }
+
+    /// Trains the quantizer on `sample` (the training rows of the build, prepared), picks the start point, and allocates the slots for
+    /// `rows` rows.
+    fn train(&self, sample: Vec<f32>, rows: usize) -> R<Graph> {
         let dim = self.dim;
-        let m = rows.min(self.options.train_rows);
-        let mut sample = Vec::with_capacity(m * dim);
-        for v in vectors.chunks_exact(dim).take(m) {
-            sample.extend_from_slice(&prepared(self.cosine, v));
-        }
+        let m = sample.len() / dim;
         let view = rowmajor::Ref::try_from_data(&sample, m, dim)
             .map_err(|e| (E_ARG, format!("sample: {e}")))?;
         let std = Positive::<f64>::new(self.options.scalar_std)
@@ -182,6 +184,42 @@ impl Index {
         )?;
         freeze_start(&graph, &start).map_err(internal("start point"))?;
         Ok(graph)
+    }
+
+    /// Inserts `ids` and their vectors on `threads` threads (the library is built for concurrent inserts).
+    fn insert_all(&self, graph: &Graph, ids: &[u64], vectors: &[f32]) -> R<()> {
+        let n = ids.len();
+        let next = AtomicUsize::new(0);
+        let failed = parking_lot::Mutex::new(None);
+        std::thread::scope(|s| {
+            for _ in 0..self.threads.min(n).max(1) {
+                s.spawn(|| {
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        if i >= n || failed.lock().is_some() {
+                            return;
+                        }
+                        let v = &vectors[i * self.dim..(i + 1) * self.dim];
+                        if let Err(e) = self.insert(graph, ids[i], v) {
+                            failed.lock().get_or_insert(e);
+                        }
+                    }
+                });
+            }
+        });
+        failed.into_inner().map_or(Ok(()), Err)
+    }
+
+    /// The built graph becomes the index.
+    fn publish(&self, graph: Graph) -> R<()> {
+        if let Some(c) = &graph.changes {
+            c.reset();
+        }
+        self.graph
+            .set((graph, self.options.settings))
+            .map_err(|_| (E_STATE, "bk_build needs an empty index".into()))?;
+        trim_heap();
+        Ok(())
     }
 
     fn insert(&self, graph: &Graph, id: u64, v: &[f32]) -> R<()> {
@@ -239,6 +277,17 @@ impl Backend for Index {
         threads: usize,
     ) -> R<(Self, Vec<u64>)> {
         let ix = Self::open(dim, cosine, params, threads)?;
+        let io = |e: std::io::Error| (E_IO, format!("{}: log: {e}", path.display()));
+        if !ix.options.log && path.is_file() && log::has_records(path).map_err(io)? {
+            return Err((
+                E_STATE,
+                format!(
+                    "{} has a redo log with later writes: load it with \"log\": true, or remove {} to give them up",
+                    path.display(),
+                    log::path_of(path).display()
+                ),
+            ));
+        }
         let mut capacity = ix.options.capacity.unwrap_or(0);
         if ix.options.log {
             capacity = capacity.max(log::slots_of(path).saturating_sub(1));
@@ -265,34 +314,15 @@ impl Backend for Index {
             return Err((E_STATE, "bk_build needs an empty index".into()));
         }
         let n = ids.len();
-        let graph = self.train(vectors, n)?;
-        let next = AtomicUsize::new(0);
-        let failed = parking_lot::Mutex::new(None);
-        std::thread::scope(|s| {
-            for _ in 0..self.threads.min(n).max(1) {
-                s.spawn(|| {
-                    loop {
-                        let i = next.fetch_add(1, Ordering::Relaxed);
-                        if i >= n || failed.lock().is_some() {
-                            return;
-                        }
-                        let v = &vectors[i * self.dim..(i + 1) * self.dim];
-                        if let Err(e) = self.insert(&graph, ids[i], v) {
-                            failed.lock().get_or_insert(e);
-                        }
-                    }
-                });
-            }
-        });
-        if let Some(e) = failed.into_inner() {
-            return Err(e);
+        let m = n.min(self.options.train_rows);
+        let mut sample = Vec::with_capacity(m * self.dim);
+        for k in 0..m {
+            let i = Self::sample_row(k, m, n);
+            sample.extend_from_slice(&prepared(self.cosine, &vectors[i * self.dim..][..self.dim]));
         }
-        if let Some(c) = &graph.changes {
-            c.reset();
-        }
-        self.graph
-            .set((graph, self.options.settings))
-            .map_err(|_| (E_STATE, "bk_build needs an empty index".into()))
+        let graph = self.train(sample, n)?;
+        self.insert_all(&graph, ids, vectors)?;
+        self.publish(graph)
     }
 
     fn add(&self, id: u64, v: &[f32]) -> R<()> {
@@ -332,9 +362,9 @@ impl Backend for Index {
     }
 
     fn maintain(&self, _budget_us: u64) -> R<bool> {
-        let n = self.graph.get().map_or(0, |(g, _)| g.reclaim());
+        let (n, work) = self.graph.get().map_or((0, false), |(g, _)| g.reclaim());
         self.reclaimed.fetch_add(n, Ordering::Relaxed);
-        Ok(n > 0)
+        Ok(work)
     }
 
     fn stats(&self) -> serde_json::Value {
@@ -362,21 +392,89 @@ impl Backend for Index {
         };
         let _w = graph.writes.write();
         let io = |e: std::io::Error| (E_IO, format!("{}: {e}", path.display()));
-        persist::save(graph, *settings, path).map_err(io)?;
+        // whether the log in use is the one beside this path, however the path is spelled
+        let own_log = || {
+            let now = graph
+                .log
+                .lock()
+                .as_ref()
+                .map(|l| std::fs::canonicalize(&l.path));
+            matches!((now, std::fs::canonicalize(log::path_of(path))), (Some(Ok(a)), Ok(b)) if a == b)
+        };
+        if let Err(e) = persist::save(graph, *settings, path) {
+            // no file at the path of the log in use: later writes would go to a log that nothing can follow
+            if !path.exists() && own_log() {
+                graph.log_broken.store(true, Ordering::SeqCst);
+            }
+            return Err(io(e));
+        }
         if self.options.log {
             // from here on every write is in the log of this file
-            // the old log is closed first: it holds the lock on the file
-            let mut log = graph.log.lock();
-            *log = None;
-            graph.log_broken.store(true, Ordering::SeqCst);
-            *log = Some(log::Log::create(path, graph.store.slots).map_err(io)?);
-            graph.log_broken.store(false, Ordering::SeqCst);
+            // a new path has a new log, and the old one stays in use if this one cannot be made. The same path again (its file removed by the
+            // caller) has the old log's file, which this handle must release before it can lock it anew
+            if own_log() {
+                *graph.log.lock() = None;
+                graph.log_broken.store(true, Ordering::SeqCst);
+            }
+            match log::Log::create(path, graph.store.slots) {
+                Ok(new) => {
+                    *graph.log.lock() = Some(new);
+                    graph.log_broken.store(false, Ordering::SeqCst);
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(path);
+                    return Err(io(e));
+                }
+            }
         }
         Ok(())
     }
 }
 
+/// Hands the build's freed memory back, as the plain adapter does, so that both are measured the same way.
+fn trim_heap() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        // SAFETY: takes no pointer
+        unsafe { malloc_trim(0) };
+    }
+}
+
 export!(Index);
+export_by_source!();
+
+export_by_batch!();
+
+impl shim::ByBatch for Index {
+    fn add_batch(&self, ids: &[u64], vectors: &[f32], _tags: Option<&[u32]>) -> R<()> {
+        self.insert_all(self.graph()?, ids, vectors)
+    }
+}
+
+impl shim::BySource for Index {
+    /// `build` with the rows a block at a time: the same training rows, then the inserts block by block.
+    fn build_from(&self, ids: &[u64], rows: &mut shim::Source) -> R<()> {
+        if self.graph.get().is_some() {
+            return Err((E_STATE, "bk_build needs an empty index".into()));
+        }
+        let n = ids.len();
+        let m = n.min(self.options.train_rows);
+        let mut sample = Vec::with_capacity(m * self.dim);
+        for k in 0..m {
+            let row = rows.rows(Self::sample_row(k, m, n), 1)?;
+            sample.extend_from_slice(&prepared(self.cosine, row));
+        }
+        let graph = self.train(sample, n)?;
+        for (i, chunk) in ids.chunks(rows.block).enumerate() {
+            let vectors = rows.rows(i * rows.block, chunk.len())?;
+            self.insert_all(&graph, chunk, vectors)?;
+        }
+        self.publish(graph)
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -495,6 +593,59 @@ mod tests {
         std::fs::write(&log, bytes).unwrap();
         let (_, after) = Index::load(&path, DIM, true, &small, 1).unwrap();
         assert_eq!(after.len(), ids.len() + 3000);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_load_without_the_log_refuses_to_drop_its_writes() {
+        let dir = scratch("nolog");
+        let path = dir.join("index");
+        let logged: Params = serde_json::from_str(r#"{"log":true}"#).unwrap();
+        let mut ix = churned(true);
+        ix.options.log = true;
+        ix.save(&path).unwrap();
+        // a log with no write in it loses nothing
+        drop(ix);
+        assert!(Index::load(&path, DIM, true, &Params::new(), 1).is_ok());
+        let (ix, _) = Index::load(&path, DIM, true, &logged, 1).unwrap();
+        ix.remove(500).unwrap();
+        assert!(ix.maintain(0).unwrap(), "a removed slot waits");
+        drop(ix);
+        let without = Index::load(&path, DIM, true, &Params::new(), 1);
+        assert_eq!(without.err().map(|e| e.0), Some(E_STATE));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_logged_index_saves_again_to_the_same_path() {
+        let dir = scratch("again");
+        let path = dir.join("index");
+        let mut ix = churned(true);
+        ix.options.log = true;
+        ix.save(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        ix.save(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        // the same file, spelled another way
+        ix.save(&dir.join(".").join("index")).unwrap();
+        ix.remove(500).unwrap();
+        assert!(path.is_file());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_neighbor_is_never_stored_twice_so_every_save_loads() {
+        let dir = scratch("twice");
+        let path = dir.join("index");
+        let ix = churned(true);
+        let store = &ix.graph.get().unwrap().0.store;
+        store.write_links(1, &[2, 3, 2, 3, 4], true);
+        store.write_links(1, &[4, 5, 5], false);
+        let mut list = Vec::new();
+        store.links(1, &mut list);
+        assert_eq!(list, [2, 3, 4, 5]);
+        ix.save(&path).unwrap();
+        assert!(Index::load(&path, DIM, true, &Params::new(), 1).is_ok());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

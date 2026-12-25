@@ -59,7 +59,9 @@ use qdrant_edge::{
 
 #[path = "../../rust-shim/shim.rs"]
 mod shim;
-use shim::{Backend, BySource, E_IO, Filtered, Params, R, arg, internal};
+use shim::{
+    Backend, ByBatch, BySource, E_IO, Filtered, FilteredBySource, Params, R, arg, internal,
+};
 
 /// The payload field that holds a row's owner.
 const OWNER: &str = "owner";
@@ -847,9 +849,9 @@ export!(Qdrant);
 export_filtered!();
 export_by_source!();
 
-impl BySource for Qdrant {
-    fn build_from(&self, ids: &[u64], rows: &mut shim::Source) -> R<()> {
-        // the same upserts as `load_rows`: BUILD_BATCH rows each (fewer when the caller's block is smaller)
+impl Qdrant {
+    /// The upserts of `load_rows` from blocks: BUILD_BATCH rows each (fewer when the caller's block is smaller).
+    fn load_source(&self, ids: &[u64], tags: Option<&[u32]>, rows: &mut shim::Source) -> R<()> {
         let step = BUILD_BATCH.min(rows.block);
         // every row is checked before the first one is written: a refused build leaves the shard empty
         for (i, chunk) in ids.chunks(step).enumerate() {
@@ -862,11 +864,56 @@ impl BySource for Qdrant {
                 chunk
                     .iter()
                     .zip(vs.chunks_exact(dim))
-                    .map(|(id, v)| point(*id, v, None))
+                    .enumerate()
+                    .map(|(j, (id, v))| point(*id, v, tags.map(|t| t[i * step + j])))
                     .collect(),
             )?;
         }
         self.finish_load()
+    }
+}
+
+impl BySource for Qdrant {
+    fn build_from(&self, ids: &[u64], rows: &mut shim::Source) -> R<()> {
+        self.load_source(ids, None, rows)
+    }
+}
+
+export_by_batch!();
+
+impl ByBatch for Qdrant {
+    fn add_batch(&self, ids: &[u64], vectors: &[f32], tags: Option<&[u32]>) -> R<()> {
+        let dim = vectors.len() / ids.len();
+        if tags.is_some() {
+            self.index_owner()?;
+        }
+        {
+            let mut owners = self.owners();
+            for (i, id) in ids.iter().enumerate() {
+                match tags {
+                    Some(t) => owners.insert(*id, t[i]),
+                    None => owners.remove(id),
+                };
+            }
+        }
+        self.upsert(
+            ids.iter()
+                .zip(vectors.chunks_exact(dim))
+                .enumerate()
+                .map(|(i, (id, v))| point(*id, v, tags.map(|t| t[i])))
+                .collect(),
+        )
+    }
+}
+
+export_filtered_by_source!();
+
+impl FilteredBySource for Qdrant {
+    fn build_tagged_from(&self, ids: &[u64], tags: &[u32], rows: &mut shim::Source) -> R<()> {
+        self.index_owner()?;
+        self.owners()
+            .extend(ids.iter().copied().zip(tags.iter().copied()));
+        self.load_source(ids, Some(tags), rows)
     }
 }
 

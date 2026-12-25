@@ -22,7 +22,7 @@ build() {
   bash "$faiss/fetch.sh"
   bash "$faiss/build-deps.sh"
   make -C "$faiss"
-  list "" "$CARGO_TARGET_DIR/adapter/release/libbk_diskann3_store.so" libbk_diskann3_list.so
+  list by-source "$CARGO_TARGET_DIR/adapter/release/libbk_diskann3_store.so" libbk_diskann3_list.so
   list filtered,by-source "$faiss/build/libbk_faiss.so" libbk_faiss_list.so
   (cd "$here" && cargo build --release --locked)
 }

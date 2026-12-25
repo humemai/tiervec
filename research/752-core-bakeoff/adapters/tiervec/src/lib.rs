@@ -580,6 +580,26 @@ pub unsafe extern "C" fn bk_build_from(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn bk_build_tagged_from(
+    h: *mut bk_index,
+    n: u64,
+    ids: *const u64,
+    tags: *const u32,
+    rows: Option<unsafe extern "C" fn(*mut std::ffi::c_void, u64, u64) -> *const f32>,
+    ctx: *mut std::ffi::c_void,
+    block: u64,
+) -> c_int {
+    let Some(rows) = rows else {
+        return fail(h, E_ARG, "rows is NULL");
+    };
+    if n > 0 && tags.is_null() {
+        return fail(h, E_ARG, "tags is NULL");
+    }
+    // SAFETY: the pointers follow the header
+    unsafe { build_rows(h, n, ids, Src::From(rows, ctx, block as usize), tags) }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn bk_build_tagged(
     h: *mut bk_index,
     n: u64,

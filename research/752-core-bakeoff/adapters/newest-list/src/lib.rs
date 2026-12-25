@@ -731,6 +731,35 @@ impl Backend for Newest {
 
 export!(Newest);
 
+export_by_batch!();
+
+impl shim::ByBatch for Newest {
+    fn add_batch(&self, ids: &[u64], vectors: &[f32], tags: Option<&[u32]>) -> R<()> {
+        let n = ids.len();
+        let older = n.saturating_sub(self.limit);
+        if older > 0 {
+            let mut s = self.gate.lock();
+            self.inner
+                .add_batch(
+                    &ids[..older],
+                    &vectors[..older * self.dim],
+                    tags.map(|t| &t[..older]),
+                )
+                .map_err(from_inner)?;
+            for (i, id) in ids[..older].iter().enumerate() {
+                if s.inner.insert(*id, tags.map(|t| t[i])).is_none() {
+                    self.in_inner.fetch_add(1, Ordering::Release);
+                }
+            }
+        }
+        for i in older..n {
+            let v = &vectors[i * self.dim..(i + 1) * self.dim];
+            self.put_new(ids[i], v, tags.map(|t| t[i]))?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(feature = "filtered")]
 impl shim::Filtered for Newest {
     fn build_tagged(&self, ids: &[u64], vectors: &[f32], tags: &[u32]) -> R<()> {
@@ -797,3 +826,28 @@ impl shim::BySource for Newest {
 }
 #[cfg(feature = "by-source")]
 export_by_source!();
+
+#[cfg(all(feature = "filtered", feature = "by-source"))]
+impl shim::FilteredBySource for Newest {
+    fn build_tagged_from(&self, ids: &[u64], tags: &[u32], source: &mut shim::Source) -> R<()> {
+        let mut s = self.gate.lock();
+        let block = source.block as u64;
+        let mut rows = Rows {
+            source,
+            failed: None,
+        };
+        // SAFETY: rows_of gives `count` checked rows that stay until its next call, or null
+        let built = unsafe {
+            let ctx = std::ptr::from_mut(&mut rows).cast();
+            self.inner.build_tagged_from(ids, tags, rows_of, ctx, block)
+        };
+        if let Some(e) = rows.failed {
+            return Err(e);
+        }
+        built.map_err(from_inner)?;
+        self.set_built(&mut s, ids, Some(tags));
+        Ok(())
+    }
+}
+#[cfg(all(feature = "filtered", feature = "by-source"))]
+export_filtered_by_source!();

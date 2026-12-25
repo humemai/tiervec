@@ -790,10 +790,7 @@ unsafe fn add_row(h: *mut bk_index, id: u64, vector: *const f32, tag: u32) -> c_
             if live.len() >= cap || e.contains(NO_SLOT) {
                 (
                     E_FULL,
-                    format!(
-                        "insert: the index is full ({} live rows, capacity {cap}): {e}",
-                        live.len()
-                    ),
+                    format!("insert: the index is full ({} live rows, capacity {cap}): {e}", live.len()),
                 )
             } else {
                 (E_INTERNAL, format!("insert: {e}"))
@@ -832,6 +829,26 @@ pub unsafe extern "C" fn bk_build_from(
             std::ptr::null(),
         )
     }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bk_build_tagged_from(
+    h: *mut bk_index,
+    n: u64,
+    ids: *const u64,
+    tags: *const u32,
+    rows: Option<unsafe extern "C" fn(*mut std::ffi::c_void, u64, u64) -> *const f32>,
+    ctx: *mut std::ffi::c_void,
+    block: u64,
+) -> c_int {
+    let Some(rows) = rows else {
+        return fail(h, E_ARG, "rows is NULL");
+    };
+    if n > 0 && tags.is_null() {
+        return fail(h, E_ARG, "tags is NULL");
+    }
+    // SAFETY: the pointers follow the header
+    unsafe { build_rows(h, n, ids, Src::From(rows, ctx, block as usize), tags) }
 }
 
 #[unsafe(no_mangle)]
@@ -1283,11 +1300,7 @@ mod tests {
                 for i in 0..3 * n {
                     assert_eq!(bk_remove(h, i as u64 + 1), 0);
                     let v = data.as_ptr().add((n + i) * dim);
-                    assert_eq!(
-                        bk_add(h, (n + i) as u64 + 1, v),
-                        0,
-                        "row {i}, margin {margin}"
-                    );
+                    assert_eq!(bk_add(h, (n + i) as u64 + 1, v), 0, "row {i}, margin {margin}");
                 }
             });
             // the drain, as the driver calls it: after it no removed row is left
@@ -1302,10 +1315,7 @@ mod tests {
             let ix = handle(h).unwrap();
             assert!(
                 ix.removed.load(Ordering::Relaxed)
-                    <= ix
-                        .reclaimed
-                        .load(Ordering::Relaxed)
-                        .max(ix.settled.load(Ordering::Relaxed)),
+                    <= ix.reclaimed.load(Ordering::Relaxed).max(ix.settled.load(Ordering::Relaxed)),
                 "removed rows left after the drain, margin {margin}"
             );
             // full: margin more rows fit, the next one is refused with BK_E_FULL, and a remove makes room again

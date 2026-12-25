@@ -91,6 +91,7 @@ def main():
     p.add_argument("--changes", type=int, default=10_000)
     p.add_argument("--count", action="store_true", help="count the changed lists and pages of every operation")
     p.add_argument("--no-log", action="store_true")
+    p.add_argument("--drop-cache", action="store_true", help="drop the saved files from the page cache before the open")
     args = p.parse_args()
     pool, queries = big_ann(args.pool), np.array(big_ann(args.queries)[:1000])
     dim, rows = pool.shape[1], args.rows
@@ -136,6 +137,11 @@ def main():
         save()
     a.call("bk_close", h)
     os.sync()
+    if args.drop_cache:
+        for f in (path, log):
+            if f.exists():
+                with f.open("rb") as handle:
+                    os.posix_fadvise(handle.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
     child = subprocess.run([sys.executable, __file__, "--open", args.adapter, str(path), args.queries, params], stdout=subprocess.PIPE, check=True, text=True)
     opened = json.loads(child.stdout)
     equal = sum(x == y for x, y in zip(before, opened.pop("answers")))
@@ -153,7 +159,7 @@ def main():
     print(json.dumps({"rows": rows, "changed_rows": changed, "queries": len(queries), "equal_answers": equal, "build_s": round(build_s, 1),
                       "save_s": round(save_s, 3), "file_bytes": size, "log_bytes": log_bytes,
                       "log_kb_per_changed_row": round(log_bytes / 1000 / max(changed, 1), 2),
-                      "change_cpu_s_per_1000": round(cpu / max(changed, 1) * 1000, 3), "one_bit_flipped_rc": rc,
+                      "change_cpu_s_per_1000": round(cpu / max(changed, 1) * 1000, 3), "one_bit_flipped_rc": rc, "cache_dropped": args.drop_cache,
                       "open": {k: v for k, v in opened.items() if k != "stats"}, "changes": stats.get("changes"), "load_1min": os.getloadavg()[0]}))
     if equal != len(queries) or rc == 0:
         sys.exit(1)

@@ -302,6 +302,11 @@ fn fresh_control(
         "note": "one fresh index over the live rows at the end of the stream; outside every limit; its memory is not in peak_stream; aged and fresh are searched alternately, two rounds",
         "process_anon_kib_with_both_open": anon,
     });
+    let mut out = out;
+    if mapped.is_some() {
+        out["live_rows"] =
+            json!("a mapped file: the rows are not in process_anon_kib_with_both_open");
+    }
     // the adapter may have kept pointers into the rows: the index goes first
     drop(fresh);
     drop(mapped);
@@ -314,15 +319,20 @@ fn live_rows_file(path: &Path, pool: &Pool, rows: &[(u32, usize)]) -> Res<Mmap> 
     let bytes = (rows.len() * pool.d * 4) as u64;
     if fs::metadata(path).map_or(true, |m| m.len() != bytes) {
         let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-        let mut out = std::io::BufWriter::with_capacity(1 << 22, fs::File::create(&tmp)?);
-        for r in rows {
-            for x in pool.row(r.1) {
-                out.write_all(&x.to_le_bytes())?;
+        let written = (|| -> std::io::Result<()> {
+            let mut out = std::io::BufWriter::with_capacity(1 << 22, fs::File::create(&tmp)?);
+            for r in rows {
+                for x in pool.row(r.1) {
+                    out.write_all(&x.to_le_bytes())?;
+                }
             }
+            out.flush()?;
+            fs::rename(&tmp, path)
+        })();
+        if let Err(e) = written {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("{}: {e}", path.display()).into());
         }
-        out.flush()?;
-        drop(out);
-        fs::rename(&tmp, path)?;
     }
     // SAFETY: the file is not modified while the program runs
     let map = unsafe { Mmap::map(&fs::File::open(path)?)? };
@@ -567,6 +577,9 @@ pub fn run_cmd(a: &Args) -> Res<()> {
 
     let work = Path::new(&a.req("work")).to_path_buf();
     fs::create_dir_all(&work)?;
+    if let Some(d) = a.get("live-rows-dir") {
+        fs::create_dir_all(&d).map_err(|e| format!("{d}: {e}"))?;
+    }
     // the latency record is made resident now, so that the driver's memory does not grow by it during the stream
     let mut cls: [Lat; 4] = Default::default(); // search, add, update, delete
     for (l, m) in cls
@@ -1075,7 +1088,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     if aging && aborted == 0 && done == ops {
         // the control for the difficulty of the data: one fresh index over exactly the live rows, searched at the same effort with the same
         // queries, outside every limit (its memory is not in peak_stream, which was read above)
-        let ctl = fresh_control(
+        let control = fresh_control(
             &adapter,
             &pj.to_string(),
             (dim as u32, metric, threads),
@@ -1094,7 +1107,15 @@ pub fn run_cmd(a: &Args) -> Res<()> {
                     })
                     .as_deref(),
             ),
-        )?;
+        );
+        // the stream is measured by now: with the file, a failure here (a full disk) is recorded and the result line is still written
+        let ctl = match control {
+            Err(e) if a.get("live-rows-dir").is_some() => {
+                eprintln!("fresh control failed: {e}");
+                json!({ "error": e.to_string() })
+            }
+            other => other?,
+        };
         line["aging"]["fresh_recall"] = ctl["fresh_recall"].clone();
         line["aging"]["aged_minus_fresh"] = ctl["aged_minus_fresh"].clone();
         line["aging"]["fresh_control"] = ctl;

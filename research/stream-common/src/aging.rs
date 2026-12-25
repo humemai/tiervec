@@ -156,7 +156,13 @@ impl Aging {
             sc: 0,
             pending_delete: false,
             blends: vec![],
-            gone: VecDeque::new(),
+            // resident from the start: the driver's memory must not grow by it during a measured stream
+            gone: {
+                let mut q = VecDeque::new();
+                q.resize(spec.reuse_after, (0, 0));
+                q.clear();
+                q
+            },
             last_returned: None,
             returned: 0,
             shortest_return: None,
@@ -477,15 +483,14 @@ pub fn build_pool(
         }
         unit(&s)
     };
+    // with reuse the file holds more ordered rows than the stream takes; the figure is of those it takes
+    let end = layout.ordered.min(Aging::layout(spec).ordered);
     let rep = PoolReport {
         layout,
         clusters: (layout.ordered / rows_per_cluster.max(1)).max(2),
         update_cos_mean: cos_sum / st.blends.len().max(1) as f64,
         update_cos_min: cos_min,
-        start_end_centroid_cos: dot(
-            &centroid(0, spec.n),
-            &centroid(layout.ordered - spec.n, layout.ordered),
-        ) as f64,
+        start_end_centroid_cos: dot(&centroid(0, spec.n), &centroid(end - spec.n, end)) as f64,
     };
     std::fs::rename(&tmp, out_path)?;
     Ok(rep)

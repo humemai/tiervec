@@ -123,12 +123,22 @@ impl Stream {
         check_ops(s.ops)?;
         if let Some(spec) = s.aging() {
             spec.validate()?;
-            if spec.reuse_after > 0 {
-                let (pool, first) = (a.req("pool"), a.num("first-row", Some(0usize)));
+            // the reused stream cannot do without the pool file; without reuse a file is checked when one is given
+            let pool = if spec.reuse_after > 0 {
+                Some(a.req("pool"))
+            } else {
+                a.get("pool")
+            };
+            if let Some(pool) = pool {
+                let first = a.num("first-row", Some(0usize));
                 let bin = Bin::open(&pool)?;
-                s.held = pool_rows_in_file(&pool, bin.d)?.saturating_sub(first);
-                check_reuse_pool(&Bin::open_from(&pool, first)?, spec, s.upd_base(spec))
-                    .map_err(|e| format!("{pool}: {e}"))?;
+                let held = pool_rows_in_file(&pool, bin.d)?.saturating_sub(first);
+                // a file of another size than the fresh stream needs is refused with the header, which says the size
+                if spec.reuse_after > 0 || held == Aging::layout(spec).total() {
+                    s.held = held;
+                    check_aging_pool(&Bin::open_from(&pool, first)?, spec, s.upd_base(spec))
+                        .map_err(|e| format!("{pool}: {e}"))?;
+                }
             }
         } else if min > 0.0 {
             let share = s.shape().dead_share(n);
@@ -334,9 +344,9 @@ pub fn header(
     Ok(head)
 }
 
-/// The last updated vector of the pool file is the one this stream makes: a pool file made for another `--reuse-after` holds other
-/// vectors under the same row numbers.
-fn check_reuse_pool(bin: &Bin, spec: AgingSpec, upd_base: usize) -> Res<()> {
+/// The last updated vector of the pool file is the one this stream makes: a pool file made for another `--reuse-after` (or without
+/// it) holds other vectors under the same row numbers.
+fn check_aging_pool(bin: &Bin, spec: AgingSpec, upd_base: usize) -> Res<()> {
     let takes = Aging::layout(spec).ordered;
     if upd_base < takes {
         return Err(format!(
@@ -464,6 +474,13 @@ pub fn read(path: &str, expect: &Value) -> Res<Vec<Vec<Vec<u32>>>> {
             .flatten()
             .filter(|(k, v)| head[k.as_str()] != **v)
             .map(|(k, v)| format!("{k}: the file has {}, this run {v}", head[k.as_str()]))
+            .chain(
+                head.as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter(|(k, _)| expect.get(k.as_str()).is_none())
+                    .map(|(k, v)| format!("{k}: the file has {v}, this run none")),
+            )
             .collect();
         return Err(format!("{path}: made for another run ({})", differs.join("; ")).into());
     }

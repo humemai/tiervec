@@ -367,7 +367,8 @@ fn original_bytes(dir: &Path, in_storage: bool) -> u64 {
                 // not the codes, and not the flags of deleted rows
                 Ok(_) if name.contains("quantized") || name == "deleted" => 0,
                 Ok(m) if m.is_dir() => original_bytes(&e.path(), storage),
-                Ok(m) if in_storage => m.len(),
+                // in blocks, as the driver counts the size they are a part of
+                Ok(m) if in_storage => std::os::unix::fs::MetadataExt::blocks(&m) * 512,
                 _ => 0,
             }
         })
@@ -690,7 +691,7 @@ impl Backend for Qdrant {
             // search takes (src/edge/edge_shard/update.rs), and the lock that stops writes during maintenance is kept outside the segment
             // holder "to allow read access to segments" (src/shard/segment_holder/locked.rs)
             "search_beside_write": true,
-            "filters": true, "add_before_build": true, "maintain": true, "maintain_concurrent": true, "persist": true,
+            "filters": true, "add_before_build": true, "maintain": true, "maintain_concurrent": true, "persist": true, "poll_is_maintenance": true,
             "effort_name": "hnsw_ef of every segment; with rescore of tq8 or sq8 the whole beam is rescored (oversampling = ef / k)",
             "effort_grid": [10, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768], "effort_auto": false, "abi": 1
         })

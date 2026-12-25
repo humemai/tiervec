@@ -10,9 +10,8 @@
 // Memory: vsag allocates codes and graph in whole zero-filled blocks, by default of 128 MiB (include/vsag/options.h). A force remove frees the last
 // block as soon as the rows end below it, and the next add allocates it again. The adapter sets 2 MiB (vsag::Options::set_block_size_limit, a
 // documented option): less unused memory at small sizes and no 128 MiB allocation inside a call.
-// Build: with nsw and more than 10,000 rows, bk_build trains the codes on 25,000 rows spread over all of them (Train), then hands the rows over
-// 10,000 at a time (a Build, then Adds), so that under cosine no second copy of all rows is held. rabitq8 has no Train: it trains on the rows of
-// its first call, which are spread over all of them. odescent needs one Build.
+// Build: with nsw and more than 65,536 rows, bk_build gives vsag a random 65,536 of them first (its Build, which trains the codes on at most that
+// many rows of the first batch) and Adds the rest in chunks, so that under cosine no second copy of all rows is held. odescent needs one Build.
 // The graph is built on the exact copy when there is one, else on the codes (vsag's default, build_by_base false).
 // Deletes: bk_remove only marks (MARK_REMOVE: searches walk through the row and never return it). bk_maintain, on the driver's second thread, then
 // takes remove_batch marked rows and removes them with one FORCE_REMOVE call ("support_force_remove", "use_reverse_edges"): their neighbours are
@@ -58,6 +57,8 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <numeric>
+#include <random>
 #include <shared_mutex>
 #include <string>
 #include <thread>
@@ -102,8 +103,8 @@ struct Params {
 
 constexpr int64_t kFreshLabel = 1LL << 62;
 constexpr uint64_t kBlockBytes = 2ULL << 20;  // vsag's allocation block (above)
-constexpr uint64_t kTrainRows = 25000;        // rows the codes are trained on, as diskann3's (Train; vsag itself takes up to 65,536)
-constexpr uint64_t kAddRows = 10000;          // rows of each call of a build, the batch every library of the comparison is given
+constexpr uint64_t kTrainRows = 65536;        // vsag trains codes on at most this many rows (MAX_TRAIN_COUNT, src/common.h)
+constexpr uint64_t kAddRows = 16384;          // rows of each later Add of a chunked build
 
 // ---- a parser for a flat JSON object (numbers, strings, booleans, null; nested values skipped); the value is kept as text
 struct Json {
@@ -403,51 +404,45 @@ const float* unit(const bk_index* h, const float* v, uint64_t n, std::vector<flo
   return buf.data();
 }
 
-// Build of n checked rows: in one call (odescent, which builds from all rows at once), or (nsw) in calls of kAddRows: a Build and then Adds.
-// Before the first call the codes are trained on kTrainRows rows spread evenly over all of them (Index::Train), which the later calls leave as
-// they are. rabitq8 (fused codes) has no Train: it trains on the rows of the first call.
+// Build of n checked rows: in one call, or (nsw, more than kTrainRows rows) a random kTrainRows of them and then the rest in Adds of kAddRows
 int build_rows(bk_index* h, uint64_t n, const std::vector<int64_t>& labels, const float* vectors) {
-  const bool parts = h->prm.graph_type == "nsw" && n > kAddRows;
-  std::vector<float> buf;  // the rows of one call, or the training sample, under cosine at unit length
-  if (parts && h->prm.base != "rabitq8") {
-    const uint64_t m = std::min(n, kTrainRows);
-    std::vector<float> sample(m * h->dim);
-    std::vector<int64_t> ids(m);
-    for (uint64_t i = 0; i < m; ++i) {
-      const uint64_t from = (uint64_t)((unsigned __int128)i * n / m);
-      std::memcpy(&sample[i * h->dim], vectors + from * h->dim, h->dim * sizeof(float));
-      ids[i] = labels[from];
-    }
-    if (h->cosine) normalize(sample.data(), sample.data(), m, h->dim);
-    auto t = h->index->Train(rows(h, (int64_t)m, ids.data(), sample.data()));
-    if (!t.has_value()) return fail(h, BK_E_INTERNAL, "vsag train: " + t.error().message);
-  }
-  // rabitq8: the first call is what it trains on, so that is rows spread over all of them, and the others follow
-  std::vector<uint64_t> order;
-  if (parts && h->prm.base == "rabitq8") {
+  const bool parts = h->prm.graph_type == "nsw" && n > kTrainRows;
+  std::vector<uint64_t> order;  // the rows as they are handed over: the random first part, then the others as they came
+  if (parts) {
+    std::vector<uint64_t> all(n);
+    std::iota(all.begin(), all.end(), 0);
+    std::mt19937_64 rng(n);
+    for (uint64_t i = 0; i < kTrainRows; ++i) std::swap(all[i], all[i + rng() % (n - i)]);
     std::vector<bool> first(n, false);
-    for (uint64_t i = 0; i < kAddRows; ++i) order.push_back((uint64_t)((unsigned __int128)i * n / kAddRows));
-    for (const uint64_t i : order) first[i] = true;
+    for (uint64_t i = 0; i < kTrainRows; ++i) first[all[i]] = true;
+    order.assign(all.begin(), all.begin() + kTrainRows);
     for (uint64_t i = 0; i < n; ++i)
       if (!first[i]) order.push_back(i);
   }
-  std::vector<float> picked;
-  std::vector<int64_t> picked_ids;
+  std::vector<float> part_rows, normalized;  // one of the two is filled: the parts, or all rows under cosine
+  std::vector<int64_t> ids;
   for (uint64_t at = 0; at < n;) {
-    const uint64_t m = parts ? std::min(kAddRows, n - at) : n;
-    const float* from = vectors + at * h->dim;
-    const int64_t* ids = labels.data() + at;
-    if (!order.empty()) {
-      picked.resize(m * h->dim);
-      picked_ids.resize(m);
+    const uint64_t m = !parts ? n : at == 0 ? kTrainRows : std::min(kAddRows, n - at);
+    const float* v = vectors;
+    const int64_t* l = labels.data();
+    if (parts) {
+      if (at == kTrainRows) std::vector<float>().swap(part_rows);  // the later parts are smaller: give the first one's memory back
+      part_rows.resize(m * h->dim);
+      ids.resize(m);
       for (uint64_t i = 0; i < m; ++i) {
-        std::memcpy(&picked[i * h->dim], vectors + order[at + i] * h->dim, h->dim * sizeof(float));
-        picked_ids[i] = labels[order[at + i]];
+        const float* from = vectors + order[at + i] * h->dim;
+        if (h->cosine)
+          normalize(from, &part_rows[i * h->dim], 1, h->dim);
+        else
+          std::memcpy(&part_rows[i * h->dim], from, h->dim * sizeof(float));
+        ids[i] = labels[order[at + i]];
       }
-      from = picked.data();
-      ids = picked_ids.data();
+      v = part_rows.data();
+      l = ids.data();
+    } else {
+      v = unit(h, vectors, n, normalized);
     }
-    auto part = rows(h, (int64_t)m, ids, unit(h, from, m, buf));
+    auto part = rows(h, (int64_t)m, l, v);
     auto r = at == 0 ? h->index->Build(part) : h->index->Add(part);
     if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag build: " + r.error().message);
     if (!r.value().empty()) return fail(h, BK_E_INTERNAL, "vsag build rejected " + std::to_string(r.value().size()) + " rows");

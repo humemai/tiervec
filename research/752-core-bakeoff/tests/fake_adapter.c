@@ -28,6 +28,7 @@ struct bk_index {
     long born[CAP], writes;
     long search_us, maint_us, need_effort, fade_writes, pending, cleanups, pool_search;
     long maint_sleep_us, busy_search_us, flush_us;
+    long spike_mib, idle_poll_us;
     int maintaining; /* a maintenance call is running */
     char err[64];
 };
@@ -86,6 +87,21 @@ int bk_open(uint32_t dim, int metric, const char* json, uint32_t threads, bk_ind
     h->maint_sleep_us = param(json, "maint_sleep_us");
     h->busy_search_us = param(json, "busy_search_us");
     h->flush_us = param(json, "flush_us");
+    h->spike_mib = param(json, "spike_mib");
+    h->idle_poll_us = param(json, "idle_poll_us");
+    long live = param(json, "live_mib"); /* a file of the library's in the folder it is given for temporary files */
+    const char* tmp = getenv("TMPDIR");
+    if (live > 0 && tmp) {
+        char path[4096];
+        static char block[1 << 20];
+        memset(block, 1, sizeof block);
+        snprintf(path, sizeof path, "%s/live.bin", tmp);
+        FILE* f = fopen(path, "wb");
+        if (!f) return BK_E_IO;
+        for (long i = 0; i < live; i++)
+            if (fwrite(block, 1, sizeof block, f) != sizeof block) return BK_E_IO;
+        fclose(f);
+    }
     long mib = param(json, "map_mib");
     const char* p = json ? strstr(json, "\"map_path\":\"") : NULL;
     if (p && mib > 0) {
@@ -115,6 +131,14 @@ static int put(bk_index* h, uint64_t id, const float* v, long born) {
 int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* v) {
     for (uint64_t i = 0; i < n; i++)
         if (put(h, ids[i], v + i * DIM, -1) != BK_OK) return BK_E_FULL;
+    if (h->spike_mib) { /* a peak of the build that is over before a sampler looks */
+        size_t len = (size_t)h->spike_mib << 20;
+        char* m = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (m == MAP_FAILED) return BK_E_INTERNAL;
+        memset(m, 1, len);
+        nap(2000);
+        munmap(m, len);
+    }
     nap(h->flush_us); /* a flush to disk after the rows are searchable */
     return BK_OK;
 }
@@ -127,7 +151,7 @@ int bk_add(bk_index* h, uint64_t id, const float* v) {
 int bk_update(bk_index* h, uint64_t id, const float* v) {
     pthread_mutex_lock(&h->mu);
     int rc = put(h, id, v, ++h->writes);
-    h->pending++;
+    if (!h->idle_poll_us) h->pending++;
     pthread_mutex_unlock(&h->mu);
     return rc;
 }
@@ -135,7 +159,7 @@ int bk_remove(bk_index* h, uint64_t id) {
     pthread_mutex_lock(&h->mu);
     h->writes++;
     h->live[id] = 0;
-    h->pending++;
+    if (!h->idle_poll_us) h->pending++;
     pthread_mutex_unlock(&h->mu);
     return BK_OK;
 }
@@ -173,6 +197,11 @@ int bk_search(bk_index* h, const float* q, uint32_t k, double effort, uint64_t* 
 }
 int bk_maintain(bk_index* h, uint64_t budget_us, uint32_t* did_work) {
     (void)budget_us;
+    if (h->idle_poll_us) { /* a poll that costs and does nothing */
+        burn(h->idle_poll_us);
+        *did_work = 0;
+        return BK_OK;
+    }
     pthread_mutex_lock(&h->mu);
     int owes = h->pending > 0;
     pthread_mutex_unlock(&h->mu);

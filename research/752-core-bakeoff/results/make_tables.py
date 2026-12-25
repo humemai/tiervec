@@ -282,8 +282,10 @@ def row(run, test):
     width = len(columns(test))
     if r is None:
         return head + ["-"] * (width - len(head) - 1) + [state]
+    if r.get("result_version", 1) >= 3:
+        raise SystemExit("result_version 3: peak_* include the driver's rows; these tables read the earlier lines only (see README)")
     mem = r["mem"]
-    mapped = mem["peak_stream"]["file_kib"] - mem["pool_mapping_rss_kib"]
+    mapped = mem["peak_stream"]["file_kib"] - mem.get("pool_mapping_rss_kib", 0)
     cells = head + [
         effort(r),
         f"{r['recall_min']:.3f}",

@@ -246,6 +246,7 @@ test('tier: close stops a running merge and then frees the directory', async () 
   for (let i = 2000; i < 4000; i++) tier.add(i, vec(1, i, 8));
   assert.equal(tier.sealNow(), true);
   await new Promise((done) => setTimeout(done, 1000)); // the worker has started the merge
+  assert.equal(await tier.awaitIdle(50), false); // the merge is due or runs
   assert.equal(tier.metrics()['tiervec.merges'], 0);
   assert.throws(() => TieredIndex.open(dir), /lock|held|another/i);
   const start = Date.now();

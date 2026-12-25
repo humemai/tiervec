@@ -21,9 +21,10 @@ fn the_directory_stays_locked_until_a_running_build_has_stopped() {
     tier.add(1, &[1.0, 1.0]).unwrap();
     tier.checkpoint(&dir).unwrap();
 
-    let (building_tx, building_rx) = channel();
-    let (go_tx, go_rx) = channel::<()>();
     std::thread::scope(|s| {
+        // inside the scope: a failed assertion drops `go_tx`, which ends the build's wait, so the test fails and does not hang
+        let (building_tx, building_rx) = channel();
+        let (go_tx, go_rx) = channel::<()>();
         let tier = &tier;
         let build = s.spawn(move || {
             // the build stops here, between two records, until the test lets it go on

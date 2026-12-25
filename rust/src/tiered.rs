@@ -1477,7 +1477,9 @@ impl TieredIndex {
                 )?,
             }
             let vers: Vec<i64> = part.iter().map(|r| r.1 as i64).collect();
-            let mut built = builder.finish();
+            // the repairs at the end of a build look at the close flag too: the graph they cut short is dropped
+            let mut built = builder.finish_until(&|| self.closed.load(Ordering::Acquire));
+            self.check_open()?;
             if !graph.sq8 {
                 built.sq8 = None; // the temporary codes of a build for a RaBitQ index
             }
@@ -1572,7 +1574,8 @@ impl TieredIndex {
             &mut Pace::new(),
             &|p, th| self.tick_of_build(beside, p.started, p.inserted, Self::share_of(rate, th)),
         )?;
-        let mut built = b.finish();
+        let mut built = b.finish_until(&|| self.closed.load(Ordering::Acquire));
+        self.check_open()?;
         if !params.sq8 {
             built.sq8 = None; // the temporary codes of a build for a RaBitQ index
         }

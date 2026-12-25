@@ -356,7 +356,7 @@ def test_close_stops_a_running_merge_and_then_frees_the_directory(tmp_path):
         tier.add(i, vec(1, i, 8))
     assert tier.seal_now() is True
     time.sleep(1)  # the worker has started the merge
-    assert tier.metrics()["tiervec.merges"] == 0
+    assert tier.await_idle(0.05) is False and tier.metrics()["tiervec.merges"] == 0
     with pytest.raises(LockedError):
         TieredIndex.open(d)
     start = time.monotonic()

@@ -3,6 +3,11 @@
     uv run --no-project python -I warm.py need <file:first:rows>...    bytes of the ranges together
     uv run --no-project python -I warm.py warm <file:first:rows>...    reads every range once, then checks
     uv run --no-project python -I warm.py check <file:first:rows>...   the resident share of every range; exit 1 below RESIDENT
+    uv run --no-project python -I warm.py keep <hours> <file:first:rows>...    warms every range and then touches each of its pages every 2 s
+
+The keep is for hosts whose kernel throws out file pages in bulk although memory is free (EX63: 22 GiB in one go with 32 GiB free, at the end of a
+large job). Pages that are in use stay, and a page that left all the same is read again within seconds, with a line that says how many left. Locking
+them (mlock) is not possible there: the limit of a user's job is 8 MiB.
 
 A file is a u32 count, a u32 dimension, and float32 rows; rows may be `all`. Reading does not change anything, so any number of jobs may warm or
 check the same file side by side. The check asks the kernel (mincore) and reads no page itself. Linux says "all resident" of a file that the caller
@@ -14,6 +19,7 @@ import mmap
 import os
 import struct
 import sys
+import time
 
 RESIDENT = 0.995
 CHUNK = 8 << 20
@@ -55,7 +61,7 @@ def resident(path, start, end):
             here = (ctypes.c_ubyte * pages)()
             if libc.mincore(at, length, here):
                 sys.exit(f"warm: mincore of {path}: {os.strerror(ctypes.get_errno())}")
-            return sum(b & 1 for b in here) / pages
+            return 1 - bytes(here).count(0) / pages  # a byte is 1 for a page in memory, else 0: the other bits are always 0
         finally:
             libc.munmap(at, length)
 
@@ -72,14 +78,36 @@ def read(path, start, end):
             left -= n
 
 
+def keep(spans, hours):
+    """Touches one byte of every page of the ranges every 2 s, and reads a range again when some of it had left memory."""
+    maps = []
+    for path, start, end in spans:
+        offset = start // mmap.ALLOCATIONGRANULARITY * mmap.ALLOCATIONGRANULARITY
+        with open(path, "rb") as f:
+            maps.append(mmap.mmap(f.fileno(), end - offset, access=mmap.ACCESS_READ, offset=offset))
+    end_at = time.monotonic() + hours * 3600
+    left = 0
+    while time.monotonic() < end_at:
+        for (path, start, end), m in zip(spans, maps):
+            share = resident(path, start, end)
+            if share < 1:
+                left += 1
+                print(f"{time.strftime('%H:%M:%S', time.gmtime())} {os.path.basename(path)}: {1 - share:.4f} of it had left memory, read again", flush=True)
+                read(path, start, end)
+            m[:: mmap.PAGESIZE]
+        time.sleep(2)
+    print(f"kept for {hours:g} h; pages had left memory {left} times")
+
+
 def main(argv):
+    hours = float(argv.pop(1)) if argv[0] == "keep" else 0
     what, spans = argv[0], [span(x) for x in argv[1:]]
     if what == "need":
         print(sum(end - start for _, start, end in spans))
         return
-    if what not in ("warm", "check") or not spans:
-        sys.exit("warm.py: need | warm | check <file:first:rows>...")
-    if what == "warm":
+    if what not in ("warm", "check", "keep") or not spans:
+        sys.exit("warm.py: need | warm | check <file:first:rows>..., or keep <hours> <file:first:rows>...")
+    if what != "check":
         for s in spans:
             read(*s)
     low = False
@@ -89,6 +117,9 @@ def main(argv):
         print(f"{os.path.basename(path)}: {(end - start) / 2**30:.2f} GiB, {share:.4f} of it in memory")
     if low:
         sys.exit(1)
+    if what == "keep":
+        sys.stdout.flush()
+        keep(spans, hours)
 
 
 if __name__ == "__main__":

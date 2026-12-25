@@ -15,6 +15,8 @@
 #                      the exact answers of the main streams on the new files, and beside each the tuning queries' answers (<truth>.tune) (untimed)
 #   warm-<size>        reads the rows that the main runs of this size use into the page cache (untimed; any number may run side by side). A main run
 #                      refuses (exit 4) when they are not in memory
+#   keep-<size>        the same, and then keeps them there for KEEP_HOURS or until it is stopped: it touches every page every 2 s (untimed). Start it
+#                      before the main runs of a size, beside them, with the claim of warm-<size>
 #   smoke              every name on a small write stream and a small aging stream of the development rows (untimed)
 #   order              prints what runs on this host (PLAN): the claims and the rounds of each block; the names in dropped-100k.txt are left out at 1m (and of pick-1m)
 #   rehearsal          the whole chain at small scale on development rows, in a work folder and results of its own (untimed)
@@ -72,7 +74,7 @@ while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in '' | '#'*) continue ;; esac
     [[ "$line" != *$'\t\t'* ]] || refuse "versions.tsv: one tab between the columns: $line" 2
     IFS=$'\t' read -r name commit params design _ <<< "$line"
-    [[ "$name" =~ ^[a-z0-9]+$ ]] && [[ " $LIBRARIES tiervec summary pick order smoke truth build data rehearsal warm " != *" $name "* && "$name" != *b200 ]] || refuse "versions.tsv: bad name '$name'" 2
+    [[ "$name" =~ ^[a-z0-9]+$ ]] && [[ " $LIBRARIES tiervec summary pick order smoke truth build data rehearsal warm keep " != *" $name "* && "$name" != *b200 ]] || refuse "versions.tsv: bad name '$name'" 2
     [[ "${design:-}" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || refuse "versions.tsv: $name: the fourth column is its design, a short name" 2
     [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || refuse "versions.tsv: $name: the commit is 40 hex digits" 2
     [[ "$params" == \{*\} ]] || refuse "versions.tsv: $name: the params are one JSON object" 2
@@ -669,9 +671,9 @@ case "$KIND_OF_OUT" in
         gen "$POOL_SOURCE" "$QUERIES_SOURCE" "$N" "$WRITE_OPS" write "$SEED" "$TRUTH" --first-row "$NEW_START" "${MAIN_RANGES[@]}" || fail truth
         took="$(truth_rows "$TRUTH")"
         [ -n "$took" ] && [ "$took" -le "$NEW_ROWS" ] || { rm -f "${TRUTH:?}" "${TRUTH:?}.tune"; fail "the write stream takes ${took:-?} rows, NEW_ROWS is $NEW_ROWS"; } ;;
-    warm-*)
+    warm-* | keep-*)
         [ -x "$D" ] || refuse "run OUT=build first"
-        size="${OUT#warm-}"; size_vars "$size"
+        size="${OUT#*-}"; size_vars "$size"
         [ "$(host_of "$size")" = "$HOST_LABEL" ] || refuse "$size runs on $(host_of "$size") (config.env HOST_$size)" 2
         spans=()
         if [ -s "$TRUTH" ]; then spans+=("$POOL_SOURCE:$NEW_START:$(truth_rows "$TRUTH")"); else echo "not warmed: no truth-$size yet" | tee -a "$R/console.txt"; fi
@@ -682,7 +684,8 @@ case "$KIND_OF_OUT" in
         max="$(cat "$cg/memory.max" 2> /dev/null || echo max)"
         # the pages that this job reads count against its limit: below it, the first ones would leave memory again
         [ -n "${KIT_ANY_MEM:-}" ] || [ "$max" = max ] || [ $((need + 1073741824)) -le "$max" ] || refuse "the rows are $((need >> 30)) GiB and more, memory.max is $((max >> 30)) GiB: claim more memory_gb" 5
-        warmth warm "${spans[@]}" 2>&1 | tee -a "$R/console.txt" || fail warm ;;
+        how=(warm); [[ "$OUT" != keep-* ]] || how=(keep "$KEEP_HOURS")
+        warmth "${how[@]}" "${spans[@]}" 2>&1 | tee -a "$R/console.txt" || fail warm ;;
     *-write)
         s="$SET_NAME"
         [[ "$s" != *-room ]] || room_rows

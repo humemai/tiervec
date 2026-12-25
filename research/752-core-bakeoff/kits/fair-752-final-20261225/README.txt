@@ -111,6 +111,7 @@ Labels, in order (on each host: build, data, the truth files of its blocks, warm
   truth-1m                         4 cpu, 16 GB (expect 8), about 1 h
   truth-aging-1m                   4 cpu, 24 GB (expect 10), 1 to 2 h (the full stream's reached a limit of 16 GB)
   truth-aginglong-1m               4 cpu, 24 GB (expect 10), about 2 h; only when summary names a long run
+  keep-100k, keep-1m               the claim of warm-<size>; runs beside the main runs of the size and keeps their rows in memory (EX63's kernel threw them out with 32 GiB free)
   warm-100k, warm-1m               1 cpu; 100k: 5 GB (expect 3), 1m: 32 GB (expect 28); a few minutes, after the truth files of the size
   smoke                            cpu 16, 20 GB (expect 8): 8 candidates side by side, small runs; about 5 min a candidate at 2 cpu
   pick-1m (EX63)                   1 cpu, 1 GB, after round 1 of the 1m write test

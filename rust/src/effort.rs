@@ -11,7 +11,8 @@
 //!
 //! A walk that ends with fewer than 10 hits without having seen every row is answered by a scan in a real search, and is scored by that same
 //! scan here (issue #750). The scan on codes is not exact: it ranks the rows on the codes and rescores the best 100 (at least `k`) in fp32,
-//! so it gets no full credit. No beam changes what the scan returns. The measurement has no filter; a filtered search has the same scan over
+//! so it gets no full credit. No beam changes what the scan returns, so a segment that no beam brings to `TARGET` takes the first beam
+//! with the most recall and not the last. The measurement has no filter; a filtered search has the same scan over
 //! the rows that pass.
 //!
 //! The number in a footer is not always from a measurement of that segment: a merge that copies a graph carries the number of the graph's
@@ -31,6 +32,7 @@ use crate::source::VectorSource;
 #[cfg(test)]
 use crate::writer::built_image_with;
 use std::path::Path;
+use std::sync::OnceLock;
 
 /// A segment with fewer rows keeps the default: the measurement is not worth its cost, and at 100,000 rows 80 was enough on every set tried.
 pub const MEASURE_MIN_ROWS: usize = 50_000;
@@ -40,7 +42,7 @@ pub const MEASURE_MIN_ROWS: usize = 50_000;
 /// between 80 and 320 without direction (`results/effort-810`). No share failed there; half is the most growth that was tested, since a
 /// segment then at most doubles between two measurements, and a larger segment can need a larger effort.
 pub const REMEASURE_SHARE: f64 = 0.5;
-/// The beams that are tried, in order. A segment that none of them satisfies takes the last.
+/// The beams that are tried, in order. A segment that none of them satisfies takes the first with the most recall.
 pub const EFFORTS: [usize; 7] = [80, 120, 160, 240, 320, 480, 640];
 /// The recall@10 that a beam must reach on the sample: the aim is 0.95, and the margin is for the difference between a left-out row and a
 /// new query. That difference goes both ways (the estimate was above the recall of real queries on some data and below it on other data), so
@@ -288,6 +290,24 @@ fn truth(
         .collect()
 }
 
+/// The hits of one query at one beam (`hits`), kept in `short` when the walk ended short and the scan answered. Such a walk has run through
+/// all that it can reach, at every beam, and the scan does not depend on the beam, so it is made once (issue #750).
+fn scan_once(
+    short: &OnceLock<usize>,
+    s: &mut Scratch,
+    hits: impl FnOnce(&mut Scratch) -> usize,
+) -> usize {
+    if let Some(&kept) = short.get() {
+        return kept;
+    }
+    let found = hits(s);
+    // the walk of this query started at 0 scans (`graph::prepare`)
+    if s.scans > 0 {
+        let _ = short.set(found);
+    }
+    found
+}
+
 /// the recall@10 of the left-out walks at beam `ef`: the mean over the sample of the share of the exact top 10 that the walk returned
 #[allow(clippy::too_many_arguments)]
 fn recall_at(
@@ -299,21 +319,24 @@ fn recall_at(
     source: Option<&(dyn VectorSource + Sync)>,
     threads: usize,
     stop: Stop<'_>,
+    short: &[OnceLock<usize>],
 ) -> f64 {
     recall_over(sample.len(), threads, |qi, s| {
         if stop() {
             return 0; // the caller drops the measurement
         }
-        let ids = search_leaving_out(
-            seg,
-            &queries[qi],
-            sample[qi],
-            K,
-            ef,
-            source.map(|x| x as &dyn VectorSource),
-            s,
-        );
-        ids.iter().filter(|id| truth[qi].contains(id)).count()
+        scan_once(&short[qi], s, |s| {
+            let ids = search_leaving_out(
+                seg,
+                &queries[qi],
+                sample[qi],
+                K,
+                ef,
+                source.map(|x| x as &dyn VectorSource),
+                s,
+            );
+            ids.iter().filter(|id| truth[qi].contains(id)).count()
+        })
     })
 }
 
@@ -370,8 +393,11 @@ fn measure(
         .map(|&r| rows.row(r, &mut buf).to_vec())
         .collect();
     let truth = truth(seg, rows, &sample, &queries, threads, stop);
+    let short = vec![OnceLock::new(); sample.len()];
     pick(all, |ef| {
-        recall_at(seg, &sample, &queries, &truth, ef, source, threads, stop)
+        recall_at(
+            seg, &sample, &queries, &truth, ef, source, threads, stop, &short,
+        )
     })
 }
 
@@ -389,7 +415,13 @@ fn pick(all: bool, mut recall: impl FnMut(usize) -> f64) -> Measured {
             }
         }
     }
-    let chosen = chosen.unwrap_or(EFFORTS[EFFORTS.len() - 1]);
+    // none reaches the target: the first beam that gives the most that any gave, since a larger one then only costs time. Walks that end
+    // short are answered the same at every beam, so they alone can keep a segment under the target (issue #750)
+    let chosen = chosen.unwrap_or_else(|| {
+        let most = recalls.iter().fold(0.0, |most, &(_, r)| f64::max(most, r));
+        let first = recalls.iter().find(|&&(_, r)| r >= most);
+        first.map_or(EFFORTS[EFFORTS.len() - 1], |&(ef, _)| ef)
+    });
     Measured { recalls, chosen }
 }
 
@@ -541,13 +573,16 @@ fn measure_codes(
     let top = exact.finish();
     let (sample, queries) = (&exact.sample, &exact.queries);
     let hidden = (!exact.hidden.is_empty()).then_some(Hidden::Bits(exact.hidden.as_slice()));
+    let short = vec![OnceLock::new(); sample.len()];
     pick(all, |ef| {
         recall_over(sample.len(), threads, |qi, s| {
             if stop() {
                 return 0; // the caller drops the measurement
             }
-            let rows = candidates_leaving_out(seg, &queries[qi], sample[qi], K, ef, hidden, s);
-            top[qi].iter().filter(|r| rows.contains(r)).count()
+            scan_once(&short[qi], s, |s| {
+                let rows = candidates_leaving_out(seg, &queries[qi], sample[qi], K, ef, hidden, s);
+                top[qi].iter().filter(|r| rows.contains(r)).count()
+            })
         })
     })
 }
@@ -1881,11 +1916,8 @@ mod tests {
                 // with codes alone the truth is over the decoded rows, which the scan on codes ranks by: it finds them
                 if !codes_only {
                     assert!(want < TARGET, "{metric:?} {form:?}: {want}");
-                    assert_eq!(
-                        got.chosen,
-                        EFFORTS[EFFORTS.len() - 1],
-                        "{metric:?} {form:?}"
-                    );
+                    // every walk is short, so no beam does better than the first
+                    assert_eq!(got.chosen, EFFORTS[0], "{metric:?} {form:?}");
                 }
             }
         }
@@ -1953,8 +1985,30 @@ mod tests {
                         "{metric:?} {hide} beam {ef}: {r} against {want}"
                     );
                 }
-                assert_eq!(got.chosen, EFFORTS[EFFORTS.len() - 1]);
+                assert_eq!(got.chosen, EFFORTS[0]);
             }
         }
+    }
+
+    /// issue #750: with the scan of the short walks counted as it is, the other walks have to make up for it, and full credit would pick a
+    /// beam that is too small. When no beam can, the first beam with the most recall is chosen.
+    #[test]
+    fn short_walks_that_miss_rows_ask_for_a_larger_beam_only_where_it_helps() {
+        // one query in ten ends short; `walked` is the recall of the others at each beam
+        let mixed = |walked: [f64; 7], scan: f64| {
+            pick(false, |ef| {
+                let at = EFFORTS.iter().position(|&e| e == ef).unwrap();
+                0.9 * walked[at] + 0.1 * scan
+            })
+            .chosen
+        };
+        let walked = [0.985, 0.995, 0.999, 1.0, 1.0, 1.0, 1.0];
+        assert_eq!(mixed(walked, 1.0), 80, "full credit");
+        assert_eq!(mixed(walked, 0.9), 120, "the scan misses a tenth");
+        // the scan misses so much that no beam reaches the target
+        assert_eq!(mixed(walked, 0.5), 240);
+        assert_eq!(mixed([1.0; 7], 0.5), 80);
+        let rising = [0.90, 0.91, 0.92, 0.93, 0.94, 0.95, 0.96];
+        assert_eq!(mixed(rising, 1.0), 640);
     }
 }

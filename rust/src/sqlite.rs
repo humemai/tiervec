@@ -828,13 +828,15 @@ impl SealPlan {
     }
 }
 
-/// What the publish of a seal over a host column has checked before it takes the write lock: every planned row against the host, as of one
-/// entry of the change log. Under the lock only the ids of the later entries, and the suspects, are looked at again.
+/// What a call over a host column has checked before it takes the write lock, as of one entry of the change log: the planned rows of a seal
+/// (`check_ahead`), or the marks of gone rows (`gone_ahead`). Under the lock only the ids of the later entries, and the suspects, are
+/// looked at again.
 struct Checked {
     stamp: i64,
     /// `(seq, token)` of the last entry of the log in the snapshot of the check
     head: (i64, i64),
-    /// planned rows that differ from the plan or are gone, and host rows below the new watermark that the plan did not read
+    /// of a seal: planned rows that differ from the plan or are gone, and host rows below the new watermark that the plan did not read; of
+    /// `gone_ahead`: the ids of the marks of gone rows
     suspects: Vec<i64>,
 }
 
@@ -2797,8 +2799,9 @@ impl SqliteIndex {
             )
             .into());
         }
-        let gone_ahead = self.gone_ahead(conn, &mut || false)?;
         let checked = self.check_ahead(conn, plan)?;
+        // after the check of the planned rows, so that fewer log entries are newer than what is read here
+        let gone_ahead = self.gone_ahead(conn, &mut || false)?;
         let _no_checkpoint = NoAutoCheckpoint::new(conn)?;
         let mut made: Option<(i64, i64)> = None;
         let published = self.noted(conn, || atomically_unless(conn, || {
@@ -3360,7 +3363,8 @@ impl SqliteIndex {
         conn: &Connection,
         stop: &mut dyn FnMut() -> bool,
     ) -> Result<Option<Checked>> {
-        if self.host.is_none() || !conn.is_autocommit() {
+        // a key that cannot be read is refused under the lock, by the call's own checks
+        if self.host.is_none() || !conn.is_autocommit() || self.require_host_key(conn).is_err() {
             return Ok(None);
         }
         let ahead = reading(conn, || {
@@ -6026,18 +6030,19 @@ impl SqliteIndex {
                     }
                 }
             }
+            // the images that were written before this transaction must all be there, before anything is looked up for the publish
+            for out in &plan.outputs {
+                if let Some(staged) = &out.staged
+                    && !self.staged_intact(conn, staged)?
+                {
+                    return Ok(false);
+                }
+            }
             // before the manifest changes: a new `stamp` says that what was read ahead no longer holds
             let gone = self.gone_now(conn, ahead)?;
             let made = plan.outputs.len() as i64;
             let first_seg: i64 = match plan.staged_first() {
                 Some(first) => {
-                    for out in &plan.outputs {
-                        if let Some(staged) = &out.staged
-                            && !self.staged_intact(conn, staged)?
-                        {
-                            return Ok(false);
-                        }
-                    }
                     if !self.bump_version(conn)? {
                         return Ok(false);
                     }

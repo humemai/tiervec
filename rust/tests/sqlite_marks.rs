@@ -614,7 +614,7 @@ fn a_row_changed_after_the_read_ahead_is_settled_as_it_is_now() {
     // "masked": a merge on a connection that cannot read the id of the change log, so it reads every mark under the lock
     for case in ["settle", "merge", "seal", "masked"] {
         let db = Db::new(&format!("ahead-{case}"));
-        let c = db.open();
+        let mut c = db.open();
         c.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)")
             .unwrap();
         let ix = Arc::new(

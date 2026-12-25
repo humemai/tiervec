@@ -341,7 +341,7 @@ fn measure(o: &HashMap<String, String>, rebuild: bool) -> Res<()> {
     let mut cfg = config(threads);
     cfg.tail_limit = 2000;
     // for the rebuild design: a merge that keeps the graph, and segments of at most `--cap` rows
-    if o.contains_key("insert") {
+    if o.get("insert").is_some_and(|v| v == "1") {
         cfg.merge_mode = tiervec::MergeMode::Insert;
     }
     if let Some(c) = o.get("cap") {

@@ -58,7 +58,8 @@ def want_rows(ctx, rows_by_name):
         if c == 0:
             continue
         names += [f"idleHeapBytes.rows{r}", f"activeHeapBytes.rows{r}", f"unloadChangedP50Ms.rows{r}", f"unloadChangedP99Ms.rows{r}"]
-        names += [f"unloadWrittenP50Ms.rows{r}", f"unloadWrittenP99Ms.rows{r}"]  # the collections of gate 4
+        if any(n.startswith("unloadWritten") for n in rows_by_name):  # a program from before #710 has no such rows
+            names += [f"unloadWrittenP50Ms.rows{r}", f"unloadWrittenP99Ms.rows{r}"]  # the collections of gate 4
         names += [f"coldOpenFirstSearchP50Ms.rows{r}"]
         if rows_by_name.get(f"coldOpenFirstSearchP50Ms.rows{r}", {}).get("status") in ("PASS", "FAIL", "REPORTED"):
             names += [f"coldOpenFirstSearchP99Ms.rows{r}"]

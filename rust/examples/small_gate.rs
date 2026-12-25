@@ -1758,6 +1758,8 @@ mod gate {
                 let c = self.pick(&mut r, active_share);
                 let s = &self.slots[c];
                 let extra = s.extra.load(Ordering::Acquire) as usize;
+                // whether the row is one that the collection should still hold
+                let mut expected = false;
                 let row = if is_del {
                     // a row that the mixed load added, else one of the first rows; a row that is gone already is passed over, so that the
                     // delete deletes something
@@ -1767,9 +1769,10 @@ mod gate {
                         r.next_int_bound(self.rows[c] as i32) as usize
                     };
                     let live = |row: usize| !gone.contains(&(c, row));
-                    live_victim(drawn, self.rows[c], extra, live)
-                        .or_else(|| live_victim(drawn, 0, self.rows[c], live))
-                        .unwrap_or(drawn)
+                    let found = live_victim(drawn, self.rows[c], extra, live)
+                        .or_else(|| live_victim(drawn, 0, self.rows[c], live));
+                    expected = found.is_some();
+                    found.unwrap_or(drawn)
                 } else {
                     self.rows[c] + extra
                 };
@@ -1796,6 +1799,11 @@ mod gate {
                     }
                     self.release(c, g);
                     if !res? {
+                        if expected {
+                            return Err(format!(
+                                "row {row} of collection {c} was gone before its delete"
+                            ));
+                        }
                         self.noop_dels.fetch_add(1, Ordering::AcqRel);
                         return Ok(());
                     }
@@ -2217,6 +2225,10 @@ mod gate {
                 }
             };
             let base = crash_rows(c);
+            // A row that must be there is looked for by its own vector, which also checks the vector and the graph around it. `ef` is above
+            // every row that the collection can hold (the rows below `high`, and the 10 of a batch that the kill cut). A miss of this
+            // search can only fail the gate, never pass it; a row that must be gone is looked for exactly (`holds`).
+            let p = SearchParams::new(K, high.max(base) + 100);
             // everything below the initial rows (never deleted before the first checkpoint) and below high is required, except the deleted kind
             let top = high.max(base);
             let step_req = (top / 200).max(1);
@@ -2224,7 +2236,10 @@ mod gate {
                 if is_deleted_kind(i) {
                     continue;
                 }
-                if !holds(&t, id(c, i), &vec(CRASH_KEY + c, i, dim), &mut sc)? {
+                if !search(&t, &vec(CRASH_KEY + c, i, dim), &p, &mut sc)?
+                    .iter()
+                    .any(|h| h.id == id(c, i))
+                {
                     lost += 1;
                 }
             }

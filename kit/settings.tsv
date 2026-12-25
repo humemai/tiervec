@@ -1,0 +1,33 @@
+# One line for each library: name<TAB>adapter folder<TAB>params (one JSON object)[<TAB>flags]. Flags, comma separated: reference (a line to compare
+# against, not a competitor), threads=N. A new library needs its adapter folder and one line here. Build values are each library's own defaults, with
+# 8-bit codes where it has them, else 16, else 32; the source of the values is in the comment above each line. TODO as params: the kit refuses to run it.
+# https://github.com/nmslib/hnswlib/blob/ca426729609b3221563047ceb269cc1213e0d376/hnswlib/hnswalg.h (constructor defaults; float32 only)
+hnswlib	hnswlib	{"M":16,"ef_construction":200}
+# https://github.com/unum-cloud/usearch/blob/v2.26.6/include/usearch/index.hpp (default_connectivity, default_expansion_add)
+usearch	usearch	{"dtype":"i8","connectivity":16,"expansion_add":128}
+# https://github.com/NGT-labs/NGT/blob/v2.9.3/lib/NGT/Index.h (edge size for creation 10, epsilon 0.1)
+ngt	ngt	{"object":"qsuint8","edges":10,"epsilon_build":0.1}
+# https://github.com/google-research/google-research/blob/b58316bfe718ba898b4a6f332624186b17140061/scann/docs/algorithms.md (partition, score, reorder; int8 reorder)
+scann	scann	{"reorder":"int8"}
+# https://github.com/apache/lucene/blob/releases/lucene/10.6.1/lucene/core/src/java/org/apache/lucene/codecs/lucene99/Lucene99HnswVectorsFormat.java (DEFAULT_MAX_CONN, DEFAULT_BEAM_WIDTH)
+lucene	lucene	{"format":"sq","encoding":"UNSIGNED_BYTE","M":16,"beam_width":100,"rescore":false}
+# https://github.com/facebookresearch/faiss/blob/44f29b1cbd60a48af764a37d2eacf3fbe3bd004f/faiss/impl/HNSW.h (M 32, efConstruction 40)
+faiss	faiss	{"index":"hnswsq","M":32,"ef_construction":40,"rerank_k":0,"rebuild_dead_frac":0.1}
+# https://docs.rs/crate/qdrant-edge/0.10.0/source/src/segment/types.rs (DEFAULT_HNSW_EF_CONSTRUCT 100, m 16)
+qdrant	qdrant	{"m":16,"ef_construct":100,"quantization":"tq8only","rescore":false}
+# https://github.com/VectorDB-NTU/RaBitQ-Library/blob/68724b362c34fa9e27bab00708735a5195024845/docs/docs/index/hnsw.md
+rabitq	rabitq	{"nbits":8,"M":16,"ef_construction":200,"num_clusters":16,"rebuild_dead_frac":0.1}
+# https://github.com/antgroup/vsag/blob/e18db3eb05b645b26a122c34196bd1af58a1c778/docs/docs/en/src/indexes/hgraph.md (max_degree 64, ef_construction 400)
+vsag	vsag	{"base":"sq8","rerank":"none","max_degree":64,"ef_construction":400,"remove_batch":16}
+# https://github.com/microsoft/DiskANN/blob/b5030451cabbba0bd66cc3f7155a0d99051317ce/diskann-benchmark/example/inmem2-stream.json (no degree default: the stream example)
+diskann3	diskann3-store	{"repr":"scalar","bits":8,"rerank":"none","R":28,"max_degree":32,"L_build":100,"alpha":1.2,"scalar_std":2.0}
+# https://github.com/lance-format/lance/blob/v15.0.0/rust/lance-index/src/vector/hnsw/builder.rs (HnswBuildParams default: m 20, ef_construction 150; one partition)
+lance	lance	{"m":20,"ef_construction":150,"partitions":1,"nprobes":1,"rescore":false}
+# https://github.com/datastax/jvector/blob/4.1.0-rc.2/README.md (GraphIndexBuilder example values; no 8 or 16 bit codes for the graph in memory)
+jvector	jvector	{"repr":"full","M":32,"beam_width":100}
+# https://github.com/intel/ScalableVectorSearch/blob/v0.5.1/include/svs/index/vamana/build_params.h (window 200, max degree 32; open scalar 8 bit, plain index)
+svs	svs	{"repr":"sq8","R":32,"L_build":200}
+# https://github.com/facebookresearch/faiss/blob/44f29b1cbd60a48af764a37d2eacf3fbe3bd004f/faiss/IndexScalarQuantizer.h (reference line: exact scan of the 8-bit codes, one IVF list, real removal)
+faiss-flat	faiss	{"index":"ivfsq","nlist":1,"train_n":100000,"rerank_k":0}	reference
+# https://github.com/alibaba/zvec/blob/af852205742305ed2500ecd6c4ed9d1c1c3797cb/src/include/zvec/core/interface/constants.h#L38-L39 (kDefaultHnswNeighborCount 50, kDefaultHnswEfConstruction 500; INT8 is its quantize_type option)
+zvec	zvec	{"quantize":"int8","M":50,"ef_construction":500}

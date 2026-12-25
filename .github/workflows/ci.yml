@@ -1,0 +1,57 @@
+name: ci
+
+# Static checks, the driver's tests, and the adapter conformance check against the test adapter, hnswlib, and DiskANN3.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.4"
+      - run: uvx ruff@0.14.0 check .
+      - run: uvx ruff@0.14.0 format --check .
+      - run: uvx pyflakes==3.4.0 adapters driver kit
+      - run: for f in $(git ls-files '*.sh' kit/config.env); do bash -n "$f"; done
+      - run: cd kit && sha256sum -c SHA256SUMS && uv run --no-project --with pytest==8.4.2 pytest -q test_kit.py
+
+  driver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            driver/target
+            adapters/diskann3-store/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('**/Cargo.lock', '**/rust-toolchain.toml') }}
+      - name: Format and lint
+        run: |
+          for c in driver; do (cd "$c" && cargo fmt --all --check && cargo clippy --workspace --release --all-targets -- -D warnings); done
+      - name: Tests
+        run: |
+          (cd driver && cargo test --workspace --release --locked)
+      - name: Conformance
+        run: |
+          d=$PWD/driver/target/release/churn-bench
+          cc -O2 -fPIC -shared driver/tests/fake_adapter.c -o "$RUNNER_TEMP/libbk_fake.so" -lm
+          bash adapters/hnswlib/fetch.sh && make -C adapters/hnswlib
+          (cd adapters/diskann3-store && cargo build --release --locked)
+          for so in "$RUNNER_TEMP/libbk_fake.so" adapters/hnswlib/build/libbk_hnswlib.so adapters/diskann3-store/target/release/libbk_diskann3_store.so; do
+              "$d" conformance --adapter "$PWD/$(realpath --relative-to="$PWD" "$so")" --work "$RUNNER_TEMP"
+          done

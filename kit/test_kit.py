@@ -1,0 +1,76 @@
+"""Tests of the kit's scripts on made-up data: uv run --no-project --with pytest pytest test_kit.py"""
+
+import json
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+import order
+import summary
+
+HERE = Path(__file__).parent
+LIBS = "diskann3 faiss-flat faiss hnswlib jvector lance lucene ngt qdrant rabitq scann svs usearch vsag".split()
+HEAVY = "lucene jvector svs scann".split()
+
+
+def row(**over):
+    mem = {f"library_peak_{p}": {"total_kib": 1024 * 100} for p in summary.PHASES}
+    op = {"n": 10, "sched_p50_us": 1000, "sched_p99_us": 2000, "sched_max_us": 3000}
+    r = {
+        "checkpoints": [{"recall": 0.98, "idle_p50_us": 500, "idle_p99_us": 900}],
+        "search": op, "add": op, "update": op, "delete": op, "mem": mem, "cpu_s_per_1000_ops": 1.0, "load_s": 5.0,
+        "size_end": 1e6, "probe_not_found": 0, "violations_deleted_returned": 0, "recall_min": 0.98,
+        "aborted_at_op": 0, "ops_done": 10, "ops": 10, "target_met": True,
+    }  # fmt: skip
+    return r | over
+
+
+def run(results, label, result=None, ran="result"):
+    d = results / label
+    d.mkdir()
+    (d / "RAN").write_text(ran + "\n")
+    if result:
+        (d / "result.jsonl").write_text(json.dumps(result) + "\n")
+
+
+def test_halves_split_the_heavy_libraries_and_keep_every_library():
+    for groups in order.rounds(LIBS, HEAVY, "1m"):
+        assert sorted(x for g in groups for x in g) == sorted(LIBS)
+        assert [len(set(g) & set(HEAVY)) for g in groups] == [2, 2]
+        assert abs(len(groups[0]) - len(groups[1])) <= 1
+    assert all(len(g) == 1 and len(g[0]) == len(LIBS) for g in order.rounds(LIBS, HEAVY, "100k"))
+
+
+def test_missed_limits_and_events_are_shown(tmp_path):
+    run(tmp_path, "a-100k-write-r1", row(recall_min=0.9))
+    run(tmp_path, "b-100k-write-r1", ran="killed by the memory limit")
+    text, due = summary.table(tmp_path, ["a", "b", "c"], "100k", "write")
+    assert "recall below 0.95" in text and "killed by the memory limit" in text and "| c | 0 | not run |" in text
+    assert due[0] == "a-100k-write-r2 a-100k-write-r3"
+
+
+def test_runs_that_differ_need_five(tmp_path):
+    for i, load in enumerate((5.0, 5.0, 6.0), 1):
+        run(tmp_path, f"a-1m-aging-r{i}", row(load_s=load))
+    assert summary.table(tmp_path, ["a"], "1m", "aging")[1] == ["a-1m-aging-r4 a-1m-aging-r5"]
+
+
+def test_tables_go_between_their_markers(tmp_path):
+    results = tmp_path / "results"
+    results.mkdir()
+    run(results, "a-100k-write-r1", row())
+    page = tmp_path / "README.md"
+    page.write_text("".join(f"<!-- table:{s}-{t} -->\nold\n<!-- /table -->\n" for s, t in summary.TESTS))
+    (tmp_path / "s.tsv").write_text("a\ta\t{}\treference\n")
+    summary.main([str(results), "--settings", str(tmp_path / "s.tsv"), "--into", str(page)])
+    assert "old" not in page.read_text() and "| a (reference) | 1 | none |" in page.read_text()
+
+
+def test_scored_and_effort_queries_must_not_overlap(tmp_path):
+    for name, rows in (("pool", 20), ("queries", 20)):
+        (tmp_path / name).write_bytes(struct.pack("<II", rows, 4) + bytes(rows * 16))
+    base = [sys.executable, "-I", str(HERE / "data.py"), "--pool", str(tmp_path / "pool"), "--queries", str(tmp_path / "queries"),
+            "--start", "0", "--rows", "20"]  # fmt: skip
+    assert subprocess.run([*base, "--scored", "0:10", "--effort", "10:10"]).returncode == 0
+    assert subprocess.run([*base, "--scored", "0:10", "--effort", "5:10"]).returncode != 0

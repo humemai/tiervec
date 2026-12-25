@@ -1,0 +1,28 @@
+# One grouped pull request a day per ecosystem, so a batch of releases is one review and one CI run.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 2
+    commit-message:
+      prefix: ci
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+  - package-ecosystem: cargo
+    directories:
+      - /driver
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 2
+    commit-message:
+      prefix: build
+    groups:
+      cargo:
+        patterns:
+          - "*"

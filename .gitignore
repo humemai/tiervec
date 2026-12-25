@@ -1,0 +1,7 @@
+__pycache__/
+target/
+adapters/*/build/
+_site/
+_site_src/
+*.so
+/kit/results/

@@ -1,9 +1,9 @@
 //! The arrays of a segment that hold one long row per row of the graph, the SQ8 codes and the fp16 copy, in chunks that two segments can share
-//! (issue #796). A merge that keeps the graph of a segment (`MergeMode::Insert`) takes the chunks of that segment as they are and copies no row
-//! of them; the rows that it adds go into chunks of its own. A chunk that is shared is never written.
+//! (issue #796). A merge that keeps the graph of a segment (`MergeMode::Insert`), and a build from all rows that shares codes (the SQLite adapter over a
+//! host column), take the chunks of one segment as they are and copy no row of them; the rows that it adds go into chunks of its own. A chunk that is shared is never written.
 //!
 //! A row keeps its place in its chunk when the rows of a segment are numbered again without the removed ones, so a table (`slot`) says where
-//! each row lies. A segment that was built from all its rows has no table: row `r` lies in slot `r`. A slot is the number of the chunk times
+//! each row lies. A segment whose codes were all made by its own build has no table: row `r` lies in slot `r`. A slot is the number of the chunk times
 //! `CHUNK_ROWS`, plus the place in the chunk; a chunk can hold fewer rows than that.
 
 use std::sync::{Arc, Mutex};
@@ -313,11 +313,34 @@ impl<T: Copy + Default> Rows<T> {
         self.push_zeroed().copy_from_slice(row);
     }
 
+    /// Appends the rows of one array, cut into chunks of their own as `from_vec` cuts it, so that beside the array at most one chunk of it
+    /// is held twice. A chunk of this array that is not full stays so.
+    pub(crate) fn append_vec(&mut self, all: Vec<T>) {
+        let other = Rows::from_vec(self.width, all);
+        let first = self.chunks.len() * CHUNK_ROWS;
+        for slot in first..first + other.len {
+            if !self.slot.is_empty() || slot != self.len {
+                if self.slot.is_empty() {
+                    self.slot = (0..self.len as u32).collect();
+                }
+                self.slot.push(slot as u32);
+            }
+            self.len += 1;
+        }
+        self.chunks.extend(other.chunks);
+    }
+
     /// Keeps the rows that `keep` names, in their order; they are numbered again from 0. A chunk that this array alone holds is compacted in
     /// place. A shared chunk stays as it is, its removed rows included, unless too many rows of the shared chunks are removed ones
     /// (`DEAD_SHARE`, `SPARE_DEAD_SHARE`) or it is less than half full: then its live rows are copied to a chunk of this array, and it is
     /// let go.
     pub(crate) fn retain(&mut self, keep: impl Fn(usize) -> bool) {
+        self.retain_beside(0, keep);
+    }
+
+    /// [`Self::retain`] for a merge that will append `added` rows afterwards: they count against the spare allowance first, as rows that
+    /// were added before the call do.
+    pub(crate) fn retain_beside(&mut self, added: usize, keep: impl Fn(usize) -> bool) {
         let slots: Vec<usize> = (0..self.len)
             .filter(|&r| keep(r))
             .map(|r| self.slot_of(r))
@@ -345,7 +368,7 @@ impl<T: Copy + Default> Rows<T> {
         let mut copy = vec![false; self.chunks.len()];
         let mut shared = Vec::new();
         let allowance = (rows.iter().sum::<usize>() / COPY_SHARE).max(2 * CHUNK_ROWS);
-        let mut spent = 0; // the rows that this array holds beside the one that it was cloned from
+        let mut spent = added; // the rows that this array holds beside the one that it was cloned from
         for (c, chunk) in self.chunks.iter_mut().enumerate() {
             if Arc::get_mut(chunk).is_some() {
                 spent += used[c].len();
@@ -479,6 +502,37 @@ mod tests {
 
     fn of(n: usize) -> Rows<u16> {
         Rows::from_vec(W, (0..n).flat_map(row).collect())
+    }
+
+    #[test]
+    fn rows_to_be_appended_count_against_the_spare_allowance() {
+        let old = of(8 * CHUNK_ROWS);
+        // one row in 10: within the bound, above the spare share
+        let (mut few, mut many) = (old.clone(), old.clone());
+        few.retain_beside(0, |r| r % 10 != 0);
+        many.retain_beside(8 * CHUNK_ROWS, |r| r % 10 != 0);
+        assert!(few.shared_with(&old) < 8);
+        assert_eq!(many.shared_with(&old), 8);
+    }
+
+    #[test]
+    fn an_appended_array_follows_the_rows_and_leaves_the_shared_chunks() {
+        for n in [0, 5, CHUNK_ROWS, 2 * CHUNK_ROWS + 5] {
+            for k in [0, 1, CHUNK_ROWS, CHUNK_ROWS + 3] {
+                let old = of(n);
+                let mut new = old.clone();
+                new.append_vec((n..n + k).flat_map(row).collect());
+                new.push(&row(n + k));
+                holds(&new, &(0..=n + k).collect::<Vec<_>>());
+                holds(&old, &(0..n).collect::<Vec<_>>());
+                assert_eq!(new.shared_with(&old), n.div_ceil(CHUNK_ROWS));
+                new.retain(|r| r % 3 != 0);
+                holds(
+                    &new,
+                    &(0..=n + k).filter(|r| r % 3 != 0).collect::<Vec<_>>(),
+                );
+            }
+        }
     }
 
     #[test]

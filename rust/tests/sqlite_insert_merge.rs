@@ -76,8 +76,12 @@ impl World {
     }
 
     fn with_segments(kind: Kind, max_segments: u32) -> World {
+        World::with_mode(kind, max_segments, MergeMode::Insert)
+    }
+
+    fn with_mode(kind: Kind, max_segments: u32, mode: MergeMode) -> World {
         let conn = Connection::open_in_memory().unwrap();
-        let mut cfg = kind.config(MergeMode::Insert);
+        let mut cfg = kind.config(mode);
         cfg.max_segments = max_segments;
         let ix = if kind.hosted() {
             conn.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)")
@@ -576,4 +580,120 @@ fn an_insert_merge_of_a_codes_only_index_measures_its_effort() {
         )
         .unwrap();
     assert_eq!(hits[0].id, 52_500);
+}
+
+/// an infinite component in one row (L2 takes any value a host writes) does not switch the drift test off: rows far from the kept mean are
+/// still coded about a new one
+#[test]
+fn a_row_with_an_infinite_value_does_not_hide_that_the_mean_moved() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)")
+        .unwrap();
+    let mut cfg = config(MergeMode::Rebuild, 0);
+    cfg.graph.sq8_centered = Some(true);
+    cfg.max_segments = 1000;
+    let ix = SqliteIndex::create_over(&conn, "x", "h", "v", DIM, Metric::L2, cfg).unwrap();
+    let put = |id: i64, v: &[f32]| {
+        conn.execute(
+            "INSERT INTO h (id, v) VALUES (?1, ?2)",
+            rusqlite::params![id, blob(v)],
+        )
+        .unwrap();
+    };
+    for id in 0..600 {
+        let mut v = vector(id as u64);
+        if id == 7 {
+            v[3] = f32::INFINITY;
+        }
+        put(id, &v);
+    }
+    assert!(ix.seal(&conn).unwrap());
+    for id in 600..900 {
+        let v: Vec<f32> = vector(id as u64).iter().map(|x| x + 5.0).collect();
+        put(id, &v);
+    }
+    assert!(ix.seal(&conn).unwrap());
+    let plan = ix.prepare_merge(&conn, true).unwrap().unwrap();
+    assert!(!plan.shared_codes(), "share {}", plan.mean_share());
+}
+
+/// every row of the inputs deleted: the merge drops them and makes no segment, so there is nothing left for another merge
+#[test]
+fn a_merge_of_deleted_rows_only_makes_no_segment() {
+    for kind in [Kind::Host, Kind::HostCodes] {
+        for mode in [MergeMode::Rebuild, MergeMode::Insert] {
+            let mut w = World::with_mode(kind, 1, mode);
+            for id in 0..600 {
+                w.put(id, id as u64);
+            }
+            assert!(w.ix.seal(&w.conn).unwrap());
+            for id in 0..600 {
+                w.remove(id);
+            }
+            let plan = w.ix.prepare_merge(&w.conn, true).unwrap().unwrap();
+            assert_eq!(plan.outputs(), 0, "{kind:?} {mode:?}");
+            assert!(w.ix.publish_merge(&w.conn, &plan).unwrap());
+            assert_eq!(w.ix.segment_count(&w.conn).unwrap(), 0, "{kind:?} {mode:?}");
+            assert!(w.ix.prepare_merge(&w.conn, true).unwrap().is_none());
+        }
+    }
+}
+
+/// A build from all rows over a host column shares the codes of the largest input and keeps their mean, so that the codes are never held
+/// twice (issue #747). Rows that moved away from that mean send the merge to a read of all rows and new means.
+#[test]
+fn a_build_from_all_rows_shares_the_codes_until_the_mean_moves() {
+    for kind in [Kind::Host, Kind::HostCodes] {
+        let mut w = World::with_mode(kind, 1, MergeMode::Rebuild);
+        for id in 0..600 {
+            w.put(id, id as u64);
+        }
+        assert!(w.ix.seal(&w.conn).unwrap());
+        for id in 600..700 {
+            w.put(id, id as u64);
+        }
+        for id in (0..700).step_by(11) {
+            w.remove(id);
+        }
+        for id in (1..700).step_by(13) {
+            if w.live.contains_key(&id) {
+                w.put(id, id as u64 + 10_000);
+            }
+        }
+        assert!(w.ix.seal(&w.conn).unwrap());
+        let plan = w.ix.prepare_merge(&w.conn, true).unwrap().unwrap();
+        assert!(plan.shared_codes(), "{kind:?}");
+        assert_eq!(plan.inserted(), None);
+        assert!(w.ix.publish_merge(&w.conn, &plan).unwrap());
+        w.check();
+    }
+
+    // the threshold decides: rows around another point, near enough and too far (their share of the spread is about 0.015 and 0.09), and
+    // codes that have no mean are shared however far the rows move
+    for (kind, shift, threshold, shared) in [
+        (Kind::HostCodes, 0.1f32, 0.04, true),
+        (Kind::HostCodes, 0.5, 0.04, false),
+        (Kind::Host, 0.5, 0.0, true),
+    ] {
+        let mut w = World::with_mode(kind, 1, MergeMode::Rebuild);
+        w.ix.set_remean_share(threshold);
+        for id in 0..200 {
+            w.put(id, id as u64);
+        }
+        assert!(w.ix.seal(&w.conn).unwrap());
+        for id in 200..300i64 {
+            let v: Vec<f32> = vector(id as u64).iter().map(|x| x + shift).collect();
+            w.conn
+                .execute(
+                    "INSERT INTO h (id, v) VALUES (?1, ?2)",
+                    rusqlite::params![id, blob(&v)],
+                )
+                .unwrap();
+        }
+        assert!(w.ix.seal(&w.conn).unwrap());
+        let plan = w.ix.prepare_merge(&w.conn, true).unwrap().unwrap();
+        let share = plan.mean_share();
+        assert_eq!(plan.shared_codes(), shared, "{kind:?} {shift}: {share}");
+        assert!(w.ix.publish_merge(&w.conn, &plan).unwrap());
+    }
 }

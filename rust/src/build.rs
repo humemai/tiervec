@@ -1409,6 +1409,77 @@ impl GraphBuilder {
         self.insert_prepared(n, todo, threads, pace, tick)
     }
 
+    /// A build from all rows of `seg` that `hidden` does not mark and of `added`, over the codes of `seg`: its chunks of codes are shared, not
+    /// made again (issue #747), about the mean that they were made with, which the `added` rows are coded about too. The graph is new: every
+    /// row is inserted, those of `seg` first, in its order. The builder is empty, of an `Sq8Sym` build, and `seg` has codes.
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn add_over_codes(
+        &mut self,
+        seg: &Segment,
+        hidden: &[u64],
+        added: &[i64],
+        codes: Vec<i8>,
+        base: Vec<f32>,
+        delta: Vec<f32>,
+        norm: Vec<f32>,
+        threads: usize,
+        pace: &mut Pace,
+        tick: &(dyn Fn(&Pace, usize) -> Result<(), Error> + Sync),
+    ) -> Result<(), Error> {
+        let d = self.dim;
+        let k = added.len();
+        let q = seg.sq8.as_ref().filter(|_| {
+            self.ids.is_empty()
+                && !self.packed
+                && self.precision == BuildPrecision::Sq8Sym
+                && self.p.sq8
+                && codes.len() == k * d
+                && base.len() == k
+                && delta.len() == k
+                && norm.len() == k
+        });
+        let Some(q) = q else {
+            return Err(Error::Argument(
+                "add_over_codes takes an empty Sq8Sym builder, a segment with codes, and the added rows as codes".into(),
+            ));
+        };
+        let live = |r: usize| hidden[r >> 6] >> (r & 63) & 1 == 0;
+        self.codes = q.codes.clone();
+        self.codes.retain_beside(k, live);
+        self.set_mean(q.mean.clone());
+        let all = (0..seg.info().n).filter(|&r| live(r)).count() + k;
+        self.qbase.reserve_exact(all);
+        self.qdelta.reserve_exact(all);
+        self.qnorm.reserve_exact(all);
+        let ids: Vec<i64> = (0..seg.info().n)
+            .filter(|&r| live(r))
+            .map(|r| {
+                self.qbase.push(q.base[r]);
+                self.qdelta.push(q.delta[r]);
+                self.qnorm.push(q.norm[r]);
+                seg.ids[r]
+            })
+            .collect();
+        // the array of the added rows becomes chunks as it goes, not a second array beside it
+        self.codes.append_vec(codes);
+        self.qbase.extend_from_slice(&base);
+        self.qdelta.extend_from_slice(&delta);
+        self.qnorm.extend_from_slice(&norm);
+        // the builder has the added rows now: the arrays that brought them are not held through the inserts
+        drop((base, delta, norm));
+        self.qsum = self.codes.iter().map(code_sum).collect();
+        let n = ids.len() + k;
+        self.ids.reserve_exact(n);
+        self.links.reserve(n);
+        let mut todo: Vec<(u32, usize)> = Vec::with_capacity(n);
+        for &id in ids.iter().chain(added) {
+            self.ids.push(id);
+            todo.push(self.register_row());
+        }
+        self.insert_prepared(n, todo, threads, pace, tick)
+    }
+
     /// `add_many_codes` for a `new_packed` builder that is empty: the rows of `ids` as `rows` holds them, taken over, not copied
     pub(crate) fn add_many_packed(
         &mut self,

@@ -1292,13 +1292,14 @@ mod unit {
         // the main thread holds the gate, so the pass starts and cannot sweep a list before the stop
         let held = gate.main();
         let bg = sweeper(dk, &p, &gate, &stop, &sw);
-        while gate.json().contains("\"refused_tries\":0,") {
+        while !bg.is_finished() && gate.json().contains("\"refused_tries\":0,") {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         stop.store(true, Ordering::Release);
         sweep_ended(bg.join(), &sw).unwrap();
         drop(held);
         assert_eq!(sw.passes.load(Ordering::Relaxed), 0);
+        let _ = std::fs::remove_file(p);
     }
 
     #[test]
@@ -1314,5 +1315,6 @@ mod unit {
         let bg = sweeper(dk, &p, &gate, &stop, &sw);
         let err = sweep_ended(bg.join(), &sw).unwrap_err().to_string();
         assert!(err.starts_with("the sweep thread failed: "), "{err}");
+        let _ = std::fs::remove_file(p);
     }
 }

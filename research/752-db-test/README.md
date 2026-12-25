@@ -50,6 +50,7 @@ Against tiervec's native adapter it still lacks: an exact scan of a small allowe
 | Effort | the library driver's own rule and code (`search_effort`): one list for every library (10 to 2000), up to the first effort with recall 0.97 on tuning queries, then bisected to a step of 2%; when none reaches it, the least within 0.002 of the best. The filtered arms choose theirs by the same rule; the rebuild under load keeps the effort of the stream. `vec1`, whose effort is a number of probes, walks its own list |
 | Paced stream (`write` or `aging`) with ten checkpoints, then the work still owed, a save, and a WAL checkpoint | search, add, update, and delete p50, p99, and slowest from the time the operation was due, lowest recall, deleted rows returned, memory, CPU, bytes written |
 | At rest after the stream | resident memory after the allocator gives back what it can |
+| Filtered search by the database alone (`exact`), beside the engines' own ways | SQL picks the owner's rows through the index on `items(owner)`, their fp32 vectors are compared with the query, all of them: no effort, recall 1, the same code for every engine and `none`. Not measured above 150,000 allowed rows (`skipped`). Outside the timed stream |
 | Filtered search at the first and last checkpoint | top 10 among the rows of one owner (about 1%, 10%, and 50% of rows), recall against the exact answer over the allowed live rows, p50 and p99 |
 | Size | every file in the database's directory |
 | Rebuild while searches and writes go on | time, memory, search p50 and write waits, recall after |
@@ -94,6 +95,7 @@ The smallest share, so that no engine gets a softer limit than another because i
 | `post` | search wider (twice the rows that hold 10 allowed ones on average), then SQL keeps the allowed ids. Any condition. Filters after the search. | all |
 | `tag` | the engine's own filter inside its search, over the owner it was given at write time. Only a condition known when the row is written. | libraries with `bk_search_filtered` (tiervec, FAISS, DiskANN3: inside the graph walk), tiervec's own way (inside the walk), `vec1` (its meta column) |
 | `set` | SQL lists the allowed ids, the walk takes that list. Any condition. | tiervec's own way only: the C interface has no call for an id list |
+| `exact` | SQL picks the owner's rows through the index on `items(owner)` and compares all their fp32 vectors with the query: no library, no effort, recall 1. | the database, the same for every engine and `none` |
 
 ## Where the comparison could be unfair
 

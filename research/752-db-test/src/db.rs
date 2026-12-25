@@ -1,5 +1,6 @@
 //! The database: the same pragmas, tables and write statements for every engine. The rows are the truth; an index is kept beside them.
 use bakeoff_stream::Res;
+use bakeoff_stream::data::dot;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::{Path, PathBuf};
 
@@ -184,6 +185,47 @@ pub fn allowed(c: &Connection, owner: u32) -> Res<std::collections::HashSet<u64>
     Ok(ids.map(|i| i.map(|i| i as u64)).collect::<Result<_, _>>()?)
 }
 
+/// Above this many allowed rows the database's own exact search is not measured. Above 100,000 with room: a user of 10% of 1,000,000 rows has
+/// about 100,000 to 110,000 of them over the stream, and it is measured at both checkpoints.
+pub const EXACT_MOST_ROWS: i64 = 150_000;
+const EXACT_SQL: &str = "SELECT id, v FROM items WHERE owner = ?1";
+
+pub fn owned_rows(c: &Connection, owner: u32) -> Res<i64> {
+    let mut s = c.prepare_cached("SELECT count(*) FROM items WHERE owner = ?1")?;
+    Ok(s.query_row([owner], |r| r.get(0))?)
+}
+
+/// The filtered search a database can do with no index library: SQL picks the allowed rows through `items_owner`, and their fp32 vectors are
+/// compared with the query, all of them, with the distance code of the exact answers. The ids of the `k` nearest, nearest first.
+pub fn exact_allowed(c: &Connection, q: &[f32], k: usize, owner: u32, l2: bool) -> Res<Vec<u64>> {
+    let mut s = c.prepare_cached(EXACT_SQL)?;
+    let mut rows = s.query([owner])?;
+    let mut top: Vec<(f32, u64)> = Vec::with_capacity(k + 1);
+    let mut v = vec![0f32; q.len()];
+    while let Some(r) = rows.next()? {
+        let id = r.get::<_, i64>(0)? as u64;
+        let (chunks, rest) = r.get_ref(1)?.as_blob()?.as_chunks::<4>();
+        if chunks.len() != v.len() || !rest.is_empty() {
+            return Err("a vector of another length".into());
+        }
+        for (x, b) in v.iter_mut().zip(chunks) {
+            *x = f32::from_le_bytes(*b);
+        }
+        // the query's length is the same for every row: cosine needs the row's only
+        let score = if l2 {
+            2.0 * dot(q, &v) - dot(&v, &v)
+        } else {
+            dot(q, &v) / dot(&v, &v).sqrt().max(1e-20)
+        };
+        if top.len() < k || score > top[k - 1].0 {
+            let at = top.partition_point(|b| b.0 >= score);
+            top.insert(at, (score, id));
+            top.truncate(k);
+        }
+    }
+    Ok(top.into_iter().map(|b| b.1).collect())
+}
+
 /// Post-filtering: of `ids` (nearest first), the ones the condition allows, the first `k`.
 pub fn keep_allowed(c: &Connection, ids: &[u64], owner: u32, k: usize) -> Res<Vec<u64>> {
     let list = serde_json::to_string(ids)?;
@@ -215,4 +257,62 @@ pub fn rolled_back(
         .and_then(|()| inside());
     c.execute_batch("ROLLBACK")?;
     did
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The database's exact filtered search returns the true nearest rows of the owner, in order, and reads them through the owner's index.
+    #[test]
+    fn exact_allowed_is_exact_and_uses_the_owner_index() {
+        let c = Connection::open_in_memory().unwrap();
+        create_schema(&c).unwrap();
+        // fixed pseudo-random numbers
+        let mut x = 0x9e37_79b9_u64;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % 2000) as f32 / 1000.0 - 1.0
+        };
+        let rows: Vec<Vec<f32>> = (0..600)
+            .map(|_| (0..19).map(|_| next()).collect())
+            .collect();
+        for (i, v) in rows.iter().enumerate() {
+            let (id, owner, v) = (i as u64 + 1, (i % 7) as u32, v.clone());
+            apply(&c, &Change::Add { id, owner, v }).unwrap();
+        }
+        let q: Vec<f32> = (0..19).map(|_| next()).collect();
+        for l2 in [false, true] {
+            for owner in 0..7 {
+                let mut all: Vec<(f32, u64)> = (0..600)
+                    .filter(|i| i % 7 == owner as usize)
+                    .map(|i| {
+                        let v = &rows[i];
+                        let s = if l2 {
+                            -q.iter().zip(v).map(|(a, b)| (a - b) * (a - b)).sum::<f32>()
+                        } else {
+                            dot(&q, v) / dot(v, v).sqrt()
+                        };
+                        (s, i as u64 + 1)
+                    })
+                    .collect();
+                all.sort_by(|a, b| b.0.total_cmp(&a.0));
+                let want: Vec<u64> = all.iter().take(10).map(|a| a.1).collect();
+                assert_eq!(
+                    exact_allowed(&c, &q, 10, owner, l2).unwrap(),
+                    want,
+                    "{l2} {owner}"
+                );
+                assert_eq!(owned_rows(&c, owner).unwrap(), all.len() as i64);
+            }
+        }
+        let plan: String = c
+            .query_row(&format!("EXPLAIN QUERY PLAN {EXACT_SQL}"), [0], |r| {
+                r.get(3)
+            })
+            .unwrap();
+        assert!(plan.contains("items_owner"), "{plan}");
+    }
 }

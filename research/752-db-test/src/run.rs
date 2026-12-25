@@ -13,6 +13,7 @@ use bakeoff_stream::data::{Bin, K, NCK, Op, Workload, read_queries};
 use bakeoff_stream::filter::{Answers, read_truth_filter, user_of};
 use bakeoff_stream::pace::Pacer;
 use bakeoff_stream::score::{EFFORT_STEP, Lat, meets_limits, pct, recall, search_effort};
+use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
@@ -333,6 +334,9 @@ struct Filtered {
     qs: Vec<Vec<f32>>,
     /// (size, filter, effort, recall on the tuning queries)
     arms: Vec<(usize, Filter, f64, f64)>,
+    /// a reader of the database, for its own exact search, and whether the metric is L2
+    db: Connection,
+    l2: bool,
 }
 impl Filtered {
     fn at(&self, e: &mut dyn Engine, truth: &Answers, ck: usize) -> Res<Vec<Value>> {
@@ -345,6 +349,22 @@ impl Filtered {
                 e.search_filtered(&self.qs[q], K, effort, user_of(z, q), share(z), how)
             })?;
             out.push(json!({"ckpt": ck, "allowed_share": share(z), "filter": how.name(), "effort": effort, "recall": r,
+                            "returned_per_search": returned as f64 / NCK as f64, "p50_us": pct(&mut lat, 0.5), "p99_us": pct(&mut lat, 0.99)}));
+        }
+        // no engine in it, the same for every engine: what the database does by itself with its index on the owner. Outside the timed stream
+        for z in FILTER_SIZES {
+            let mut most = 0;
+            for q in 0..NCK {
+                most = most.max(db::owned_rows(&self.db, user_of(z, q))?);
+            }
+            if most > db::EXACT_MOST_ROWS {
+                out.push(json!({"ckpt": ck, "allowed_share": share(z), "filter": "exact", "skipped": "too many rows", "rows": most}));
+                continue;
+            }
+            let (r, mut lat, returned) = measure(NCK, &truth[z], |q| {
+                db::exact_allowed(&self.db, &self.qs[q], K, user_of(z, q), self.l2)
+            })?;
+            out.push(json!({"ckpt": ck, "allowed_share": share(z), "filter": "exact", "rows": most, "recall": r,
                             "returned_per_search": returned as f64 / NCK as f64, "p50_us": pct(&mut lat, 0.5), "p99_us": pct(&mut lat, 0.99)}));
         }
         Ok(out)
@@ -606,6 +626,8 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let mut filtered = Filtered {
         qs: qs[..NCK].to_vec(),
         arms: Vec::new(),
+        db: db::open(&db::file(&cfg.dir), cfg.sync, false)?,
+        l2,
     };
     if !aging {
         let by_size: Vec<Vec<Vec<u32>>> = serde_json::from_value(tune_json["filtered"].clone())?;

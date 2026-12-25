@@ -20,7 +20,7 @@
 #   summary            one table for each size, test, host, and core type; also reads peers/<host>/, the results folder of the other host
 # Nothing is refused for other programs: load.tsv keeps what ran beside each run, env.txt the quota and the KIT_ overrides. A label with a counted
 # run (RAN) made with the present pins is never run again. A run that was killed or stopped from outside writes no RAN: run the label again.
-# A crash of the program is the library's result: it is counted and not repeated.
+# A crash of the program, or a kill by the claim's memory limit, is the library's result: it is counted and not repeated.
 # Results: results/$OUT/{result.jsonl, console.txt, env.txt, load.tsv, LINE, HOST, RAN}. Exit: 0 ran, 2 usage, SHA256SUMS, or a bad list, 3 the
 # program failed, 4 precondition (run it again), 5 cpus.
 # shellcheck disable=SC2154 # names with a lower-case part (MEM_rehearsal, REHEARSAL_N_100k, ...) come from config.env
@@ -119,7 +119,10 @@ dropped=" "
 read_dropped() {
     local n
     dropped=" "
-    [ -f dropped-100k.txt ] || return 0
+    if [ ! -f dropped-100k.txt ]; then
+        [ "${KIT_1M_EARLY:-}" = 1 ] || refuse "no dropped-100k.txt: write the names that summary lists as dropped at 100k (an empty file for none); for 1m runs that start before 100k has its result, KIT_1M_EARLY=1" 2
+        return 0
+    fi
     while IFS= read -r n || [ -n "$n" ]; do
         case "$n" in '' | '#'*) continue ;; esac
         [[ " ${NAMES[*]} " == *" $n "* && "$n" != *b200 ]] || refuse "dropped-100k.txt: no name $n at 100k" 2
@@ -242,11 +245,20 @@ timed() { # line name params threads seed mix n ops pool queries truth : a count
     local said; said=$(stat -c %s "$R/console.txt" 2> /dev/null || echo 0) # this attempt's output starts here
     held() { echo "quota $1: $(grep -E '^(nr_periods|nr_throttled|throttled_usec) ' "$cg/cpu.stat" 2> /dev/null | tr '\n' ' ')" >> "$R/env.txt"; }
     held "before the run"; a="$(snap)"
+    events() { awk -v k="$1" '$1==k{n=$2} END{print n+0}' "$cg/memory.events" 2> /dev/null || echo 0; }
+    local oom kills; oom="$(events oom)"; kills="$(events oom_kill)"
+    # after an out-of-memory kill the service manager stops the whole job (SIGTERM): caught, so that the run is still recorded. A trapped signal is
+    # not ignored by the programs started here, and a stop from outside still ends them
+    trap : TERM
     LABEL="$OUT" run_one "$@" "$R/result.jsonl" --cpus "$allowed" "${EXTRA[@]}" 9>&- || rc=$?
     b="$(snap)"; held "after the run"; kill "$mon" 2> /dev/null || true; wait "$mon" 2> /dev/null || true
     echo "other cores during the run: mean $(other_cores "$a" "$b"), loadavg after $(cat /proc/loadavg)" >> "$R/env.txt"
     echo "driver exit $rc; memory.events: $(tr '\n' ' ' < "$cg/memory.events" 2> /dev/null)" >> "$R/env.txt"
-    case "$rc" in 129 | 130 | 137 | 143) fail "$s: killed from outside (a stop, or the claim's memory): not counted, run it again" 4 ;; 2) fail "$s: the driver refused its arguments: not counted" 4 ;; esac
+    # the run's own limit reached (oom) and a process killed for it (oom_kill): the library's own failure. A kill because the host ran out of memory
+    # raises oom_kill alone, and is a kill from outside
+    if [ "$(events oom)" -gt "$oom" ] && [ "$(events oom_kill)" -gt "$kills" ]; then echo "killed by the memory limit" > "$R/RAN"; fail "$s: killed by the memory limit (exit $rc): its own failure, counted"; fi
+    trap - TERM
+    case "$rc" in 129 | 130 | 137 | 143) fail "$s: killed from outside (a stop, or the host's memory): not counted, run it again" 4 ;; 2) fail "$s: the driver refused its arguments: not counted" 4 ;; esac
     if [ "$rc" != 0 ] && tail -c "+$((said + 1))" "$R/console.txt" | grep -E 'No space left on device|Disk quota exceeded|Input/output error' > /dev/null; then fail "$s: the disk failed, not the library: not counted, run it again" 4; fi
     if [ "$rc" != 0 ] || [ "$(wc -l < "$R/result.jsonl")" != 1 ]; then echo "program failed" > "$R/RAN"; fail "$s: no result row (exit $rc)"; fi
     ! deleted_back "$R/result.jsonl" || { echo "a deleted row came back" > "$R/RAN"; fail "$s: a deleted row came back"; }
@@ -389,7 +401,7 @@ case "$KIND_OF_OUT" in
         for v in "${two[@]}"; do printf '%s\t0.97\t1.0\t1.0\t10\t100\n' "$v"; done > "$d/kit/tiervec-1m.tsv"
         (cd "$d/kit" && sha256sum README.txt config.env run_ab.sh data.py order.py pick.py pins.sh settings.tsv summary.py > SHA256SUMS)
         first="$REHEARSAL_FIRST_ROW"; end=$((first + REHEARSAL_ROWS))
-        under=(env "KIT_WORK=$d/work" KIT_ANY_MEM=1 KIT_ANY_CPUS=1 "KIT_PICK_HOST=$HOST_LABEL" "KIT_HOST_100k=$HOST_LABEL" "KIT_HOST_1m=$HOST_LABEL"
+        under=(env "KIT_WORK=$d/work" KIT_ANY_MEM=1 KIT_ANY_CPUS=1 "KIT_PICK_HOST=$HOST_LABEL" KIT_1M_EARLY=1 "KIT_HOST_100k=$HOST_LABEL" "KIT_HOST_1m=$HOST_LABEL"
             "KIT_NEW_START=$first" "KIT_NEW_ROWS=$REHEARSAL_ROWS" "KIT_USED_RANGES=$end:$((end + 1))"
             "KIT_SCORED_FIRST=$DEV_SCORED_FIRST" "KIT_EFFORT_FIRST=$DEV_EFFORT_FIRST" KIT_USED_QUERIES=0:500
             "KIT_TUNE_N=$REHEARSAL_TUNE_N" "KIT_N_100k=$REHEARSAL_N_100k" "KIT_AGING_OPS_100k=$REHEARSAL_AGING_OPS_100k" "KIT_SETTLE_100k=$REHEARSAL_SETTLE_100k"
@@ -592,7 +604,6 @@ case "$KIND_OF_OUT" in
         pins > "$R/PINS"; cat "$R/picked.tsv" ;;
     pick-1m)
         picked_is_current || refuse "run OUT=pick first"
-        ! compgen -G "$HERE/results/*-1m-aging-*/RAN" > /dev/null || ! chosen_is_current || refuse "1m runs went on with this choice: it does not move"
         read_dropped
         : > "$R/pairs.tsv"
         for n in "${NAMES[@]}"; do
@@ -603,7 +614,16 @@ case "$KIND_OF_OUT" in
                 [ -f "$d/RAN" ] && [ "$(cat "$d/LINE")" = "${LINE[$x]} $(sizes 1m)" ] || refuse "$x-1m-write-p-r1 has no run with the present pins"
             done
         done
-        uv run --no-project python -I -B "$HERE/pick.py" between "$R/pairs.tsv" "$HERE/results" "$R/chosen.tsv" 2>&1 | tee -a "$R/console.txt" || fail pick-1m
+        uv run --no-project python -I -B "$HERE/pick.py" between "$R/pairs.tsv" "$HERE/results" "$R/chosen.new" 2>&1 | tee -a "$R/console.txt" || fail pick-1m
+        # run again, it may add a pair; a choice that 1m runs may have gone on with does not move, and one for a pair now left out stays
+        if chosen_is_current; then
+            while IFS=$'\t' read -r lib name; do
+                new="$(awk -F'\t' -v l="$lib" '$1==l{print $2}' "$R/chosen.new")"
+                [ -n "$new" ] || printf '%s\t%s\n' "$lib" "$name" >> "$R/chosen.new"
+                [ -z "$new" ] || [ "$new" = "$name" ] || refuse "pick-1m: the choice of $lib would change from $name to $new: it does not move"
+            done < "$R/chosen.tsv"
+        fi
+        mv "$R/chosen.new" "$R/chosen.tsv"
         pins > "$R/PINS" ;;
     smoke)
         [ -x "$D" ] || refuse "run OUT=build first"
@@ -644,10 +664,14 @@ case "$KIND_OF_OUT" in
         base=(); extra=(); use=()
         for n in "${NAMES[@]}"; do if [[ "$n" == *b200 ]]; then extra+=("$n"); else base+=("$n"); fi; done
         for l in "${!CHOSEN[@]}"; do use+=("$l=${CHOSEN[$l]}"); done
-        read_dropped
+        has_1m=""
+        for block in $PLAN; do [[ "$block" != "$HOST_LABEL":*:1m-* ]] || has_1m=1; done
+        [ -z "$has_1m" ] || read_dropped
         kept_extra=() # the b200 forms run at 1m only: none of a name that 100k dropped
         for n in "${extra[@]}"; do [[ "$dropped" == *" ${n%b200} "* ]] || kept_extra+=("$n"); done
         extra=("${kept_extra[@]}")
+        {
+        if [ -n "$has_1m" ]; then left="${dropped# }"; left="${left% }"; echo "1m: left out as dropped at 100k: ${left:-none}"; fi
         for block in $PLAN; do
             IFS=: read -r host core lanes what <<< "$block"
             [ "$host" = "$HOST_LABEL" ] || continue
@@ -657,13 +681,13 @@ case "$KIND_OF_OUT" in
             [[ "$what" != 1m-* ]] || args+=(--use "$(IFS=,; echo "${use[*]}")")
             size="${what%-*}"; mix="${what#*-}"; e="ECPU_${size}_$mix"; m="MEM_${size}_$mix"; x="EXPECT_${size}_$mix"
             echo "claim of each run of $what: cpu $CLAIM_CPU, expect_cpu ${!e}, core_type $(type_word "$core"), memory_gb ${!m}, expect_gb ${!x}"
-            for n in "${names[@]}"; do o="${m}_$n"; [[ ! "$o" =~ ^[A-Za-z0-9_]+$ || -z "${!o:-}" ]] || echo "except $n: memory_gb ${!o}"; done
             tm="MEM_truth_$size"; tx="EXPECT_truth_$size"; [ "$mix" != aging ] || { tm="MEM_truth_aging_$size"; tx="EXPECT_truth_aging_$size"; }
             echo "claim of $([ "$mix" = aging ] && echo "truth-aging-$size" || echo "truth-$size"): cpu 4, memory_gb ${!tm}, expect_gb ${!tx}"
             v="AGING_LONG_OPS_$size"
             [ "$mix" != aging ] || [ -z "${!v:-}" ] || echo "only for a name that summary says needs the long run: truth-aginglong-$size (the claim of truth-aging-$size), then <name>-$size-aginglong-$core-r1 (the claim of a $what run)"
             uv run --no-project python -I -B "$HERE/order.py" "${args[@]}" "$lanes" "$what" "$core" "${names[@]}" || fail order
-        done | tee "$R/order.txt"
+        done
+        } | tee "$R/order.txt"
         [ -s "$R/order.txt" ] || refuse "PLAN has no block for host $HOST_LABEL" 2
         [ "${#extra[@]}" = 0 ] || [ "${#CHOSEN[@]}" != 0 ] || echo "1m: ${extra[*]} run round 1 of the write test beside their base setting; then OUT=pick-1m, and OUT=order again. Until then no other 1m run of these libraries starts." | tee -a "$R/order.txt" ;;
     summary)
@@ -705,7 +729,6 @@ case "$KIND_OF_OUT" in
         fi
         data_checked && [ -s "$t" ] && [ -s "$p" ] || refuse "no truth file: run OUT=truth-$size, OUT=truth-aging-$size, or OUT=truth-aginglong-$size"
         v="MEM_${size}_${mix%long}"; w="EXPECT_${size}_${mix%long}" # the long aging run claims what the aging run does
-        o="${v}_${s%b200}"; [[ ! "$o" =~ ^[A-Za-z0-9_]+$ || -z "${!o:-}" ]] || v="$o" # a library with a memory_gb of its own (config.env)
         claim "$CLAIM_CPU" "$core" "${!v}" "${!w}"
         timed "${LINE[$s]} $(sizes "$size" "$mix")" "$s" "${PARAMS[$s]}" "$THREADS" "$SEED" "${mix%long}" "$N" "$ops" "$p" "$QUERIES_SOURCE" "$t" ;;
 esac

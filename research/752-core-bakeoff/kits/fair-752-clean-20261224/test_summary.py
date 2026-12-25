@@ -4,6 +4,7 @@
 
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -114,7 +115,7 @@ def test_lead_fails_a_limit():
     out = part(say(cases), "### Places in the database test from 100k")
     show("the lead fails a limit", out)
     assert "Not in the order: tiervec: does not meet every limit." in out
-    assert "**The lead fails a limit.**" in out and "Places (both views): tiervec-a, faiss." in out
+    assert "**The lead fails a limit.**" in out and "**Places: tiervec-a, faiss.**" in out
 
 
 def test_dropped_at_100k_with_1m_rows():
@@ -129,7 +130,7 @@ def test_dropped_at_100k_with_1m_rows():
     assert "| vsag | dropped at 100k: shown, in no ranking |" in part(out, "### Drop rule at 1m")
     assert "| faiss | stays |" in part(out, "### Drop rule at 1m"), "a candidate dropped at 100k drops nobody at 1m"
     places = part(out, "### Places in the database test from 1m")
-    assert "Not in the order: vsag (dropped at 100k)." in places and "Places (both views): faiss, tiervec." in places
+    assert "Not in the order: vsag (dropped at 100k)." in places and "**Places: faiss, tiervec.**" in places
     assert "Dropped at 100k, one a line in `dropped-100k.txt` once this is final: vsag." in out and "**Not final**" not in places
     assert "- vsag: dropped at 100k, no more runs asked" in out and "vsag (dropped at 100k) |" in part(out, "### Memory at 1m")
 
@@ -139,7 +140,7 @@ def test_missing_aging_run():
     out = part(say(cases), "### Places in the database test from 100k")
     show("a missing aging run", out)
     assert "**Not final**, nothing is picked from an unfinished step: runs are due for vsag." in out
-    assert "vsag: waits: no aging run." in out and "Places (both views): tiervec, faiss." in out
+    assert "vsag: waits: no aging run." in out and "**Places: tiervec, faiss.**" in out
 
 
 def test_1m_is_not_final_while_100k_runs_are_due():
@@ -154,7 +155,7 @@ def test_kept_vectors_change_the_places():
     out = say(cases)
     places = part(out, "### Places in the database test from 100k")
     show("kept vectors: the two views", part(out, "### Memory at 100k") + places)
-    assert "**The two views differ.** Without the kept vectors: rabitq, faiss, tiervec. With them: faiss, tiervec, rabitq." in places
+    assert "**Places: faiss, tiervec, rabitq.**" in places and "would be: rabitq, faiss, tiervec." in places
 
 
 def test_memory_and_save():
@@ -162,23 +163,46 @@ def test_memory_and_save():
     out = say(cases)
     show("memory, save, and open", part(out, "### Memory at 100k") + part(out, "### Save and open at 100k"))
     assert "| tiervec | 500 | 500 | 500 | 1000 | 500 | 0 |" in out
-    assert "| tiervec | 1.5 | 5.0 | 6.0 | not measured by the driver |" in out
+    assert "| tiervec | 1.5 | 5.0 | 6.0 | measured in the database test |" in out
     assert "| diskann3 | cannot save | cannot save | cannot save | cannot save |" in out
 
 
-def test_own_memory_limit_of_one_library():
-    env = {"MEM_1m_aging": "5", "MEM_1m_aging_rabitq": "8"}
-    got = summary.os.environ.copy()
-    summary.os.environ.update(env)
-    try:
-        read = summary.as_table_claim("rabitq", f"memory.max {8 * 2**30}, memory_gb 8, expect_gb 3", "1m", "aging")
-        assert read == f"memory.max {5 * 2**30}, memory_gb 5, expect_gb 3", read
-        assert summary.as_table_claim("faiss", "memory_gb 8", "1m", "aging") == "memory_gb 8"  # not its limit: stays apart
-        assert summary.as_table_claim("rabitq", "memory_gb 8.0, expect_gb 3", "1m", "aging") == "memory_gb 5, expect_gb 3"
-        assert summary.as_table_claim("faiss", "memory_gb 5.0, expect_gb 3", "1m", "aging") == "memory_gb 5, expect_gb 3"
-    finally:
-        summary.os.environ.clear()
-        summary.os.environ.update(got)
+def timed_run(oom, oom_kill, rc, stop=False):
+    """timed() of run_ab.sh, its own text, around a made-up run that raises memory.events by these counts and ends with rc. Returns (exit, RAN)."""
+    function = re.search(r"^timed\(\) \{.*?^\}$", (HERE / "run_ab.sh").read_text(), re.M | re.S).group(0)
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        (d / "cg").mkdir()
+        (d / "cg" / "memory.events").write_text("low 0\nhigh 0\nmax 0\noom 1\noom_kill 1\n")  # counts from before the run do not count
+        (d / "run.sh").write_text(f"""set -euo pipefail
+R={tmp} cg={tmp}/cg OUT=x HOST_LABEL=h DRIVER_SHA=d ADAPTERS_SHA=a allowed=0 CORE=p WORK={tmp} D=/dev/null EXTRA=()
+refuse() {{ echo "$1" >&2; exit "${{2:-4}}"; }}
+fail() {{ refuse "$1" "${{2:-3}}"; }}
+so_of() {{ echo /dev/null; }}; in_work() {{ :; }}; watch_load() {{ :; }}; snap() {{ :; }}; other_cores() {{ :; }}; deleted_back() {{ return 1; }}
+run_one() {{
+    printf 'oom %s\\noom_kill %s\\n' {1 + oom} {1 + oom_kill} > {tmp}/cg/memory.events
+    {'kill -TERM $$' if stop else ':'}
+    echo '{{}}' >> {tmp}/result.jsonl
+    return {rc}
+}}
+{function}
+timed line name params 2
+""")
+        done = subprocess.run(["bash", str(d / "run.sh")], capture_output=True, text=True)
+        ran = (d / "RAN").read_text().strip() if (d / "RAN").exists() else None
+        return done.returncode, ran
+
+
+def test_memory_kill():
+    killed = "killed by the memory limit"
+    assert timed_run(1, 1, 137) == (3, killed), timed_run(1, 1, 137)  # the library's own failure, like a crash
+    # the service manager stops the whole job after an out-of-memory kill: the script still writes RAN
+    assert timed_run(1, 1, 143, stop=True) == (3, killed), timed_run(1, 1, 143, stop=True)
+    assert timed_run(0, 0, 137) == (4, None), "killed from outside: not counted"
+    assert timed_run(0, 1, 137) == (4, None), "the host ran out of memory, the run's own limit was not reached: not counted"
+    assert timed_run(0, 0, 143, stop=True) == (4, None), "a stop: not counted"
+    assert timed_run(0, 0, 0) == (0, "result")
+    assert timed_run(0, 0, 1) == (3, "program failed")
 
 
 for name, test in list(globals().items()):

@@ -200,30 +200,10 @@ def run_env(env):
     return (res[-1] if res else "not recorded", delta("nr_throttled"), None if usec is None else usec / 1e6, float(others[-1]) if others else None)
 
 
-def as_table_claim(name, resources, size, test):
-    """A library with a memory_gb of its own (config.env MEM_<size>_<test>_<library>) is read as the table's, so that the rest is compared."""
-    test = "aging" if test == "aginglong" else test
-    table_gb, own_gb = os.environ.get(f"MEM_{size.removesuffix('long')}_{test}"), os.environ.get(f"MEM_{size.removesuffix('long')}_{test}_{base_name(name)}")
-    if not table_gb:
-        return resources
-    own, table_ = float(own_gb or table_gb), float(table_gb)
-
-    # the claim may write 8 or 8.0: every run's figure is put in one form, and the library's own limit is read as the table's
-    def one_form(m):
-        return f"memory_gb {table_ if float(m[1]) == own else float(m[1]):g}"
-
-    resources = re.sub(r"memory_gb ([0-9]+(?:\.[0-9]+)?)", one_form, resources)
-    return resources.replace(f"memory.max {int(own * 2**30)},", f"memory.max {int(table_ * 2**30)},")
-
-
-def neighbourhood(cells, names, size, test):
+def neighbourhood(cells, names):
     """Whether the runs of a table had the same resources, and what each one ran into."""
     runs = {label: v for n in names if n in cells for label, v in cells[n]["env"].items()}
-    kinds = sorted({as_table_claim(n, v[0], size, test) for n in names if n in cells for v in cells[n]["env"].values()})
-    for n in names:
-        key = f"MEM_{size.removesuffix('long')}_{'aging' if test == 'aginglong' else test}_{base_name(n)}"
-        if n in cells and os.environ.get(key):
-            print(f"{n}'s runs have a memory limit of {os.environ[key]} GiB of their own (README.txt, equal resources).\n")
+    kinds = sorted({v[0] for v in runs.values()})
     if len(kinds) == 1 and "not recorded" not in kinds:
         print(f"Equal resources: **yes**, all {len(runs)} runs had {kinds[0]}.\n")
     else:
@@ -308,7 +288,7 @@ def table(cells, names, rows, counts_too=True, gone=()):
     if counts_too:
         print("| runs (all count) | " + " | ".join(str(counts[n]) for n in shown) + " |")
         print("| stopped early (not in the medians) | " + " | ".join(str(cells[n]["stopped"]) for n in shown) + " |")
-        print("| crashed or returned a deleted row | " + " | ".join(str(len(cells[n]["failed"])) for n in shown) + " |")
+        print("| crashed, killed by the memory limit, or returned a deleted row | " + " | ".join(str(len(cells[n]["failed"])) for n in shown) + " |")
         print("| runs with cleanup not finished | " + " | ".join(str(sum(unfinished(r) for r in cells[n]["runs"])) for n in shown) + " |")
         print("| runs that met the limits | " + " | ".join(f"{sum(met_limits(r) for r in cells[n]['runs'])} of {counts[n]}" for n in shown) + " |")
         print("| runs that missed the recall target of the effort rule | " + " | ".join(str(sum(missed_target(r) for r in cells[n]["runs"])) for n in shown) + " |")
@@ -445,9 +425,9 @@ ORDER_RULE = (
     "or at 100k (the lead stays while it meets the limits), ordered by the geometric mean of three equal "
     "parts, the smaller the better. Search time: the geometric mean of the write test's back-to-back search p50 and the aging test's search p50 inside the "
     "stream. CPU: the geometric mean of the CPU per 1,000 operations of both tests. Peak memory: the highest of normal use after aging, build peak, and aging "
-    "peak. For each place all candidates within 10% of the best one left count as equal, and the one with the lowest peak memory gets it. At most two are "
-    "versions of tiervec. The lead and the first other library always have a place while they meet the limits. 100k fills 4 places, 1m fills 3. The order is "
-    "made without and with the vectors that a library makes its caller keep (added to the peak memory)."
+    "peak. A database that uses a library has to hold the vectors that the library makes its caller keep, so they are added to the peak memory, and that view "
+    "decides the places; the view without them is printed for information. For each place all candidates within 10% of the best one left count as equal, and the one with the lowest peak memory gets it. At most two are "
+    "versions of tiervec. The lead and the first other library always have a place while they meet the limits. 100k fills 4 places, 1m fills 3."
 )
 SAFETY_RULE = (
     "Safety rule of the 1m aging test (4,050,000 operations): a candidate of which at least two of the first three runs are still getting worse at the "
@@ -701,7 +681,7 @@ def save_table(groups, size, names, gone):
         seconds = [r["save_s"] for r in runs if r.get("save_s") is not None]
         cells = [f"{median(seconds):.1f}" if seconds else "not recorded"]
         cells += [f"{median(r[key] for r in runs) / 1e6:.1f}" for key in ("size_after_load", "size_end")]
-        print(f"| {marked(n, gone)} | " + " | ".join(cells) + " | not measured by the driver |")
+        print(f"| {marked(n, gone)} | " + " | ".join(cells) + " | measured in the database test |")
     print()
 
 
@@ -790,7 +770,7 @@ def order_section(groups, size, judgement):
         print(f"**Not final**, nothing is picked from an unfinished step: runs are due for {', '.join(waiting)}.\n")
     scores = [scored(parts, with_kept) for with_kept in (False, True)]
     got = [places(s, count) for s in scores]
-    for title, s, p in zip(("Without the vectors that the caller keeps", "With them"), scores, got):
+    for title, s, p in zip(("With the vectors that the caller keeps (this view decides)", "Without them, for information"), scores[::-1], got[::-1]):
         print(f"{title}:\n")
         print("| candidate | search time (ms) | CPU s per 1,000 operations | peak memory (MiB) | geometric mean | place |\n|---|---|---|---|---|---|")
         at = {n: f"{i} ({why})" for i, (n, why) in enumerate(p, 1)}
@@ -809,11 +789,12 @@ def order_section(groups, size, judgement):
     lead = next((n for n in names if is_lead(n)), None)
     if lead and parts[lead] == "does not meet every limit":
         print("**The lead fails a limit.** Another version replaces it only after fresh runs on rows not used before.\n")
-    a, b = ([n for n, _ in p] for p in got)
-    if a == b:
-        print(f"Places (both views): {', '.join(a) or 'none'}.\n")
+    without, decides = ([n for n, _ in p] for p in got)
+    print(f"**Places: {', '.join(decides) or 'none'}.**\n")
+    if without == decides:
+        print("Without the kept vectors the places are the same.\n")
     else:
-        print(f"**The two views differ.** Without the kept vectors: {', '.join(a) or 'none'}. With them: {', '.join(b) or 'none'}.\n")
+        print(f"For information, without the kept vectors the places would be: {', '.join(without) or 'none'}.\n")
 
 
 def rules(groups, judgement):
@@ -857,12 +838,12 @@ def main():
         table(cells, every, rows_for(test), gone=gone)
         if test != "write":
             by_checkpoint(cells, every, gone)
-            aging_end(cells, every, size, test, core, gone)
+            aging_end(cells, every, size, test, core, gone if settled else ())
         print("Searches inside the paced stream, apart:\n")
         table(cells, every, PACED_ROWS, counts_too=False, gone=gone)
         if test != "aginglong":  # one run each
             repeats(cells, asked(names, chosen, size), rows_for(test), gone if settled else ())
-        neighbourhood(cells, every, size, test)
+        neighbourhood(cells, every)
     rules(groups, judgement)
     overridden = sorted(d.parent.name for d in [*(kit / "results").glob("*-r[1-5]/env.txt"), *(kit / "peers").glob("*/*-r[1-5]/env.txt")] if re.search(r"^KIT overrides: \S", d.read_text(), re.M))
     if overridden:

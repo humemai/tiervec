@@ -130,6 +130,7 @@ def test_dropped_at_100k_with_1m_rows():
     assert "| faiss | stays |" in part(out, "### Drop rule at 1m"), "a candidate dropped at 100k drops nobody at 1m"
     places = part(out, "### Places in the database test from 1m")
     assert "Not in the order: vsag (dropped at 100k)." in places and "Places (both views): faiss, tiervec." in places
+    assert "Dropped at 100k, one a line in `dropped-100k.txt` once this is final: vsag." in out and "**Not final**" not in places
     assert "- vsag: dropped at 100k, no more runs asked" in out and "vsag (dropped at 100k) |" in part(out, "### Memory at 1m")
 
 
@@ -139,6 +140,13 @@ def test_missing_aging_run():
     show("a missing aging run", out)
     assert "**Not final**, nothing is picked from an unfinished step: runs are due for vsag." in out
     assert "vsag: waits: no aging run." in out and "Places (both views): tiervec, faiss." in out
+
+
+def test_1m_is_not_final_while_100k_runs_are_due():
+    cases = {(n, size): both() for n in ("tiervec", "faiss") for size in ("100k", "1m")}
+    cases["faiss", "100k"] = {"write": row()}
+    places = part(say(cases), "### Places in the database test from 1m")
+    assert "**Not final**, nothing is picked from an unfinished step: runs are due for faiss (100k)." in places, places
 
 
 def test_kept_vectors_change_the_places():
@@ -166,6 +174,7 @@ def test_own_memory_limit_of_one_library():
         read = summary.as_table_claim("rabitq", f"memory.max {8 * 2**30}, memory_gb 8, expect_gb 3", "1m", "aging")
         assert read == f"memory.max {5 * 2**30}, memory_gb 5, expect_gb 3", read
         assert summary.as_table_claim("faiss", "memory_gb 8", "1m", "aging") == "memory_gb 8"
+        assert summary.as_table_claim("rabitq", "memory_gb 8.0, expect_gb 3", "1m", "aging") == "memory_gb 5, expect_gb 3"
     finally:
         summary.os.environ.clear()
         summary.os.environ.update(got)

@@ -206,10 +206,10 @@ def as_table_claim(name, resources, size, test):
     table_gb, own_gb = os.environ.get(f"MEM_{size.removesuffix('long')}_{test}"), os.environ.get(f"MEM_{size.removesuffix('long')}_{test}_{base_name(name)}")
     if not (table_gb and own_gb):
         return resources
-    for key, to_bytes in (("memory_gb ", 1), ("memory.max ", 2**30)):
-        own, table_ = (f"{key}{int(float(x) * to_bytes) if to_bytes > 1 else x}" for x in (own_gb, table_gb))
-        resources = re.sub(rf"{re.escape(own)}(?![0-9.])", table_, resources)
-    return resources
+    own, table_ = float(own_gb), float(table_gb)
+    # the claim may write 8 or 8.0: compared as numbers, as claim() in run_ab.sh does
+    resources = re.sub(r"memory_gb ([0-9.]+)", lambda m: f"memory_gb {table_gb}" if float(m[1].rstrip(".")) == own else m[0], resources)
+    return resources.replace(f"memory.max {int(own * 2**30)},", f"memory.max {int(table_ * 2**30)},")
 
 
 def neighbourhood(cells, names, size, test):
@@ -437,7 +437,8 @@ DROP_RULE = (
     "ranking there."
 )
 ORDER_RULE = (
-    "Order for the places of the database test: the candidates that meet every limit in both tests of a size, ordered by the geometric mean of three equal "
+    "Order for the places of the database test: the candidates that meet every limit in both tests of a size and are not dropped by the drop rule, at that size "
+    "or at 100k (the lead stays while it meets the limits), ordered by the geometric mean of three equal "
     "parts, the smaller the better. Search time: the geometric mean of the write test's back-to-back search p50 and the aging test's search p50 inside the "
     "stream. CPU: the geometric mean of the CPU per 1,000 operations of both tests. Peak memory: the highest of normal use after aging, build peak, and aging "
     "peak. For each place all candidates within 10% of the best one left count as equal, and the one with the lowest peak memory gets it. At most two are "
@@ -570,6 +571,7 @@ def asked(names, chosen, size):
 
 
 def better_than_lead(groups, size, names):
+    lead = next((n for n in names if is_lead(n)), "tiervec")  # its b200 form when pick-1m chose that one
     """The other versions that meet every limit and score better than the lead by the pick rule, over the tables of a size that have both."""
     out = []
     for n in names:
@@ -577,8 +579,8 @@ def better_than_lead(groups, size, names):
             continue
         pairs = []
         for (s, test, *_), cells in groups.items():
-            if s == size and test in ("write", "aging") and n in cells and "tiervec" in cells and cells[n]["runs"] and cells["tiervec"]["runs"]:
-                pairs.append((figures(cells[n], test), figures(cells["tiervec"], test)))
+            if s == size and test in ("write", "aging") and n in cells and lead in cells and cells[n]["runs"] and cells[lead]["runs"]:
+                pairs.append((figures(cells[n], test), figures(cells[lead], test)))
 
         def score(f):
             return (f["back-to-back"] * f["CPU"]) ** 0.5
@@ -763,7 +765,8 @@ def not_final(groups, size, names):
     return [n for n in names if any(repeat_state(pooled(groups, size, test, n), rows_for(test))[0] for test in ("write", "aging"))]
 
 
-def order_section(groups, size, here, said, judged, gone, chosen):
+def order_section(groups, size, judgement):
+    here, said, judged, gone = judgement[size]
     names = [n for n in here if n not in said]
     dropped = {n for n, v in judged.items() if "**dropped**" in v[0]}
     parts = order_parts(groups, size, names)
@@ -772,8 +775,12 @@ def order_section(groups, size, here, said, judged, gone, chosen):
             parts[n] = f"dropped at {size} by the drop rule"
     count = PLACES[size]
     print(f"### Places in the database test from {size} ({count} places)\n")
-    waiting = not_final(groups, size, [n for n in names if n not in dropped])
+    # every name, the dropped ones too: the runs still due can change who is dropped
+    waiting = not_final(groups, size, names)
     waiting += [n for n in here if said.get(n) == "waits for pick-1m"]
+    if size != "100k" and "100k" in judgement:  # who is out at 100k decides who is in here
+        at_100k = [n for n in judgement["100k"][0] if n not in judgement["100k"][1]]
+        waiting += [f"{n} (100k)" for n in not_final(groups, "100k", at_100k)]
     if waiting:
         print(f"**Not final**, nothing is picked from an unfinished step: runs are due for {', '.join(waiting)}.\n")
     scores = [scored(parts, with_kept) for with_kept in (False, True)]
@@ -791,6 +798,9 @@ def order_section(groups, size, here, said, judged, gone, chosen):
         print("Not in the order: " + "; ".join(out) + ".\n")
     if any(is_lead(n) for n in dropped) and any(is_lead(n) for n in scores[0]):
         print("The drop rule drops the lead; it stays in the order because it meets the limits and then always has a place.\n")
+    if size == "100k":
+        lost = [n for n in names if n in dropped and not (is_lead(n) and isinstance(parts[n], dict))]
+        print(f"Dropped at 100k, one a line in `dropped-100k.txt` once this is final: {', '.join(lost) or 'none'}.\n")
     lead = next((n for n in names if is_lead(n)), None)
     if lead and parts[lead] == "does not meet every limit":
         print("**The lead fails a limit.** Another version replaces it only after fresh runs on rows not used before.\n")
@@ -801,7 +811,7 @@ def order_section(groups, size, here, said, judged, gone, chosen):
         print(f"**The two views differ.** Without the kept vectors: {', '.join(a) or 'none'}. With them: {', '.join(b) or 'none'}.\n")
 
 
-def rules(groups, names, chosen, judgement):
+def rules(groups, judgement):
     print(f"## Rules\n\n{PICK_RULE}\n\n{DROP_RULE}\n\n{ORDER_RULE}\n\n{SAFETY_RULE}\n")
     for size, (here, said, judged, gone) in judgement.items():
         print(f"## Results of the rules at {size}\n")
@@ -810,13 +820,13 @@ def rules(groups, names, chosen, judgement):
             print(f"| {n} | " + " | ".join(judged[n] if n in judged else (said.get(n, "waits"), "", "")) + " |")
         if missing := no_disk(groups, size):
             print(f"\nNo disk figure (the index cannot be saved): {', '.join(missing)}.")
-        for n in better_than_lead(groups, size, [n for n in here if base_name(n) not in gone]):
+        for n in better_than_lead(groups, size, [n for n in here if n not in said]):
             print(f"\n{n} scores better than the lead at {size} (pick rule). Reported only: it may become the lead after fresh runs on rows not used so far.")
         print()
         memory_table(groups, size, here, gone)
         save_table(groups, size, here, gone)
         if size in PLACES:
-            order_section(groups, size, here, said, judged, gone, chosen)
+            order_section(groups, size, judgement)
 
 
 def main():
@@ -846,7 +856,7 @@ def main():
         if test != "aginglong":  # one run each
             repeats(cells, asked(names, chosen, size), rows_for(test), gone)
         neighbourhood(cells, every, size, test)
-    rules(groups, names, chosen, judgement)
+    rules(groups, judgement)
     overridden = sorted(d.parent.name for d in [*(kit / "results").glob("*-r[1-5]/env.txt"), *(kit / "peers").glob("*/*-r[1-5]/env.txt")] if re.search(r"^KIT overrides: \S", d.read_text(), re.M))
     if overridden:
         print(f"**Runs made with KIT_ overrides, not to be compared:** {', '.join(overridden)}\n")

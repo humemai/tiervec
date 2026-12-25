@@ -2,7 +2,7 @@
 
 --first: names that run in round 1 only. --use: a name that stands for another from round 2 on (and, without --first, from round 1).
 
-A group is the labels that the lanes run at the same time (a lane starts its next one when it is free, so the groups overlap a little). The rounds
+A group is the labels that the lanes run at the same time (a lane starts its next one when it is free, so the groups overlap a little; in 1m-aging no group reaches into the next round). The rounds
 follow one another without a gap, so the lanes stay full; only with --first is round 1 finished before round 2, so that a name can be stopped
 after round 1. The order is improved from a fixed seed by swapping two names
 within a round, until pairs of names meet as evenly as this finds, every name has about as many neighbours, and no name runs beside itself.
@@ -21,7 +21,7 @@ def groups(order, lanes):
 
 def waves(rounds, lanes, apart):
     """The groups of all rounds as one queue; with apart, round 1 by itself and the others as one queue."""
-    queues = [rounds[0] if apart else [], [x for r in rounds[apart:] for x in r]]
+    queues = rounds if apart == "each" else [rounds[0] if apart else [], [x for r in rounds[apart:] for x in r]]
     return [g for q in queues for g in groups(q, lanes)]
 
 
@@ -64,7 +64,7 @@ def main():
         sets[0] = sets[1]
     apart = bool(first)
     if test == "1m-aging":  # the runs of one round side by side: no group reaches into the next round
-        lanes = min(lanes, *map(len, sets))
+        apart = "each"
     everyone = list(dict.fromkeys(n for s in sets for n in s))
     rounds = [[(n, r) for n in rnd.sample(s, len(s))] for r, s in enumerate(sets, 1)]
     best = cost(rounds, lanes, everyone, apart)
@@ -84,7 +84,7 @@ def main():
     hours = EST_HOURS.get(test)
     total = f", {len(every) * hours:.1f} h for the {sum(map(len, rounds))} runs" if hours else ""
     print(f"{test} on {core} cores, {lanes} lanes, in this order (est_hours {hours or 'unknown'} a run{total}):")
-    if apart:
+    if apart is True:
         print(" all of round 1 (labels -r1) before round 2")
     for number, group in enumerate(every, 1):
         print(f"  group {number}: " + " ".join(f"{n}-{test}-{core}-r{r}" for n, r in group))

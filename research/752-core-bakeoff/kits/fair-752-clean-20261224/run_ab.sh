@@ -636,6 +636,7 @@ case "$KIND_OF_OUT" in
                 [[ " ${NAMES[*]} " == *" $n "* && "$n" != *b200 ]] || refuse "dropped-100k.txt: no name $n at 100k" 2
                 dropped+="$n "
             done < dropped-100k.txt
+            [[ "$dropped" != *" tiervec "* ]] || echo "WARNING: dropped-100k.txt has the lead: right only if it fails a limit; a lead that meets the limits keeps its place" | tee -a "$R/console.txt"
         fi
         kept_extra=() # the b200 forms run at 1m only: none of a name that 100k dropped
         for n in "${extra[@]}"; do [[ "$dropped" == *" ${n%b200} "* ]] || kept_extra+=("$n"); done

@@ -63,24 +63,24 @@ The database test of #752 (`research/752-db-test`, its `common` way, a copy of 2
 
 | | `diskann3-store` | `diskann3` |
 | --- | ---: | ---: |
-| lowest recall@10 (10 checkpoints and the load) | 0.973 | 0.974 |
-| search p50 / p99 in the stream, ms | 0.66 / 2.97 | 0.80 / 23.48 |
-| add p50 / p99, ms | 0.26 / 14.12 | 0.31 / 22.33 |
-| update p50 / p99, ms | 0.51 / 3.95 | 1.23 / 42.83 |
-| delete p50 / p99, ms | 0.36 / 17.65 | 1.83 / 48.75 |
-| CPU s per 1,000 operations (whole process) | 0.48 | 0.55 |
+| lowest recall@10 (10 checkpoints and the load) | 0.963 | 0.974 |
+| search p50 / p99 in the stream, ms | 0.60 / 5.70 | 0.80 / 23.48 |
+| add p50 / p99, ms | 0.35 / 19.09 | 0.31 / 22.33 |
+| update p50 / p99, ms | 0.67 / 14.69 | 1.23 / 42.83 |
+| delete p50 / p99, ms | 0.45 / 25.29 | 1.83 / 48.75 |
+| CPU s per 1,000 operations (whole process) | 0.55 | 0.55 |
 | peak anonymous memory in the stream, MiB | 250 | 260 |
-| peak during first build / rebuild under load, MiB | 784 / 1042 | 792 / 1044 |
+| peak during first build / rebuild under load, MiB | 782 / 1042 | 792 / 1044 |
 | bytes written in the stream, kB per changed row | 32.8 | 26.1 |
 | index files after close, MB | 94 | 0 |
-| saves at close (the last 4 kept), s each at most | 0.40 | none |
-| open after a clean close, to first correct search, s | 0.29 | 7.61 |
-| open after `kill -9` (3 kills), s | 0.34 to 0.37 | 6.65 to 10.31 |
+| saves at close (the last 4 kept), s each at most | 0.62 | none |
+| open after a clean close, to first correct search, s | 0.45 | 7.61 |
+| open after `kill -9` (3 kills), s | 0.35 to 0.58 | 6.65 to 10.31 |
 | open source | save+replay | rebuild (the library has no save) |
 | after kills: committed rows wrong / deleted returned | 0 / 0 | 0 / 0 |
-| after kills: rows not found by their own vector | 0 of 701 | 9 of 700 |
+| after kills: rows not found by their own vector | 2 of 899 | 9 of 700 |
 | rolled back change leaves no trace | yes | yes |
-| all limits met in this run | yes | no |
+| all limits met in this run | no | no |
 
 ## The index alone, and what is checked
 

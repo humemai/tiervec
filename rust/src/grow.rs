@@ -706,6 +706,7 @@ impl Segment {
         }
         let mut cache = Decoded(HashMap::new());
         let mut scratch = Scratch::new();
+        scratch.use_insert_width();
         scratch.reserve(end);
         let params = SearchParams::new(ef, ef).compact_ef(ef);
         let mut linked = n;

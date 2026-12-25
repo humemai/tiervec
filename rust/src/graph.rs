@@ -331,8 +331,11 @@ impl Heap {
 type Mark = u16;
 
 /// The working memory of searches: reuse one for one search after another. It belongs to one thread at a time.
-#[derive(Default)]
 pub struct Scratch {
+    /// the research switches of the walk (issue #752)
+    switches: walk::Walk,
+    /// the visited rows under `Walk::hash_seen`
+    seen: walk::Seen,
     /// the walk that saw a row last
     stamp: Vec<Mark>,
     walk: Mark,
@@ -367,7 +370,57 @@ pub struct Scratch {
     record: bool,
 }
 
+impl Default for Scratch {
+    fn default() -> Self {
+        Scratch {
+            switches: walk::walk_default(),
+            seen: Default::default(),
+            stamp: Vec::new(),
+            walk: 0,
+            candidates: Default::default(),
+            results: Default::default(),
+            query: Vec::new(),
+            out: Vec::new(),
+            poll_left: 0,
+            poll_stopped: false,
+            fp32: 0,
+            work: 0,
+            scans: 0,
+            prefetch: None,
+            early_marks: false,
+            pick: Vec::new(),
+            dist: Vec::new(),
+            one_bit: Default::default(),
+            expanded: Vec::new(),
+            record: false,
+        }
+    }
+}
+
 impl Scratch {
+    /// the research switches of the walks on this scratch (issue #752)
+    #[doc(hidden)]
+    pub fn set_walk(&mut self, walk: Walk) {
+        self.switches = walk;
+    }
+
+    /// a growth links rows with `Walk::insert_width`
+    pub(crate) fn use_insert_width(&mut self) {
+        self.switches.width = self.switches.insert_width;
+    }
+
+    /// marks `row` as seen by this walk; false when it was
+    #[inline(always)]
+    fn mark(&mut self, row: usize) -> bool {
+        if self.switches.hash_seen {
+            return self.seen.insert(row as u32);
+        }
+        let mark = &mut self.stamp[row];
+        let new = *mark != self.walk;
+        *mark = self.walk;
+        new
+    }
+
     pub fn new() -> Self {
         Scratch::default()
     }
@@ -446,13 +499,17 @@ impl Scratch {
 
     /// room for walks of graphs of up to `n` rows, for a caller whose graph gains a row at a time (`grow.rs`)
     pub(crate) fn reserve(&mut self, n: usize) {
-        if self.stamp.len() < n {
+        if !self.switches.hash_seen && self.stamp.len() < n {
             self.stamp = vec![0; n];
             self.walk = 0;
         }
     }
 
     fn start_walk(&mut self, n: usize) {
+        if self.switches.hash_seen {
+            self.seen.clear();
+            return;
+        }
         if self.stamp.len() < n {
             self.stamp = vec![0; n];
         }
@@ -477,6 +534,10 @@ impl Scratch {
 }
 
 mod onebit;
+mod walk;
+pub use walk::{Walk, set_walk_default};
+#[cfg(test)]
+mod walk_tests;
 
 /// What the walks of this process did, for the measurements of the feature `walk-count`: rows expanded, 1-bit estimates, 8-bit distances
 /// of layer 0, and distances of the upper layers.
@@ -813,14 +874,25 @@ impl Search<'_> {
         }
     }
 
-    /// Takes the unvisited rows of `list` into `pick`, in list order: asks the context before each, and marks each as seen. True when the
+    /// Appends the unvisited rows of `list` to `pick`, in list order: asks the context before each, and marks each as seen. True when the
     /// context said stop (the rows before that one are in `pick`, and the walk scores them as it did one by one).
     fn gather(&self, s: &mut Scratch, list: &[u32], pick: &mut Vec<u32>) -> bool {
-        pick.clear();
-        if s.early_marks {
+        if s.early_marks && !s.switches.hash_seen {
             for &x in list {
                 prefetch::range(&s.stamp, x as usize, 1);
             }
+        }
+        if s.switches.hash_seen {
+            for &x in list {
+                if !s.seen.insert(x) {
+                    continue;
+                }
+                if self.stop(s, 1) {
+                    return true;
+                }
+                pick.push(x);
+            }
+            return false;
         }
         for &x in list {
             let row = x as usize;
@@ -845,14 +917,17 @@ impl Search<'_> {
         ef: usize,
         budget: usize,
     ) -> (usize, bool) {
-        if self.hidden.is_none() && self.filter.is_none() && ef <= onebit::SORTED_MOST {
-            return self.beam_sorted(s, entry, entry_distance, ef, budget);
+        if self.sorts(s, ef) {
+            return match self.hidden {
+                None => self.beam_sorted(s, entry, entry_distance, ef, budget),
+                Some(_) => self.beam_marked(s, entry, entry_distance, ef, budget),
+            };
         }
         s.candidates.clear();
         s.results.clear();
         let mut exhausted = false;
         let mut visited = 0usize;
-        s.stamp[entry] = s.walk;
+        s.mark(entry);
         s.candidates.push(entry_distance, entry as u32);
         if self.stop(s, 1) {
             return (0, false);
@@ -877,6 +952,7 @@ impl Search<'_> {
             s.expands(c);
             let list = self.seg.links0(c);
             let (mut pick, mut dist) = (std::mem::take(&mut s.pick), std::mem::take(&mut s.dist));
+            pick.clear();
             let stopped = self.gather(s, list, &mut pick);
             visited += pick.len();
             count_walk(0, 1);
@@ -945,25 +1021,36 @@ impl Search<'_> {
         s.results.clear();
         let mut exhausted = false;
         let mut visited = 0usize;
-        s.stamp[entry] = s.walk;
+        s.mark(entry);
         sorted.insert(entry_distance, entry as u32);
         if self.stop(s, 1) {
             s.one_bit = lists;
             s.out.clear();
             return (0, false);
         }
-        while let Some(c) = sorted.pop() {
+        let width = usize::from(s.switches.width.max(1));
+        while let Some(first) = sorted.pop() {
             if budget > 0 && visited > budget {
                 exhausted = true;
                 break;
             }
-            let c = c as usize;
-            s.expands(c);
-            let list = self.seg.links0(c);
             let (mut pick, mut dist) = (std::mem::take(&mut s.pick), std::mem::take(&mut s.dist));
-            let stopped = self.gather(s, list, &mut pick);
+            pick.clear();
+            let (mut c, mut taken, mut stopped) = (first as usize, 1, false);
+            loop {
+                s.expands(c);
+                count_walk(0, 1);
+                if s.switches.early_links {
+                    self.ask_links(sorted.peek_two().0, None);
+                }
+                stopped |= self.gather(s, self.seg.links0(c), &mut pick);
+                if stopped || taken >= width {
+                    break;
+                }
+                let Some(next) = sorted.pop() else { break };
+                (c, taken) = (next as usize, taken + 1);
+            }
             visited += pick.len();
-            count_walk(0, 1);
             count_walk(2, pick.len());
             self.score_rows(&s.query, &pick, &mut dist);
             for (&x, &d) in pick.iter().zip(&dist) {
@@ -995,11 +1082,14 @@ impl Search<'_> {
         budget: usize,
         below: f64,
     ) -> Option<usize> {
+        if s.switches.open_sorted && self.sorts(s, ef) {
+            return self.walk_first_marked(s, entry, entry_distance, ef, budget, below);
+        }
         s.candidates.clear();
         s.results.clear();
         let mut calls = ef.saturating_mul(WALK_FIRST);
         let (mut visited, mut asked) = (0usize, 1usize);
-        s.stamp[entry] = s.walk;
+        s.mark(entry);
         s.candidates.push(entry_distance, entry as u32);
         if self.stop(s, 1) {
             return None;
@@ -1033,6 +1123,7 @@ impl Search<'_> {
             s.expands(c);
             let list = self.seg.links0(c);
             let (mut pick, mut dist) = (std::mem::take(&mut s.pick), std::mem::take(&mut s.dist));
+            pick.clear();
             let stopped = self.gather(s, list, &mut pick);
             visited += pick.len();
             count_walk(0, 1);
@@ -1060,6 +1151,155 @@ impl Search<'_> {
         }
         s.drain_results();
         Some(visited + 1)
+    }
+
+    /// whether a walk of `ef` keeps its candidates in one sorted array
+    fn sorts(&self, s: &Scratch, ef: usize) -> bool {
+        ef <= onebit::SORTED_MOST
+            && self.filter.is_none()
+            && (self.hidden.is_none() || s.switches.open_sorted)
+    }
+
+    /// `beam_sorted` when rows are hidden (issue #752): the hidden rows lead the walk and do not count toward `ef`
+    fn beam_marked(
+        &self,
+        s: &mut Scratch,
+        entry: usize,
+        entry_distance: f32,
+        ef: usize,
+        budget: usize,
+    ) -> (usize, bool) {
+        let mut lists = std::mem::take(&mut s.one_bit);
+        let marked = &mut lists.marked;
+        marked.clear(ef);
+        s.candidates.clear();
+        s.results.clear();
+        let mut exhausted = false;
+        let mut visited = 0usize;
+        s.mark(entry);
+        marked.insert(entry_distance, entry as u32, self.passes(entry));
+        if self.stop(s, 1) {
+            s.one_bit = lists;
+            s.out.clear();
+            return (0, false);
+        }
+        let width = usize::from(s.switches.width.max(1));
+        while let Some(first) = marked.pop() {
+            if budget > 0 && visited > budget {
+                exhausted = true;
+                break;
+            }
+            let (mut pick, mut dist) = (std::mem::take(&mut s.pick), std::mem::take(&mut s.dist));
+            pick.clear();
+            let (mut c, mut taken, mut stopped) = (first as usize, 1, false);
+            loop {
+                s.expands(c);
+                count_walk(0, 1);
+                if s.switches.early_links {
+                    self.ask_links(marked.peek(), None);
+                }
+                stopped |= self.gather(s, self.seg.links0(c), &mut pick);
+                if stopped || taken >= width {
+                    break;
+                }
+                let Some(next) = marked.pop() else { break };
+                (c, taken) = (next as usize, taken + 1);
+            }
+            visited += pick.len();
+            count_walk(2, pick.len());
+            self.score_rows(&s.query, &pick, &mut dist);
+            for (&x, &d) in pick.iter().zip(&dist) {
+                if marked.takes(d) {
+                    marked.insert(d, x, self.passes(x as usize));
+                }
+            }
+            (s.pick, s.dist) = (pick, dist);
+            if stopped {
+                break;
+            }
+            for next in marked.next(width) {
+                self.ask_links(Some(next), None);
+            }
+        }
+        s.out.clear();
+        s.out.extend(marked.passing());
+        s.one_bit = lists;
+        (visited + 1, exhausted)
+    }
+
+    /// `walk_first` with one sorted array (`Walk::open_sorted`)
+    fn walk_first_marked(
+        &self,
+        s: &mut Scratch,
+        entry: usize,
+        entry_distance: f32,
+        ef: usize,
+        budget: usize,
+        below: f64,
+    ) -> Option<usize> {
+        let mut lists = std::mem::take(&mut s.one_bit);
+        let seen = 'walk: {
+            let marked = &mut lists.marked;
+            marked.clear(ef);
+            s.candidates.clear();
+            s.results.clear();
+            let mut calls = ef.saturating_mul(WALK_FIRST);
+            let (mut visited, mut asked) = (0usize, 1usize);
+            s.mark(entry);
+            marked.insert(entry_distance, entry as u32, self.passes(entry));
+            if self.stop(s, 1) {
+                break 'walk None;
+            }
+            let width = usize::from(s.switches.width.max(1));
+            while marked.peek().is_some() {
+                if budget > 0 && visited > budget {
+                    break 'walk None;
+                }
+                if calls > 0 && asked > calls {
+                    if self.stop(s, SAMPLE)
+                        || scan_first(below, self.seg.info.n, |row| self.passes(row))
+                    {
+                        break 'walk None;
+                    }
+                    calls = 0;
+                }
+                let (mut pick, mut dist) =
+                    (std::mem::take(&mut s.pick), std::mem::take(&mut s.dist));
+                pick.clear();
+                let (mut taken, mut stopped) = (0, false);
+                while taken < width && !stopped {
+                    let Some(c) = marked.pop() else { break };
+                    taken += 1;
+                    s.expands(c as usize);
+                    count_walk(0, 1);
+                    if s.switches.early_links {
+                        self.ask_links(marked.peek(), None);
+                    }
+                    stopped = self.gather(s, self.seg.links0(c as usize), &mut pick);
+                }
+                visited += pick.len();
+                count_walk(2, pick.len());
+                self.score_rows(&s.query, &pick, &mut dist);
+                for (&x, &d) in pick.iter().zip(&dist) {
+                    if marked.takes(d) {
+                        marked.insert(d, x, self.passes(x as usize));
+                        asked += 1;
+                    }
+                }
+                (s.pick, s.dist) = (pick, dist);
+                if stopped {
+                    break 'walk None; // the caller sees the stop in the scratch
+                }
+                for next in marked.next(width) {
+                    self.ask_links(Some(next), None);
+                }
+            }
+            s.out.clear();
+            s.out.extend(marked.passing());
+            Some(visited + 1)
+        };
+        s.one_bit = lists;
+        seen
     }
 
     /// the fp32 distances of `rows`, in their order, four at a time
@@ -1668,7 +1908,7 @@ fn walk_leaving_out<'a>(
         }
     }
     s.start_walk(n);
-    s.stamp[left_out] = s.walk; // seen before the walk starts: never scored, never expanded, never a result
+    s.mark(left_out); // seen before the walk starts: never scored, never expanded, never a result
     // the walk that a search of this segment uses (issue #803)
     let guard = search.q8.then(|| seg.one_bit.guard()); // only a walk on the codes can have records
     let seen = match guard.as_ref().and_then(|g| one_bit_of(g)) {

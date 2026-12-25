@@ -97,6 +97,8 @@ pub use error::Error;
 pub use flat::{FlatIndex, Sq8Kernel};
 pub use fs::{Fs, StdFs, Step};
 pub use graph::{Hit, IdFilter, Scratch, SearchParams};
+#[doc(hidden)]
+pub use graph::{Walk, set_walk_default};
 pub use heap_share::{process_limit, set_process_limit, total as heap_total};
 pub use host::{
     BuildKind, CONTRACT_VERSION, Capability, ContractVersion, HostEnv, MetricSink, Permit,

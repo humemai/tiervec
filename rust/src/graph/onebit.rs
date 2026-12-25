@@ -75,6 +75,14 @@ impl Sorted {
         (next, after)
     }
 
+    /// the first `n` rows that are not expanded
+    pub(super) fn next(&mut self, n: usize) -> impl Iterator<Item = u32> + '_ {
+        self.peek();
+        let from = self.cursor.min(self.items.len());
+        let rest = self.items[from..].iter();
+        rest.filter(|x| x.1 & DONE == 0).take(n).map(|x| x.1)
+    }
+
     /// the rows of the array with their keys, smallest key first
     pub(super) fn rows(&self) -> impl Iterator<Item = (f32, u32)> + '_ {
         self.items.iter().map(|x| (x.0, x.1 & !DONE))
@@ -85,6 +93,8 @@ impl Sorted {
 #[derive(Default)]
 pub(super) struct Lists {
     pub(super) sorted: Sorted,
+    /// the candidates when rows are hidden, under `Walk::open_sorted`
+    pub(super) marked: super::walk::Marked,
     /// the estimates of the passing rows of the beam, keys negated: the top is the worst
     pool: Heap,
     /// the rows of one neighbor list that are visited for the first time, their estimates, and those that get an 8-bit distance
@@ -115,18 +125,24 @@ impl Search<'_> {
         } else {
             0
         };
-        // only rows that pass count toward the beam, which one sorted array cannot say
-        let open = self.hidden.is_some() || self.filter.is_some() || cap > SORTED_MOST;
+        // only rows that pass count toward the beam: two heaps, or (`Walk::open_sorted`, no filter) an array that knows which rows pass
+        let mixed = self.hidden.is_some() || self.filter.is_some();
+        let by_marks = mixed && s.switches.open_sorted && self.sorts(s, cap);
+        let open = (mixed && !by_marks) || cap > SORTED_MOST;
         let ask = self.ahead != Ahead::No;
+        let early = ask && s.switches.early_links;
+        let width = usize::from(s.switches.width.max(1));
         let mut lists = std::mem::take(&mut s.one_bit);
         let Lists {
             sorted,
+            marked,
             pool,
             pick,
             found,
             need,
         } = &mut lists;
         sorted.clear(cap);
+        marked.clear(cap);
         pool.clear();
         s.candidates.clear();
         s.results.clear();
@@ -136,7 +152,7 @@ impl Search<'_> {
             0
         };
         let (mut visited, mut asked) = (0usize, 1usize);
-        s.stamp[entry] = s.walk;
+        s.mark(entry);
         let first = one.estimate(&q, entry).0;
         let passes = self.passes(entry);
         if open {
@@ -144,6 +160,8 @@ impl Search<'_> {
             if passes {
                 pool.push(-first, entry as u32);
             }
+        } else if by_marks {
+            marked.insert(first, entry as u32, passes);
         } else {
             sorted.insert(first, entry as u32);
         }
@@ -153,38 +171,74 @@ impl Search<'_> {
         }
         let mut over = false;
         while !stopped {
-            let c = if open {
-                let Some((estimate, c)) = s.candidates.top() else {
-                    break;
-                };
-                if pool.len() >= cap && pool.top().is_some_and(|(key, _)| estimate > -key) {
-                    break;
-                }
-                if budget > 0 && visited > budget {
-                    over = true;
-                    break;
-                }
-                if calls > 0 && asked > calls {
-                    if self.stop(s, SAMPLE)
-                        || scan_first(below, self.seg.info.n, |r| self.passes(r))
-                    {
+            // the neighbors of up to `width` candidates, which are then loaded and scored together
+            pick.clear();
+            let mut taken = 0;
+            while taken < width && !stopped {
+                let c = if open {
+                    let Some((estimate, c)) = s.candidates.top() else {
+                        break;
+                    };
+                    if pool.len() >= cap && pool.top().is_some_and(|(key, _)| estimate > -key) {
+                        break;
+                    }
+                    if budget > 0 && visited > budget {
                         over = true;
                         break;
                     }
-                    calls = 0;
-                    continue;
+                    if calls > 0 && asked > calls {
+                        if self.stop(s, SAMPLE)
+                            || scan_first(below, self.seg.info.n, |r| self.passes(r))
+                        {
+                            over = true;
+                            break;
+                        }
+                        calls = 0;
+                        continue;
+                    }
+                    s.candidates.pop();
+                    c
+                } else if by_marks {
+                    if budget > 0 && visited > budget {
+                        over = marked.peek().is_some();
+                        break;
+                    }
+                    if calls > 0 && asked > calls && marked.peek().is_some() {
+                        if self.stop(s, SAMPLE)
+                            || scan_first(below, self.seg.info.n, |r| self.passes(r))
+                        {
+                            over = true;
+                            break;
+                        }
+                        calls = 0;
+                        continue;
+                    }
+                    let Some(c) = marked.pop() else { break };
+                    c
+                } else {
+                    let Some(c) = sorted.pop() else { break };
+                    c
+                } as usize;
+                taken += 1;
+                s.expands(c);
+                count_walk(0, 1);
+                if early {
+                    // a guess at the next candidate: a neighbor of this one may still come before it
+                    let next = if open {
+                        s.candidates.top().map(|(_, row)| row)
+                    } else if by_marks {
+                        marked.peek()
+                    } else {
+                        sorted.peek_two().0
+                    };
+                    self.ask_links(next, None);
                 }
-                s.candidates.pop();
-                c
-            } else {
-                let Some(c) = sorted.pop() else { break };
-                c
-            } as usize;
-            s.expands(c);
-            let list = self.seg.links0(c);
-            stopped = self.gather(s, list, pick);
+                stopped = self.gather(s, self.seg.links0(c), pick);
+            }
+            if over || taken == 0 {
+                break;
+            }
             visited += pick.len();
-            count_walk(0, 1);
             count_walk(1, pick.len());
             if ask {
                 for &x in pick.iter() {
@@ -205,35 +259,51 @@ impl Search<'_> {
                     || s.results
                         .top()
                         .is_some_and(|(key, _)| estimate - bound < -key);
-                if !open {
+                if !open && !by_marks {
                     if possible {
                         need.push(x);
                     }
                     sorted.insert(estimate, x);
                     continue;
                 }
-                let candidate =
-                    pool.len() < cap || pool.top().is_some_and(|(key, _)| estimate < -key);
+                let candidate = if by_marks {
+                    marked.takes(estimate)
+                } else {
+                    pool.len() < cap || pool.top().is_some_and(|(key, _)| estimate < -key)
+                };
                 // the filter is asked only about a row that it can make a difference for
                 let passes = (candidate || possible) && self.passes(x as usize);
                 if passes && possible {
                     need.push(x);
                 }
-                if candidate {
-                    s.candidates.push(estimate, x);
-                    asked += 1;
-                    if passes {
-                        pool.push(-estimate, x);
-                        if pool.len() > cap {
-                            pool.pop();
-                        }
+                if !candidate {
+                    continue;
+                }
+                asked += 1;
+                if by_marks {
+                    marked.insert(estimate, x, passes);
+                    continue;
+                }
+                s.candidates.push(estimate, x);
+                if passes {
+                    pool.push(-estimate, x);
+                    if pool.len() > cap {
+                        pool.pop();
                     }
                 }
             }
-            // the neighbor list of the row that is expanded next
+            // the neighbor lists of the rows that are expanded next
             if ask {
                 if open {
                     self.ask_links(s.candidates.top().map(|(_, row)| row), None);
+                } else if by_marks {
+                    for next in marked.next(width) {
+                        self.ask_links(Some(next), None);
+                    }
+                } else if width > 1 {
+                    for next in sorted.next(width) {
+                        self.ask_links(Some(next), None);
+                    }
                 } else {
                     let (next, after) = sorted.peek_two();
                     self.ask_links(next, after);

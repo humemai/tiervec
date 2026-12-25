@@ -515,6 +515,8 @@ pub fn build_pool(
     first_row: usize,
 ) -> Res<PoolReport> {
     spec.validate()?;
+    // before the long work: a bad limit is refused at once
+    let mut pace = Pacer::new()?;
     let src = Bin::open_from(src_path, first_row)?;
     let d = src.d;
     let layout = Aging::layout(spec);
@@ -525,11 +527,11 @@ pub fn build_pool(
     let order = drift_order(&src, layout.ordered, rows_per_cluster);
     let tmp = format!("{out_path}.tmp");
     let out = File::create(&tmp)?;
-    let mut pace = Pacer::new()?;
     {
         let mut w = std::io::BufWriter::with_capacity(1 << 22, &out);
         w.write_all(&(layout.total() as u32).to_le_bytes())?;
         w.write_all(&(d as u32).to_le_bytes())?;
+        pace.restart();
         for &i in &order {
             w.write_all(&src.bytes(i as usize))?;
             if pace.wrote(d * 4) {

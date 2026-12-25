@@ -89,14 +89,18 @@ pub fn gen_cmd(a: &Args) -> Res<()> {
     if mix != "aging" && a.num("reuse-after", 0usize)? > 0 {
         return Err("--reuse-after is of the aging mix only".into());
     }
-    // key.json is written last: a folder of a stopped gen has none, and `run` refuses it
-    let _ = std::fs::remove_file(Path::new(&dir).join("key.json"));
     // 0: the live rows are copied into memory, as ever; more: they are read from the file, the queries divided over that many threads
     let threads: usize = a.num("exact-threads", 0)?;
     let bin = Bin::open(&pool)?;
     let all = read_queries(&queries, 5000)?;
     let tune = &all[all.len() - tune_n..];
     let path = |f: &str| Path::new(&dir).join(f).to_string_lossy().into_owned();
+    // key.json is written last, so a folder of a stopped gen has none and `run` refuses it; arguments that are refused leave it
+    if mix == "aging" {
+        aging_spec(a)?.validate()?;
+        aging_stream(aging_spec(a)?, &pool)?;
+    }
+    let _ = std::fs::remove_file(path("key.json"));
     let initial: HashMap<u32, usize>;
     let mut filtered_tune = Vec::new();
     let settle = if mix == "aging" {
@@ -142,7 +146,7 @@ pub fn gen_cmd(a: &Args) -> Res<()> {
         initial = w.initial().into_iter().collect();
         let by_size = exact_filtered(&bin, tune, &initial, &tags, l2);
         filtered_tune = FILTER_SIZES.iter().map(|z| by_size[*z].clone()).collect();
-        let mut out = Answers::new(&bin, &all[..scored], l2, 0);
+        let mut out = Answers::new(&bin, &all[..scored], l2, 0).threads(threads);
         out.add(&w.map)?;
         for i in 1..=ops {
             w.next_op();

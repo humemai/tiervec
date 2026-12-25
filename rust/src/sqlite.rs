@@ -163,9 +163,10 @@
 //! Over a host column a `seg = 0` mark means "this id changed since the last seal": the tail reads the host row, and every segment hides the
 //! id. A seal and a merge keep these marks to what changed since: a mark of an updated row is absorbed by the new segment (older copies get a
 //! mark of their own segment), and a mark of a host row that is gone becomes a mark on each segment that holds a copy, and goes
-//! (`settle_gone`). The row is read in the publish, under the write lock, so a key that is inserted again keeps its mark (its insert wrote one,
-//! and the tail reads the new row), and a plan that was built earlier hides its own copy of a row that is gone by the same rules as before
-//! (`gone` of a seal, `newly` of a merge). A workload of deletes only fills no tail and so seals nothing: [`SqliteIndex::settle`] is a publish
+//! (`settle_gone`). Which marks are of gone rows is read before the write lock (`gone_ahead`), and under it only the keys that the change log
+//! names since then are looked up again, so a key that is inserted again keeps its mark (its insert wrote one, and the tail reads the new row);
+//! inside the host's transaction all of them are read under the lock. And a plan that was built earlier hides its own copy of a row that
+//! is gone by the same rules as before (`gone` of a seal, `newly` of a merge). A workload of deletes only fills no tail and so seals nothing: [`SqliteIndex::settle`] is a publish
 //! that turns these marks into marks on the segments and cuts the change log (no `version`: nothing a search returns changes), and
 //! `maintain` calls it when [`SqliteIndex::settle_due`] says `tail_limit` of them have piled up. Rows whose host vector reads NULL keep a `seg = 0` mark, as
 //! before, until the row changes or goes.
@@ -2792,7 +2793,7 @@ impl SqliteIndex {
             )
             .into());
         }
-        self.warm_segments(conn, &mut || false)?;
+        let gone_ahead = self.gone_ahead(conn, &mut || false)?;
         let checked = self.check_ahead(conn, plan)?;
         let _no_checkpoint = NoAutoCheckpoint::new(conn)?;
         let mut made: Option<(i64, i64)> = None;
@@ -2842,7 +2843,7 @@ impl SqliteIndex {
             };
             kill_point!("seal.bumped");
             if self.host.is_some() {
-                self.absorb_marks(conn, plan)?;
+                self.absorb_marks(conn, plan, gone_ahead)?;
                 self.new_marks_token(conn)?;
                 kill_point!("seal.marks_settled");
             }
@@ -3233,7 +3234,12 @@ impl SqliteIndex {
     /// absorbed by the new segment, so they become marks on the older segments that hold a stale copy. A mark of a row that changed after the
     /// plan read it stays: it hides every segment, the new one included, and the tail scans the row from the host. A mark above the old
     /// watermark whose row is not in the plan belongs to a row that no segment holds, and goes.
-    fn absorb_marks(&self, conn: &Connection, plan: &SealPlan) -> Result<()> {
+    fn absorb_marks(
+        &self,
+        conn: &Connection,
+        plan: &SealPlan,
+        ahead: Option<Checked>,
+    ) -> Result<()> {
         let planned: HashMap<i64, i64> = plan.rows.iter().copied().collect();
         let marks: HashMap<i64, i64> = {
             let mut st =
@@ -3251,7 +3257,7 @@ impl SqliteIndex {
             .map(|r| r.0)
             .collect();
         // the older images are read only when a row needs a mark on them: an append-only seal does not load them under the write lock
-        let gone = self.gone_marks(conn)?;
+        let gone = self.gone_now(conn, ahead)?;
         if !moved.is_empty() || !gone.is_empty() {
             let old_segments = self.segments(conn, &mut || false)?.unwrap_or_default();
             for id in moved {
@@ -3288,13 +3294,7 @@ impl SqliteIndex {
         else {
             return Ok(Vec::new());
         };
-        // a masked key makes every row look gone, and the mark of an updated row would go with its new vector
-        require_readable(
-            conn,
-            t,
-            k,
-            "a call that cannot read the key of the host rows would drop the marks of rows that still exist",
-        )?;
+        self.require_host_key(conn)?;
         let mut st = conn.prepare(&format!(
             "SELECT tv_mark.id FROM {d} AS tv_mark WHERE tv_mark.seg = 0 AND NOT EXISTS (SELECT 1 FROM {t} AS tv_host WHERE tv_host.{k} = tv_mark.id)",
             d = self.t_del
@@ -3302,6 +3302,19 @@ impl SqliteIndex {
         Ok(st
             .query_map([], |r| r.get(0))?
             .collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// a masked key makes every row look gone, and the mark of an updated row would go with its new vector
+    fn require_host_key(&self, conn: &Connection) -> Result<()> {
+        match &self.host {
+            Some(h) => require_readable(
+                conn,
+                &h.table,
+                &h.id,
+                "a call that cannot read the key of the host rows would drop the marks of rows that still exist",
+            ),
+            None => Ok(()),
+        }
     }
 
     /// Host-column mode, at a publish, a merge or a settle: a `seg = 0` mark of a host row that is gone becomes a mark on each of `segments`
@@ -3335,20 +3348,89 @@ impl SqliteIndex {
         Ok(())
     }
 
-    /// Reads the segments into the handle before a publish or a settle takes the write lock, when there are marks to settle: the settle asks
-    /// each segment whether it holds the id, and a handle that has not searched yet would read every image while all writers wait. The
-    /// transaction reads the segments that it sees again (a segment that arrived in between is read there).
-    fn warm_segments(&self, conn: &Connection, stop: &mut dyn FnMut() -> bool) -> Result<()> {
-        if self.host.is_some() && conn.is_autocommit() {
-            reading(conn, || {
-                self.check_instance(conn)?;
-                if !self.gone_marks(conn)?.is_empty() && self.segments(conn, stop)?.is_none() {
-                    return Err(SqliteError::Stopped);
-                }
-                Ok(())
-            })?;
+    /// Reads the marks of gone rows (`gone_marks`) in a read transaction of its own, before a publish or a settle takes the write lock, and
+    /// when there are any, the segments into the handle: the settle asks each segment whether it holds the id. Looking up a deleted key
+    /// reads a page of the host table, and at 1,000,000 rows the 50,000 lookups of a merge held the lock for seconds (issue #747). None
+    /// when nothing can be read ahead: inside the host's transaction, an empty change log, or a masked or denied column; the call then
+    /// reads the marks under the lock. The ids are in `suspects`, in their order.
+    fn gone_ahead(
+        &self,
+        conn: &Connection,
+        stop: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<Checked>> {
+        if self.host.is_none() || !conn.is_autocommit() {
+            return Ok(None);
         }
-        Ok(())
+        let ahead = reading(conn, || {
+            self.check_instance(conn)?;
+            let stamp: Option<i64> = conn.query_row(
+                &format!("SELECT stamp FROM {} WHERE k = 1", self.t_manifest),
+                [],
+                |r| r.get(0),
+            )?;
+            let head: Option<(Option<i64>, Option<i64>)> = conn
+                .query_row(
+                    &format!(
+                        "SELECT seq, token FROM {} ORDER BY seq DESC LIMIT 1",
+                        self.t_log
+                    ),
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let mut suspects = self.gone_marks(conn)?;
+            suspects.sort_unstable();
+            if !suspects.is_empty() && self.segments(conn, stop)?.is_none() {
+                return Err(SqliteError::Stopped);
+            }
+            let (Some(stamp), Some((Some(seq), Some(token)))) = (stamp, head) else {
+                return Ok(None);
+            };
+            Ok(Some(Checked {
+                stamp,
+                head: (seq, token),
+                suspects,
+            }))
+        });
+        if let Some(hook) = self.check_hook.get() {
+            hook("gone_ahead");
+        }
+        match ahead {
+            Err(SqliteError::Sqlite(e))
+                if e.sqlite_error_code()
+                    == Some(rusqlite::ErrorCode::AuthorizationForStatementDenied) =>
+            {
+                Ok(None)
+            }
+            other => other,
+        }
+    }
+
+    /// `gone_marks` under the write lock. What `gone_ahead` read still holds for every id that the change log has no newer entry of (a row
+    /// that is inserted or deleted logs its key), so only the ids of the newer entries are looked up. Without `ahead`, or when the log no
+    /// longer goes on from where it was read (a publish or a settle came), all marks are read here.
+    fn gone_now(&self, conn: &Connection, ahead: Option<Checked>) -> Result<Vec<i64>> {
+        let (Some(mut ahead), Some(h)) = (ahead, &self.host) else {
+            return self.gone_marks(conn);
+        };
+        let mut gone = std::mem::take(&mut ahead.suspects);
+        let Some(logged) = self.changed_since(conn, &ahead)? else {
+            return self.gone_marks(conn);
+        };
+        self.require_host_key(conn)?;
+        gone.retain(|id| !logged.contains(id));
+        let mut is_gone = conn.prepare(&format!(
+            "SELECT EXISTS (SELECT 1 FROM {d} AS tv_mark WHERE tv_mark.seg = 0 AND tv_mark.id = ?1 AND NOT EXISTS (SELECT 1 FROM {t} AS tv_host WHERE tv_host.{k} = ?1))",
+            d = self.t_del,
+            t = h.table,
+            k = h.id
+        ))?;
+        for id in logged {
+            if is_gone.query_row([id], |r| r.get(0))? {
+                gone.push(id);
+            }
+        }
+        Ok(gone)
     }
 
     /// Whether a [`SqliteIndex::settle`] is due (what `maintain` asks): the change log holds more than twice `tail_limit` entries and
@@ -3393,12 +3475,12 @@ impl SqliteIndex {
     pub fn settle(&self, conn: &Connection) -> Result<bool> {
         self.check_stop("start")?;
         let mut stop = || self.stopped("settle");
-        self.warm_segments(conn, &mut stop)?;
+        let ahead = self.gone_ahead(conn, &mut stop)?;
         let _no_checkpoint = NoAutoCheckpoint::new(conn)?;
         self.noted(conn, || atomically_unless(conn, || {
             self.check_instance(conn)?;
             self.check_stop("settle")?;
-            let gone = self.gone_marks(conn)?;
+            let gone = self.gone_now(conn, ahead)?;
             if !gone.is_empty() {
                 let Some(segments) = self.segments(conn, &mut stop)? else {
                     return Err(SqliteError::Stopped);
@@ -5878,6 +5960,7 @@ impl SqliteIndex {
             )
             .into());
         }
+        let ahead = self.gone_ahead(conn, &mut || false)?;
         let no_checkpoint = NoAutoCheckpoint::new(conn)?;
         // `(id, uid, segment)` of the outputs that carry their segment: handed to the handle when the publish has succeeded
         let mut handoff: Vec<(i64, i64, Arc<Segment>)> = Vec::new();
@@ -6052,7 +6135,7 @@ impl SqliteIndex {
                     .filter(|(s, _)| !plan.inputs.iter().any(|i| i.0 == *s))
                     .map(|(s, g)| (*s, Arc::clone(g)))
                     .collect();
-                self.settle_gone(conn, &remaining, &self.gone_marks(conn)?, &mut || false)?;
+                self.settle_gone(conn, &remaining, &self.gone_now(conn, ahead)?, &mut || false)?;
                 self.new_marks_token(conn)?;
                 kill_point!("merge.marks_settled");
             }

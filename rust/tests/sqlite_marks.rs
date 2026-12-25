@@ -6,6 +6,8 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rusqlite::{Connection, params};
 use tiervec::{Config, Hit, Metric, Scratch, SearchParams, SqliteIndex};
@@ -601,5 +603,70 @@ fn a_search_needs_no_right_to_read_the_token() {
             .unwrap();
         assert_eq!(top, 31);
         assert!(ix.settle(&c).is_ok());
+    }
+}
+
+/// Issue #747: the marks of deleted rows are read before the write lock. What another connection changes between that read and the lock
+/// still counts: a deleted key that is inserted again keeps its mark (the new row is found), and a row deleted only then is settled too.
+#[test]
+fn a_row_changed_after_the_read_ahead_is_settled_as_it_is_now() {
+    for merge in [false, true] {
+        let db = Db::new(if merge { "ahead-merge" } else { "ahead-settle" });
+        let c = db.open();
+        c.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)")
+            .unwrap();
+        let ix = Arc::new(
+            SqliteIndex::create_over(&c, "ix", "h", "v", DIM, Metric::Cosine, config(1000))
+                .unwrap(),
+        );
+        for id in 0..200i64 {
+            c.execute(
+                "INSERT INTO h VALUES (?1, ?2)",
+                params![id, blob(&vector(id as u64))],
+            )
+            .unwrap();
+        }
+        assert!(ix.seal(&c).unwrap());
+        c.execute_batch("DELETE FROM h WHERE id < 50").unwrap();
+        let plan = merge.then(|| ix.prepare_merge(&c, true).unwrap().unwrap());
+
+        let path = db.0.clone();
+        let ran = Arc::new(AtomicBool::new(false));
+        let done = Arc::clone(&ran);
+        ix.on_maintenance_check(move |at| {
+            if at == "gone_ahead" && !done.swap(true, Ordering::Relaxed) {
+                let other = Connection::open(&path).unwrap();
+                other
+                    .execute("INSERT INTO h VALUES (7, ?1)", [blob(&vector(1007))])
+                    .unwrap();
+                other.execute("DELETE FROM h WHERE id = 120", []).unwrap();
+            }
+        });
+        match &plan {
+            Some(plan) => assert!(ix.publish_merge(&c, plan).unwrap()),
+            None => assert!(ix.settle(&c).unwrap()),
+        }
+        assert!(ran.load(Ordering::Relaxed), "the hook did not run");
+
+        let marks: Vec<i64> = c
+            .prepare("SELECT id FROM ix_tv_del WHERE seg = 0 ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(marks, [7], "merge {merge}");
+        let mut scratch = Scratch::new();
+        let params = SearchParams::new(200, 400);
+        let found: BTreeSet<i64> = ix
+            .search(&c, &vector(1007), &params, &mut scratch)
+            .unwrap()
+            .iter()
+            .map(|h| h.id)
+            .collect();
+        let live: BTreeSet<i64> = std::iter::once(7)
+            .chain((50..200).filter(|&id| id != 120))
+            .collect();
+        assert_eq!(found, live, "merge {merge}");
     }
 }

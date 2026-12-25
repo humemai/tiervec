@@ -242,11 +242,12 @@ timed line name params 2
         return done.returncode, ran
 
 
-def data_step(peer_ok=None, peer_run=False, local_run=False):
-    """OUT=data of a copy of the kit, with data.py replaced by one that checks nothing. peer_ok: f(this host's data line) -> peers/mini/data/OK.
-    Returns (exit, results/data/OK or None, what it printed)."""
-    home = Path.home() / "build-scratch"  # WORK may not be in memory, where /tmp often is
-    with tempfile.TemporaryDirectory(dir=home if home.is_dir() else None) as tmp:
+def data_step(peer=None, peer_run=False, local_run=False, after=False):
+    """OUT=data of a copy of the kit, with data.py replaced by one that checks nothing and small files as the pool and the queries. peer: f(name, this
+    host's text) -> peers/mini/data/<name> for OK and FILES. after: the peer comes after this host's check has passed.
+    Returns (exit, results/data/OK or None, what it printed, whether a run would still take the check)."""
+    disk = Path.home() / "build-scratch"  # WORK may not be in memory, where /tmp often is
+    with tempfile.TemporaryDirectory(dir=disk if disk.is_dir() else "/var/tmp") as tmp:
         kit = Path(tmp) / "kit"
         kit.mkdir()
         files = ["README.txt", "config.env", "run_ab.sh", "data.py", "order.py", "pick.py", "pins.sh", "settings.tsv", "summary.py"]
@@ -257,37 +258,65 @@ def data_step(peer_ok=None, peer_run=False, local_run=False):
         (kit / "SHA256SUMS").write_text(sums)
         env = {k: v for k, v in summary.os.environ.items() if not k.startswith("KIT_")}
         env |= {"OUT": "data", "KIT_WORK": str(Path(tmp) / "work")}
+        for key, name in (("KIT_POOL_SOURCE", "pool.bin"), ("KIT_QUERIES_SOURCE", "queries.bin")):
+            (Path(tmp) / name).write_text(name)
+            env[key] = str(Path(tmp) / name)
 
         def run():
             done = subprocess.run(["bash", str(kit / "run_ab.sh")], capture_output=True, text=True, env=env)
             ok = kit / "results" / "data" / "OK"
             return done.returncode, ok.read_text() if ok.exists() else None, done.stdout + done.stderr
 
-        if peer_ok:
-            first = run()
-            assert first[0] == 0, first
+        def a_run(folder):
+            (kit / folder / "faiss-100k-write-p-r1").mkdir(parents=True)
+            (kit / folder / "faiss-100k-write-p-r1" / "RAN").write_text("result\n")
+
+        def still_checked():
+            """data_checked of run_ab.sh, its own text: what truth-* and every main run ask."""
+            text = (kit / "run_ab.sh").read_text()
+            functions = text[text.index("data_line() {") : text.index("\n", text.index("data_checked() {"))]
+            script = f'set -a; . ./config.env; set +a; HERE={kit}\n{functions}\ndata_checked'
+            return subprocess.run(["bash", "-c", script], cwd=kit, env=env).returncode == 0
+
+        first = run()
+        assert first[0] == 0, first
+        if peer:
             (kit / "peers" / "mini" / "data").mkdir(parents=True)
-            (kit / "peers" / "mini" / "data" / "OK").write_text(peer_ok(first[1]))
-            (kit / "results" / "data" / "OK").unlink()
-        for wanted, folder in ((peer_run, "peers/mini"), (local_run, "results")):
-            if wanted:
-                (kit / folder / "faiss-100k-write-p-r1").mkdir(parents=True)
-                (kit / folder / "faiss-100k-write-p-r1" / "RAN").write_text("result\n")
-        return run()
+            for name in ("OK", "FILES"):
+                (kit / "peers" / "mini" / "data" / name).write_text(peer(name, (kit / "results" / "data" / name).read_text()))
+        if peer_run:
+            a_run("peers/mini")
+        if local_run:
+            a_run("results")
+        taken = still_checked()
+        if after:
+            return (*first, taken)
+        if not local_run:
+            for name in ("OK", "FILES"):
+                (kit / "results" / "data" / name).unlink()
+        return (*run(), taken)
 
 
 def test_data_after_another_hosts_runs():
-    def elsewhere(line):  # the same files in another host's folder
-        return re.sub(r"(pool|queries) \S*/", r"\1 /home/other/data/", line)
+    def elsewhere(name, text):  # the same files in another host's folder
+        return re.sub(r"(pool|queries) \S*/", r"\1 /home/other/data/", text)
 
-    for kw in ({}, {"peer_run": True}, {"peer_run": True, "peer_ok": elsewhere}):
-        code, ok, said = data_step(**kw)
-        assert code == 0 and ok, (kw, said)
-    for change in (lambda x: elsewhere(x).replace("rows 5000000+", "rows 6000000+"), lambda x: x.replace("wikipedia_query.bin", "other_query.bin")):
-        code, ok, said = data_step(peer_run=True, peer_ok=change)
-        assert code == 4 and ok is None and "the data differ from those of another host (peers/mini/data/OK)" in said, said
-    code, ok, said = data_step(local_run=True)
-    assert code == 4 and ok is None and "main runs exist" in said, said
+    for kw in ({}, {"peer": elsewhere}, {"peer": elsewhere, "peer_run": True}):
+        code, ok, said, taken = data_step(**kw)
+        assert code == 0 and ok and taken, (kw, said)
+    other = {
+        "OK": lambda name, text: elsewhere(name, text).replace("rows 5000000+", "rows 6000000+"),
+        "FILES": lambda name, text: re.sub("sha256 [0-9a-f]{8}", "sha256 00000000", elsewhere(name, text)),
+    }
+    for name, change in other.items():
+        code, ok, said, taken = data_step(peer=change, peer_run=True)
+        assert code == 4 and ok is None and f"(peers/mini/data/{name})" in said and not taken, said
+        # a differing copy that arrives after the check: no run takes the check any more
+        assert not data_step(peer=change, after=True)[3]
+    code, ok, said, taken = data_step(peer_run=True)
+    assert code == 4 and ok is None and "has main runs and no data/OK" in said and not taken, said
+    code, ok, said, _ = data_step(local_run=True)
+    assert code == 4 and "main runs exist" in said, said
 
 
 def test_memory_kill():

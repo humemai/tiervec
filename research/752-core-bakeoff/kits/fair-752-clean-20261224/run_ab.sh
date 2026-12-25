@@ -153,7 +153,29 @@ so_of() { if [ "${KIND[$1]:-library}" = version ]; then tiervec_so "${COMMIT[$1]
 MAIN_RANGES=(--first-scored-query "$SCORED_FIRST" --scored-queries "$SCORED" --first-tune-query "$EFFORT_FIRST" --tune-queries "$EFFORT")
 DEV_RANGES=(--first-scored-query "$DEV_SCORED_FIRST" --scored-queries "$SCORED" --first-tune-query "$DEV_EFFORT_FIRST" --tune-queries "$EFFORT")
 data_line() { echo "pool $POOL_SOURCE queries $QUERIES_SOURCE rows $NEW_START+$NEW_ROWS used $USED_RANGES scored $SCORED_FIRST+$SCORED effort $EFFORT_FIRST+$EFFORT used $USED_QUERIES"; }
-data_checked() { [ "$(cat "$HERE/results/data/OK" 2> /dev/null)" = "$(data_line)" ]; }
+runs_in() { # folder : whether it holds a counted run of the main rounds (not a repeat of a settings run)
+    local s; for s in $SIZES; do ! compgen -G "$1/*-$s-*-r[1-5]/RAN" > /dev/null || return 0; done; return 1; }
+local_runs() { runs_in "$HERE/results"; } # one on this host
+main_runs() { # one on this host or, copied to peers/, on another
+    local h; ! local_runs || return 0; for h in "$HERE"/peers/*/; do ! runs_in "${h%/}" || return 0; done; return 1; }
+# the data line without the folders of the pool and the queries: they differ by host, the files and everything else may not
+data_anywhere() { sed -E 's#^pool ([^ ]*/)?([^ ]+) queries ([^ ]*/)?([^ ]+) #pool \2 queries \4 #'; }
+# what the files are, beside what data_line says of them: the queries by content, the pool (too large to read each time) by its size
+files_line() { echo "queries sha256 $(sha256sum < "$QUERIES_SOURCE" | cut -c1-64) pool bytes $(stat -c %s "$POOL_SOURCE")"; }
+peers_differ() { # files line of this host : prints why another host's data is not this one's, or nothing
+    local h
+    for h in "$HERE"/peers/*/; do
+        h="${h%/}"
+        if [ ! -f "$h/data/OK" ]; then
+            ! runs_in "$h" || echo "peers/${h##*/} has main runs and no data/OK: copy that host's whole results folder"
+        elif [ "$(data_anywhere < "$h/data/OK")" != "$(data_line | data_anywhere)" ]; then
+            echo "the data differ from those of another host (peers/${h##*/}/data/OK): there '$(data_anywhere < "$h/data/OK")', here '$(data_line | data_anywhere)'"
+        elif [ "$(cat "$h/data/FILES" 2> /dev/null)" != "$1" ]; then
+            echo "the data differ from those of another host (peers/${h##*/}/data/FILES): there '$(cat "$h/data/FILES" 2> /dev/null)', here '$1'"
+        fi
+    done
+}
+data_checked() { [ "$(cat "$HERE/results/data/OK" 2> /dev/null)" = "$(data_line)" ] && [ -z "$(peers_differ "$(cat "$HERE/results/data/FILES" 2> /dev/null)")" ]; }
 # the exact answers and the aging pools: one folder for each form of the driver's own sources. A commit that moves the pins and leaves these alone reuses them.
 TRUTHS="$WORK/truth-$(cat "$TREE/KEY" 2> /dev/null || echo unbuilt)"
 # A truth file's name carries its rows and query ranges: one made with other ranges is not found (the driver would refuse it as the run's own failure)
@@ -296,12 +318,6 @@ room_rows() {
 type_word() { if [ "$1" = p ]; then echo performance; else echo efficiency; fi; }
 host_of() { local v="HOST_$1"; echo "${!v}"; } # size
 check_settings() { uv run --no-project python -I -B "$HERE/pick.py" check settings.tsv >> "$R/console.txt" 2>&1 || { tail -n 3 "$R/console.txt"; refuse "settings.tsv is refused" 2; }; }
-local_runs() { # a counted run of the main rounds on this host (not a repeat of a settings run)
-    local s; for s in $SIZES; do ! compgen -G "$HERE/results/*-$s-*-r[1-5]/RAN" > /dev/null || return 0; done; return 1; }
-main_runs() { # one on this host or, copied to peers/, on another
-    local s; ! local_runs || return 0; for s in $SIZES; do ! compgen -G "$HERE/peers/*/*-$s-*-r[1-5]/RAN" > /dev/null || return 0; done; return 1; }
-# the data line without the folders of the pool and the queries: they differ by host, the files and everything else may not
-data_anywhere() { sed -E 's#^pool ([^ ]*/)?([^ ]+) queries ([^ ]*/)?([^ ]+) #pool \2 queries \4 #'; }
 
 EXTRA=()
 [[ "$OUT" != smoke && "$OUT" != *-write && ! "$OUT" =~ -r[1-5]$ ]] || [ ! -f "$TREE/IMPORTING" ] || refuse "the last build-import did not finish: run OUT=build-import again"
@@ -474,7 +490,7 @@ case "$KIND_OF_OUT" in
         (cd "$p" && sha256sum --quiet -c programs.sha256) || fail "a file of the archive differs from its checksum"
         [ "$(cut -c67- "$p/programs.sha256")" = "$(cat "$p/files")" ] || fail "the archive's lists of files differ"
         while IFS= read -r f; do
-            [ ! -f "$WORK/$f" ] || cmp -s "$p/$f" "$WORK/$f" || ! local_runs || fail "$f differs from the one that the runs here used"
+            [ ! -f "$WORK/$f" ] || cmp -s "$p/$f" "$WORK/$f" || ! main_runs || fail "$f differs from the one that the runs here used"
         done < "$p/files"
         mkdir -p "$TREE"; : > "$TREE/IMPORTING" # until every check below has passed
         rm -f "${ADAPTERS:?}"/*.BUILT "${TREE:?}"/versions/*/BUILT
@@ -511,15 +527,13 @@ case "$KIND_OF_OUT" in
     data)
         # the first check of a host is allowed after another host's main runs: it must be the check that those ran on
         ! local_runs || refuse "main runs exist: the data does not change under them"
-        for f in "$HERE"/peers/*/data/OK; do
-            [ ! -f "$f" ] || [ "$(data_anywhere < "$f")" = "$(data_line | data_anywhere)" ] ||
-                refuse "the data differ from those of another host (${f#"$HERE"/}): there '$(data_anywhere < "$f")', here '$(data_line | data_anywhere)'"
-        done
-        rm -f "${R:?}/OK"
+        rm -f "${R:?}/OK" "${R:?}/FILES"
+        files="$(files_line)" || fail data
+        differ="$(peers_differ "$files")"; [ -z "$differ" ] || refuse "$differ"
         uv run --no-project python -I -B "$HERE/data.py" --pool "$POOL_SOURCE" --queries "$QUERIES_SOURCE" --start "$NEW_START" --rows "$NEW_ROWS" \
             --used "$USED_RANGES" --scored "$SCORED_FIRST:$((SCORED_FIRST + SCORED))" --effort "$EFFORT_FIRST:$((EFFORT_FIRST + EFFORT))" \
             --used-queries "$USED_QUERIES" 2>&1 | tee -a "$R/console.txt" || fail data
-        data_line > "$R/OK" ;;
+        echo "$files" > "$R/FILES"; data_line > "$R/OK" ;;
     truth-dev)
         [ -x "$D" ] || refuse "run OUT=build first"
         mkdir -p "$TRUTHS"

@@ -76,18 +76,20 @@ case "$OUT" in
 order)
     # the counted labels in the order to run them, a line for what runs side by side. r4 and r5 only for a cell whose first three spread
     # more than 5%
-    list=()
-    for r in 1 2 3; do
-        for mix in $MIXES; do
-            # every round starts one engine further, so that no engine has the same neighbours each time
-            read -ra engines <<< "$RUN_ENGINES"
-            for ((j = 0; j < ${#engines[@]}; j++)); do list+=("${engines[(j + r - 1) % ${#engines[@]}]}-$mix-${CORE:-p}-r$r"); done
-        done
-    done
+    # every round and mix has its own order (shuffled with a fixed seed), so that neighbours differ from round to round
+    mapfile -t list < <(uv run --no-project python -c '
+import random, sys
+engines, mixes, core = sys.argv[1].split(), sys.argv[2].split(), sys.argv[3]
+for r in (1, 2, 3):
+    for mix in mixes:
+        for e in random.Random(f"{r}-{mix}").sample(engines, len(engines)):
+            print(f"{e}-{mix}-{core}-r{r}")
+' "$RUN_ENGINES" "$MIXES" "${CORE:-p}")
+    [ "${#list[@]}" != 0 ] || { say "no order: RUN_ENGINES is empty"; exit 3; }
     {
         echo "# $PLACE: at most $LANES runs at once, each line after the one before it has finished"
         for ((i = 0; i < ${#list[@]}; i += LANES)); do echo "${list[@]:i:LANES}"; done
-    } | tee "$R/order.txt"
+    } | tee "$R/order-${CORE:-p}.txt"
     ;;
 build)
     [ -d "$WORK/src-$SHA/.git" ] || git clone -q "$REPO" "$WORK/src-$SHA"

@@ -259,8 +259,7 @@ impl Segment {
     /// The nearest `ef` rows of `q` at layer `l` of 1 and up, from `from`, nearest first.
     fn upper_beam(
         &self,
-        cache: &mut Decoded,
-        q: &[f32],
+        distance: &impl Fn(u32) -> f32,
         from: u32,
         l: usize,
         ef: usize,
@@ -278,7 +277,7 @@ impl Segment {
                 Some(self.cmp(o))
             }
         }
-        let d = distance(self, q, &cache.get(self, from));
+        let d = distance(from);
         let mut seen = std::collections::HashSet::from([from]);
         let mut todo = BinaryHeap::from([Reverse(At(d, from))]);
         let mut found = BinaryHeap::from([At(d, from)]);
@@ -290,7 +289,7 @@ impl Segment {
                 if !seen.insert(x) {
                     continue;
                 }
-                let d = distance(self, q, &cache.get(self, x));
+                let d = distance(x);
                 if found.len() < ef || found.peek().is_some_and(|w| d < w.0) {
                     todo.push(Reverse(At(d, x)));
                     found.push(At(d, x));
@@ -411,6 +410,7 @@ impl Segment {
         added: &[Added<'_>],
         dead: &[u64],
         ef: usize,
+        records: Option<&crate::rabitq::records::OneBit>,
         tick: &dyn Fn(u64) -> Result<(), Error>,
     ) -> Result<(Segment, Vec<u32>), Error> {
         let Some(q) = self.sq8.as_ref().filter(|_| takes(self)) else {
@@ -534,6 +534,14 @@ impl Segment {
             dropped_code_bytes: self.dropped_code_bytes,
             grown: Some(links),
         };
+        // the records of the base, with those of the rows that are written: the walks below then take them, as a search does
+        if let (Some(records), Some(q)) = (records, &out.sq8) {
+            let mut changed = reused.clone();
+            changed.extend(n as u32..end as u32);
+            if let Some(records) = records.regrown(q, out.info.metric, &changed) {
+                out.one_bit = Cell::new(Arc::new(Some(Arc::new(records))));
+            }
+        }
         // the rows that are hidden, the taken ones not
         let mut hidden = vec![0u64; end.div_ceil(64)];
         let words = dead.len().min(hidden.len());
@@ -566,13 +574,17 @@ impl Segment {
             let top = out.info.max_level;
             // the upper layers: down to the layer of the row, then a beam on each of its layers
             let mut cur = out.info.entry_row as u32;
-            for l in (lv + 1..=top).rev() {
-                cur = out.upper_beam(&mut cache, v, cur, l, 1)[0].1;
+            if lv < top {
+                let distance = graph::code_distances(&out, v, &mut scratch);
+                for l in (lv + 1..=top).rev() {
+                    cur = out.upper_beam(&distance, cur, l, 1)[0].1;
+                }
             }
             // links to the row on the upper layers come after the walk of layer 0, whose descent would else reach it
             let mut up: Vec<(u32, usize)> = Vec::new();
             for l in (1..=lv.min(top)).rev() {
-                let mut near = out.upper_beam(&mut cache, v, cur, l, ef);
+                let mut near =
+                    out.upper_beam(&graph::code_distances(&out, v, &mut scratch), cur, l, ef);
                 cur = near[0].1;
                 near.retain(|&(_, x)| x != row && hidden[x as usize >> 6] >> (x & 63) & 1 == 0);
                 let chosen = select(&out, &mut cache, &near, m, false);
@@ -606,24 +618,37 @@ impl Segment {
             }
             // layer 0: the walk of a search, which sees the rows that are linked
             out.info.n = linked;
-            let hits = graph::search(
+            // the rows that the walk picked, by their distance on the codes; none of them is read as fp32 for it
+            let walked = graph::search_found(
                 &out,
                 v,
                 &params,
                 ef,
                 Some(graph::Hidden::Bits(&hidden)),
                 &mut scratch,
+                true,
             );
             out.info.n = end;
-            let found: Vec<u32> = hits
-                .iter()
-                .filter_map(|h| out.row_of(h.id))
-                // a segment with few rows is scanned, which also finds the rows that are not linked yet
-                .filter(|&x| x < linked && x as u32 != row)
-                .map(|x| x as u32)
-                .collect();
-            let from = cache.get(&out, row);
-            let near = ranked(&out, &mut cache, &from, &found);
+            // a segment with few rows is scanned, which also finds the rows that are not linked yet
+            let new = |x: u32| (x as usize) < linked && x != row;
+            let near = match walked {
+                graph::Found::Codes { rows, d, .. } => {
+                    let mut near: Vec<(f32, u32)> =
+                        d.into_iter().zip(rows).filter(|&(_, x)| new(x)).collect();
+                    near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+                    near
+                }
+                graph::Found::Hits(hits) => {
+                    let found: Vec<u32> = hits
+                        .iter()
+                        .filter_map(|h| out.row_of(h.id))
+                        .map(|x| x as u32)
+                        .filter(|&x| new(x))
+                        .collect();
+                    let from = cache.get(&out, row);
+                    ranked(&out, &mut cache, &from, &found)
+                }
+            };
             let chosen = select(&out, &mut cache, &near, m, false);
             out.set_links0(row, &chosen);
             for y in back {

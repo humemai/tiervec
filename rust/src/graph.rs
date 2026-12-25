@@ -3,14 +3,14 @@
 //! use them), and the scratch state of a thread, which the caller of this crate owns ([`Scratch`]). A walk or a scan polls the `SearchContext`
 //! of the search before it looks at more than `POLL_INTERVAL` candidates (`Poll` of Java); the count is in the scratch.
 
-use crate::context::{Freshness, POLL_INTERVAL, SearchContext};
+use crate::context::{Freshness, SearchContext, POLL_INTERVAL};
 use crate::error::Error;
 use crate::intq8::IntQuery;
 use crate::kernel;
 use crate::mapped::Vectors;
 use crate::prefetch;
-use crate::rabitq::RabitqQuery;
 use crate::rabitq::records::OneBit;
+use crate::rabitq::RabitqQuery;
 use crate::segment::{Metric, Segment, Sq8};
 use crate::source::VectorSource;
 use crate::sq8mean::unit_scale;
@@ -1256,6 +1256,18 @@ fn prepare<'a>(
     }
 }
 
+/// The distance of `query` to a row of a segment that walks on its codes, as its walk takes it. A growth (`grow.rs`) reads the upper layers
+/// with it.
+pub(crate) fn code_distances<'a>(
+    seg: &'a Segment,
+    query: &[f32],
+    s: &mut Scratch,
+) -> impl Fn(u32) -> f32 + use<'a> {
+    let search = prepare(seg, query, None, None, None, None, s);
+    let query = s.query.clone();
+    move |row| search.distance(&query, row as usize)
+}
+
 /// the exact scan of a segment, for a filter that is small by its own count
 pub(crate) fn scan(
     seg: &Segment,
@@ -1632,7 +1644,7 @@ fn walk_leaving_out<'a>(
     }
     s.start_walk(n);
     s.stamp[left_out] = s.walk; // seen before the walk starts: never scored, never expanded, never a result
-    // the walk that a search of this segment uses (issue #803)
+                                // the walk that a search of this segment uses (issue #803)
     let guard = search.q8.then(|| seg.one_bit.guard()); // only a walk on the codes can have records
     let seen = match guard.as_ref().and_then(|g| one_bit_of(g)) {
         // no budget and no sample: it never asks for the scan

@@ -39,6 +39,8 @@ pub(crate) struct Rows<T> {
     /// the slot of each row; empty when row `r` is in slot `r`
     slot: Vec<u32>,
     len: usize,
+    /// the elements of all the chunks, kept here because a tier asks for `held_bytes` at every write
+    elements: usize,
 }
 
 impl<T: Copy + Default> Rows<T> {
@@ -48,6 +50,7 @@ impl<T: Copy + Default> Rows<T> {
             chunks: Vec::new(),
             slot: Vec::new(),
             len: 0,
+            elements: 0,
         }
     }
 
@@ -74,6 +77,7 @@ impl<T: Copy + Default> Rows<T> {
             chunks,
             slot: Vec::new(),
             len,
+            elements: len * width,
         }
     }
 
@@ -105,8 +109,12 @@ impl<T: Copy + Default> Rows<T> {
 
     /// the bytes that the array holds: its chunks, with the removed rows that they still store, and the table of the slots
     pub(crate) fn held_bytes(&self) -> usize {
-        let elements: usize = self.chunks.iter().map(|c| c.len()).sum();
-        elements * size_of::<T>() + self.slot.len() * 4
+        debug_assert_eq!(self.elements, self.count_elements());
+        self.elements * size_of::<T>() + self.slot.len() * 4
+    }
+
+    fn count_elements(&self) -> usize {
+        self.chunks.iter().map(|c| c.len()).sum()
     }
 
     /// appends a row of zeros and returns it, to be filled: in the last chunk when that one is not shared and has room, else in a new one
@@ -128,6 +136,7 @@ impl<T: Copy + Default> Rows<T> {
             chunk.reserve_exact(from.max(16 * self.width).min(full - from));
         }
         chunk.resize(from + self.width, T::default());
+        self.elements += self.width;
         let slot = at * CHUNK_ROWS + from / self.width;
         if !self.slot.is_empty() || slot != self.len {
             if self.slot.is_empty() {
@@ -261,6 +270,7 @@ impl<T: Copy + Default> Rows<T> {
         if self.slot.iter().enumerate().all(|(r, &s)| r == s as usize) {
             self.slot = Vec::new();
         }
+        self.elements = self.count_elements();
     }
 
     /// gives back the room that the chunks of this array alone have to spare

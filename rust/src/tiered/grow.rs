@@ -87,21 +87,14 @@ impl TieredIndex {
         let closed = || self.closed.load(Ordering::Acquire);
         let (started, rate) = (std::time::Instant::now(), self.seal_rate_per_sec());
         let ef = cfg.graph.ef_construction as usize;
-        let (mut segment, taken) = base.segment.grow(&added, &hidden, ef, &|linked| {
-            self.batch_done(started, linked, rate)
-        })?;
-        // the records of the base, with those of the rows that were written
+        // the records of the base, which the growth carries to the grown segment
         let held = base.segment.one_bit.load().as_ref().clone();
-        if records
-            && let Some(records) = held
-            && let Some(q) = &segment.sq8
-        {
-            let mut changed = taken.clone();
-            changed.extend(base.rows() as u32..segment.info.n as u32);
-            if let Some(records) = records.regrown(q, segment.info.metric, &changed) {
-                segment.one_bit = crate::sync::Cell::new(Arc::new(Some(Arc::new(records))));
-            }
-        }
+        let held = held.filter(|_| records);
+        let (mut segment, taken) =
+            base.segment
+                .grow(&added, &hidden, ef, held.as_deref(), &|linked| {
+                    self.batch_done(started, linked, rate)
+                })?;
         grown_effort(
             &mut segment,
             base.segment.info(),

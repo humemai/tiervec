@@ -52,15 +52,15 @@ use qdrant_edge::{
     FieldIndexOperations, Filter, HnswIndexConfig, IndexingAlgorithm, IndexingEffort, JsonPath,
     Match, MatchValue, Memory, NamedQuery, Payload, PayloadFieldSchema, PayloadSchemaType, PointId,
     PointInsertOperations, PointOperations, PointStructPersisted, QuantizationSearchParams,
-    QueryEnum, ScalarQuantizationConfig, ScalarType, ScrollRequestBuilder, SearchParams,
-    SearchRequest, UpdateOperation, ValueVariants, VectorInternal, VectorStorageDatatype,
-    VectorStructPersisted,
+    QueryEnum, RetrieveRequestBuilder, ScalarQuantizationConfig, ScalarType, ScrollRequestBuilder,
+    SearchParams, SearchRequest, UpdateOperation, ValueVariants, VectorInternal,
+    VectorStorageDatatype, VectorStructInternal, VectorStructPersisted, WithVector,
 };
 
 #[path = "../../rust-shim/shim.rs"]
 mod shim;
 use shim::{
-    Backend, ByBatch, BySource, E_IO, Filtered, FilteredBySource, Params, R, arg, internal,
+    Backend, ByBatch, BySource, E_IO, Filtered, FilteredBySource, InDir, Params, R, arg, internal,
 };
 
 /// The payload field that holds a row's owner.
@@ -430,6 +430,74 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 impl Qdrant {
+    /// Opens the shard in `data`, which lies in `dir`, and lists its ids.
+    fn load_at(
+        data: &Path,
+        dir: shim::WorkDir,
+        dim: usize,
+        cosine: bool,
+        set: Settings,
+        _threads: usize,
+    ) -> R<(Self, Vec<u64>)> {
+        let mut shard = EdgeShard::load(data, None).map_err(|e| (E_IO, format!("load: {e}")))?;
+        {
+            let c = shard.config();
+            let want = if cosine {
+                Distance::Cosine
+            } else {
+                Distance::Euclid
+            };
+            match c.vectors.get(VECTOR) {
+                Some(v) if v.size == dim && v.distance == want => {}
+                _ => return arg("dim or metric differ from the saved index"),
+            }
+            // the codes and the store are the saved index's: other params would search it as something it is not
+            let asked = config(dim, cosine, &set, _threads);
+            if c.quantization_config != asked.quantization_config
+                || c.vectors.get(VECTOR).map(|v| v.datatype)
+                    != asked.vectors.get(VECTOR).map(|v| v.datatype)
+            {
+                return arg("params: `quantization` differs from the saved index");
+            }
+        }
+        // the saved config sizes the search pool: open again with the asked size, and everything else as saved
+        let saved = shard.config().clone();
+        if saved.max_search_threads != Some(set.search_threads) {
+            drop(shard);
+            let asked = EdgeConfig {
+                max_search_threads: Some(set.search_threads),
+                ..saved
+            };
+            shard = EdgeShard::load(data, Some(asked)).map_err(|e| (E_IO, format!("load: {e}")))?;
+        }
+        let ids = Self::scroll_ids(&shard)?;
+        let ix = Self::wrap(shard, dir, cosine, set);
+        *ix.graphs.lock().unwrap_or_else(|e| e.into_inner()) = ix.graph_segments()?;
+        Ok((ix, ids))
+    }
+
+    fn scroll_ids(shard: &EdgeShard) -> R<Vec<u64>> {
+        let mut ids = Vec::new();
+        let mut offset = None;
+        loop {
+            let mut req = ScrollRequestBuilder::new().limit(10_000);
+            if let Some(at) = offset {
+                req = req.offset(at);
+            }
+            let (records, next) = shard.scroll(req.build()).map_err(internal("scroll"))?;
+            for r in records {
+                if let PointId::NumId(id) = r.id {
+                    ids.push(id);
+                }
+            }
+            offset = next;
+            if offset.is_none() {
+                break;
+            }
+        }
+        Ok(ids)
+    }
+
     fn wrap(shard: EdgeShard, dir: shim::WorkDir, cosine: bool, set: Settings) -> Self {
         let ix = Qdrant {
             seen_dirs: Mutex::new(HashSet::new()),
@@ -722,59 +790,7 @@ impl Backend for Qdrant {
         let dir = shim::WorkDir::new(o, "bk-qdrant")?;
         let data = dir.path().join("shard");
         copy_tree(path, &data).map_err(|e| (E_IO, format!("copy {}: {e}", path.display())))?;
-        let mut shard = EdgeShard::load(&data, None).map_err(|e| (E_IO, format!("load: {e}")))?;
-        {
-            let c = shard.config();
-            let want = if cosine {
-                Distance::Cosine
-            } else {
-                Distance::Euclid
-            };
-            match c.vectors.get(VECTOR) {
-                Some(v) if v.size == dim && v.distance == want => {}
-                _ => return arg("dim or metric differ from the saved index"),
-            }
-            // the codes and the store are the saved index's: other params would search it as something it is not
-            let asked = config(dim, cosine, &set, _threads);
-            if c.quantization_config != asked.quantization_config
-                || c.vectors.get(VECTOR).map(|v| v.datatype)
-                    != asked.vectors.get(VECTOR).map(|v| v.datatype)
-            {
-                return arg("params: `quantization` differs from the saved index");
-            }
-        }
-        // the saved config sizes the search pool: open again with the asked size, and everything else as saved
-        let saved = shard.config().clone();
-        if saved.max_search_threads != Some(set.search_threads) {
-            drop(shard);
-            let asked = EdgeConfig {
-                max_search_threads: Some(set.search_threads),
-                ..saved
-            };
-            shard =
-                EdgeShard::load(&data, Some(asked)).map_err(|e| (E_IO, format!("load: {e}")))?;
-        }
-        let mut ids = Vec::new();
-        let mut offset = None;
-        loop {
-            let mut req = ScrollRequestBuilder::new().limit(10_000);
-            if let Some(at) = offset {
-                req = req.offset(at);
-            }
-            let (records, next) = shard.scroll(req.build()).map_err(internal("scroll"))?;
-            for r in records {
-                if let PointId::NumId(id) = r.id {
-                    ids.push(id);
-                }
-            }
-            offset = next;
-            if offset.is_none() {
-                break;
-            }
-        }
-        let ix = Self::wrap(shard, dir, cosine, set);
-        *ix.graphs.lock().unwrap_or_else(|e| e.into_inner()) = ix.graph_segments()?;
-        Ok((ix, ids))
+        Self::load_at(&data, dir, dim, cosine, set, _threads)
     }
 
     fn build(&self, ids: &[u64], vectors: &[f32]) -> R<()> {
@@ -880,6 +896,66 @@ impl BySource for Qdrant {
 }
 
 export_by_batch!();
+export_in_dir!();
+
+impl InDir for Qdrant {
+    fn open_dir(
+        dir: &Path,
+        dim: usize,
+        cosine: bool,
+        o: &Params,
+        threads: usize,
+    ) -> R<(Self, Vec<u64>)> {
+        let set = settings(o)?;
+        let data = dir.join("shard");
+        let own = shim::WorkDir::kept(dir);
+        // what an optimize that a kill interrupted was writing: the library's loader leaves it, and it would stay on disk for ever
+        let temp = data.join("temp_segments");
+        if temp.is_dir() {
+            std::fs::remove_dir_all(&temp)
+                .map_err(|e| (E_IO, format!("{}: {e}", temp.display())))?;
+        }
+        if data.is_dir() {
+            return Self::load_at(&data, own, dim, cosine, set, threads);
+        }
+        std::fs::create_dir_all(&data).map_err(|e| (E_IO, format!("{}: {e}", data.display())))?;
+        let shard = EdgeShard::new(&data, config(dim, cosine, &set, threads))
+            .map_err(internal("EdgeShard::new"))?;
+        Ok((Self::wrap(shard, own, cosine, set), Vec::new()))
+    }
+
+    fn flush_now(&self) -> R<()> {
+        self.flush()
+    }
+
+    fn ids(&self) -> R<Vec<u64>> {
+        Self::scroll_ids(&self.shard)
+    }
+
+    fn vector(&self, id: u64) -> R<Vec<f32>> {
+        let found = self
+            .shard
+            .retrieve(
+                RetrieveRequestBuilder::new(vec![PointId::NumId(id)])
+                    .with_vector(WithVector::Bool(true))
+                    .build(),
+            )
+            .map_err(internal("retrieve"))?;
+        let record = found
+            .into_iter()
+            .next()
+            .ok_or_else(|| (shim::E_NOT_FOUND, format!("no point {id}")))?;
+        let other = |v: String| (shim::E_INTERNAL, format!("an unexpected vector: {v}"));
+        match record.vector {
+            Some(VectorStructInternal::Single(v)) => Ok(v),
+            Some(VectorStructInternal::Named(mut all)) => match all.remove(VECTOR) {
+                Some(VectorInternal::Dense(v)) => Ok(v),
+                v => Err(other(format!("{v:?}"))),
+            },
+            v => Err(other(format!("{v:?}"))),
+        }
+    }
+}
 
 impl ByBatch for Qdrant {
     fn add_batch(&self, ids: &[u64], vectors: &[f32], tags: Option<&[u32]>) -> R<()> {

@@ -390,7 +390,8 @@ fn visibility(
     spare: usize,
 ) -> Res<Value> {
     let mut second = match mode {
-        "common" => None,
+        // one process owns the folder of qdrant-own, like the memory of the common way
+        "common" | "qdrant-own" => None,
         _ => Some(engine::open(mode, cfg, false)?.0),
     };
     let reader = db::open(&db::file(&cfg.dir), cfg.sync, false)?;

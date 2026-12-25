@@ -62,6 +62,16 @@ pub type BuildTaggedFrom = unsafe extern "C" fn(
 /// `bk_add_batch` (bakeoff.h, optional).
 pub type AddBatch = unsafe extern "C" fn(Handle, u64, *const u64, *const f32, *const u32) -> c_int;
 
+/// The folder form (bakeoff.h, optional): all four or none.
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
+pub struct InDir {
+    open: unsafe extern "C" fn(*const c_char, u32, c_int, *const c_char, u32, *mut Handle) -> c_int,
+    flush: unsafe extern "C" fn(Handle) -> c_int,
+    ids: unsafe extern "C" fn(Handle, *mut u64, u64, *mut u64) -> c_int,
+    vector: unsafe extern "C" fn(Handle, u64, *mut f32) -> c_int,
+}
+
 /// The optional entry points of a filtered search (bakeoff.h): all three or none.
 pub struct Tagged {
     pub build: unsafe extern "C" fn(Handle, u64, *const u64, *const f32, *const u32) -> c_int,
@@ -194,6 +204,8 @@ pub struct Adapter {
     pub build_tagged_from: Option<BuildTaggedFrom>,
     #[allow(dead_code)]
     pub add_batch: Option<AddBatch>,
+    #[allow(dead_code)]
+    pub in_dir: Option<InDir>,
     pub caps: Caps,
 }
 
@@ -251,12 +263,27 @@ impl Adapter {
         let build_from = get(lib, "bk_build_from").ok();
         let build_tagged_from = get(lib, "bk_build_tagged_from").ok();
         let add_batch = get(lib, "bk_add_batch").ok();
+        let in_dir = match (
+            get(lib, "bk_open_dir"),
+            get(lib, "bk_flush"),
+            get(lib, "bk_ids"),
+            get(lib, "bk_vector"),
+        ) {
+            (Ok(open), Ok(flush), Ok(ids), Ok(vector)) => Some(InDir {
+                open,
+                flush,
+                ids,
+                vector,
+            }),
+            _ => None,
+        };
         Ok(Arc::new(Adapter {
             path: path.to_string(),
             f,
             build_from,
             build_tagged_from,
             add_batch,
+            in_dir,
             tagged,
             caps,
         }))
@@ -286,6 +313,36 @@ impl Adapter {
         let mut h: Handle = std::ptr::null_mut();
         // SAFETY: valid pointers for the duration of the call
         let rc = unsafe { (self.f.open)(dim, metric, p.as_ptr(), threads, &mut h) };
+        self.check(std::ptr::null_mut(), rc)?;
+        Ok(Index {
+            a: self.clone(),
+            h,
+            dim: dim as usize,
+        })
+    }
+    /// `bk_open_dir`: the index of the folder `dir`.
+    #[allow(dead_code)]
+    pub fn open_dir(
+        self: &Arc<Self>,
+        dir: &str,
+        dim: u32,
+        metric: i32,
+        params: &str,
+        threads: u32,
+    ) -> BkRes<Index> {
+        let Some(f) = self.in_dir else {
+            return Err(BkError {
+                code: E_UNSUPPORTED,
+                msg: "the adapter has no folder form".into(),
+            });
+        };
+        let (c, p) = (
+            CString::new(dir).unwrap_or_default(),
+            CString::new(params).unwrap_or_default(),
+        );
+        let mut h: Handle = std::ptr::null_mut();
+        // SAFETY: valid pointers for the duration of the call
+        let rc = unsafe { (f.open)(c.as_ptr(), dim, metric, p.as_ptr(), threads, &mut h) };
         self.check(std::ptr::null_mut(), rc)?;
         Ok(Index {
             a: self.clone(),
@@ -435,6 +492,42 @@ impl Index {
         let tags = tags.map_or(std::ptr::null(), <[u32]>::as_ptr);
         // SAFETY: see build
         self.rc(unsafe { f(self.h, n, ids.as_ptr(), vectors.as_ptr(), tags) })
+    }
+    /// `bk_flush`.
+    #[allow(dead_code)]
+    pub fn flush(&self) -> BkRes<()> {
+        let f = self.in_dir()?.flush;
+        // SAFETY: see build
+        self.rc(unsafe { f(self.h) })
+    }
+    /// `bk_ids`, all of them.
+    #[allow(dead_code)]
+    pub fn ids(&self) -> BkRes<Vec<u64>> {
+        let f = self.in_dir()?.ids;
+        let mut n = 0;
+        // SAFETY: see build; NULL with cap 0 asks for the number
+        self.rc(unsafe { f(self.h, std::ptr::null_mut(), 0, &mut n) })?;
+        let mut all = vec![0; n as usize];
+        // SAFETY: room for n ids
+        self.rc(unsafe { f(self.h, all.as_mut_ptr(), all.len() as u64, &mut n) })?;
+        all.truncate(n as usize);
+        Ok(all)
+    }
+    /// `bk_vector`.
+    #[allow(dead_code)]
+    pub fn vector(&self, id: u64) -> BkRes<Vec<f32>> {
+        let f = self.in_dir()?.vector;
+        let mut v = vec![0.0; self.dim];
+        // SAFETY: room for dim floats
+        self.rc(unsafe { f(self.h, id, v.as_mut_ptr()) })?;
+        Ok(v)
+    }
+    #[allow(dead_code)]
+    fn in_dir(&self) -> BkRes<InDir> {
+        self.a.in_dir.ok_or_else(|| BkError {
+            code: E_UNSUPPORTED,
+            msg: "the adapter has no folder form".into(),
+        })
     }
     pub fn update(&self, id: u64, v: &[f32]) -> BkRes<()> {
         // SAFETY: see build

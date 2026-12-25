@@ -111,6 +111,10 @@ pub trait Engine {
     fn search_beside_writer(&mut self, changes: &[Change], q: &[f32]) -> Res<&'static str>;
     /// Bytes of the index files beside the database.
     fn files_bytes(&self) -> u64;
+    /// What an index that can list its ids holds against the table, after an open; `null` for one that cannot.
+    fn check_index(&mut self) -> Res<Value> {
+        Ok(Value::Null)
+    }
 }
 
 /// `--mode common|own`. `fresh`: no index exists yet (the caller builds it with `start_build`); else open what the database holds.
@@ -124,6 +128,10 @@ pub fn open(mode: &str, cfg: &Config, fresh: bool) -> Res<(Box<dyn Engine>, Open
             let (e, o) = crate::own::Tiervec::open(cfg, fresh)?;
             Ok((Box::new(e), o))
         }
+        "qdrant-own" => {
+            let (e, o) = crate::qdrant_own::QdrantOwn::open(cfg, fresh)?;
+            Ok((Box::new(e), o))
+        }
         "vec1" => {
             let (e, o) = crate::vec1::Vec1::open(cfg, fresh)?;
             Ok((Box::new(e), o))
@@ -132,6 +140,6 @@ pub fn open(mode: &str, cfg: &Config, fresh: bool) -> Res<(Box<dyn Engine>, Open
             let (e, o) = crate::none::NoIndex::open(cfg)?;
             Ok((Box::new(e), o))
         }
-        _ => Err("--mode is common, own, vec1, or none".into()),
+        _ => Err("--mode is common, own, qdrant-own, vec1, or none".into()),
     }
 }

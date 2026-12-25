@@ -25,16 +25,28 @@ const CATCH_UP: u64 = 256;
 const BUILD_BLOCK: u64 = 10_000;
 
 /// One index of the library with what belongs to it.
-struct Live {
-    idx: Arc<Index>,
+pub(crate) struct Live {
+    pub(crate) idx: Arc<Index>,
     /// vectors an adapter keeps pointers to ("borrows_vectors"): they must live as long as the index
     held: Vec<Vec<f32>>,
     /// the mapped vectors of the build, for a library that keeps pointers into them
     base: Option<memmap2::Mmap>,
     /// the index knows the owner of each row (a loaded one does not: the interface does not save tags)
-    tags: bool,
+    pub(crate) tags: bool,
     /// how its rows reached it: "blocks" (bk_build_from), "mapped" (one mapping of all rows, for an adapter without that), or "load"
-    built_by: &'static str,
+    pub(crate) built_by: &'static str,
+}
+impl Live {
+    /// An index that the library opened by itself.
+    pub(crate) fn loaded(idx: Index) -> Live {
+        Live {
+            idx: Arc::new(idx),
+            held: Vec::new(),
+            base: None,
+            tags: false,
+            built_by: "load",
+        }
+    }
 }
 
 /// What `block_rows` reads from: the build's file and the block of it that the adapter holds.
@@ -68,7 +80,7 @@ unsafe extern "C" fn block_rows(ctx: *mut std::ffi::c_void, first: u64, count: u
 /// between two writes of a stream, short beside a phase without writes.
 const WANTED_FOR: Duration = Duration::from_secs(1);
 
-struct Maint {
+pub(crate) struct Maint {
     stop: Arc<AtomicBool>,
     /// held while a save runs, so that no `bk_maintain` runs beside it
     gate: Arc<Mutex<()>>,
@@ -80,7 +92,7 @@ struct Maint {
 }
 impl Maint {
     /// The gate, ahead of the thread's next step.
-    fn hold(&self) -> std::sync::MutexGuard<'_, ()> {
+    pub(crate) fn hold(&self) -> std::sync::MutexGuard<'_, ()> {
         self.waiting.store(true, Relaxed);
         let guard = self.gate.lock().unwrap();
         self.waiting.store(false, Relaxed);
@@ -104,7 +116,7 @@ impl Maint {
     fn resume(&self) {
         self.wanted.store(false, Relaxed);
     }
-    fn start(idx: Arc<Index>) -> Maint {
+    pub(crate) fn start(idx: Arc<Index>) -> Maint {
         let (stop, gate) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(())));
         let wanted = Arc::new(AtomicBool::new(false));
         let waiting = Arc::new(AtomicBool::new(false));
@@ -146,7 +158,7 @@ impl Maint {
 }
 impl Maint {
     /// The thread ends before it is told to only when `bk_maintain` failed: that fails the run.
-    fn check(&mut self) -> Res<()> {
+    pub(crate) fn check(&mut self) -> Res<()> {
         if self.h.as_ref().is_some_and(JoinHandle::is_finished)
             && let Some(h) = self.h.take()
         {
@@ -166,10 +178,10 @@ impl Drop for Maint {
     }
 }
 
-struct Built {
-    live: Live,
+pub(crate) struct Built {
+    pub(crate) live: Live,
     /// the last log entry the rows it was built from include
-    upto: i64,
+    pub(crate) upto: i64,
 }
 
 pub struct Common {
@@ -228,6 +240,16 @@ fn new_index(a: &Arc<Adapter>, cfg: &Config, rows: usize) -> Res<Index> {
 
 /// Reads the whole table in one snapshot, then builds. The vectors go through a file that the library reads a block at a time. The snapshot is closed before the build, so the WAL can be checkpointed while it runs.
 fn build(adapter: Arc<Adapter>, cfg: Config) -> Res<Built> {
+    let (a, c) = (adapter.clone(), cfg.clone());
+    build_in(adapter, cfg, &move |rows| new_index(&a, &c, rows))
+}
+
+/// `build` into the index that `make` returns for a number of rows.
+pub(crate) fn build_in(
+    adapter: Arc<Adapter>,
+    cfg: Config,
+    make: &dyn Fn(usize) -> Res<Index>,
+) -> Res<Built> {
     let c = db::open(&db::file(&cfg.dir), cfg.sync, false)?;
     c.execute_batch("BEGIN")?;
     let upto: i64 = c.query_row("SELECT coalesce(max(seq), 0) FROM ix_log", [], |r| r.get(0))?;
@@ -262,7 +284,7 @@ fn build(adapter: Arc<Adapter>, cfg: Config) -> Res<Built> {
     }
     c.execute_batch("COMMIT")?;
     drop(c);
-    let idx = new_index(&adapter, &cfg, ids.len())?;
+    let idx = make(ids.len())?;
     let tagged = adapter.tagged.is_some();
     let borrows = adapter.caps.borrows_vectors;
     // a library that keeps pointers into the rows needs all of them at one address
@@ -381,7 +403,7 @@ fn replay(live: &mut Live, a: &Adapter, c: &Connection, from: i64, limit: u64) -
 
 /// The replay of an open, when nothing else runs: the same changes as `replay` of the whole log, but the rows to add go to the library in
 /// batches (`bk_add_batch`, which may use the build's threads). Returns how many log entries there were.
-fn replay_open(live: &mut Live, a: &Adapter, c: &Connection, from: i64) -> Res<u64> {
+pub(crate) fn replay_open(live: &mut Live, a: &Adapter, c: &Connection, from: i64) -> Res<u64> {
     let entries: Vec<i64> = c
         .prepare("SELECT id FROM ix_log WHERE seq > ?1 ORDER BY seq")?
         .query_map([from], |r| r.get(0))?
@@ -767,7 +789,17 @@ static DIE_IN_SAVE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 pub fn die_in_save(stage: String) {
     let _ = DIE_IN_SAVE.set(stage);
 }
-fn die_at(stage: &str) {
+pub(crate) fn die_stage() -> Option<&'static str> {
+    DIE_IN_SAVE.get().map(String::as_str)
+}
+pub(crate) fn kill_self() {
+    unsafe extern "C" {
+        fn raise(sig: i32) -> i32;
+    }
+    // SAFETY: SIGKILL to this process; no pointers
+    unsafe { raise(9) };
+}
+pub(crate) fn die_at(stage: &str) {
     if DIE_IN_SAVE.get().is_some_and(|s| s == stage) {
         unsafe extern "C" {
             fn raise(sig: i32) -> i32;
@@ -892,29 +924,8 @@ impl Engine for Common {
             m.check()?;
         }
         self.publish_done(false)?;
-        let a = self.adapter.clone();
-        let borrows = a.caps.borrows_vectors;
-        // the index shows a transaction only after its commit, so a rolled back one never reaches it
         if let Some(live) = &mut self.live {
-            for ch in changes {
-                match ch {
-                    Change::Add { id, owner, v } => {
-                        let (idx, tags) = (live.idx.clone(), live.tags);
-                        let v = keep(live, v.clone(), borrows);
-                        if tags {
-                            idx.add_tagged(*id, v, *owner)?;
-                        } else {
-                            idx.add(*id, v)?;
-                        }
-                    }
-                    Change::Update { id, v } => sync_update(live, &a, &self.r, *id, v)?,
-                    Change::Delete { id } => live.idx.remove(*id)?,
-                    Change::Doc { .. } => {}
-                }
-            }
-            if a.caps.maintain && !a.caps.maintain_concurrent {
-                while live.idx.maintain(20_000)? {}
-            }
+            apply(live, &self.adapter, &self.r, changes)?;
         }
         self.since_save += changes
             .iter()
@@ -946,16 +957,7 @@ impl Engine for Common {
         how: Filter,
     ) -> Res<Vec<u64>> {
         let live = self.live.as_ref().ok_or("no index")?;
-        match how {
-            Filter::Tag if live.tags => Ok(live.idx.search_filtered(q, k, effort, owner)?),
-            Filter::Post => {
-                // twice as many rows as hold k of the owner's on average (the rule of the bake-off's post filter)
-                let wide = ((2.0 * k as f64 / share).ceil() as usize).max(k);
-                let ids = live.idx.search(q, wide, effort.max(wide as f64))?.0;
-                db::keep_allowed(&self.r, &ids, owner, k)
-            }
-            _ => Err(format!("the {} filter does not work on this handle", how.name()).into()),
-        }
+        filtered(live, &self.r, q, k, effort, owner, share, how)
     }
 
     fn filters(&self) -> Vec<Filter> {
@@ -1077,4 +1079,115 @@ fn sync_update(live: &mut Live, a: &Adapter, c: &Connection, id: u64, v: &[f32])
         idx.add(id, v)?;
     }
     Ok(())
+}
+
+/// What a committed transaction does to the index in memory, when the index shows it: only after its commit, so a rolled back one never
+/// reaches it.
+pub(crate) fn apply(live: &mut Live, a: &Adapter, r: &Connection, changes: &[Change]) -> Res<()> {
+    let borrows = a.caps.borrows_vectors;
+    for ch in changes {
+        match ch {
+            Change::Add { id, owner, v } => {
+                let (idx, tags) = (live.idx.clone(), live.tags);
+                let v = keep(live, v.clone(), borrows);
+                if tags {
+                    idx.add_tagged(*id, v, *owner)?;
+                } else {
+                    idx.add(*id, v)?;
+                }
+            }
+            Change::Update { id, v } => sync_update(live, a, r, *id, v)?,
+            Change::Delete { id } => live.idx.remove(*id)?,
+            Change::Doc { .. } => {}
+        }
+    }
+    if a.caps.maintain && !a.caps.maintain_concurrent {
+        while live.idx.maintain(20_000)? {}
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn filtered(
+    live: &Live,
+    r: &Connection,
+    q: &[f32],
+    k: usize,
+    effort: f64,
+    owner: u32,
+    share: f64,
+    how: Filter,
+) -> Res<Vec<u64>> {
+    match how {
+        Filter::Tag if live.tags => Ok(live.idx.search_filtered(q, k, effort, owner)?),
+        Filter::Post => {
+            // twice as many rows as hold k of the owner's on average (the rule of the bake-off's post filter)
+            let wide = ((2.0 * k as f64 / share).ceil() as usize).max(k);
+            let ids = live.idx.search(q, wide, effort.max(wide as f64))?.0;
+            db::keep_allowed(r, &ids, owner, k)
+        }
+        _ => Err(format!("the {} filter does not work on this handle", how.name()).into()),
+    }
+}
+
+/// The log of changed rows and the triggers that write it.
+pub(crate) fn log_schema(w: &Connection) -> Res<()> {
+    w.execute_batch(
+        "CREATE TABLE IF NOT EXISTS ix_log(seq INTEGER PRIMARY KEY, id INTEGER NOT NULL);
+         CREATE TRIGGER IF NOT EXISTS ix_ai AFTER INSERT ON items BEGIN INSERT INTO ix_log(id) VALUES (new.id); END;
+         CREATE TRIGGER IF NOT EXISTS ix_au AFTER UPDATE OF v, owner ON items BEGIN INSERT INTO ix_log(id) VALUES (new.id); END;
+         CREATE TRIGGER IF NOT EXISTS ix_ad AFTER DELETE ON items BEGIN INSERT INTO ix_log(id) VALUES (old.id); END;",
+    )?;
+    Ok(())
+}
+
+pub(crate) fn max_seq(c: &Connection) -> Res<i64> {
+    Ok(c.query_row("SELECT coalesce(max(seq), 0) FROM ix_log", [], |r| r.get(0))?)
+}
+
+/// Drops the log entries before `upto`; the last one stays, so that `seq` never starts again.
+pub(crate) fn trim(w: &Connection, upto: i64) -> Res<()> {
+    w.prepare_cached("DELETE FROM ix_log WHERE seq < ?1")?
+        .execute([upto])?;
+    Ok(())
+}
+
+pub(crate) fn log_after(c: &Connection, from: i64) -> Res<u64> {
+    Ok(
+        c.query_row("SELECT count(*) FROM ix_log WHERE seq > ?1", [from], |r| {
+            r.get::<_, i64>(0)
+        })? as u64,
+    )
+}
+
+/// Makes every committed transaction durable. No SQLite lock is taken, so no writer waits; and SQLite keeps no lock on this file that
+/// closing it here could drop.
+pub(crate) fn sync_wal(db: &Path) -> Res<()> {
+    let mut wal = db.as_os_str().to_owned();
+    wal.push("-wal");
+    match fs::File::open(&wal) {
+        Ok(f) => f.sync_all()?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    sync_path(db.parent().ok_or("no parent")?)
+}
+
+/// The index of the folder `dir` (`bk_open_dir`).
+pub(crate) fn open_folder(a: &Arc<Adapter>, cfg: &Config, dir: &Path, rows: usize) -> Res<Index> {
+    let p = adapter_params(a, cfg, rows)?;
+    Ok(a.open_dir(
+        dir.to_str().ok_or("path")?,
+        cfg.dim as u32,
+        metric(&cfg.metric)?,
+        &p.to_string(),
+        cfg.threads,
+    )?)
+}
+
+/// One bounded step of a new index toward the log's end: true when it has reached it.
+pub(crate) fn catch_up(b: &mut Built, a: &Adapter, r: &Connection) -> Res<bool> {
+    let (n, upto) = replay(&mut b.live, a, r, b.upto, CATCH_UP)?;
+    b.upto = upto;
+    Ok(n != CATCH_UP)
 }

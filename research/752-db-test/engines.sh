@@ -3,7 +3,7 @@
 # Each engine's params and threads are one line of engines.tsv (name, params, threads; tabs): the library test's picks, written and checked by
 # picks.py.
 # ENGINES_FILE names another file. Needs: adapters (the folder of the bake-off's adapters) and CARGO_TARGET_DIR.
-ENGINES_ALL="none tiervec-own tiervec-own-grow tiervec-common tiervec-common-grow faiss qdrant diskann3 diskann3-store faiss-list diskann3-list vec1"
+ENGINES_ALL="none tiervec-own tiervec-own-grow tiervec-common tiervec-common-grow faiss qdrant qdrant-own diskann3 diskann3-store faiss-list diskann3-list vec1"
 engine_args() {
   local rust="$CARGO_TARGET_DIR/adapter/release" file="${ENGINES_FILE:-$engines_dir/engines.tsv}" line params threads so
   line="$(awk -F '\t' -v n="$1" '$1 == n' "$file")"
@@ -15,7 +15,7 @@ engine_args() {
     tiervec-own | tiervec-own-grow) ARGS=(--mode own) ;;
     tiervec-common | tiervec-common-grow) so="$rust/libbk_tiervec.so" ;;
     faiss) so="$adapters/faiss/build/libbk_faiss.so" ;;
-    qdrant) so="$rust/libbk_qdrant.so" ;;
+    qdrant | qdrant-own) so="$rust/libbk_qdrant.so" ;;
     diskann3) so="$rust/libbk_diskann3.so" ;;
     # its redo log is off unless the params say otherwise: saves go through the common way
     diskann3-store) so="$rust/libbk_diskann3_store.so" ;;
@@ -27,6 +27,7 @@ engine_args() {
   esac
   case $1 in
     none | tiervec-own | tiervec-own-grow | vec1) ;;
+    qdrant-own) ARGS=(--mode qdrant-own --adapter "$so") ;;
     *) ARGS=(--mode common --adapter "$so") ;;
   esac
   ARGS+=(--params "$params" --threads "$threads")

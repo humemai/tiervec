@@ -198,9 +198,10 @@ pub fn open_cmd(a: &Args) -> Res<()> {
             .count();
     }
     let recall = hits as f64 / (qs.len() * K) as f64;
+    let index_check = e.check_index()?;
     println!(
         "{}",
-        json!({"source": opened.source, "replayed": opened.replayed, "open_s": open_s, "first_search_s": first_s, "phase": phase,
+        json!({"index_check": index_check, "source": opened.source, "replayed": opened.replayed, "open_s": open_s, "first_search_s": first_s, "phase": phase,
                "first_search_rows": first.len(), "rows": rows.len(), "committed_rows_wrong": missing,
                "rows_not_committed": extra, "deleted_returned": returned_gone, "self_asked": asked, "self_not_found": unfound, "recall": recall})
     );
@@ -245,6 +246,7 @@ pub fn writer_cmd(a: &Args) -> Res<()> {
         e.close()?;
         e.close()?;
     }
+    let roll_back = a.req("mode")? == "qdrant-own";
     for op in 1u64.. {
         rng ^= rng << 13;
         rng ^= rng >> 7;
@@ -275,6 +277,14 @@ pub fn writer_cmd(a: &Args) -> Res<()> {
             let id = live.swap_remove(at);
             (id, Change::Delete { id })
         };
+        if roll_back && op % 97 == 0 {
+            // a transaction that adds a row and rolls back: it must be in neither the table nor the index
+            e.write_rolled_back(&[Change::Add {
+                id: CRASH_IDS * 2 + (round + 1) * 1_000_000 + op,
+                owner: 0,
+                v: data.vec(pi),
+            }])?;
+        }
         let gone = matches!(change, Change::Delete { .. });
         writeln!(out, "try {id} {} {pi} {stamp}", u8::from(gone))?;
         out.flush()?;

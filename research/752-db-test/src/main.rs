@@ -15,6 +15,7 @@ mod crash;
 mod db;
 mod engine;
 mod own;
+mod qdrant_own;
 mod run;
 mod sqlite_ext;
 mod truth;

@@ -302,3 +302,114 @@ fn a_kill_inside_the_publishing_of_a_save_loses_nothing() {
         }
     }
 }
+
+/// Qdrant's own folder: kills at random moments, inside `bk_flush`, between it and the position, inside an optimize, with rolled back
+/// transactions among the writes; then another boot. BK_QDRANT is the path of the built Qdrant adapter.
+#[test]
+fn qdrant_own_survives_kills() {
+    let Some(qdrant) = adapter("BK_QDRANT") else {
+        return;
+    };
+    // small segments, so that optimizes run all through the stream
+    let params = r#"{"m":16,"quantization":"tq8only","rescore":false,"indexing_threshold_kb":20}"#;
+    let mut report = Vec::new();
+    let stages = [
+        "",
+        "flushing:200",
+        "flushing:2000",
+        "flushing:10000",
+        "flushed",
+        "positioned",
+        "optimizing:0",
+        "optimizing:3000",
+        "optimizing:20000",
+    ];
+    for stage in stages {
+        let d = Data::new(&format!("qown-{}", stage.replace(':', "-")));
+        d.dbtest("gen", &[]);
+        let mut args = vec![
+            "--mode",
+            "qdrant-own",
+            "--adapter",
+            &qdrant,
+            "--params",
+            params,
+            "--threads",
+            "1",
+            "--kills",
+            "4",
+            "--kill-save-every",
+            "300",
+            "--kill-window-ms",
+            "2000",
+        ];
+        if !stage.is_empty() {
+            args.extend(["--die-in-save", stage]);
+        }
+        let r = d.dbtest("killtest", &args);
+        for k in r.as_array().unwrap() {
+            report.push(format!("{stage}\t{k}"));
+            assert_eq!(
+                k["source"], "folder+replay (not closed, same boot)",
+                "{stage}: {k}"
+            );
+            check_open(k, stage, 0.9);
+            let c = &k["index_check"];
+            for field in [
+                "ids_missing",
+                "ids_extra",
+                "ids_repeated",
+                "result_ids_repeated",
+                "vectors_stale",
+                // what an interrupted optimize left is removed at the open
+                "temp_segments_left",
+            ] {
+                assert_eq!(c[field], 0, "{stage}: {field} in {k}");
+            }
+        }
+        // the folder as another boot would find it: unclean, so it is built again
+        if stage.is_empty() {
+            let p = d.dir.join("db/index-own/position");
+            let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+            v["clean"] = false.into();
+            v["boot"] = "another".into();
+            std::fs::write(&p, v.to_string()).unwrap();
+            let k = d.dbtest(
+                "open",
+                &[
+                    "--mode",
+                    "qdrant-own",
+                    "--adapter",
+                    &qdrant,
+                    "--params",
+                    params,
+                ],
+            );
+            assert_eq!(k["source"], "rebuild (not closed, another boot)", "{k}");
+            check_open(&k, "another boot", 0.9);
+            // and a clean one is trusted on any boot
+            let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+            v["clean"] = true.into();
+            v["boot"] = "another".into();
+            std::fs::write(&p, v.to_string()).unwrap();
+            let k = d.dbtest(
+                "open",
+                &[
+                    "--mode",
+                    "qdrant-own",
+                    "--adapter",
+                    &qdrant,
+                    "--params",
+                    params,
+                ],
+            );
+            assert_eq!(k["source"], "folder+replay (closed clean)", "{k}");
+            check_open(&k, "closed clean", 0.9);
+        }
+    }
+    std::fs::write(
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("qdrant-own-kills.txt"),
+        report.join("\n"),
+    )
+    .unwrap();
+}

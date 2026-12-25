@@ -53,7 +53,6 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
-#include <functional>
 #include <memory>
 #include <numeric>
 #include <shared_mutex>
@@ -614,45 +613,37 @@ int bk_open(uint32_t dim, int metric, const char* params_json, uint32_t threads,
   GUARD_END(nullptr)
 }
 
-// bk_build and bk_build_from: get(first, count) gives rows first .. first + count - 1, count <= block, valid until the next call
-static int build_impl(bk_index* h, uint64_t n, const uint64_t* ids, const std::function<const float*(uint64_t, uint64_t)>& get, uint64_t block) {
+int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors) {
   if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
   GUARD_BEGIN
   if (h->built || !h->live.empty()) return fail(h, BK_E_STATE, "build needs an empty index that was never built");
   if (n == 0) return BK_OK;
-  if (!ids) return fail(h, BK_E_ARG, "ids is NULL");
+  if (!ids || !vectors) return fail(h, BK_E_ARG, "ids or vectors is NULL");
   const uint32_t d = h->dim;
-  const uint64_t part = std::max<uint64_t>(1, std::min(block, n));
-  for (uint64_t i = 0; i < n; ++i) if (!id_ok(ids[i])) return fail(h, BK_E_ARG, "id must be below 2^63");
-  for (uint64_t at = 0; at < n; at += part) {
-    const uint64_t cnt = std::min(part, n - at);
-    const float* v = get(at, cnt);
-    if (!v) return fail(h, BK_E_INTERNAL, "the rows cannot be read");
-    for (uint64_t i = 0; i < cnt; ++i) {
-      if (!finite_vec(v + i * d, d)) return fail(h, BK_E_ARG, "vector has a NaN or infinite component");
-      if (!h->cosine) continue;
-      double s = 0;
-      for (uint32_t c = 0; c < d; ++c) s += (double)v[i * d + c] * v[i * d + c];
-      if (!(s > 0) || !std::isfinite(s)) return fail(h, BK_E_ARG, "zero vector under cosine");
-    }
+  for (uint64_t i = 0; i < n; ++i) {
+    if (!id_ok(ids[i])) return fail(h, BK_E_ARG, "id must be below 2^63");
+    if (!finite_vec(vectors + i * d, d)) return fail(h, BK_E_ARG, "vector has a NaN or infinite component");
   }
   std::unordered_map<uint64_t, Live> live;
   const size_t cap = std::max<size_t>(n, h->prm.capacity);
   live.reserve(is_hnsw(h) ? std::max<size_t>(n + n / 8, cap) : n + n / 8);
   for (uint64_t i = 0; i < n; ++i) if (!live.emplace(ids[i], Live{{NOSLOT, NOSLOT}}).second) return fail(h, BK_E_ARG, "duplicate id in build");
+  if (h->cosine) for (uint64_t i = 0; i < n; ++i) {
+    double s = 0;
+    for (uint32_t c = 0; c < d; ++c) s += (double)vectors[i * d + c] * vectors[i * d + c];
+    if (!(s > 0) || !std::isfinite(s)) return fail(h, BK_E_ARG, "zero vector under cosine");
+  }
   set_omp((int)h->threads);
   make_index(h, n);
   // the rows as stored (unit length for cosine), in chunks to bound the copy: this copy counts in FAISS's peak memory and is ours, not FAISS's.
   // FAISS adds a batch above 100 rows in parallel.
   // 10,000 rows a time, as every library of the comparison is given them; without cosine nothing is copied.
-  const size_t chunk = std::min<uint64_t>(10000, part);
+  const size_t chunk = 10000;
   std::vector<float> buf;
   auto rows = [&](size_t lo, size_t cnt) -> const float* {
-    const float* v = get(lo, cnt);
-    if (!v) throw std::runtime_error("the rows cannot be read");
-    if (!h->cosine) return v;
+    if (!h->cosine) return vectors + lo * d;
     buf.resize(cnt * d);
-    for (size_t i = 0; i < cnt; ++i) prepare(h, v + i * d, buf.data() + i * d);
+    for (size_t i = 0; i < cnt; ++i) prepare(h, vectors + (lo + i) * d, buf.data() + i * d);
     return buf.data();
   };
   // training sample: evenly spread rows
@@ -667,9 +658,7 @@ static int build_impl(bk_index* h, uint64_t n, const uint64_t* ids, const std::f
     std::vector<float> one(d), lo(d), hi(d), sum(d, 0.0f);
     const size_t pad = std::max<size_t>(train_n, std::max<size_t>(h->nlist_used, 256));
     for (size_t i = 0; i < pad; ++i) {
-      const float* v = get(i < train_n ? train_row(i) : i % n, 1);
-      if (!v) return fail(h, BK_E_INTERNAL, "the rows cannot be read");
-      prepare(h, v, one.data());
+      prepare(h, vectors + (i < train_n ? train_row(i) : i % n) * d, one.data());
       for (uint32_t c = 0; c < d; ++c) {
         lo[c] = i ? std::min(lo[c], one[c]) : one[c];
         hi[c] = i ? std::max(hi[c], one[c]) : one[c];
@@ -689,9 +678,7 @@ static int build_impl(bk_index* h, uint64_t n, const uint64_t* ids, const std::f
     std::vector<float> sample(pad_n * d);
     for (size_t i = 0; i < pad_n; ++i) {
       size_t src = i < train_n ? (size_t)((double)i * (double)n / (double)train_n) : (i % n);
-      const float* v = get(src, 1);
-      if (!v) return fail(h, BK_E_INTERNAL, "the rows cannot be read");
-      prepare(h, v, sample.data() + i * d);
+      prepare(h, vectors + src * d, sample.data() + i * d);
     }
     h->index->train((idx_t)pad_n, sample.data());
   }
@@ -730,19 +717,6 @@ static int build_impl(bk_index* h, uint64_t n, const uint64_t* ids, const std::f
   trim_heap();
   return BK_OK;
   GUARD_END(h)
-}
-
-int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors) {
-  if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
-  if (n && !vectors) return fail(h, BK_E_ARG, "ids or vectors is NULL");
-  const uint32_t d = h->dim;
-  return build_impl(h, n, ids, [vectors, d](uint64_t first, uint64_t) { return vectors + first * d; }, n);
-}
-
-int bk_build_from(bk_index* h, uint64_t n, const uint64_t* ids, bk_rows_fn rows, void* ctx, uint64_t block) {
-  if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
-  if (n && !rows) return fail(h, BK_E_ARG, "rows is NULL");
-  return build_impl(h, n, ids, [rows, ctx](uint64_t first, uint64_t count) { return rows(ctx, first, count); }, block);
 }
 
 // the row's tag is set in the same locked section as the row

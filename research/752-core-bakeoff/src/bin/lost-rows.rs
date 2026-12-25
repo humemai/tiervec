@@ -1,9 +1,11 @@
 //! `lost-rows`: how many live rows of an index can no search find (humemai/tiervec#752). An untimed step beside `bakeoff run`: the same load,
 //! the same stream at the same pace with `bk_maintain` as `run` calls it, and two sweeps, after the load and after the stream and its drain.
-//! A sweep searches every live row with its own vector at the run's effort (`--effort`, the `setting` of the run's result line); a row that is
+//! A sweep searches every live row with its own vector at the run's effort (`--effort`, the `setting` of a result line of `run`); a row that is
 //! not in its own top 10 there is searched again for the top 100 at effort 2,000, and a row still missing at `--exhaustive-effort` (default
-//! 200,000, past every row). FAISS's graph search takes seconds a query there (its candidate list is scanned linearly), so give it 20,000 and
-//! `--confirm 20`: that many of the rows not found are searched once more at 200,000, and the record says how many of them turned up.
+//! 20,000, a fifth of 100,000 rows). The same rule for every library: FAISS's graph search takes seconds a query at 200,000 (its candidate list
+//! is scanned linearly), so 20,000 is the effort that all can pay. It is then confirmed: `--confirm` (default 20) of the rows not found, spread
+//! evenly over their ids, are searched once more at 200,000, and the record says how many of them turned up. Above 0, the count is an upper
+//! bound.
 //!
 //! `lost-rows --adapter SO --pool P --queries Q --n N --ops O [--settle-ops S] --seed S --mix aging --params JSON --effort E --out FILE`, with
 //! the options of `run` for the metric, the threads, the rate, and the row and query ranges. One JSON line is appended to `--out`.
@@ -57,7 +59,9 @@ pub fn die(m: &str) -> ! {
 }
 
 const SCREEN_EFFORT: f64 = 2000.0;
+const EXHAUSTIVE_EFFORT: f64 = 20_000.0;
 const CONFIRM_EFFORT: f64 = 200_000.0;
+const CONFIRM_ROWS: usize = 20;
 const EXHAUSTIVE_K: usize = 100;
 
 /// Every live row searched with its own vector. Returns the record and the (id, pool row) pairs that the exhaustive search did not find.
@@ -86,11 +90,10 @@ fn sweep(
     }
     let mut ids: Vec<u32> = lost.iter().map(|x| x.0).collect();
     ids.sort_unstable();
-    let checked: Vec<(u32, usize)> = rows
-        .iter()
-        .filter(|x| lost.contains(x))
-        .take(confirm)
-        .copied()
+    let missing: Vec<(u32, usize)> = rows.iter().filter(|x| lost.contains(x)).copied().collect();
+    let take = confirm.min(missing.len());
+    let checked: Vec<(u32, usize)> = (0..take)
+        .map(|i| missing[i * missing.len() / take])
         .collect();
     let mut turned_up = 0u64;
     for &(id, pi) in &checked {
@@ -139,8 +142,8 @@ fn run(a: &Args) -> Res<()> {
     let threads: u32 = a.num("threads", Some(3));
     let effort: f64 = a.num("effort", None);
     let deep = (
-        a.num("exhaustive-effort", Some(CONFIRM_EFFORT)),
-        a.num("confirm", Some(0usize)),
+        a.num("exhaustive-effort", Some(EXHAUSTIVE_EFFORT)),
+        a.num("confirm", Some(CONFIRM_ROWS)),
     );
     let ranges = truth::Ranges::from_args(a)?;
     let (metric, _) = driver::metric_code(&a.get("metric").unwrap_or_else(|| "cos".into()))?;

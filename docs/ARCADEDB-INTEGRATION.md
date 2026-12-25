@@ -83,4 +83,4 @@ The first reading of ArcadeDB's index interface (26.12.1-SNAPSHOT, commit `7412d
 - A record id can be reused as soon as the deleting transaction commits, so the mapping from tiervec id back to record is where the reuse hazard lives (see [ID-EPOCH-AND-REPLAY.md](ID-EPOCH-AND-REPLAY.md)).
 - ArcadeDB's default does not flush the log at commit, so a first prototype should keep the index in memory.
 
-The contract between the core and a host is [HOST-CONTRACT.md](HOST-CONTRACT.md). Storing tiervec inside a host database is [#499](https://github.com/humemai/tiervec/issues/499).
+The contract between the core and a host is [HOST-CONTRACT.md](HOST-CONTRACT.md). Moving the SQLite adapter to HumemDB is [#849](https://github.com/humemai/tiervec/issues/849).

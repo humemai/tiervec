@@ -1,6 +1,6 @@
 # Contributing to tiervec
 
-tiervec is a Rust library of vector-index algorithms that is meant to run inside a database engine. It is experimental: the API is not stable, and the Rust build has no release yet (`0.1.0` and `0.1.1` were the removed Java build) (see [docs/STATUS.md](docs/STATUS.md)). Small, focused contributions are welcome.
+tiervec is a Rust library of vector-index algorithms that is meant to run inside a database engine. It is experimental: the API is not stable, and the Rust build has no release yet (`0.1.0` and `0.1.1` were the removed Java build). See [docs/STATUS.md](docs/STATUS.md). Small, focused contributions are welcome.
 
 ## Licence
 

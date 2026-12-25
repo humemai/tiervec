@@ -130,14 +130,6 @@ A host is the database that runs the index in its own process. These are the pro
 - One large shared memory and thousands of small ones both work on the default settings, where the one input a host gives is a memory budget.
 - It runs on the CPUs that hosts run on (x86-64 and arm64), with kernels chosen at run time, and the C interface, the Python package and the Node package ship the same core.
 
-## Parked
-
-This issue is open and waits for a condition, also written on the issue.
-
-| Issue | Subject | When to revisit |
-|---|---|---|
-| [#263](https://github.com/humemai/tiervec/issues/263) | Workload: the size of an agent's memory is an assumption; find sizes from real deployments | Revisit when one of the asked projects answers, or when a default for small collections depends on their size. |
-
 [AGENT-MEMORY-BENCHMARK.md](AGENT-MEMORY-BENCHMARK.md) defines the benchmark against other designs. A result that favors another design changes the design, breaking changes included.
 
 ## Decisions in force
@@ -145,14 +137,14 @@ This issue is open and waits for a condition, also written on the issue.
 Each is the current decision and open to change. The reasons are on the issues.
 
 - Release: none until the gates pass, at 768 and 1,536 dimensions, on default settings ([#321](https://github.com/humemai/tiervec/issues/321), decided 2026-12-01).
-- ArcadeDB: the comparison of tiervec's merges with JVector's compactor is done ([#249](https://github.com/humemai/tiervec/issues/249)). Decided 2026-12-17: ArcadeDB uses the Rust core through its C interface, with one JAR that carries a library per platform and the vectors stored once in ArcadeDB's records ([#649](https://github.com/humemai/tiervec/issues/649), [ARCADEDB-INTEGRATION.md](ARCADEDB-INTEGRATION.md)); this replaces the Java integration plan of 2026-12-09. The Rust build also serves SQLite, and HumemDB is to follow ([#499](https://github.com/humemai/tiervec/issues/499), [#500](https://github.com/humemai/tiervec/issues/500), [#502](https://github.com/humemai/tiervec/issues/502)); the design is to store inside the host database, each vector once. Nothing goes to ArcadeData/arcadedb.
+- ArcadeDB: the comparison of tiervec's merges with JVector's compactor is done ([#249](https://github.com/humemai/tiervec/issues/249)). Decided 2026-12-17: ArcadeDB uses the Rust core through its C interface, with one JAR that carries a library per platform and the vectors stored once in ArcadeDB's records ([#649](https://github.com/humemai/tiervec/issues/649), [ARCADEDB-INTEGRATION.md](ARCADEDB-INTEGRATION.md)); this replaces the Java integration plan of 2026-12-09. The Rust build also serves SQLite, and HumemDB is to follow ([#849](https://github.com/humemai/tiervec/issues/849), [#500](https://github.com/humemai/tiervec/issues/500), [#502](https://github.com/humemai/tiervec/issues/502)); the design is to store inside the host database, each vector once. Nothing goes to ArcadeData/arcadedb.
 - SQLite and HumemDB: the Rust build has a SQLite adapter that stores an index inside the SQLite file, with merge, store-once and maintain ([#576](https://github.com/humemai/tiervec/issues/576), [#587](https://github.com/humemai/tiervec/issues/587), [#595](https://github.com/humemai/tiervec/issues/595)); SQ8-only (`graph.sq8Only`) works on SQLite ([#597](https://github.com/humemai/tiervec/issues/597)). Still open for HumemDB: moving the adapter there ([#849](https://github.com/humemai/tiervec/issues/849)) and the measurement against it ([#502](https://github.com/humemai/tiervec/issues/502)).
 - Hardware (2026-12-17): every kernel has a portable twin that gives the same answer, picked at run time (AVX2, AVX-VNNI, Arm `sdot`, F16C); no build is tied to one CPU, the minimum Rust is 1.98 and builds use 1.100.1, and screens record the kernel and the CPU and include Arm ([QUANTIZATION.md](QUANTIZATION.md)).
 - Scale (2026-12-17): the 0.2.0 gate stays at 10 million ([#321](https://github.com/humemai/tiervec/issues/321)); the next target is 100M x 768 on a 64 GB machine, small first ([#60](https://github.com/humemai/tiervec/issues/60)). IVF ([#404](https://github.com/humemai/tiervec/issues/404)) is reopened for it.
 - Rust: the crate is the implementation. The Java implementation was removed on 2026-12-17 (branch `java-final`; [#649](https://github.com/humemai/tiervec/issues/649)). The parity work of [#71](https://github.com/humemai/tiervec/issues/71) (decided 2026-12-08) is recorded in [RUST-PARITY.md](RUST-PARITY.md), and the segment format stays the contract with the files that the Java build wrote. Quantization and kernels follow [QUANTIZATION.md](QUANTIZATION.md).
 - Screens: every screen also runs on one real-data pool ([#270](https://github.com/humemai/tiervec/issues/270), decided 2026-11-30).
 - Benchmark: time-window filters and a decayed ranking come in as a counting screen after the top three experiments of the research page ([#251](https://github.com/humemai/tiervec/issues/251), decided 2026-11-30).
-- The size of a small agent memory is an assumption until sizes from a real deployment are found ([#263](https://github.com/humemai/tiervec/issues/263)).
+- The size of a small agent memory is an assumption from benchmark datasets: no size from a real deployment is known ([#263](https://github.com/humemai/tiervec/issues/263), closed).
 
 The lists below hold the open issues of 2026-12-25 by their labels `now` and `next`, with each issue's milestone. The issues without either label are under Later.
 
@@ -181,7 +173,6 @@ After the Now items. Most of them wait for the core bake-off.
 Tracked, not scheduled.
 
 - [#60](https://github.com/humemai/tiervec/issues/60): Scale target: one shared agent memory for a team (1M to 10M vectors, many concurrent writers and readers, crash safe) (milestone: 100 million vectors on one machine)
-- [#263](https://github.com/humemai/tiervec/issues/263): Workload: the size of an agent's memory is an assumption; find sizes from real deployments (milestone: Later: small improvements)
 - [#321](https://github.com/humemai/tiervec/issues/321): Release gate: the published large sizes of two real data sets (10 million at 768 and 7.4 million at 1,536 dimensions) must work on default settings (milestone: 0.2.0 release gates)
 - [#331](https://github.com/humemai/tiervec/issues/331): Release gate: thousands of small memories on one machine (milestone: 0.2.0 release gates)
 - [#338](https://github.com/humemai/tiervec/issues/338): One data manifest for the gates: seeded random subset, nested sizes, exact answers, shared with MMDBBench (milestone: 0.2.0 release gates)
@@ -191,7 +182,6 @@ Tracked, not scheduled.
 - [#502](https://github.com/humemai/tiervec/issues/502): tiervec against vec1: pros, cons and a head-to-head measurement on SQLite (milestone: Ready for HumemDB)
 - [#559](https://github.com/humemai/tiervec/issues/559): npm: publish the scoped platform placeholders and set trusted publishers on release day (milestone: 0.2.0 release gates)
 - [#632](https://github.com/humemai/tiervec/issues/632): Timed comparison under churn: tiervec against the indexes its hosts already offer (milestone: Other databases and packages)
-- [#645](https://github.com/humemai/tiervec/issues/645): hardTailFactor: decide 2, 4, or 8 by a timed A/B (S44 left two candidates) (milestone: Later: small improvements)
 - [#649](https://github.com/humemai/tiervec/issues/649): ArcadeDB on the Rust core: call tiervec's C interface from Java (milestone: Other databases and packages)
 - [#652](https://github.com/humemai/tiervec/issues/652): Per-platform native library packaging for the C interface (JAR and wheels) (milestone: Other databases and packages)
 - [#665](https://github.com/humemai/tiervec/issues/665): Adapters for other databases (DuckDB, PostgreSQL-style) after the SQLite and ArcadeDB adapters (milestone: Other databases and packages)
@@ -206,6 +196,7 @@ Tracked, not scheduled.
 - [#812](https://github.com/humemai/tiervec/issues/812): Exact list on 8-bit codes: a few cases that read rows twice (milestone: Later: small improvements)
 - [#814](https://github.com/humemai/tiervec/issues/814): One set of seal and merge rules for the file index and the SQLite adapter (milestone: Ready for HumemDB)
 - [#849](https://github.com/humemai/tiervec/issues/849): Keep only the engine in this repository: move the SQLite adapter to HumemDB (milestone: Ready for HumemDB)
+- [#870](https://github.com/humemai/tiervec/issues/870): CI: miri (tiered tests) runs out of its 20-minute limit
 
 ## Milestones
 

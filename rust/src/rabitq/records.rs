@@ -155,7 +155,7 @@ impl OneBit {
 
     /// the bytes that the records hold
     pub(crate) fn held_bytes(&self) -> usize {
-        self.rows.held_bytes() + 4 * self.rq.centroid.len()
+        self.rows.held_bytes() + self.rows.chunk_bytes() + 4 * self.rq.centroid.len()
     }
 
     #[inline(always)]

@@ -865,8 +865,12 @@ impl Segment {
     }
 
     /// The bytes that this segment owns: the length of every array that it holds (the vectors only when they are on the heap). With the
-    /// vectors on the heap this is the sum of the lengths of the sections of its file.
+    /// vectors on the heap this is the sum of the lengths of the sections of its file, and in a graph that grows also what its small chunks take.
     pub(crate) fn heap_bytes(&self) -> usize {
+        let grown = self.grown.as_ref().map_or(0, |links| {
+            let codes = self.sq8.as_ref().map_or(0, |q| q.codes.chunk_bytes());
+            links.held_bytes() + links.chunk_bytes() + codes
+        });
         let sq8 = self.sq8.as_ref().map_or(0, |q| {
             q.codes.held_bytes() + 4 * (q.base.len() + q.delta.len() + q.norm.len() + q.mean.len())
         });
@@ -876,7 +880,7 @@ impl Segment {
             + self.vectors.heap_bytes()
             + self.level.len()
             + 4 * (self.off0.len() + self.edges0.len())
-            + self.grown.as_ref().map_or(0, crate::rows::Rows::held_bytes)
+            + grown
             + self.tree.as_ref().map_or(0, |t| t.held_bytes())
             + 4 * (self.up_idx.len() + self.up_off.len() + self.up_edges.len())
             + sq8

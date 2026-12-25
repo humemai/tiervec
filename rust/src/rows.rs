@@ -376,6 +376,12 @@ impl<T: Copy + Default> Rows<T> {
         self.elements * size_of::<T>() + self.slot.len() * 4
     }
 
+    /// what the chunks take beside their elements, which counts when they are small: each is two allocations (`Arc`, `Vec`) of 16 bytes for
+    /// the allocator, with two counts and the pointer to it
+    pub(crate) fn chunk_bytes(&self) -> usize {
+        self.chunks.len() * (size_of::<Chunk<T>>() + 3 * size_of::<usize>() + 32)
+    }
+
     fn count_elements(&self) -> usize {
         self.chunks.iter().map(|c| c.data.len()).sum()
     }

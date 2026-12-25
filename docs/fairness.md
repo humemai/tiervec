@@ -16,7 +16,7 @@
 - **The adapters are mine.** Every library is called through an adapter written for this benchmark. A library's authors might call it better.
 - **Clean-up.** For libraries that mark deletes and have no clean-up of their own (FAISS HNSW and RaBitQ-Library), the adapter rebuilds the index when a tenth of the rows are dead. SVS, VSAG, and others have their own calls, and the adapter decides when to make them.
 - **A shared machine.** The runs of a test start together: a whole round at 100,000 vectors, half a round at 1,000,000. Each has its own CPUs and memory limit, but they share caches, memory bandwidth, and the disk.
-- **Runtimes.** Lucene and JVector run on a Java virtual machine inside the process, with its own memory handling.
+- **Runtimes.** Lucene and JVector run on a Java virtual machine inside the process. Both get the same heap: about twice the bytes of the 32-bit float rows of the size, at least 1 GB (1 GB at 100,000 vectors, 6 GB at 1,000,000). The heap is taken as a whole, so the memory of a Java library mostly shows the heap it was given.
 - **Threads.** The threads of an operation are the library's business within the 2 CPUs.
 
 The adapters are checked by one conformance test before anything is measured (results against exact search, deleted rows never returned, errors instead of crashes).

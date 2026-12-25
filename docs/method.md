@@ -28,6 +28,8 @@ After the load, the driver tries the values of one effort grid on queries that a
 - Memory of the library: the process's memory without what the driver held before the library was opened. The kernel's high-water mark is read for the load and for the stream.
 - Disk use at the end, new rows that a search for their own vector does not find, and deleted rows that come back.
 
+The Java libraries (Lucene and JVector) get a heap of about twice the bytes of the 32-bit float rows of the size, at least 1 GB: 1 GB at 100,000 vectors and 6 GB at 1,000,000. Their memory mostly shows the heap they were given.
+
 ## Limits a library has to meet
 
 Recall@10 of at least 0.95 at every checkpoint, search p99 of at most 100 ms, no operation above 1 s, the stream finished, and no deleted row returned. A library that misses one is still shown.

@@ -15,10 +15,12 @@ The version pins are in each adapter's `PIN` file or `Cargo.toml`. Settings and 
 | RaBitQ-Library | 0.10.1 | 8-bit RaBitQ codes | Library's add | Mark dead and add | Marked | Adapter rebuilds at a tenth dead |
 | ScaNN | commit `b58316b` | int8 reorder over 4-bit hashing | Library's upsert | Library's upsert | Library's delete | None |
 | SVS | 0.5.1 | 8-bit scalar (plain index) | Library's add | Remove and add | Marked | Library's consolidate |
-| USearch | 2.26.6 | 8-bit integers | Library's add | Remove and add | Library's remove | None |
+| USearch | 2.26.6 | 16-bit floats | Library's add | Remove and add | Library's remove | None |
 | VSAG | 1.1.0 | 8-bit scalar codes | Library's add | See the adapter | Marked, then force-removed in batches | The force remove |
 | zvec | 0.9.0 | 8-bit integers | Library's upsert | Library's upsert | Delete by id | `optimize()` at a tenth dead |
 | FAISS exact scan (reference) | 1.16.1 | 8-bit scalar | Library's add | Remove and add | Library's remove | None |
+
+USearch also has an 8-bit form. It stays below the recall limit from the first checkpoint on, before any delete, so the next wider form is used, as the rule for vector forms says.
 
 ## Not in the test, and why
 

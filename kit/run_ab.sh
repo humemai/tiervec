@@ -56,9 +56,12 @@ so_of() { # adapter folder
     esac
 }
 
+HEAP="$HEAP_MB_100k" # until a size is chosen (the smoke)
+params_of() { echo "${PARAMS[$1]//HEAP_MB/$HEAP}"; } # library : with the Java heap of the size filled in
 size_vars() { # size
     [[ " $SIZES " == *" $1 "* ]] || refuse "no size $1" 2
     local v
+    v="HEAP_MB_$1"; HEAP="${!v}"
     v="N_$1"; N="${!v}"; v="WRITE_OPS_$1"; WRITE_OPS="${!v}"; v="AGING_OPS_$1"; AGING_OPS="${!v}"; v="SETTLE_$1"; SETTLE="${!v}"
     local key; key="$(echo "$POOL_SOURCE $QUERIES_SOURCE $NEW_START $NEW_ROWS $SCORED_FIRST $SCORED $EFFORT_FIRST $EFFORT $SEED" | sha256sum | cut -c1-8)"
     TRUTH_WRITE="$TRUTHS/write-$N-${WRITE_OPS:-default}-$key.bin"
@@ -83,7 +86,7 @@ run_one() { # library rate mix n ops pool truth out extra... : one run
     local l="$1" rate="$2" mix="$3" n="$4" ops="$5" p="$6" t="$7" o="$8" w rc=0; shift 8
     w="$WORK/run/$OUT-$l"; rm -rf "${w:?}"; mkdir -p "$w"
     TMPDIR="$w" "$D" run --adapter "$(so_of "${ADAPTER[$l]}")" --pool "$p" --queries "$QUERIES_SOURCE" --truth "$t" --n "$n" ${ops:+--ops "$ops"} --seed "$SEED" --mix "$mix" \
-        --metric cos --rate "$rate" --threads "${THREADS_OF[$l]}" --effort-grid "${GRID_OF[$l]}" --label "$OUT" --params "${PARAMS[$l]}" --work "$w" --out "$o" \
+        --metric cos --rate "$rate" --threads "${THREADS_OF[$l]}" --effort-grid "${GRID_OF[$l]}" --label "$OUT" --params "$(params_of "$l")" --work "$w" --out "$o" \
         "${RANGES[@]}" "$@" >> "$R/console.txt" 2>&1 || rc=$?
     rm -rf "${w:?}"; return "$rc"
 }
@@ -272,7 +275,7 @@ case "$OUT" in
         v="MEM_${size}_$mix"; c="CORE_$mix"
         claim "${!v}" "${!c}"
         warmth check "$span" >> "$R/console.txt" 2>&1 || refuse "the rows of this run are not in memory: run OUT=keep-$size beside the runs"
-        line="$l ${PARAMS[$l]} adapter ${ADAPTER[$l]} commit $COMMIT size $size n $N ops ${ops:-default} settle $SETTLE rate $RATE seed $SEED threads ${THREADS_OF[$l]} grid ${GRID_OF[$l]} core ${!c:-any} memory_gb ${!v} rows $NEW_START+$NEW_ROWS scored $SCORED_FIRST+$SCORED effort $EFFORT_FIRST+$EFFORT"
+        line="$l $(params_of "$l") adapter ${ADAPTER[$l]} commit $COMMIT size $size n $N ops ${ops:-default} settle $SETTLE rate $RATE seed $SEED threads ${THREADS_OF[$l]} grid ${GRID_OF[$l]} core ${!c:-any} memory_gb ${!v} rows $NEW_START+$NEW_ROWS scored $SCORED_FIRST+$SCORED effort $EFFORT_FIRST+$EFFORT"
         timed "$line" "$l" "$mix" "$N" "$ops" "$pool" "$truth" "$span" ;;
 esac
 echo "KIT PASS $OUT" | tee -a "$R/console.txt"

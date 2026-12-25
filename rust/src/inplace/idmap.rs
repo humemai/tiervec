@@ -134,9 +134,9 @@ mod tests {
         let mut want = std::collections::HashMap::new();
         let mut map = IdMap::new();
         let mut x = 1u64;
-        for _ in 0..60_000 {
+        for _ in 0..if cfg!(miri) { 500 } else { 60_000 } {
             x = x.wrapping_mul(6364136223846793005).wrapping_add(1);
-            let id = (x >> 40) as i64 % 5000 - 2500;
+            let id = (x >> 40) as i64 % if cfg!(miri) { 40 } else { 5000 } - 20;
             if x >> 33 & 1 == 0 {
                 want.entry(id).or_insert_with(|| {
                     ids.push(id);

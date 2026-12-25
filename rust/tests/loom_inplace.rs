@@ -21,11 +21,26 @@ fn a_list_is_read_whole() {
 }
 
 #[test]
-fn a_search_beside_an_update() {
-    model(2, || models::a_search_sees_one_version(false));
+fn a_batch_never_hides_the_row() {
+    model(2, models::a_batch_never_hides_the_row);
 }
 
 #[test]
-fn a_search_beside_a_batch() {
-    model(2, || models::a_search_sees_one_version(true));
+fn an_update_never_hides_the_row_in_the_graph() {
+    model(2, || models::an_update_never_hides_the_row(true));
+}
+
+#[test]
+fn an_update_never_hides_the_row_in_the_tail() {
+    model(2, || models::an_update_never_hides_the_row(false));
+}
+
+#[test]
+fn a_deleted_row_stays_away_from_the_graph() {
+    model(2, || models::a_deleted_row_stays_away(true));
+}
+
+#[test]
+fn a_deleted_row_stays_away_from_the_tail() {
+    model(2, || models::a_deleted_row_stays_away(false));
 }

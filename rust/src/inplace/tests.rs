@@ -133,3 +133,141 @@ fn searches_run_beside_updates_deletes_and_batches() {
     assert_eq!(t.len(), 45);
     assert_eq!(t.shape().live, 45);
 }
+
+/// A search on one thread beside updates, deletes, batches and repairs on others: a row that is always there is always found, once, and a
+/// deleted one never comes back.
+#[test]
+fn a_search_beside_writes_and_maintenance() {
+    use std::sync::atomic::{AtomicBool, AtomicI64};
+    let dim = 6;
+    let (rounds, rows) = if cfg!(miri) { (30, 6) } else { (20_000, 60) };
+    let t = index(dim, Metric::L2, 5).repair_later(8);
+    let mut x = 3;
+    let first: Vec<Vec<f32>> = (0..rows).map(|_| vector(&mut x, dim)).collect();
+    for (id, v) in first.iter().enumerate() {
+        t.add(id as i64, v);
+    }
+    let stop = AtomicBool::new(false);
+    // ids from `rows` on live once, in order: those below this one are gone
+    let gone = AtomicI64::new(rows as i64);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !stop.load(Ordering::Relaxed) {
+                t.repair_now(3);
+                if t.pending() >= 5 {
+                    t.seal_now();
+                }
+                std::thread::yield_now();
+            }
+        });
+        for seed in 0..2u64 {
+            let (t, stop, gone) = (&t, &stop, &gone);
+            scope.spawn(move || {
+                let mut x = 77 + seed;
+                let mut s = Scratch::default();
+                while !stop.load(Ordering::Relaxed) {
+                    let low = gone.load(Ordering::Acquire);
+                    let hits = t.search(&vector(&mut x, dim), rows + 20, 300, &mut s);
+                    let mut ids: Vec<i64> = hits.iter().map(|h| h.id).collect();
+                    ids.sort_unstable();
+                    let all = ids.len();
+                    ids.dedup();
+                    assert_eq!(ids.len(), all, "an id twice");
+                    let kept = ids.iter().filter(|&&id| id < rows as i64).count();
+                    assert_eq!(kept, rows, "a row that was always there is missing");
+                    let back = ids.iter().find(|&&id| id >= rows as i64 && id < low);
+                    assert_eq!(back, None, "a deleted row, below {low}");
+                }
+            });
+        }
+        for round in 0..rounds {
+            t.add((x >> 33) as i64 % rows as i64, &vector(&mut x, dim));
+            let new = rows as i64 + round;
+            t.add(new, &vector(&mut x, dim));
+            if round >= 10 {
+                assert!(t.delete(new - 10));
+                gone.store(new - 9, Ordering::Release);
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+    });
+    t.repair_now(usize::MAX);
+    t.seal_now();
+    let shape = t.shape();
+    assert_eq!(shape.live, t.len());
+    assert_eq!(shape.unreachable, 0);
+}
+
+/// The tier with `graph.inPlace`: the calls of a program that times it, and what it saved comes back.
+#[test]
+#[cfg_attr(miri, ignore)] // files
+fn a_tier_runs_on_the_graph_in_place() {
+    use crate::{Config, IdVector, SearchParams, TieredIndex};
+    let cfg = Config::from_map([
+        ("graph.inPlace", "true"),
+        ("graph.sq8", "true"),
+        ("graph.sq8Only", "true"),
+        ("graph.prunedDegree", "28"),
+        ("tailLimit", "50"),
+        ("smallLimit", "100"),
+    ])
+    .unwrap();
+    let dim = 12;
+    let mut x = 4;
+    let mut sc = crate::Scratch::default();
+    for start in [0usize, 700] {
+        let t = TieredIndex::create(dim, Metric::Cosine, cfg.clone()).unwrap();
+        let mut want: HashMap<i64, Vec<f32>> = HashMap::new();
+        for id in 0..start as i64 {
+            want.insert(id, vector(&mut x, dim));
+        }
+        let rows = |w: &HashMap<i64, Vec<f32>>| -> Vec<IdVector> {
+            w.iter()
+                .map(|(&id, v)| IdVector { id, v: v.clone() })
+                .collect()
+        };
+        if start > 0 {
+            t.rebuild_from(rows(&want)).unwrap();
+            let twice = rows(&want).into_iter().chain(rows(&want));
+            assert!(t.rebuild_from(twice).is_err());
+        }
+        for id in 700..1300 {
+            let v = vector(&mut x, dim);
+            t.add(id, &v).unwrap();
+            want.insert(id, v);
+            if id % 3 == 0 {
+                assert_eq!(
+                    t.delete(id - 650).unwrap(),
+                    want.remove(&(id - 650)).is_some()
+                );
+            }
+            t.maintain_step().unwrap();
+        }
+        while t.maintain_step().unwrap().is_some() {}
+        assert!(t.stats().seals > 5);
+        let check = |t: &TieredIndex, sc: &mut crate::Scratch, x: &mut u64| {
+            assert_eq!(t.len(), want.len());
+            let q = vector(x, dim);
+            let all = t
+                .search(&q, &SearchParams::new(want.len(), 2000), sc)
+                .unwrap();
+            assert_eq!(all.len(), want.len());
+            assert!(all.iter().all(|h| want.contains_key(&h.id)));
+            let third = |id: i64| id % 3 == 1;
+            let some = SearchParams::new(10, 40).filter(&third);
+            let some = t.search(&q, &some, sc).unwrap();
+            assert_eq!(some.len(), 10);
+            assert!(some.iter().all(|h| third(h.id)));
+        };
+        check(&t, &mut sc, &mut x);
+        let dir =
+            std::env::temp_dir().join(format!("tiervec-inplace-{start}-{}", std::process::id()));
+        t.checkpoint(&dir).unwrap();
+        let back = TieredIndex::open(&dir, cfg.clone()).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        check(&back, &mut sc, &mut x);
+        back.add(5000, &want[&1299]).unwrap();
+        assert!(back.delete(5000).unwrap());
+        check(&back, &mut sc, &mut x);
+    }
+}

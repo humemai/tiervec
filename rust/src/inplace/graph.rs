@@ -6,7 +6,7 @@
 //! hop", `diskann/src/graph/algorithms/inplace_delete.rs`, Copyright (c) Microsoft Corporation, MIT license; arXiv 2502.13826), read there and
 //! written here against this store.
 
-use super::store::{Factors, Guard, LIVE, Store, Table};
+use super::store::{Factors, Guard, LIVE, Store, Table, WAITING};
 use crate::graph::onebit::Sorted;
 use crate::intq8::IntQuery;
 use crate::kernel::{self, Kernel, SumOrder};
@@ -18,6 +18,8 @@ use crate::sq8mean::{quantize_about, unit_scale};
 pub(crate) const START: u32 = 0;
 /// what a writer sees: the rows of now
 pub(crate) const NOW: u64 = LIVE - 1;
+/// what the walk of a writer passes through: the rows of now, and the deleted ones that wait for their repair
+const PASS: u64 = WAITING - 1;
 /// how many rows ahead of the scoring the walk asks the cache for
 const AHEAD: usize = 8;
 
@@ -47,8 +49,8 @@ impl Default for GraphSettings {
             cap: 32,
             ef_build: 64,
             alpha: 1.1,
-            repair_in: 3,
-            repair_out: 3,
+            repair_in: 1,
+            repair_out: 1,
             repair_two_hops: true,
             start_at_mean: false,
             rescue: true,
@@ -128,7 +130,7 @@ pub(crate) struct Graph {
     pub(crate) set: GraphSettings,
     pub(crate) kernel: Kernel,
     codes: QuantKernel,
-    mean: Vec<f32>,
+    pub(crate) mean: Vec<f32>,
     mean_norm: f64,
 }
 
@@ -334,8 +336,8 @@ impl Graph {
         taken
     }
 
-    /// The walk from `START`: afterwards `s.beam` holds the nearest `ef` slots that a reader of version `see` may read. A slot of a row that
-    /// came later than `see` can be among them; the caller looks at its version.
+    /// The walk from `START`: afterwards `s.beam` holds the nearest `ef` slots that a reader of version `see` may read. Rows that came later than
+    /// `see` can be among them, and deleted rows that wait for their repair: the caller asks `Table::answers`.
     pub(crate) fn walk(
         &self,
         t: &Table,
@@ -387,6 +389,27 @@ impl Graph {
         (s.beam, s.list, s.pick) = (beam, list, pick);
     }
 
+    /// Afterwards `s.beam` holds the nearest `k` (and a few) of all the rows of version `see` that `allows` takes.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn scan(
+        &self,
+        t: &Table,
+        _inside: &Guard<'_>,
+        q: &Query,
+        k: usize,
+        see: u64,
+        s: &mut Scratch,
+        allows: &dyn Fn(i64) -> bool,
+    ) {
+        s.beam.clear(k + 16);
+        for x in 0..t.slots() as u32 {
+            if t.readable(x, see) && t.answers(x, see) && allows(t.id(x)) {
+                self.score(t, q, &[x], |d, x| s.beam.insert(d, x));
+                s.counts.walk += 1;
+            }
+        }
+    }
+
     /// The links that a new row at `slot` gets: a walk with its vector, then the neighbor rule over all that the walk kept or expanded.
     pub(crate) fn choose(
         &self,
@@ -396,10 +419,10 @@ impl Graph {
         q: &Query,
         s: &mut Scratch,
     ) -> Vec<u32> {
-        self.walk(t, inside, q, self.set.ef_build, NOW, s, true);
+        self.walk(t, inside, q, self.set.ef_build, PASS, s, true);
         let mut near = std::mem::take(&mut s.expanded);
         near.extend(s.beam.rows());
-        near.retain(|&(_, x)| x != slot);
+        near.retain(|&(_, x)| x != slot && t.readable(x, NOW));
         near.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         near.dedup_by_key(|x| x.1);
         let chosen = self.select(t, &near, self.set.degree, &mut s.counts);
@@ -599,7 +622,6 @@ impl Graph {
 }
 
 impl Counts {
-    #[cfg_attr(any(loom, shuttle), allow(dead_code))] // `load`
     pub(crate) fn add(&mut self, o: &Counts) {
         self.expanded += o.expanded;
         self.walk += o.walk;

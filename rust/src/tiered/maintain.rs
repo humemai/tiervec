@@ -943,6 +943,9 @@ impl TieredIndex {
         if self.closed.load(Ordering::Acquire) {
             return Ok(None);
         }
+        if let Some(t) = &self.inplace {
+            return Ok(t.step(false).then_some(Work::Seal));
+        }
         // a kind that was deferred or refused now waits for its retry: the kinds after it still get their turn in this call (a refused seal must
         // not keep an affordable merge from running)
         let mut refused: Option<Error> = None;
@@ -1357,6 +1360,20 @@ impl TieredIndex {
 
     /// The statistics as one record (`stats` of Java).
     pub fn stats(&self) -> Stats {
+        let mut stats = self.stats_of_tier();
+        if let Some(t) = &self.inplace {
+            let (bytes, tail, slots, free) = t.numbers();
+            stats.bytes_held = bytes as _;
+            stats.tail_size = tail;
+            stats.seals = t.seals();
+            stats.segments = 1;
+            stats.segment_sizes = vec![slots];
+            stats.floor_entries = free;
+        }
+        stats
+    }
+
+    fn stats_of_tier(&self) -> Stats {
         let view = self.view.load();
         let c = &self.maint.counters;
         let adds = c.adds.load(Ordering::Acquire);

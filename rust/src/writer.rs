@@ -824,6 +824,7 @@ impl Segment {
                 sq8_only: i.sq8_only,
                 rabitq_bits: i.rabitq_bits,
                 sq8_centered: Some(sq8.is_some_and(|q| !q.mean.is_empty())),
+                in_place: false,
                 build_precision: None,
             },
             ids: &self.ids,
@@ -1089,6 +1090,7 @@ mod tests {
                 sq8_only: i.sq8_only,
                 rabitq_bits: i.rabitq_bits,
                 sq8_centered: Some(false),
+                in_place: false,
                 build_precision: None,
             };
             let mut b =

@@ -193,6 +193,10 @@ impl TieredIndex {
     /// Writers wait while a checkpoint runs, and searches do not. When the directory is the one of the last checkpoint or `open` and the tier has
     /// not changed since, no generation is written ("A checkpoint with nothing to record").
     pub fn checkpoint(&self, dir: impl AsRef<Path>) -> Result<(), Error> {
+        if let Some(t) = &self.inplace {
+            self.check_open()?;
+            return t.save(dir.as_ref());
+        }
         self.checkpoint_with(dir, &StdFs, &|_| Ok(()))
     }
 

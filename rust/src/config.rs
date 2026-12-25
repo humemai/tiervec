@@ -86,6 +86,9 @@ pub struct GraphParams {
     /// exists keeps what it was made with, and a new one is centered when the metric is cosine and it keeps the codes alone (`sq8_only`).
     /// A named value is used as named. `true` needs `sq8`. The configuration of an open tier holds the decided value
     pub sq8_centered: Option<bool>,
+    /// research (issue #752): one graph that is edited where it lies, in memory (`inplace.rs`, `graph.inPlace`). It needs `sq8_only`, has no
+    /// format of its own yet and is not in the fingerprint; the SQLite adapter refuses it
+    pub in_place: bool,
     /// the vectors that construction reads (not stored, not in the fingerprint). `None` lets the library choose: the in-memory tiers read fp32,
     /// except an index with an fp16 copy and codes (issue #642) or with `sq8_only` (issue #784), which reads the SQ8 codes of both sides
     /// (`Sq8Sym`) and holds no fp32 rows while it builds; the SQLite adapter reads them when the index has codes (issue #747). `Some(Fp32)` is fp32 everywhere
@@ -115,6 +118,7 @@ impl GraphParams {
             sq8_only: false,
             rabitq_bits: 0,
             sq8_centered: None,
+            in_place: false,
             build_precision: None,
         }
     }
@@ -342,7 +346,7 @@ impl Config {
     /// The text form (`Config.toMap`): the Java keys and values. `from_map` of the result equals this configuration.
     pub fn to_map(&self) -> Vec<(&'static str, String)> {
         let g = &self.graph;
-        let mut m = Vec::with_capacity(23);
+        let mut m = Vec::with_capacity(24);
         let mut put = |k: &'static str, v: String| m.push((k, v));
         put("tailLimit", self.tail_limit.to_string());
         put("tailAgeMs", self.tail_age_ms.to_string());
@@ -378,6 +382,7 @@ impl Config {
             g.sq8_centered
                 .map_or_else(|| "AUTO".into(), |c| c.to_string()),
         );
+        put("graph.inPlace", g.in_place.to_string());
         put(
             "graph.codes",
             match g.rabitq_bits {
@@ -591,6 +596,7 @@ fn read<K: AsRef<str>, V: AsRef<str>>(
             "false" => Some(false),
             _ => return Err(bad(&m, SQ8_CENTERED, "AUTO, true or false")),
         },
+        in_place: flag(&m, "graph.inPlace")?,
         build_precision: None,
     };
     let tail_quant = match m["tailQuant"].as_str() {

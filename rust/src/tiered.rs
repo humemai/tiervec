@@ -389,6 +389,8 @@ pub struct TieredIndex {
     release_at_turn_end: AtomicBool,
     /// the hooks of a seal (`setSealHooks`), see [`TieredIndex::set_seal_hooks`]
     seal_hooks: Mutex<(Option<SealHook>, Option<SealHook>)>,
+    /// research: the graph that is edited in place holds every row, and the segments and the tail here stay empty (`graph.inPlace`)
+    inplace: Option<crate::inplace::tier::Tier>,
 }
 
 /// a function that a test of a host runs at a step of a seal
@@ -510,6 +512,13 @@ impl TieredIndex {
                     "no such index directory",
                 ),
             });
+        }
+        if cfg.graph.in_place {
+            let tier = crate::inplace::tier::Tier::open(dir, &cfg)?;
+            let (dim, metric) = (tier.dim(), tier.metric());
+            let mut index = TieredIndex::create_env(dim, metric, cfg, order, env)?;
+            index.inplace = Some(tier);
+            return Ok(index);
         }
         let lock = DirectoryLock::try_acquire(dir)?; // before anything is read; a failed open drops it
         let (mut from, m) = Self::read_start(dir, &cfg, order, env)?;
@@ -720,6 +729,10 @@ impl TieredIndex {
         order: SumOrder,
         from: Start,
     ) -> Result<TieredIndex, Error> {
+        let inplace = match cfg.graph.in_place {
+            true => Some(crate::inplace::tier::Tier::new(dim, metric, &cfg)?),
+            false => None,
+        };
         let Start {
             parts,
             tail: rows,
@@ -806,6 +819,7 @@ impl TieredIndex {
             seal_rate: AtomicU32::new(0),
             release_at_turn_end: AtomicBool::new(false),
             seal_hooks: Mutex::new((None, None)),
+            inplace,
         };
         index
             .limit_held
@@ -827,6 +841,9 @@ impl TieredIndex {
 
     /// the live ids as of the last write
     pub fn len(&self) -> usize {
+        if let Some(t) = &self.inplace {
+            return t.len();
+        }
         self.view.load().live
     }
 
@@ -1187,6 +1204,11 @@ impl TieredIndex {
     /// that starts after the call sees the new vector only.
     pub fn add(&self, id: i64, v: &[f32]) -> Result<(), Error> {
         self.check_dim(v)?;
+        if let Some(t) = &self.inplace {
+            self.check_open()?;
+            t.apply(&[(id, v)], &[]);
+            return Ok(());
+        }
         let stored = stored_form(&self.kernel, self.metric, v);
         self.await_backpressure(); // a writer waits, outside the lock, while the seal makes room
         let mut w = lock(&self.write);
@@ -1204,6 +1226,10 @@ impl TieredIndex {
 
     /// Deletes an id; true when it was live. A delete of an absent id changes nothing and publishes nothing.
     pub fn delete(&self, id: i64) -> Result<bool, Error> {
+        if let Some(t) = &self.inplace {
+            self.check_open()?;
+            return Ok(t.apply(&[], &[id]) == 1);
+        }
         let mut w = lock(&self.write);
         self.check_open()?;
         let was = w.delete(id);
@@ -1230,7 +1256,15 @@ impl TieredIndex {
         let mut stored = Vec::with_capacity(batch.adds.len());
         for add in &batch.adds {
             self.check_dim(&add.v)?;
-            stored.push(stored_form(&self.kernel, self.metric, &add.v));
+            if self.inplace.is_none() {
+                stored.push(stored_form(&self.kernel, self.metric, &add.v));
+            }
+        }
+        if let Some(t) = &self.inplace {
+            self.check_open()?;
+            let adds: Vec<_> = batch.adds.iter().map(|a| (a.id, &a.v[..])).collect();
+            t.apply(&adds, &batch.deletes);
+            return Ok(());
         }
         let mut w = lock(&self.write);
         self.check_open()?;
@@ -1259,6 +1293,9 @@ impl TieredIndex {
     /// The view that is current: an immutable value that a search can read for as long as it is held, as of its version.
     pub fn view(&self) -> Result<Arc<View>, Error> {
         self.check_open()?;
+        if self.inplace.is_some() {
+            return Err(Error::Unsupported("graph.inPlace has no views".into()));
+        }
         Ok(self.view.load())
     }
 
@@ -1278,6 +1315,11 @@ impl TieredIndex {
         params: &SearchParams<'_>,
         scratch: &mut Scratch,
     ) -> Result<Vec<Hit>, Error> {
+        if let Some(t) = &self.inplace {
+            self.check_open()?;
+            self.check_dim(query)?;
+            return Ok(t.search(query, params, scratch));
+        }
         self.view()?.search(query, params, scratch)
     }
 
@@ -1316,6 +1358,9 @@ impl TieredIndex {
     /// of more rows than one segment may hold becomes several segments, published together. When the build fails the frozen tail stays and
     /// the next call seals it. The segment lives in memory: it is written to a file by `Segment::write` for now, and by `checkpoint` later.
     pub fn seal_now(&self) -> Result<bool, Error> {
+        if let Some(t) = &self.inplace {
+            return Ok(t.step(true));
+        }
         let turn = self.lock_work();
         self.seal_locked(turn)
     }

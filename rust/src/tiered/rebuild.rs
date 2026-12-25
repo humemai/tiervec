@@ -94,6 +94,10 @@ impl TieredIndex {
     /// above the size limit of a segment. A search that started before answers from the old state; a later duplicate id replaces an earlier one.
     /// The epoch stays as it is; a host that renumbers uses [`rebuild_from_snapshot`](Self::rebuild_from_snapshot).
     pub fn rebuild_from(&self, records: impl IntoIterator<Item = IdVector>) -> Result<(), Error> {
+        if let Some(t) = &self.inplace {
+            self.check_open()?;
+            return t.rebuild(records.into_iter(), self.fixed.build_threads as usize);
+        }
         self.rebuild(move || Snapshot::new(NONE, records), None, false)
     }
 

@@ -3,9 +3,10 @@
 //!
 //! Who may read what:
 //! - A slot carries one stamp, `died`: 0 while it is free or being written, `LIVE` while it holds a row, else the version at which the row
-//!   was deleted. A reader enters an epoch first ([`Store::enter`]) and reads the version `see` after that. It may read the code, the factors,
-//!   the id and the links of a slot whose stamp is above `see`: such a slot was deleted after the reader entered, if at all, and a deleted
-//!   slot is given out again only when every reader that was inside at its delete has left.
+//!   was deleted, with the bit `WAITING` until the graph is repaired around it. That bit makes the stamp larger than every version, so a walk
+//!   passes through the row for as long as lists still lead to it. A reader enters an epoch first ([`Store::enter`]) and reads the version `see` after that. It may read the code, the factors,
+//!   the id and the links of a slot whose stamp is above `see`: such a slot was repaired after the reader entered, if at all, and it
+//!   is given out again only when every reader that was inside at its repair has left.
 //! - A slot is written only between [`Store::acquire`] and [`Store::publish`], by the thread that acquired it.
 //! - A link list is changed under a lock bit in its first word, which also counts the changes. A reader copies the words and takes the copy
 //!   only when that word did not change meanwhile, so it never uses a half-written list, and it writes nothing shared.
@@ -29,6 +30,9 @@ pub(crate) const LIVE: u64 = u64::MAX;
 /// the stamp of a slot that is free or being written: below every version that a reader can see
 const FREE: u64 = 0;
 
+/// set in the stamp of a deleted slot until its repair
+pub(crate) const WAITING: u64 = 1 << 63;
+
 /// the first word of a link list: the length, the lock bit, and above them a count of the changes
 const LEN: u32 = 0x7f;
 const LOCK: u32 = 0x80;
@@ -42,6 +46,15 @@ struct Line(UnsafeCell<[i8; 64]>);
 unsafe impl Sync for Line {}
 // SAFETY: bytes
 unsafe impl Send for Line {}
+
+#[cfg(loom)]
+struct Seen(loom::cell::UnsafeCell<()>);
+#[cfg(loom)]
+// SAFETY: loom checks every access to it
+unsafe impl Sync for Seen {}
+#[cfg(loom)]
+// SAFETY: as above
+unsafe impl Send for Seen {}
 
 /// What a distance reads beside the code, the count of the lists that name the slot, and the stamp that says whether it may be read: half a
 /// cache line.
@@ -73,7 +86,7 @@ pub(crate) struct Block {
     links: Box<[AtomicU32]>,
     /// loom sees no plain memory: one tracked cell a slot stands for its code
     #[cfg(loom)]
-    seen: Box<[loom::cell::UnsafeCell<()>]>,
+    seen: Box<[Seen]>,
 }
 
 /// The blocks as one search or one write sees them. A slot past the last block was added later, so the reader has nothing to see in it.
@@ -114,6 +127,12 @@ impl Table {
         b.meta[i].died.load(Ordering::Acquire)
     }
 
+    /// Whether the row of a slot that the caller may read is there as of version `see`.
+    pub(crate) fn answers(&self, slot: u32, see: u64) -> bool {
+        let died = self.died(slot);
+        self.version(slot) <= see && (died == LIVE || died & !WAITING > see)
+    }
+
     /// The code of a slot.
     ///
     /// # Safety
@@ -122,7 +141,7 @@ impl Table {
     pub(crate) unsafe fn code(&self, slot: u32) -> &[i8] {
         let (b, i) = self.at(slot);
         #[cfg(loom)]
-        b.seen[i].with(|_| ());
+        b.seen[i].0.with(|_| ());
         let lines = &b.codes[i * self.lines..(i + 1) * self.lines];
         // SAFETY: `lines` are consecutive and hold `dim` bytes; nobody writes them while the caller may read (its promise)
         unsafe { std::slice::from_raw_parts(lines.as_ptr().cast::<i8>(), self.dim) }
@@ -241,6 +260,28 @@ impl Table {
         } {}
     }
 
+    /// One slot as it is saved: whether it holds a row, then its numbers, its list and its code. No write may run beside it.
+    pub(crate) fn save(&self, slot: u32, out: &mut Vec<u8>) {
+        let (b, i) = self.at(slot);
+        let live = self.died(slot) == LIVE;
+        out.push(u8::from(live));
+        if !live {
+            return;
+        }
+        let m = &b.meta[i];
+        for w in m.factors.iter().chain([&m.named]) {
+            out.extend(w.load(Ordering::Relaxed).to_le_bytes());
+        }
+        out.extend(self.id(slot).to_le_bytes());
+        out.extend(self.version(slot).to_le_bytes());
+        let mut list = Vec::new();
+        self.links(slot, &mut list);
+        out.push(list.len() as u8);
+        list.iter().for_each(|x| out.extend(x.to_le_bytes()));
+        // SAFETY: the slot holds a row and no write runs
+        out.extend(unsafe { self.code(slot) }.iter().map(|&c| c as u8));
+    }
+
     /// The bytes that the blocks hold.
     pub(crate) fn bytes(&self) -> usize {
         self.blocks.len()
@@ -326,7 +367,7 @@ impl Store {
             links: (0..BLOCK * self.width).map(|_| AtomicU32::new(0)).collect(),
             #[cfg(loom)]
             seen: (0..BLOCK)
-                .map(|_| loom::cell::UnsafeCell::new(()))
+                .map(|_| Seen(loom::cell::UnsafeCell::new(())))
                 .collect(),
         };
         let mut blocks = Vec::with_capacity(old.blocks.len() + 1);
@@ -405,7 +446,7 @@ impl Store {
         assert_eq!(code.len(), self.dim);
         let (b, i) = table.at(slot);
         #[cfg(loom)]
-        b.seen[i].with_mut(|_| ());
+        b.seen[i].0.with_mut(|_| ());
         let lines = &b.codes[i * table.lines..(i + 1) * table.lines];
         for (line, part) in lines.iter().zip(code.chunks(64)) {
             // SAFETY: the caller owns the slot, and no reader is left that may read it (the rule at the top)
@@ -428,20 +469,35 @@ impl Store {
         b.meta[i].died.store(LIVE, Ordering::Release);
     }
 
-    /// The row is deleted as of `version`: readers of an earlier version still see it. `retire` follows once that version is published.
+    /// The row is deleted as of `version`: readers of an earlier version still see it, and a walk still passes through it. `retire` follows once
+    /// that version is published and the graph is repaired.
     pub(crate) fn kill(&self, table: &Table, slot: u32, version: u64) {
         let (b, i) = table.at(slot);
-        b.meta[i].died.store(version, Ordering::Release);
+        b.meta[i].died.store(version | WAITING, Ordering::Release);
     }
 
     /// A killed slot waits here for its readers. Not before the version of the delete is published: a reader that enters later must see it.
-    pub(crate) fn retire(&self, slot: u32) {
+    pub(crate) fn retire(&self, table: &Table, slot: u32) {
+        let (b, i) = table.at(slot);
+        let died = b.meta[i].died.load(Ordering::Relaxed);
+        b.meta[i].died.store(died & !WAITING, Ordering::Release);
         lock(&self.free).current.push(slot);
     }
 
     /// An acquired slot that was never published can be given out again at once.
     pub(crate) fn give_back(&self, slot: u32) {
         lock(&self.free).ready.push(slot);
+    }
+
+    /// The state of a store that was read back: `minted` slots, those of `free` without a row.
+    pub(crate) fn restore(&self, minted: usize, free: Vec<u32>) {
+        let mut f = lock(&self.free);
+        (f.minted, f.ready) = (minted, free);
+    }
+
+    pub(crate) fn set_named(&self, table: &Table, slot: u32, lists: u32) {
+        let (b, i) = table.at(slot);
+        b.meta[i].named.store(lists, Ordering::Relaxed);
     }
 
     /// slots that were ever given out, and those of them that hold no row

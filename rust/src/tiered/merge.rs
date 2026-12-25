@@ -502,6 +502,7 @@ impl TieredIndex {
                     sq8_only: cfg.graph.sq8_only,
                     rabitq_bits: cfg.graph.rabitq_bits,
                     sq8_centered: cfg.graph.sq8_centered,
+                    in_place: false,
                     build_precision: cfg.graph.build_precision,
                 };
                 vec![self.build_inserted(

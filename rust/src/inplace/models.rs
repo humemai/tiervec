@@ -26,7 +26,7 @@ pub fn a_slot_is_not_reused_under_its_reader() {
         thread::spawn(move || {
             store.kill(&table, 0, 2);
             version.store(2, Ordering::Release);
-            store.retire(0);
+            store.retire(&table, 0);
             if let Some(s) = store.acquire(&table) {
                 assert_eq!(s, 0);
                 row(&store, &table, 0, 2, 3);
@@ -43,7 +43,7 @@ pub fn a_slot_is_not_reused_under_its_reader() {
             let code = unsafe { table.code(0) }[0];
             assert_eq!(i64::from(code), table.id(0));
             assert_eq!(u64::from(code == 2) * 2 + 1, table.version(0));
-            found = table.version(0) <= see;
+            found = table.answers(0, see);
         }
         assert_eq!(
             found,
@@ -91,8 +91,8 @@ pub fn a_list_is_read_whole() {
     assert_eq!(list, [1, 1, 2, 3]);
 }
 
-/// An update of a row that the graph holds, or the batch that links it, beside a search: the search finds the id once.
-pub fn a_search_sees_one_version(seal: bool) {
+/// rows of one number, the first `linked` of them in the graph and the others in tails of one row
+fn small(rows: &[(i64, f32)], linked: usize) -> Arc<InplaceIndex> {
     let set = GraphSettings {
         degree: 2,
         cap: 3,
@@ -100,19 +100,61 @@ pub fn a_search_sees_one_version(seal: bool) {
         ..GraphSettings::default()
     };
     let t = InplaceIndex::new(1, Metric::L2, set, 1, &[vec![0.0]]);
-    t.add(7, &[1.0]);
-    if !seal {
-        t.seal_now();
+    for (i, &(id, x)) in rows.iter().enumerate() {
+        t.add(id, &[x]);
+        if i + 1 == linked {
+            t.seal_now();
+        }
     }
-    let t = Arc::new(t);
+    Arc::new(t)
+}
+
+fn found(t: &InplaceIndex) -> Vec<(i64, f32)> {
+    let hits = t.search(&[0.0], 3, 3, &mut Scratch::default());
+    hits.iter().map(|h| (h.id, -h.score)).collect()
+}
+
+/// One write beside two searches of another thread; what they found.
+fn beside(
+    t: &Arc<InplaceIndex>,
+    write: impl FnOnce(&InplaceIndex) + 'static,
+) -> [Vec<(i64, f32)>; 2] {
     let writer = {
         let t = t.clone();
-        thread::spawn(move || match seal {
-            true => t.seal_now(),
-            false => t.add(7, &[2.0]),
-        })
+        thread::spawn(move || write(&t))
     };
-    let hits = t.search(&[0.0], 3, 3, &mut Scratch::default());
-    assert_eq!(hits.iter().map(|h| h.id).collect::<Vec<_>>(), [7]);
+    let seen = [found(t), found(t)];
     writer.join().unwrap();
+    seen
+}
+
+/// An update of a row that the graph (`linked`) or a tail holds: each search finds the id once, as the old row or as the new one, and never the
+/// old one after the new one.
+pub fn an_update_never_hides_the_row(linked: bool) {
+    let t = small(&[(7, 1.0)], usize::from(linked));
+    let [a, b] = beside(&t, |t| t.add(7, &[2.0]));
+    let whole = |x: &[(i64, f32)]| x.len() == 1 && x[0].0 == 7;
+    assert!(whole(&a) && whole(&b), "{a:?} {b:?}");
+    // the codes of one number are near it, not on it
+    let new = |x: &[(i64, f32)]| x[0].1 > 2.5;
+    assert!(!new(&a) || new(&b), "{a:?} {b:?}");
+    assert!(new(&found(&t)));
+}
+
+/// The batch that moves a row from its tail into the graph: each search finds it once.
+pub fn a_batch_never_hides_the_row() {
+    let t = small(&[(7, 1.0)], 0);
+    for seen in beside(&t, |t| t.seal_now()) {
+        assert_eq!(seen.iter().map(|x| x.0).collect::<Vec<_>>(), [7]);
+    }
+}
+
+/// A delete: the row never comes back, and the row behind it, which only it leads to, is found all the while.
+pub fn a_deleted_row_stays_away(linked: bool) {
+    let t = small(&[(5, 1.0), (7, 2.0)], if linked { 2 } else { 0 });
+    let [a, b] = beside(&t, |t| assert!(t.delete(5)));
+    let has = |x: &[(i64, f32)], id: i64| x.iter().any(|h| h.0 == id);
+    assert!(has(&a, 7) && has(&b, 7), "{a:?} {b:?}");
+    assert!(has(&a, 5) || !has(&b, 5), "{a:?} {b:?}");
+    assert!(!has(&found(&t), 5));
 }

@@ -360,6 +360,8 @@ pub struct Scratch {
     /// list order)
     pick: Vec<u32>,
     dist: Vec<f32>,
+    /// what the walks of the in-place graph keep (`inplace.rs`)
+    pub(crate) inplace: Option<crate::inplace::Scratch>,
     /// the lists of the walk on 1-bit records (`onebit.rs`)
     one_bit: onebit::Lists,
     /// the rows that walks expand, while a growth under the rule of DiskANN asks for them

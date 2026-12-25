@@ -311,6 +311,7 @@ fn script() -> Lines {
         sq8_only: false,
         rabitq_bits: 0,
         sq8_centered: None,
+        in_place: false,
         build_precision: None,
     };
     odd.tail_limit = 5;

@@ -1788,6 +1788,9 @@ impl SqliteIndex {
         cfg: Config,
     ) -> Result<SqliteIndex> {
         cfg.validate()?;
+        if cfg.graph.in_place {
+            return Err(Error::Argument("graph.inPlace is in memory only".into()).into());
+        }
         // a new index: an open `graph.sq8Centered` is decided here and stored in the fingerprint, which `open` reads it back from
         let mut cfg = cfg;
         cfg.graph.sq8_centered = Some(cfg.graph.decide_centered(metric, None));
@@ -2075,6 +2078,9 @@ impl SqliteIndex {
         between: &dyn Fn(),
     ) -> Result<SqliteIndex> {
         cfg.validate()?;
+        if cfg.graph.in_place {
+            return Err(Error::Argument("graph.inPlace is in memory only".into()).into());
+        }
         let [t_manifest, ..] = table_names(name)?;
         // an index made before the host-column mode has a manifest without these columns: no migration, a clear error instead
         let columns: HashSet<String> = {

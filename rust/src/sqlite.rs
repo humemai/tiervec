@@ -3273,7 +3273,8 @@ impl SqliteIndex {
     /// needed or a column cannot be read.
     fn cut_log_whole(&self, conn: &Connection) -> Result<Option<(usize, usize)>> {
         let log = &self.t_log;
-        // the same rows as the second statement of `cut_log`; the marks and the watermark are read once, not for each entry
+        // the rows that the second statement of `cut_log` keeps, those of a NULL test included (a masked watermark); the marks and the
+        // watermark are read once, not for each entry
         let tail_row = match &self.host {
             Some(Host {
                 table: t, id: k, ..
@@ -3290,7 +3291,7 @@ impl SqliteIndex {
         };
         let read = || -> rusqlite::Result<Vec<(i64, i64, i64)>> {
             conn.prepare(&format!(
-                "SELECT seq, id, token FROM {log} AS tv_log WHERE {tail_row} ORDER BY seq LIMIT ?1"
+                "SELECT seq, id, token FROM {log} AS tv_log WHERE ({tail_row}) IS NOT FALSE ORDER BY seq LIMIT ?1"
             ))?
             .query_map([LOG_ENTRIES_WRITTEN_AGAIN as i64 + 1], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
@@ -3320,7 +3321,13 @@ impl SqliteIndex {
             let mut put = conn.prepare(&format!(
                 "INSERT OR REPLACE INTO {log} (seq, id, token) VALUES (?1, ?2, ?3)"
             ))?;
-            for (&id, &(seq, token)) in &last {
+            // appended in the order of `seq`, so that the pages of the log fill as they are written
+            let mut kept: Vec<(i64, i64, i64)> = last
+                .iter()
+                .map(|(&id, &(seq, token))| (seq, id, token))
+                .collect();
+            kept.sort_unstable();
+            for (seq, id, token) in kept {
                 let written = put.execute([seq, id, token]);
                 // SAFETY: the handle is open and owned by `conn` for the whole call
                 unsafe { rusqlite::ffi::sqlite3_set_last_insert_rowid(conn.handle(), host_rowid) };
@@ -3461,18 +3468,6 @@ impl SqliteIndex {
     ) -> Result<Option<Checked>> {
         if self.host.is_none() || !conn.is_autocommit() {
             return Ok(None);
-        }
-        // With a rollback journal a long read transaction would keep new readers out as soon as a writer waits to commit, which the lookups
-        // under the write lock do not do until then: read ahead in WAL mode only
-        match conn.query_row("PRAGMA main.journal_mode", [], |r| r.get::<_, String>(0)) {
-            Ok(mode) if mode.eq_ignore_ascii_case("wal") => {}
-            Ok(_) => return Ok(None),
-            Err(rusqlite::Error::SqliteFailure(e, _))
-                if e.code == rusqlite::ErrorCode::AuthorizationForStatementDenied =>
-            {
-                return Ok(None);
-            }
-            Err(e) => return Err(e.into()),
         }
         // a key that cannot be read is refused under the lock, by the call's own checks; an error of SQLite itself (an interrupt) ends the
         // call here

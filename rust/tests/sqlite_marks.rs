@@ -709,39 +709,15 @@ fn a_row_changed_after_the_read_ahead_is_settled_as_it_is_now() {
     }
 }
 
-/// With a rollback journal a long read before the lock would keep new readers out once a writer waits to commit, so nothing is read ahead
-#[test]
-#[cfg_attr(miri, ignore = "builds graphs")]
-fn a_rollback_journal_reads_the_marks_under_the_lock() {
-    let db = Db::new("journal");
-    let c = db.open();
-    c.pragma_update(None, "journal_mode", "DELETE").unwrap();
-    c.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)")
-        .unwrap();
-    let ix =
-        SqliteIndex::create_over(&c, "ix", "h", "v", DIM, Metric::Cosine, config(1000)).unwrap();
-    for id in 0..200i64 {
-        c.execute(
-            "INSERT INTO h VALUES (?1, ?2)",
-            params![id, blob(&vector(id as u64))],
-        )
-        .unwrap();
-    }
-    assert!(ix.seal(&c).unwrap());
-    c.execute_batch("DELETE FROM h WHERE id < 50").unwrap();
-    let before = ix.gone_read_locked();
-    assert!(ix.settle(&c).unwrap());
-    assert_eq!(ix.gone_read_locked(), before + 1);
-}
-
 /// A cut of the change log keeps the last entry of each tail row as it was, both when the log is dropped and written again (few tail rows)
-/// and when it is cut in place (more than 10,000).
+/// and when it is cut in place (more than 10,000). A connection that cannot read the watermark drops none of those entries.
 #[test]
 #[cfg_attr(miri, ignore = "builds graphs")]
 fn a_cut_of_the_log_keeps_the_last_entry_of_each_tail_row() {
-    for rows in [200i64, 10_500] {
-        let db = Db::new(&format!("cut-{rows}"));
-        let c = db.open();
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    for (rows, masked) in [(200i64, false), (200, true), (10_500, false)] {
+        let db = Db::new(&format!("cut-{rows}-{masked}"));
+        let mut c = db.open();
         c.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)")
             .unwrap();
         let ix = SqliteIndex::create_over(&c, "ix", "h", "v", DIM, Metric::Cosine, config(20_000))
@@ -799,8 +775,45 @@ fn a_cut_of_the_log_keeps_the_last_entry_of_each_tail_row() {
             .unwrap();
         c.execute("DELETE FROM h WHERE id = 1000000", []).unwrap();
         let rowid = c.last_insert_rowid();
-        assert!(ix.settle(&c).unwrap());
+        if masked {
+            c.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+                AuthAction::Read {
+                    table_name: "ix_tv_manifest",
+                    column_name: "watermark",
+                } => Authorization::Ignore,
+                _ => Authorization::Allow,
+            }))
+            .unwrap();
+        }
+        let settled = ix.settle(&c);
+        c.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+            .unwrap();
+        if masked {
+            // whether it settles or refuses, the entries of the tail rows stay
+            let after = c
+                .prepare("SELECT seq, id, token FROM ix_tv_log")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<(i64, i64, i64)>>>()
+                .unwrap();
+            assert!(want.iter().all(|e| after.contains(e)), "{settled:?}");
+            continue;
+        }
+        assert!(settled.unwrap());
         assert_eq!(c.last_insert_rowid(), rowid);
-        assert_eq!(log(), want, "{rows} rows");
+        assert_eq!(
+            c.query_row("SELECT count(*) FROM ix_tv_log", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            want.len() as i64
+        );
+        let after: Vec<(i64, i64, i64)> = c
+            .prepare("SELECT seq, id, token FROM ix_tv_log ORDER BY seq")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(after, want, "{rows} rows");
     }
 }

@@ -445,20 +445,63 @@ pub fn gate_cmd(a: &Args) -> Res<()> {
         r.hold_p99,
         r.hold_max
     );
+    let mode = if legacy { "legacy" } else { "gated" };
+    match gate_verdict(&r, bound, max_bound) {
+        Ok(()) => println!("PASS gate {mode}: {line}"),
+        Err(x) if x.is::<WaitedTooLong>() => {
+            println!("FAIL gate {mode}: {line}");
+            return Err(x);
+        }
+        Err(x) => {
+            println!("FAIL gate: the sweep starved ({line})");
+            return Err(x);
+        }
+    }
+    Ok(())
+}
+
+/// The one failure that the gate test has to show on the sweep of kit b. The program exits with 3 on it, and with 1 on any other error,
+/// so that the kit can tell them apart.
+#[derive(Debug)]
+pub struct WaitedTooLong;
+impl std::fmt::Display for WaitedTooLong {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("writes of the main thread waited longer than the bound")
+    }
+}
+impl std::error::Error for WaitedTooLong {}
+
+fn gate_verdict(r: &crate::arms::GateOut, bound: u64, max_bound: u64) -> Res<()> {
     if r.p99 > bound || r.max > max_bound {
-        println!(
-            "FAIL gate {}: {line}",
-            if legacy { "legacy" } else { "gated" }
-        );
-        return Err("writes of the main thread waited longer than the bound".into());
+        return Err(Box::new(WaitedTooLong));
     }
     if r.slices < 10 {
-        println!("FAIL gate: the sweep starved ({line})");
         return Err("the sweep made no progress".into());
     }
-    println!(
-        "PASS gate {}: {line}",
-        if legacy { "legacy" } else { "gated" }
-    );
     Ok(())
+}
+
+#[cfg(test)]
+mod unit {
+    use super::*;
+
+    #[test]
+    fn only_a_long_wait_counts_as_a_long_wait() {
+        let out = |p99, max, slices| crate::arms::GateOut {
+            waits: Vec::new(),
+            max,
+            p99,
+            slices,
+            lists: 0,
+            passes: 0,
+            hold_p99: 0,
+            hold_max: 0,
+        };
+        let long = |r| gate_verdict(&r, 10, 100).is_err_and(|x| x.is::<WaitedTooLong>());
+        assert!(long(out(11, 11, 50)));
+        assert!(long(out(1, 101, 50)));
+        assert!(!long(out(1, 1, 0)));
+        assert!(gate_verdict(&out(1, 1, 0), 10, 100).is_err());
+        assert!(gate_verdict(&out(10, 100, 10), 10, 100).is_ok());
+    }
 }

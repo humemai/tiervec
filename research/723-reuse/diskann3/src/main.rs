@@ -77,6 +77,6 @@ fn main() {
     };
     if let Err(e) = r {
         eprintln!("FAILED: {e}");
-        std::process::exit(1);
+        std::process::exit(if e.is::<tests::WaitedTooLong>() { 3 } else { 1 });
     }
 }

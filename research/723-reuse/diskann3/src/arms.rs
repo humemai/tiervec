@@ -264,7 +264,8 @@ pub fn make(kind: &str, db: &Path, n: usize) -> Res<Box<dyn Arm>> {
     Ok(match kind {
         "dk" | "dk2" | "dkn" => Box::new(DkArm {
             own: kind == "dk2",
-            sweep: kind != "dkn",
+            // `DK_SWEEP=0` turns the sweep off; read here, so that no part of the record says that there was one
+            sweep: kind != "dkn" && std::env::var("DK_SWEEP").as_deref() != Ok("0"),
             c,
             dk: None,
             l: 100,
@@ -438,13 +439,16 @@ pub fn run_sweeper(
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
         }
-        last = now;
-        sw.passes.fetch_add(1, Ordering::Relaxed);
+        // a pass that the stop cut short is not a finished pass
+        if lo > max {
+            last = now;
+            sw.passes.fetch_add(1, Ordering::Relaxed);
+        }
     }
 }
 impl DkArm {
     fn start_sweep(&mut self) -> Res<()> {
-        if !self.sweep || std::env::var("DK_SWEEP").as_deref() == Ok("0") {
+        if !self.sweep {
             return Ok(());
         }
         let dk = self.dk.clone().ok_or("no index")?;
@@ -1134,6 +1138,22 @@ fn legacy_sweeper(dk: Dk, conn: Connection, stop: Arc<AtomicBool>, sw: Arc<Sweep
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
+/// On the sweep of kit b the main thread has SQLite's own back-off with a limit of 5 s: a write that gives up there waited too long too.
+fn write_failed(e: Box<dyn std::error::Error>, legacy: bool) -> Box<dyn std::error::Error> {
+    if legacy && e.to_string().contains("database is locked") {
+        Box::new(crate::tests::WaitedTooLong)
+    } else {
+        e
+    }
+}
+/// A sweep thread that panicked or stopped on an error did not sweep while the writes were timed, so the waits tell nothing.
+fn sweep_ended(joined: std::thread::Result<()>, sw: &Sweep) -> Res<()> {
+    joined.map_err(|_| "the sweep thread panicked")?;
+    match sw.err.lock().unwrap().take() {
+        Some(e) => Err(format!("the sweep thread failed: {e}").into()),
+        None => Ok(()),
+    }
+}
 /// A DiskANN3 arm over the database `db` (built by the test), a sweep thread that runs flat out, and `ops` single-row writes of the main thread, one
 /// every 5 ms. Returns how long each write waited for the gate and the lock, apart from its work.
 pub fn gate_test(db: &Path, bin: &Bin, legacy: bool, ops: usize, n: u32) -> Res<GateOut> {
@@ -1181,24 +1201,25 @@ pub fn gate_test(db: &Path, bin: &Bin, legacy: bool, ops: usize, n: u32) -> Res<
             WAIT_GATE_US.load(Ordering::Relaxed),
             WAIT_LOCK_US.load(Ordering::Relaxed),
         );
-        match i % 3 {
+        let wrote = match i % 3 {
             0 => {
                 let id = n + 1 + k;
-                arm.add(id, &bin.row(crate::tests::pool_of(id)))?
+                arm.add(id, &bin.row(crate::tests::pool_of(id)))
             }
             1 => {
                 let id = 2 + k * 10;
-                arm.update(id, &bin.row(crate::tests::pool_of(id) + 1))?
+                arm.update(id, &bin.row(crate::tests::pool_of(id) + 1))
             }
-            _ => arm.delete(n / 2 + 1 + k * 10 % (n / 2))?,
-        }
+            _ => arm.delete(n / 2 + 1 + k * 10 % (n / 2)),
+        };
+        wrote.map_err(|e| write_failed(e, legacy))?;
         waits.push(
             WAIT_GATE_US.load(Ordering::Relaxed) - g0 + WAIT_LOCK_US.load(Ordering::Relaxed) - l0,
         );
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     arm.stop.store(true, Ordering::Release);
-    let _ = bg.join();
+    sweep_ended(bg.join(), &arm.sw)?;
     let mut sorted = waits.clone();
     sorted.sort_unstable();
     let g = arm.gate.json();
@@ -1219,4 +1240,99 @@ pub fn gate_test(db: &Path, bin: &Bin, legacy: bool, ops: usize, n: u32) -> Res<
         hold_p99: field("hold_p99_us"),
         hold_max: field("hold_max_us"),
     })
+}
+
+#[cfg(test)]
+mod unit {
+    use super::*;
+
+    /// A database with a small index of 40 rows, and the index, for the sweep.
+    fn small(name: &str) -> (PathBuf, Connection, Dk) {
+        let p = std::env::temp_dir().join(format!("dk-{name}-{}.db", std::process::id()));
+        for x in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{x}", p.display()));
+        }
+        let c = open_db(&p).unwrap();
+        c.execute_batch("CREATE TABLE base (id INTEGER PRIMARY KEY, v BLOB NOT NULL)")
+            .unwrap();
+        let dk = Dk::create(
+            &c,
+            &Settings {
+                dim: 8,
+                metric: DMetric::L2,
+                degree: 8,
+                l_build: 16,
+                own: false,
+                alpha_milli: 1200,
+            },
+            &[0.5; 8],
+        )
+        .unwrap();
+        for id in 1..=40u32 {
+            let v: Vec<f32> = (0..8).map(|i| ((id * 31 + i * 7) % 17) as f32).collect();
+            dk.insert(&c, id, &v).unwrap();
+        }
+        (p, c, dk)
+    }
+
+    fn sweeper(
+        dk: Dk,
+        p: &Path,
+        gate: &Arc<Gate>,
+        stop: &Arc<AtomicBool>,
+        sw: &Arc<Sweep>,
+    ) -> std::thread::JoinHandle<()> {
+        let conn = open_db(p).unwrap();
+        let (gate, stop, sw) = (gate.clone(), stop.clone(), sw.clone());
+        std::thread::spawn(move || {
+            run_sweeper(dk, conn, gate, stop, Arc::new(AtomicU64::new(0)), true, sw)
+        })
+    }
+
+    #[test]
+    fn a_write_that_gives_up_on_the_lock_waited_too_long_on_kit_b_only() {
+        let long = |m: &str, legacy| {
+            write_failed(m.to_string().into(), legacy).is::<crate::tests::WaitedTooLong>()
+        };
+        assert!(long("database is locked", true));
+        assert!(!long("database is locked", false));
+        assert!(!long("disk I/O error", true));
+    }
+
+    #[test]
+    fn a_pass_cut_short_is_not_counted() {
+        let (p, _c, dk) = small("cut");
+        let (gate, stop, sw) = (
+            Gate::new(),
+            Arc::new(AtomicBool::new(false)),
+            Arc::default(),
+        );
+        // the main thread holds the gate, so the pass starts and cannot sweep a list before the stop
+        let held = gate.main();
+        let bg = sweeper(dk, &p, &gate, &stop, &sw);
+        while !bg.is_finished() && gate.json().contains("\"refused_tries\":0,") {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        stop.store(true, Ordering::Release);
+        sweep_ended(bg.join(), &sw).unwrap();
+        drop(held);
+        assert_eq!(sw.passes.load(Ordering::Relaxed), 0);
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn a_failed_sweep_thread_fails_the_test() {
+        let (p, c, dk) = small("fail");
+        c.execute_batch("DROP TABLE dk_nbr").unwrap();
+        let (gate, stop, sw) = (
+            Gate::new(),
+            Arc::new(AtomicBool::new(false)),
+            Arc::default(),
+        );
+        // it returns on the error by itself, without a stop
+        let bg = sweeper(dk, &p, &gate, &stop, &sw);
+        let err = sweep_ended(bg.join(), &sw).unwrap_err().to_string();
+        assert!(err.starts_with("the sweep thread failed: "), "{err}");
+        let _ = std::fs::remove_file(p);
+    }
 }

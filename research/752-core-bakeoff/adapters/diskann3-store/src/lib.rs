@@ -587,6 +587,22 @@ mod tests {
     }
 
     #[test]
+    fn a_neighbor_is_never_stored_twice_so_every_save_loads() {
+        let dir = scratch("twice");
+        let path = dir.join("index");
+        let ix = churned(true);
+        let store = &ix.graph.get().unwrap().0.store;
+        store.write_links(1, &[2, 3, 2, 3, 4], true);
+        store.write_links(1, &[4, 5, 5], false);
+        let mut list = Vec::new();
+        store.links(1, &mut list);
+        assert_eq!(list, [2, 3, 4, 5]);
+        ix.save(&path).unwrap();
+        assert!(Index::load(&path, DIM, true, &Params::new(), 1).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_damaged_file_is_an_error() {
         let dir = scratch("damaged");
         let path = dir.join("index");

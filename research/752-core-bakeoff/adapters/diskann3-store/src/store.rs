@@ -238,13 +238,21 @@ impl Store {
         let row = self.row(slot);
         let _g = self.locks[slot as usize / LOCK_GROUP].write();
         let old = (row[0].load(Ordering::Relaxed) as usize).min(self.max_degree);
-        let at = if replace { 0 } else { old };
-        let n = new.len().min(self.max_degree - at);
-        let mut changed = at + n != old;
-        for (w, v) in row[1 + at..].iter().zip(&new[..n]) {
-            changed |= w.swap(*v, Ordering::Relaxed) != *v;
+        let mut n = if replace { 0 } else { old };
+        let mut changed = false;
+        // never a neighbor twice (an appended back edge can be there already, a stale link to a reused slot): a load refuses such a list
+        for &v in new {
+            if n == self.max_degree {
+                break;
+            }
+            if row[1..=n].iter().any(|w| w.load(Ordering::Relaxed) == v) {
+                continue;
+            }
+            changed |= row[1 + n].swap(v, Ordering::Relaxed) != v;
+            n += 1;
         }
-        row[0].store((at + n) as u32, Ordering::Relaxed);
+        changed |= n != old;
+        row[0].store(n as u32, Ordering::Relaxed);
         LinkWrite { changed }
     }
 

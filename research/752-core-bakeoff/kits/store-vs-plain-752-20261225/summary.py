@@ -8,6 +8,7 @@ import statistics
 import sys
 from pathlib import Path
 
+MEASURE = {f"KIT_{n}" for n in ("ANY", "N", "WRITE_OPS", "AGING_OPS", "SETTLE", "POOL", "QUERIES")}
 FIGURES = [
     ("recall_min", ["recall_min"]),
     ("search p50 back to back, us", ["idle", "p50_us"]),
@@ -39,9 +40,12 @@ def main(results):
             continue
         arm, mix, core, _ = parts
         env = ran.parent / "env.txt"
-        # a run with KIT_ overrides (a rehearsal, another size) is not one of this kit's: named below the tables
-        if env.is_file() and any(l.startswith("KIT overrides: KIT_") for l in env.read_text().splitlines()):
+        # a run with an override of what is measured (a rehearsal, another size or data) is not one of this kit's: named, not counted
+        lines = env.read_text().splitlines() if env.is_file() else []
+        given = {w.split("=")[0] for l in lines if l.startswith("KIT overrides:") for w in l.split()}
+        if given & MEASURE:
             changed.append(ran.parent.name)
+            continue
         if ran.read_text().strip() != "result":
             failed.setdefault((mix, core, arm), []).append(ran.parent.name)
             continue
@@ -68,7 +72,7 @@ def main(results):
         met = [f"{sum(bool(r.get('meets_limits')) for r in arms.get(a, []))} of {total[a]}" for a in ("plain", "store")]
         print(f"| runs that met every limit | {met[0]} | {met[1]} | |")
     if changed:
-        print(f"\nRun with KIT_ overrides, so not figures of this kit: {', '.join(changed)}.")
+        print(f"\nNot counted, run with an override of what is measured: {', '.join(changed)}.")
     for names in failed.values():
         print(f"\nNot in the medians (crashed, stopped early, or returned a deleted row): {', '.join(names)}.")
 

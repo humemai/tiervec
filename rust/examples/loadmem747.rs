@@ -7,6 +7,7 @@
 //! ... --op load --db X.db [--threads 4]
 //! ... --op rebuild --db X.db      (deletes 1 row in 20, then merges)
 //! ... --op held --db X.db         (what a new handle holds after 100 searches)
+//! ... --op intx --db X.db --cache MIB   (times a publish inside a host transaction, then rolls it back)
 //! ... --op oneshot --base B.bin --rows 300000 --cache MIB --db Y.db
 //!     (inserts and indexes in one process, as a host does; Y.db is removed before and after)
 //! ```
@@ -450,6 +451,24 @@ fn held(o: &HashMap<String, String>) -> Res<()> {
     Ok(())
 }
 
+/// The time of a publish inside the host's own transaction, which holds the write lock: nothing is checked ahead there
+fn intx(o: &HashMap<String, String>) -> Res<()> {
+    let conn = open(&o["db"])?;
+    let cache: usize = o["cache"].parse()?;
+    conn.execute_batch(&format!("PRAGMA cache_size=-{}", cache * 1024))?;
+    let ix = SqliteIndex::open(&conn, "x", config(4))?;
+    let mut plan = ix.prepare_seal(&conn)?.ok_or("nothing to seal")?;
+    ix.stage_seal(&conn, &mut plan)?;
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let t = Instant::now();
+    let ok = ix.publish(&conn, &plan)?;
+    println!("PUBLISHED {ok}");
+    println!("PUBLISH_MS {:.0}", t.elapsed().as_secs_f64() * 1e3);
+    // left as it was, so that the step can be timed again on the same file
+    conn.execute_batch("ROLLBACK")?;
+    Ok(())
+}
+
 /// The load as a host that inserts and indexes in one process sees it: `VmHWM` counts the inserts, which fill SQLite's page cache up to
 /// `--cache` MiB, and then `maintain`.
 fn oneshot(o: &HashMap<String, String>) -> Res<()> {
@@ -519,6 +538,7 @@ fn main() -> Res<()> {
         Some("rebuild") => measure(&o, true),
         Some("held") => held(&o),
         Some("oneshot") => oneshot(&o),
-        _ => Err("--op prepare|load|rebuild|held|oneshot".into()),
+        Some("intx") => intx(&o),
+        _ => Err("--op prepare|load|rebuild|held|oneshot|intx".into()),
     }
 }

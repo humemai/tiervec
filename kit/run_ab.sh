@@ -191,13 +191,15 @@ case "$OUT" in
                 (cd "$dir" && CARGO_TARGET_DIR="$BUILD/target/$a" cargo build --release --locked) >> "$R/build.log" 2>&1
             else
                 # the library's sources are fetched at the commit of the adapter's PIN, under WORK/third
-                (up="${a^^}"; up="${up//-/_}"; export "${up}_ROOT=$WORK/third/$a" "${up}_DIR=$WORK/third/$a"
-                 [ ! -f "$dir/fetch.sh" ] || bash "$dir/fetch.sh"
-                 [ ! -f "$dir/build-deps.sh" ] || bash "$dir/build-deps.sh"
-                 make -C "$dir") >> "$R/build.log" 2>&1
+                # sources already under WORK/third are used where they are, also in a folder named <adapter>-<key>
+                at="$WORK/third/$a"; [ -e "$at" ] || for d in "$at"-*; do [ ! -d "$d" ] || at="$d"; done
+                (up="${a^^}"; up="${up//-/_}"; export "${up}_ROOT=$at" "${up}_DIR=$at"
+                 { [ ! -f "$dir/fetch.sh" ] || bash "$dir/fetch.sh"; } &&
+                     { [ ! -f "$dir/build-deps.sh" ] || bash "$dir/build-deps.sh"; } &&
+                     make -C "$dir") >> "$R/build.log" 2>&1
             fi || { bad+=("$l"); echo "build of $l FAILED" | tee -a "$R/console.txt"; continue; }
             [ "$a" != fake ] || continue # the test adapter takes 8 dimensions only; the driver's tests cover it
-            "$D" conformance --adapter "$so" --work "$WORK/tmp" --params "$params" > "$R/conformance-$l.txt" 2>&1 || { bad+=("$l"); echo "conformance of $l FAILED" | tee -a "$R/console.txt"; }
+            "$D" conformance --adapter "$so" --work "$WORK/tmp" --params "$params" > "$R/conformance-$l.txt" 2>&1 || { bad+=("$l"); mv "$so" "$so.failed-conformance"; echo "conformance of $l FAILED: it is not run" | tee -a "$R/console.txt"; }
         done
         uv run --no-project python -I -B "$HERE/machine.py" collect "$R/machine.json" "$SRC" "$WORK" "${built[@]}" >> "$R/console.txt" 2>&1 || fail "machine facts"
         [ "${#bad[@]}" = 0 ] || fail "not ready: ${bad[*]}" ;;

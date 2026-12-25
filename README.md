@@ -5,7 +5,7 @@ Which embeddable vector search library stays fast, small, and accurate when its 
 Every library runs in one process, on the CPU, through the same two tests at 100,000 and 1,000,000 vectors of 768 numbers:
 
 - **Write**: a stream that is mostly adds, updates, and deletes, with a few searches between them.
-- **Aging** (long use): a collection of constant size whose oldest rows are replaced by new ones, with one burst of deletes halfway. At 100,000 vectors the rows are replaced about three times over; at 1,000,000 vectors a little more than half of them are replaced. See [the method](docs/method.md).
+- **Aging** (long use): a collection of constant size whose oldest rows are replaced by new ones, with one burst of deletes halfway. At 100,000 vectors the rows are replaced about three times over; at 1,000,000 vectors a little more than half of them are replaced, so that test says less about very long use. See [the method](docs/method.md).
 
 ## Results
 

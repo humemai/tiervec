@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import heat
 import order
 import summary
 
@@ -46,7 +47,7 @@ def test_missed_limits_and_events_are_shown(tmp_path):
     run(tmp_path, "a-100k-write-r1", row(recall_min=0.9))
     run(tmp_path, "b-100k-write-r1", ran="killed by the memory limit")
     text, due = summary.table(tmp_path, ["a", "b", "c"], "100k", "write")
-    assert "recall below 0.95" in text and "killed by the memory limit" in text and "| c | 0 | not run |" in text
+    assert "recall below 0.95" in text and "killed by the memory limit" in text and "| c | 0 | none | not run |" in text
     assert due[0] == "a-100k-write-r2 a-100k-write-r3"
 
 
@@ -64,7 +65,7 @@ def test_tables_go_between_their_markers(tmp_path):
     page.write_text("".join(f"<!-- table:{s}-{t} -->\nold\n<!-- /table -->\n" for s, t in summary.TESTS))
     (tmp_path / "s.tsv").write_text("a\ta\t{}\treference\n")
     summary.main([str(results), "--settings", str(tmp_path / "s.tsv"), "--into", str(page)])
-    assert "old" not in page.read_text() and "| a (reference) | 1 | none |" in page.read_text()
+    assert "old" not in page.read_text() and "| a (reference) | 1 | none | none |" in page.read_text()
 
 
 def test_scored_and_effort_queries_must_not_overlap(tmp_path):
@@ -74,3 +75,16 @@ def test_scored_and_effort_queries_must_not_overlap(tmp_path):
             "--start", "0", "--rows", "20"]  # fmt: skip
     assert subprocess.run([*base, "--scored", "0:10", "--effort", "10:10"]).returncode == 0
     assert subprocess.run([*base, "--scored", "0:10", "--effort", "5:10"]).returncode != 0
+
+
+def test_heat_up_to_five_percent_counts_and_is_shown_above_one(tmp_path):
+    result = tmp_path / "result.jsonl"
+    result.write_text(json.dumps({"stream_start_unix_s": 0}) + "\n")
+    for throttled_ms, code in ((4000, 0), (6000, 1)):
+        (tmp_path / "heat.tsv").write_text(f"0\t0\n100\t{throttled_ms}\n")
+        assert heat.main([str(tmp_path / "heat.tsv"), str(result)]) == code
+    run(tmp_path, "a-100k-write-r1", row())
+    (tmp_path / "a-100k-write-r1" / "env.txt").write_text(
+        "package throttled in the measured time: 2.0 s of 80.0 s (2.50%)\n"
+    )
+    assert summary.heat(tmp_path, "a", "100k", "write") == "2.5%"

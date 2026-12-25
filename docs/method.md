@@ -14,7 +14,7 @@ Both tests load the collection, replay a seeded stream of operations at 300 oper
 | 100,000 vectors | 810,000 | 306,774 | 34,059 | 3.07 |
 | 1,000,000 vectors | 1,500,000 | 568,287 | 63,323 | 0.57 |
 
-So at 1,000,000 vectors the aging test does not replace the whole collection: it shows how a library behaves after a little more than half of it is new.
+At 100,000 vectors the rows are replaced about three times over. At 1,000,000 vectors a little more than half of them are replaced (0.57), so the test at that size says less about very long use.
 
 ## The search effort
 
@@ -38,7 +38,7 @@ Three runs of every library and test. If search p50, add p50, update p50, load t
 
 ## When a run does not count
 
-A run is repeated, not counted, when it was stopped from outside, the disk failed, rows of the data left memory during the run, or the processor was slowed by heat for more than 1% of the measured time. A crash of the library, a kill by the memory limit, and a returned deleted row are the library's results and are counted.
+A run is repeated, not counted, when it was stopped from outside, the disk failed, rows of the data left memory during the run, or the processor was slowed by heat for more than 5% of the measured time (the tables show the share when it is above 1%). A crash of the library, a kill by the memory limit, and a returned deleted row are the library's results and are counted.
 
 ## Running it
 

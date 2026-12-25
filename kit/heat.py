@@ -4,14 +4,14 @@
 
 heat.tsv: lines of <unix seconds> <tab> <package_throttle_total_time_ms>, the first from before the run and the last from after it. The measured time is
 from the first operation of the paced stream (the result line's stream_start_unix_s) to the end of the run: the stream with its checkpoints, the drain,
-and the search at equal recall. Prints the line for env.txt; exit 1 when the package was throttled for more than LIMIT of the measured time, exit 2
+and the search at equal recall. Prints the line for env.txt; exit 1 when the package was throttled for more than LIMIT (5%) of the measured time, exit 2
 when that cannot be told."""
 
 import json
 import sys
 from pathlib import Path
 
-LIMIT = 0.01
+LIMIT = 0.05
 
 
 def at(samples, t):

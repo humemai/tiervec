@@ -5,6 +5,6 @@
 - Default settings differ in how much they spend on the build, so load time and recall are not independent.
 - One process, one writer. Search while other threads write is not part of these tables.
 - The data is in memory before a run starts. Behavior with cold disks is not measured.
-- At 1,000,000 vectors the aging test replaces only a little more than half of the collection.
+- At 1,000,000 vectors the aging test replaces only a little more than half of the collection (0.57, against 3.07 at 100,000), so it says less about very long use.
 - Runs share the machine, so small differences mean little.
 - The adapters, including the clean-up rules where a library has none, are part of what is measured.

@@ -111,8 +111,16 @@ def spread(rows):
     return out
 
 
+def heat(results, lib, size, test):
+    """The highest share of the measured time that the processor was slowed by heat, over the runs, when it is above 1%."""
+    shares = [0.0]
+    for env in results.glob(f"{lib}-{size}-{test}-r[1-5]/env.txt"):
+        shares += [float(x) for x in re.findall(r"^package throttled .*\(([0-9.]+)%\)", env.read_text(), re.M)]
+    return f"{max(shares):.1f}%" if max(shares) > 1 else "none"
+
+
 def table(results, libs, size, test, reference=()):
-    head = ["library", "runs", "limits missed", *[c[0] for c in COLUMNS]]
+    head = ["library", "runs", "slowed by heat", "limits missed", *[c[0] for c in COLUMNS]]
     lines = ["| " + " | ".join(head) + " |", "|" + " --- |" * len(head)]
     due = []
     for lib in libs:
@@ -125,6 +133,7 @@ def table(results, libs, size, test, reference=()):
                 [
                     f"{lib} (reference)" if lib in reference else lib,
                     str(len(done)),
+                    heat(results, lib, size, test),
                     ", ".join(bad) or ("none" if rows else "not run"),
                     *cells,
                 ]

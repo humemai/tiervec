@@ -637,8 +637,8 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors)
   make_index(h, n);
   // the rows as stored (unit length for cosine), in chunks to bound the copy: this copy counts in FAISS's peak memory and is ours, not FAISS's.
   // FAISS adds a batch above 100 rows in parallel.
-  // Without cosine nothing is copied and the block stays as it was.
-  const size_t chunk = h->cosine ? 10000 : 100000;
+  // 10,000 rows a time, as every library of the comparison is given them; without cosine nothing is copied.
+  const size_t chunk = 10000;
   std::vector<float> buf;
   auto rows = [&](size_t lo, size_t cnt) -> const float* {
     if (!h->cosine) return vectors + lo * d;

@@ -239,6 +239,17 @@ impl Backend for Index {
         threads: usize,
     ) -> R<(Self, Vec<u64>)> {
         let ix = Self::open(dim, cosine, params, threads)?;
+        let io = |e: std::io::Error| (E_IO, format!("{}: log: {e}", path.display()));
+        if !ix.options.log && path.is_file() && log::has_records(path).map_err(io)? {
+            return Err((
+                E_STATE,
+                format!(
+                    "{} has a redo log with later writes: load it with \"log\": true, or remove {} to give them up",
+                    path.display(),
+                    log::path_of(path).display()
+                ),
+            ));
+        }
         let mut capacity = ix.options.capacity.unwrap_or(0);
         if ix.options.log {
             capacity = capacity.max(log::slots_of(path).saturating_sub(1));
@@ -332,9 +343,9 @@ impl Backend for Index {
     }
 
     fn maintain(&self, _budget_us: u64) -> R<bool> {
-        let n = self.graph.get().map_or(0, |(g, _)| g.reclaim());
+        let (n, waiting) = self.graph.get().map_or((0, false), |(g, _)| g.reclaim());
         self.reclaimed.fetch_add(n, Ordering::Relaxed);
-        Ok(n > 0)
+        Ok(waiting)
     }
 
     fn stats(&self) -> serde_json::Value {
@@ -365,12 +376,17 @@ impl Backend for Index {
         persist::save(graph, *settings, path).map_err(io)?;
         if self.options.log {
             // from here on every write is in the log of this file
-            // the old log is closed first: it holds the lock on the file
-            let mut log = graph.log.lock();
-            *log = None;
-            graph.log_broken.store(true, Ordering::SeqCst);
-            *log = Some(log::Log::create(path, graph.store.slots).map_err(io)?);
-            graph.log_broken.store(false, Ordering::SeqCst);
+            // the path is new, so the old log is another file and stays in use if this one cannot be made
+            match log::Log::create(path, graph.store.slots) {
+                Ok(new) => {
+                    *graph.log.lock() = Some(new);
+                    graph.log_broken.store(false, Ordering::SeqCst);
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(path);
+                    return Err(io(e));
+                }
+            }
         }
         Ok(())
     }
@@ -495,6 +511,26 @@ mod tests {
         std::fs::write(&log, bytes).unwrap();
         let (_, after) = Index::load(&path, DIM, true, &small, 1).unwrap();
         assert_eq!(after.len(), ids.len() + 3000);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_load_without_the_log_refuses_to_drop_its_writes() {
+        let dir = scratch("nolog");
+        let path = dir.join("index");
+        let logged: Params = serde_json::from_str(r#"{"log":true}"#).unwrap();
+        let mut ix = churned(true);
+        ix.options.log = true;
+        ix.save(&path).unwrap();
+        // a log with no write in it loses nothing
+        drop(ix);
+        assert!(Index::load(&path, DIM, true, &Params::new(), 1).is_ok());
+        let (ix, _) = Index::load(&path, DIM, true, &logged, 1).unwrap();
+        ix.remove(500).unwrap();
+        assert!(ix.maintain(0).unwrap(), "a removed slot waits");
+        drop(ix);
+        let without = Index::load(&path, DIM, true, &Params::new(), 1);
+        assert_eq!(without.err().map(|e| e.0), Some(E_STATE));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

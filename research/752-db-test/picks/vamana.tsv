@@ -1,0 +1,4 @@
+# name<TAB>library<TAB>params of the Vamana form (one flat graph with DiskANN3's link rule), as settings.tsv. v64r32 is a placeholder: the one-graph
+# pick with a flat graph, degree 32, M 20, build effort 64, and alpha 1.2 (fewest distances a search among the cheap forms in counting runs).
+# The setting that is run comes from timed runs.
+v64r32	tiervec	{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"GROW","tailLimit":500,"deadFraction":0.1,"graph.efConstruction":64,"graph.M":20,"graph.flat":true,"graph.prunedDegree":32,"graph.alpha":1.2}

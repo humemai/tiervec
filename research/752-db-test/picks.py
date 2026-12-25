@@ -41,6 +41,9 @@ PICKS = {
     "tiervec-own-segtwo": ("versions.tsv", "segtwo", 2),
     "tiervec-common-segtwo": ("versions.tsv", "segtwo", 2),
     "tiervec-common-grow": ("versions.tsv", "onegraph", 2),
+    # the Vamana form (VAMANA_SHA of a kit), not of the library test: vamana.tsv says where its setting comes from
+    "tiervec-own-vamana": ("vamana.tsv", "v64r32", 2),
+    "tiervec-common-vamana": ("vamana.tsv", "v64r32", 2),
     "faiss": ("settings.tsv", "faiss-s12", 2),
     "qdrant": ("settings.tsv", "qdrant-s8", 1),
     "diskann3": ("settings.tsv", "diskann3-s12", 2),
@@ -50,7 +53,7 @@ PICKS = {
 }
 # not of the library test: the baseline without an index, and the reference
 OTHERS = {"none": ("{}", 2), "vec1": ('{"index":"flat"}', 2)}
-ORDER = ["none", "tiervec-own-grow", "tiervec-common-grow", "tiervec-own-segtwo", "tiervec-common-segtwo", "faiss", "qdrant", "diskann3", "diskann3-store", "faiss-list", "diskann3-list", "vec1"]
+ORDER = ["none", "tiervec-own-grow", "tiervec-common-grow", "tiervec-own-segtwo", "tiervec-common-segtwo", "tiervec-own-vamana", "tiervec-common-vamana", "faiss", "qdrant", "diskann3", "diskann3-store", "faiss-list", "diskann3-list", "vec1"]
 # rows of the exact list in front of the -list engines
 LIST_LIMIT = 500
 HEADER = "# name\tparams\tthreads (the library test's picks: written and checked by picks.py, never typed)\n"

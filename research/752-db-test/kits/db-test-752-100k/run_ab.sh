@@ -17,6 +17,8 @@ export TMPDIR="$WORK/tmp" CARGO_TARGET_DIR="$WORK/target-$SHA"
 SRC="$WORK/src-$SHA/research/752-db-test"
 SRC2="$WORK/src-$SHA-tiervec-$SEGTWO_SHA"
 export SEGTWO_TARGET_DIR="$WORK/target-$SHA-tiervec-$SEGTWO_SHA"
+SRC3="$WORK/src-$SHA-tiervec-$VAMANA_SHA"
+export VAMANA_TARGET_DIR="$WORK/target-$SHA-tiervec-$VAMANA_SHA"
 export ENGINES_FILE="$HERE/engines.tsv"
 # the exact answers and the pools: a folder of their own for every set of inputs (and `run` checks the key beside the answers again). DATA_SHA
 # (config.env): the commit that made them, when SHA moved on and nothing that makes data changed
@@ -45,6 +47,14 @@ picks() {
     [ "$rc" = 0 ] || { say "picks.py check: exit $rc"; exit 4; }
 }
 
+# the same harness and adapters on another commit's rust/
+beside() { # commit tree target
+    [ -d "$2/.git" ] || git clone -q "$REPO" "$2"
+    git -C "$2" checkout -qf "$SHA"
+    rm -rf "$2/rust" "$2/research/338-vector-manifest"
+    git -C "$2" checkout -q "$1" -- rust research/338-vector-manifest
+    TIERVEC_COMMIT="$1" CARGO_TARGET_DIR="$3" bash "$2/research/752-db-test/kit.sh" build-tiervec >> "$R/console.txt" 2>&1
+}
 common() { # mix
     if [ "$1" = write ]; then
         ARGS_MIX=(--pool "$DATA/write-pool.bin" --queries "$DATA/queries.bin" --truth-dir "$DATA/write" --n "$N" --ops "$WRITE_OPS" --seed "$SEED" --mix write)
@@ -132,14 +142,8 @@ build)
     git -C "$WORK/src-$SHA" checkout -q "$SHA"
     git -C "$WORK/src-$SHA" diff --quiet "$ONEGRAPH_SHA" "$SHA" -- rust research/338-vector-manifest || { say "rust/ of SHA is not that of ONEGRAPH_SHA"; exit 4; }
     TIERVEC_COMMIT="$ONEGRAPH_SHA" FAISS_ROOT="$WORK/faiss" bash "$SRC/kit.sh" build >> "$R/console.txt" 2>&1
-    if [ -n "$SEGTWO_SHA" ]; then
-        # the same harness and adapters on the second commit's rust/
-        [ -d "$SRC2/.git" ] || git clone -q "$REPO" "$SRC2"
-        git -C "$SRC2" checkout -qf "$SHA"
-        rm -rf "$SRC2/rust" "$SRC2/research/338-vector-manifest"
-        git -C "$SRC2" checkout -q "$SEGTWO_SHA" -- rust research/338-vector-manifest
-        TIERVEC_COMMIT="$SEGTWO_SHA" CARGO_TARGET_DIR="$SEGTWO_TARGET_DIR" bash "$SRC2/research/752-db-test/kit.sh" build-tiervec >> "$R/console.txt" 2>&1
-    fi
+    [ -z "$SEGTWO_SHA" ] || beside "$SEGTWO_SHA" "$SRC2" "$SEGTWO_TARGET_DIR"
+    [ -z "$VAMANA_SHA" ] || beside "$VAMANA_SHA" "$SRC3" "$VAMANA_TARGET_DIR"
     picks
     ;;
 data)
@@ -158,14 +162,14 @@ smoke)
     need "$DONE" data
     need_throttle
     picks
-    # small streams on rows of the first 1,000,000, every engine, the sampler outside the program comparing its figures
+    # small streams on rows of the first 1,000,000, every engine (SMOKE_ENGINES: only these), the sampler outside the program comparing its figures
     N=5000 WRITE_OPS=4000 AGING_OPS=20000 SETTLE=3000 FIRST_ROW=0 DATA="$SMOKE_DATA"
     [ "$REUSE_AFTER" = 0 ] || REUSE_AFTER=1000
     generate >> "$R/console.txt" 2>&1
     failed=0
     # shellcheck source=../../engines.sh
     . "$SRC/engines.sh"
-    for e in $ENGINES_ALL; do
+    for e in ${SMOKE_ENGINES:-$ENGINES_ALL}; do
         for mix in $MIXES; do
             kills=1
             [ "$e" != none ] || kills=0
@@ -179,18 +183,26 @@ smoke)
     ;;
 summary)
     : > "$R/summary.md"
+    # WAVE1: the folder of the first kit, whose counted runs are read into the same tables
+    roots=("$HERE")
+    if [ -n "${WAVE1:-}" ]; then
+        [ -d "$WAVE1/results" ] || { say "no results under $WAVE1"; exit 4; }
+        roots=("$WAVE1" "$HERE")
+    fi
     for mix in $MIXES; do
         for c in p e; do
             # counted runs only: a label without RAN has not passed every check
             files=()
-            for d in "$HERE"/results/*-"$mix"-"$c"-r*/; do
-                [ ! -f "$d/RAN" ] || files+=("${d}result.jsonl")
+            for k in "${roots[@]}"; do
+                for d in "$k"/results/*-"$mix"-"$c"-r*/; do
+                    [ ! -f "$d/RAN" ] || files+=("${d}result.jsonl")
+                done
             done
             [ "${#files[@]}" != 0 ] || continue
             { echo "## $mix, $c cores" && uv run --no-project python "$SRC/summary.py" "${files[@]}" 2>&1; } | tee -a "$R/summary.md"
         done
     done
-    for d in "$HERE"/results/*/; do
+    for d in $(for k in "${roots[@]}"; do printf '%s\n' "$k"/results/*/; done); do
         [ ! -f "$d/RAN" ] || continue
         f=("$d"FAILED-*)
         [ ! -f "${f[0]}" ] || echo "failed and never counted: $(basename "$d") (${#f[@]} attempts)" | tee -a "$R/summary.md"
@@ -225,6 +237,9 @@ PY
     fi
     rm -f "$R/result.jsonl" "$R/throttle.txt" "$R/throttle.tsv" "$R/limits.txt"
     hostname > "$R/HOST"
+    # which kit folder of one table the run is of (none: the first)
+    rm -f "$R/WAVE"
+    [ -z "${WAVE:-}" ] || echo "$WAVE" > "$R/WAVE"
     { nproc && grep Cpus_allowed_list /proc/self/status && uname -r; } > "$R/env.txt"
     # the job's limits, which every counted run of a table must share
     cg="/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)"

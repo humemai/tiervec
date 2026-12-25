@@ -1,5 +1,8 @@
 """`uv run --no-project python -m unittest test_summary`: the recall limit for reused vectors."""
 
+import json
+import pathlib
+import tempfile
 import unittest
 
 import summary
@@ -42,6 +45,20 @@ class RecallLimit(unittest.TestCase):
         self.assertFalse(summary.meets({**r, "recall_min": 0.9379}, limit))
         for bad in ({"aborted": True}, {"search": {**ok, "sched_p99_us": 100_001}}, {"add": {**ok, "sched_max_us": 1_000_001}}):
             self.assertFalse(summary.meets({**r, "stream": {**r["stream"], **bad}}, limit))
+
+class Waves(unittest.TestCase):
+    def test_the_wave_names_the_column_only_beside_another(self):
+        with tempfile.TemporaryDirectory() as d:
+            paths = []
+            for folder, wave in (("first", None), ("second", "2")):
+                p = pathlib.Path(d, folder, "result.jsonl")
+                p.parent.mkdir()
+                p.write_text(json.dumps({"engine": "a"}) + "\n")
+                if wave:
+                    (p.parent / "WAVE").write_text(wave + "\n")
+                paths.append(str(p))
+            self.assertEqual([r["engine"] for r in summary.lines_of(paths)], ["a, wave 1", "a, wave 2"])
+            self.assertEqual([r["engine"] for r in summary.lines_of(paths[1:])], ["a"])
 
 
 if __name__ == "__main__":

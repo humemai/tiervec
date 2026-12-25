@@ -186,6 +186,26 @@ def far_above(mine, others):
     return mine > 2 * middle and mine > middle + 1e9
 
 
+def wave(path):
+    """Which kit folder of one table a result is of: the file WAVE beside it, else the first."""
+    f = pathlib.Path(path).parent / "WAVE"
+    return f.read_text().strip() if f.exists() else "1"
+
+
+def lines_of(paths):
+    """The result lines. With runs of more than one wave the engine's name carries the wave: a column of its own for each."""
+    several = len({wave(p) for p in paths}) > 1
+    rows = []
+    for p in paths:
+        for x in open(p):
+            if x.strip():
+                r = json.loads(x)
+                if several:
+                    r["engine"] = f"{r['engine']}, wave {wave(p)}"
+                rows.append(r)
+    return rows
+
+
 def counted(paths):
     """The counted runs of a kit (a file result.jsonl): all on one host, under one set of limits, and none throttled by heat for more than 1%
     of its time. Called before anything is printed; the lines of its table."""
@@ -215,13 +235,14 @@ def counted(paths):
         others = [disk_reads(x)[0] for q, x in of.items() if q != p and x.get("engine") == line.get("engine")]
         # a mark only: nothing is dropped for it
         mark = " (FAR ABOVE the other runs)" if far_above(read, others) else ""
-        lines.append(f"| {p.parent.name} | {s:.0f} | {figures['load_start']}, {figures['load_end']} | {ms / 1000:.3f} | {throttled} | {failed} | {partner} | {'n/a' if read is None else f'{read / 1e9:.2f}'}{mark} | {', '.join(str(faults.get(k, 'n/a')) for k in ('search', 'add', 'update', 'delete'))} |")
+        of_wave = f" (wave {wave(p)})" if len({wave(q) for q in runs}) > 1 else ""
+        lines.append(f"| {p.parent.name}{of_wave} | {s:.0f} | {figures['load_start']}, {figures['load_end']} | {ms / 1000:.3f} | {throttled} | {failed} | {partner} | {'n/a' if read is None else f'{read / 1e9:.2f}'}{mark} | {', '.join(str(faults.get(k, 'n/a')) for k in ('search', 'add', 'update', 'delete'))} |")
     return lines
 
 
 def main(paths):
     heat = counted(paths)
-    rows = [json.loads(x) for p in paths for x in open(p) if x.strip()]
+    rows = lines_of(paths)
     groups = {tuple(json.dumps(r.get(k)) for k in GROUP) for r in rows}
     if len(groups) != 1:
         sys.exit("refused: lines of different versions or groups: " + "; ".join(str(dict(zip(GROUP, g))) for g in groups))

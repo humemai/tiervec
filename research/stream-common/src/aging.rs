@@ -446,6 +446,55 @@ pub fn pool_ordered(spec: AgingSpec, src_rows: usize) -> Res<usize> {
     Ok(fresh.ordered.min(src_rows))
 }
 
+/// Holds a writer to `AGING_WRITE_MB_S` megabytes a second (no limit when unset), for a host where timed runs share the disk: every 64 MiB
+/// the file's own data is synced and dropped from the page cache, never the whole host's.
+struct Pacer {
+    rate: f64,
+    t0: std::time::Instant,
+    done: u64,
+    synced: u64,
+}
+impl Pacer {
+    fn new() -> Pacer {
+        let rate = std::env::var("AGING_WRITE_MB_S")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .map_or(0.0, |mb| mb * 1e6);
+        Pacer {
+            rate,
+            t0: std::time::Instant::now(),
+            done: 0,
+            synced: 0,
+        }
+    }
+    /// `true` when the bytes so far should be flushed and handed to [`Pacer::sync`].
+    fn wrote(&mut self, n: usize) -> bool {
+        self.done += n as u64;
+        self.rate > 0.0 && self.done - self.synced >= 64 << 20
+    }
+    fn sync(&mut self, f: &File) -> Res<()> {
+        f.sync_data()?;
+        drop_cached(f);
+        self.synced = self.done;
+        let due = self.done as f64 / self.rate - self.t0.elapsed().as_secs_f64();
+        std::thread::sleep(std::time::Duration::from_secs_f64(due.max(0.0)));
+        Ok(())
+    }
+}
+#[cfg(target_os = "linux")]
+fn drop_cached(f: &File) {
+    use std::os::fd::AsRawFd;
+    unsafe extern "C" {
+        fn posix_fadvise(fd: i32, offset: i64, len: i64, advice: i32) -> i32;
+    }
+    /// POSIX_FADV_DONTNEED
+    const DONTNEED: i32 = 4;
+    // SAFETY: a descriptor that `f` holds open; the call is advice and reads no memory of ours
+    unsafe { posix_fadvise(f.as_raw_fd(), 0, 0, DONTNEED) };
+}
+#[cfg(not(target_os = "linux"))]
+fn drop_cached(_: &File) {}
+
 /// Writes the derived pool file of the aging stream: the first `layout.ordered` rows of `src` in drifting cluster order, then the updated
 /// vectors (`(1 - t) * old + t * fresh`). The file is a big-ann style file, so the driver maps it like any pool file.
 pub fn build_pool(
@@ -466,12 +515,17 @@ pub fn build_pool(
     let order = drift_order(&src, layout.ordered, rows_per_cluster);
     let tmp = format!("{out_path}.tmp");
     let out = File::create(&tmp)?;
+    let mut pace = Pacer::new();
     {
         let mut w = std::io::BufWriter::with_capacity(1 << 22, &out);
         w.write_all(&(layout.total() as u32).to_le_bytes())?;
         w.write_all(&(d as u32).to_le_bytes())?;
         for &i in &order {
             w.write_all(&src.bytes(i as usize))?;
+            if pace.wrote(d * 4) {
+                w.flush()?;
+                pace.sync(&out)?;
+            }
         }
         w.flush()?;
     }
@@ -494,6 +548,9 @@ pub fn build_pool(
         cos_min = cos_min.min(c);
         let bytes: Vec<u8> = new.iter().flat_map(|x| x.to_le_bytes()).collect();
         out.write_all_at(&bytes, at(b.index))?;
+        if pace.wrote(bytes.len()) {
+            pace.sync(&out)?;
+        }
     }
     out.sync_all()?;
     let centroid = |from: usize, to: usize| {

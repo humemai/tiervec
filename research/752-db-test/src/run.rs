@@ -447,7 +447,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         let spec = aging_spec(a)?;
         let (settle_ops, truth) = crate::truth::read_answers(&path("truth.bin"))?;
         let spec = bakeoff_stream::aging::AgingSpec { settle_ops, ..spec };
-        let w = Aging::new(spec, Aging::layout(spec).ordered);
+        let w = crate::truth::aging_stream(spec, &pool)?;
         (
             truth,
             Stream::Age(Box::new(w)),

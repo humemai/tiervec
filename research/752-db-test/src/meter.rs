@@ -51,6 +51,23 @@ pub fn thread_cpu_s() -> f64 {
         .unwrap_or(0.0)
         / 1e9
 }
+/// Major page faults of the process so far, every thread (`getrusage`)
+pub fn majflt() -> u64 {
+    unsafe extern "C" {
+        fn getrusage(who: i32, usage: *mut [i64; 18]) -> i32;
+    }
+    let mut u = [0i64; 18];
+    // SAFETY: the size of `struct rusage` on 64-bit Linux: two timevals and 14 longs; `ru_majflt` is the tenth
+    unsafe { getrusage(0, &mut u) };
+    u[9] as u64
+}
+/// Bytes that the process has had read from the disk so far (mapped pages and `pread` alike)
+pub fn read_bytes() -> u64 {
+    field(
+        &fs::read_to_string("/proc/self/io").unwrap_or_default(),
+        "read_bytes:",
+    )
+}
 /// bytes SQLite holds (its page cache included)
 fn sqlite_bytes() -> u64 {
     // SAFETY: no precondition, thread safe
@@ -84,6 +101,7 @@ pub struct Meter {
     t: Instant,
     cpu: (f64, f64),
     io: Option<DiskIo>,
+    read: u64,
     peak_file: Option<fs::File>,
     max: Arc<Max>,
     stop: Arc<AtomicBool>,
@@ -120,6 +138,7 @@ impl Meter {
             t: Instant::now(),
             cpu: cg_cpu(),
             io: DiskIo::read(),
+            read: read_bytes(),
             peak_file,
             max,
             stop,
@@ -150,7 +169,7 @@ impl Meter {
             "shmem_peak_mb": mb(m.shmem.load(Relaxed)), "sqlite_peak_mb": mb(m.sqlite.load(Relaxed)),
             "cgroup_peak_mb": group_peak.map(|b| mb(b / 1024)),
             "cpu_user_s": cpu.0 - self.cpu.0, "cpu_system_s": cpu.1 - self.cpu.1, "cpu_checks_s": checks_cpu_s, "cpu_sampler_s": m.sampler_us.load(Relaxed) as f64 / 1e6,
-            "live_peak_bytes": m.live.load(Relaxed), "write_bytes": written})
+            "live_peak_bytes": m.live.load(Relaxed), "write_bytes": written, "read_bytes": read_bytes().saturating_sub(self.read)})
     }
 }
 impl Drop for Meter {

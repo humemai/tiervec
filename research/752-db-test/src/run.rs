@@ -37,8 +37,8 @@ impl Data {
         self.bin.row(i % self.rows)
     }
     /// Asks the kernel for the row ahead of its use.
-    fn advise(&self, i: usize) {
-        self.raw.advise(i % self.rows);
+    fn advise(&self, i: usize) -> u64 {
+        self.raw.advise(i % self.rows)
     }
     /// `vec` for the operation due at `due`, booked in `reads`.
     fn vec_due(&self, i: usize, due: Option<Instant>, reads: &mut Reads) -> Res<Vec<f32>> {
@@ -153,10 +153,10 @@ fn build_under_load(
         *ahead ^= *ahead >> 7;
         *ahead ^= *ahead << 17;
         if (50..80).contains(&((*ahead >> 40) % 100)) {
-            data.advise(live[(*ahead >> 8) as usize % live.len()].1);
+            let _ = data.advise(live[(*ahead >> 8) as usize % live.len()].1);
         }
         while adds_asked < added + window as u64 / 2 {
-            data.advise(add_row(adds_asked));
+            let _ = data.advise(add_row(adds_asked));
             adds_asked += 1;
         }
     };
@@ -651,9 +651,11 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let (mut burst_t0, mut burst_us, mut burst_s, mut skipped) =
         (None::<Instant>, Vec::new(), 0f64, 0usize);
     let (window, mut asked, mut reads) = (prefetch::ahead(rate), 0usize, Reads::default());
-    let ask = |asked: &mut usize, until: usize| {
+    // what the harness itself has the disk read for the pool: part of the process's read_bytes, so named beside it
+    let mut pool_read = 0u64;
+    let mut ask = |asked: &mut usize, until: usize| {
         while let Some(&(_, pi)) = upcoming.get(*asked).filter(|u| u.0 <= until) {
-            data.advise(pi);
+            pool_read += data.advise(pi);
             *asked += 1;
         }
     };
@@ -662,6 +664,10 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     for &(_, pi) in upcoming.iter().take_while(|u| u.0 <= window / 12) {
         data.vec(pi);
     }
+    // of the measured operations: major faults by type (search, add, update, delete), and the bytes read from the disk over the
+    // stream without the benchmark's own checks and without the burst
+    let (mut majflt, read_from, mut read_aside, mut burst_read_from) =
+        ([0u64; 4], meter::read_bytes(), 0u64, None::<u64>);
     let mut pace = Pacer::start(rate);
     for i in 1..=ops {
         let op = stream.next_op();
@@ -684,10 +690,12 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         let in_burst = burst.is_some_and(|s| s.in_burst(i));
         if in_burst {
             burst_t0.get_or_insert_with(Instant::now);
+            burst_read_from.get_or_insert_with(meter::read_bytes);
             skipped += 1;
         } else {
             pace.wait_for(i - skipped);
         }
+        let faults = meter::majflt();
         let t = Instant::now();
         let class = match (&op, change) {
             (Op::Search(q), _) => {
@@ -710,6 +718,9 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             _ => return Err("a write without a change".into()),
         };
         let us = t.elapsed().as_micros() as u64;
+        if !in_burst {
+            majflt[class] += meter::majflt() - faults;
+        }
         done = i;
         if in_burst {
             burst_us.push(us);
@@ -719,6 +730,9 @@ pub fn run_cmd(a: &Args) -> Res<()> {
                 let took = took.saturating_sub(std::mem::take(&mut burst_checks));
                 burst_s = took.as_secs_f64();
                 pace.untimed(took);
+                read_aside += burst_read_from
+                    .take()
+                    .map_or(0, |from| meter::read_bytes().saturating_sub(from));
             }
         } else {
             let late = pace.latency_us(us);
@@ -729,6 +743,11 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             }
         }
         let (u, c0) = (Instant::now(), meter::thread_cpu_s());
+        // the harness's own searches: what they read is not the stream's
+        let checking = !in_burst
+            && (matches!(op, Op::Add(..) | Op::Update(..)) && i % 20 == 0
+                || ck_ops.get(next) == Some(&i));
+        let check_read_from = checking.then(meter::read_bytes);
         if let Op::Add(id, pi) | Op::Update(id, pi) = op
             && i % 20 == 0
         {
@@ -744,11 +763,15 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             checkpoints.push(v);
         }
         checks_cpu += meter::thread_cpu_s() - c0;
+        read_aside += check_read_from.map_or(0, |from| meter::read_bytes().saturating_sub(from));
         pace.untimed(u.elapsed());
         if in_burst && burst.is_some_and(|s| s.in_burst(i + 1)) {
             burst_checks += u.elapsed();
         }
     }
+    let stream_read = meter::read_bytes()
+        .saturating_sub(read_from)
+        .saturating_sub(read_aside);
     let stream_s = pace.elapsed().saturating_sub(pace.shift()).as_secs_f64();
     let check0 = meter::thread_cpu_s();
     if !aging && !aborted {
@@ -783,6 +806,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     line["stream"] = json!({"ops_done": done, "aborted": aborted, "seconds": stream_s, "cpu_s_per_1000_ops": cpu, "phase": phase,
         "search": sj, "add": aj, "update": uj, "delete": dj,
         "deleted_returned": deleted_returned, "probes": probes, "probe_not_found": not_found, "reads": reads.json(),
+        "majflt": {"search": majflt[0], "add": majflt[1], "update": majflt[2], "delete": majflt[3]}, "read_bytes": stream_read, "pool_read_bytes": pool_read,
         "burst": {"deletes": burst_us.len(), "seconds": burst_s, "max_us": pct(&mut burst_us, 1.0)}});
     line["checkpoints"] = json!(checkpoints);
     line["filtered"] = json!(filtered_out);

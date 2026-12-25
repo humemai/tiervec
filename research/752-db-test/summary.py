@@ -125,6 +125,20 @@ def waited(result, samples):
     return seconds, ms
 
 
+def disk_reads(line):
+    """(bytes that the stream had the disk read, the pool's rows aside; major faults by operation type)"""
+    s = line.get("stream") or {}
+    return max(s.get("read_bytes", 0) - s.get("pool_read_bytes", 0), 0), s.get("majflt") or {}
+
+
+def far_above(mine, others):
+    """A run that read much more from the disk than the other runs of its engine: more than twice their median, and 1 GB more."""
+    if not others:
+        return False
+    middle = sorted(others)[len(others) // 2]
+    return mine > 2 * middle and mine > middle + 1e9
+
+
 def counted(paths):
     """The counted runs of a kit (a file result.jsonl): all on one host, under one set of limits, and none throttled by heat for more than 1%
     of its time. Called before anything is printed; the lines of its table."""
@@ -137,19 +151,24 @@ def counted(paths):
     limits = {(p.parent / "limits.txt").read_text().strip() for p in runs}
     if len(limits) != 1:
         sys.exit(f"refused: the counted runs had different CPU or memory limits: {sorted(limits)}")
-    lines = [f"limits of every run: {limits.pop()}", "", "| counted run | measured s | load at start, end | package throttled by heat, s | not counted for heat | failed attempts | partner (seconds alone) |", "|---|---|---|---|---|---|---|"]
+    lines = [f"limits of every run: {limits.pop()}", "", "| counted run | measured s | load at start, end | package throttled by heat, s | not counted for heat | failed attempts | partner (seconds alone) | read from disk in the stream, GB | major faults: search, add, update, delete |", "|---|---|---|---|---|---|---|---|---|"]
+    of = {p: json.loads(p.read_text()) for p in runs}
     for p in runs:
         figures = dict(f.split("=") for f in (p.parent / "throttle.txt").read_text().split())
         ms, s = int(figures["package_throttle_ms"]), float(figures["measured_s"])
         if ms / 1000 > 0.01 * s:
             sys.exit(f"refused: {p} was throttled for more than 1% of its time")
         throttled, failed = len(list(p.parent.glob("result.throttled-*.jsonl"))), len(list(p.parent.glob("FAILED-*")))
-        line = json.loads(p.read_text())
+        line = of[p]
         if why := not_counted(line):
             sys.exit(f"refused: {p}: {'; '.join(why)}")
         pair = line.get("pair")
         partner = f"{pair['partner']} ({pair['alone_s']:.0f})" if pair else "none"
-        lines.append(f"| {p.parent.name} | {s:.0f} | {figures['load_start']}, {figures['load_end']} | {ms / 1000:.3f} | {throttled} | {failed} | {partner} |")
+        read, faults = disk_reads(line)
+        others = [disk_reads(x)[0] for q, x in of.items() if q != p and x.get("engine") == line.get("engine")]
+        # a mark only: nothing is dropped for it
+        mark = " (FAR ABOVE the other runs)" if far_above(read, others) else ""
+        lines.append(f"| {p.parent.name} | {s:.0f} | {figures['load_start']}, {figures['load_end']} | {ms / 1000:.3f} | {throttled} | {failed} | {partner} | {read / 1e9:.2f}{mark} | {', '.join(str(faults.get(k, 'n/a')) for k in ('search', 'add', 'update', 'delete'))} |")
     return lines
 
 

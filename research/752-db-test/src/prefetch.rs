@@ -58,7 +58,12 @@ impl Raw {
     fn at(&self, row: usize) -> usize {
         8 + row * self.row
     }
-    pub fn advise(&self, row: usize) {
+    /// Returns the bytes that the request has to fetch (whole pages of a row that is not in memory).
+    pub fn advise(&self, row: usize) -> u64 {
+        let fetched = match self.cached(row) {
+            Ok(false) => ((self.row.div_ceil(self.page) + 1) * self.page) as u64,
+            _ => 0,
+        };
         // SAFETY: an open descriptor and a range; the call only asks for read-ahead, and a failure leaves the read to find it
         unsafe {
             posix_fadvise(
@@ -68,6 +73,7 @@ impl Raw {
                 WILLNEED,
             );
         }
+        fetched
     }
     /// Whether the whole row is in memory (a page that is still being read is not).
     pub fn cached(&self, row: usize) -> Res<bool> {

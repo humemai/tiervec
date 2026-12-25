@@ -300,6 +300,14 @@ def neighbourhood(cells, names):
     print()
 
 
+def why_it_failed(folder):
+    """The last thing the program said before the kit recorded a failed run, from console.txt, as text to put after the state."""
+    path = folder / "console.txt"
+    said = path.read_text(errors="replace").splitlines() if path.is_file() else []
+    said = [x.strip() for x in said if x.strip() and not x.startswith("CLEAN ")]
+    return f" (it said: {said[-1][:300]})" if said else " (it said nothing)"
+
+
 def read(kit, names):
     """(size, test, host, core) -> name -> the runs of it. names: (name, size) -> the line a run of it records; size "1mlong" for the long aging run."""
     groups, notes = {}, []
@@ -325,7 +333,7 @@ def read(kit, names):
         if d.name.endswith(("-r1", "-r2", "-r3")):
             first_three[d.name] = None
         if state != "result":
-            cell["failed"].append(f"{d.name}: {state}")
+            cell["failed"].append(f"{d.name}: FAILED, {state}{why_it_failed(d)}")
             continue
         r = json.loads((d / "result.jsonl").read_text())
         r["label"] = d.name

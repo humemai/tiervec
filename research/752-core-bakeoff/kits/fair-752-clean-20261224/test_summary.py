@@ -61,7 +61,7 @@ def say(cases, env=None):
                     (d / "LINE").write_text(line + "\n")
                     (d / "HOST").write_text("made-up\n")
                     (d / "env.txt").write_text("resources: made up\n")
-                    (d / "console.txt").write_text("" if failed or not one["size_after_load"] else "saved after the load: 5000000 bytes on disk in 1.5s\n")
+                    (d / "console.txt").write_text("error: boom in the last step\nCLEAN FAIL x: no result row\n" if failed and one == "program failed" else "" if failed or not one["size_after_load"] else "saved after the load: 5000000 bytes on disk in 1.5s\n")
                     (d / "result.jsonl").write_text("" if failed else json.dumps(one) + "\n")
         (kit / "names.tsv").write_text("".join(names))
         (kit / "chosen.tsv").write_text("")
@@ -466,6 +466,12 @@ def test_claims_add_what_the_driver_holds():
     script = f"set -a; . {HERE}/config.env; set +a\n{function}\nclaim_gb faiss 100k write; claim_gb rabitq 100k aging; claim_gb tiervec 1m write; claim_gb rabitq 1m aginglong"
     out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True).stdout.split("\n")
     assert out[:4] == ["6 2.5", "7 4.5", "15 5", "25 16"], out
+
+
+def test_a_run_without_a_result_line_shows_as_failed_with_its_reason():
+    out = say({("faiss", "100k"): {"write": [row(), row(), "program failed"], "aging": row()}})
+    assert "- faiss-100k-write-p-r3: FAILED, program failed (it said: error: boom in the last step)" in out
+    assert "faiss: a run crashed" in part(out, "### Places in the database test from 100k")
 
 
 def test_memory_kill():

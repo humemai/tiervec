@@ -779,6 +779,9 @@ pub struct Segment {
     /// research (`TV_GROW_INDEG`, tiervec#752): the layer 0 links that lead to each row of a grown segment, kept up to date by the growth.
     /// Not stored: a growth of a segment without it counts it once
     pub(crate) indeg: Option<Vec<u32>>,
+    /// research (`TV_GROW_TREE`, tiervec#752): the tree that keeps the rows of a grown segment reached. Not stored: a growth of a segment
+    /// without it walks it once
+    pub(crate) tree: Option<Box<crate::grow::tree::Tree>>,
 }
 
 /// The codes of `n` rows from the chunks that a host kept and the list of `SQ8_CHUNKS`: the number of chunks, the rows and the CRC32C of
@@ -1213,6 +1216,7 @@ impl Segment {
             dropped_code_bytes: 0,
             grown: None,
             indeg: None,
+            tree: None,
         })
     }
 

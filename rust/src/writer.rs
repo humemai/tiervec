@@ -716,6 +716,7 @@ impl Segment {
             dropped_code_bytes: 0,
             grown: None,
             indeg: None,
+            tree: None,
         })
     }
 

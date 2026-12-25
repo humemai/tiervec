@@ -685,15 +685,35 @@ fn a_flat_graph_with_pruned_lists_grows() {
     assert!(r > 0.95, "recall {r}");
 }
 
-/// the research switches of a growth (tiervec#752): a stream of adds, replaced rows and deletes under `set`; returns the recall and the
-/// layer 0 lists of the grown segment
-fn grown_under(set: crate::grow::Research, flat: bool) -> (f64, Vec<Vec<u32>>) {
+/// the live rows that no walk over layer 0 reaches from the entry
+fn unreached(seg: &crate::segment::Segment, hidden: &[u64]) -> usize {
+    let n = seg.info().n;
+    let mut seen = vec![false; n];
+    let entry = seg.info().entry_row;
+    seen[entry] = true;
+    let mut queue = vec![entry];
+    while let Some(u) = queue.pop() {
+        for &x in seg.links0(u) {
+            if !std::mem::replace(&mut seen[x as usize], true) {
+                queue.push(x as usize);
+            }
+        }
+    }
+    (0..n)
+        .filter(|&r| !seen[r] && hidden[r >> 6] >> (r & 63) & 1 == 0)
+        .count()
+}
+
+/// the research switches of a growth (tiervec#752): a stream of adds, replaced rows and deletes under `set`; returns the recall, the layer
+/// 0 lists of the grown segment, and the most live rows that any growth left unreached
+fn grown_under(set: crate::grow::Research, flat: bool) -> (f64, Vec<Vec<u32>>, usize) {
     crate::grow::FORCED.set(Some(set));
     let mut c = config();
     c.graph.flat = flat;
     c.graph.pruned_degree = 14;
     c.graph.alpha = 1.1;
     let mut s = Stream::new(c, 2000);
+    let mut lost = 0;
     for round in 0..6 {
         for i in 0..200 {
             s.delete(round * 300 + i);
@@ -703,6 +723,8 @@ fn grown_under(set: crate::grow::Research, flat: bool) -> (f64, Vec<Vec<u32>>) {
         }
         s.adds(300);
         assert!(s.t.seal_now().unwrap());
+        let w = lock(&s.t.write);
+        lost = lost.max(unreached(&w.segs[0].segment, &w.segs[0].hidden_bits()));
     }
     let found = recall(&s.t, &s.live, 64);
     let part = Arc::clone(&lock(&s.t.write).segs[0]);
@@ -710,7 +732,7 @@ fn grown_under(set: crate::grow::Research, flat: bool) -> (f64, Vec<Vec<u32>>) {
     let lists = (0..seg.info().n).map(|r| seg.links0(r).to_vec()).collect();
     crate::grow::FORCED.set(None);
     s.t.close();
-    (found, lists)
+    (found, lists, lost)
 }
 
 #[test]
@@ -718,25 +740,108 @@ fn grown_under(set: crate::grow::Research, flat: bool) -> (f64, Vec<Vec<u32>>) {
 fn the_growth_switches_keep_recall_and_the_kept_in_degree_keeps_the_graph() {
     use crate::grow::Research;
     let off = Research::default();
+    let all = Research {
+        codes: true,
+        indeg: true,
+        entry: true,
+        int8_walk: true,
+        tree: true,
+        unlink_hops: true,
+    };
     for flat in [false, true] {
-        let (base, lists) = grown_under(off, flat);
-        let (_, same) = grown_under(Research { indeg: true, ..off }, flat);
+        let (base, lists, _) = grown_under(off, flat);
+        let (_, same, _) = grown_under(Research { indeg: true, ..off }, flat);
         assert!(
             same == lists,
             "the kept in-degree changed a list (flat {flat})"
         );
-        let all = Research {
-            codes: true,
-            indeg: true,
-            entry: true,
-            int8_walk: true,
-        };
-        let (found, _) = grown_under(all, flat);
-        assert!(
-            found >= base - 0.02,
-            "recall {found} against {base} (flat {flat})"
-        );
-        // one thread: the same growths give the same graph
-        assert!(grown_under(all, flat).1 == grown_under(all, flat).1);
+        for set in [
+            all,
+            Research { tree: true, ..off },
+            Research {
+                unlink_hops: true,
+                ..off
+            },
+        ] {
+            let (found, first, lost) = grown_under(set, flat);
+            assert!(
+                found >= base - 0.02,
+                "recall {found} against {base} (flat {flat})"
+            );
+            assert!(
+                !set.tree || lost == 0,
+                "{lost} rows unreached (flat {flat})"
+            );
+            // one thread: the same growths give the same graph
+            assert!(grown_under(set, flat).1 == first);
+        }
+    }
+}
+
+/// the stream of `a_growth_leaves_no_row_that_a_walk_does_not_reach` (branch research/grow-orphans-752), with the tree
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_growth_with_the_tree_leaves_no_row_that_a_walk_does_not_reach() {
+    use crate::grow::Research;
+    let vector = |i: u64| -> Vec<f32> {
+        let mut x = i.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xD1B5_4A32_D192_ED03;
+        (0..24)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                ((x >> 40) as f32 / (1u64 << 24) as f32) - 0.5
+            })
+            .collect()
+    };
+    let mut cfg = config();
+    cfg.dead_fraction = Config::defaults().dead_fraction;
+    cfg.small_limit = Config::defaults().small_limit;
+    for (seed, flat, unlink_hops) in (0..4u64).flat_map(|s| {
+        [
+            (s, false, false),
+            (s, true, false),
+            (s, false, true),
+            (s, true, true),
+        ]
+    }) {
+        crate::grow::FORCED.set(Some(Research {
+            tree: true,
+            unlink_hops,
+            ..Research::default()
+        }));
+        cfg.graph.flat = flat;
+        let t =
+            TieredIndex::create_with(24, Metric::Cosine, cfg.clone(), SumOrder::Scalar).unwrap();
+        for id in 0..500 {
+            t.add(id, &vector(id as u64)).unwrap();
+        }
+        assert!(t.seal_now().unwrap());
+        let (mut i, mut r) = (0u64, seed.wrapping_mul(6_364_136_223_846_793_005) | 1);
+        let mut grown = 0;
+        while i < 6000 {
+            r ^= r << 13;
+            r ^= r >> 7;
+            r ^= r << 17;
+            for _ in 0..50 + r % 700 {
+                t.add((200 + i % 900) as i64, &vector(10_000 + i + seed * 100_000))
+                    .unwrap();
+                i += 1;
+            }
+            t.seal_now().unwrap();
+            while t.maintain_step().unwrap().is_some() {}
+            let w = lock(&t.write);
+            for part in w.segs.iter().filter(|p| p.segment.tree.is_some()) {
+                grown += 1;
+                let lost = unreached(&part.segment, &part.hidden_bits());
+                assert_eq!(
+                    lost, 0,
+                    "seed {seed}, flat {flat}, hops {unlink_hops}, {i} writes"
+                );
+            }
+        }
+        assert!(grown > 0, "no growth kept a tree");
+        crate::grow::FORCED.set(None);
+        t.close();
     }
 }

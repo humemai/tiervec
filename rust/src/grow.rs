@@ -11,6 +11,7 @@
 // the SQLite adapter stores a growth as a delta; without it only the tests read one
 #[cfg(any(feature = "sqlite", test))]
 pub(crate) mod delta;
+pub(crate) mod tree;
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
@@ -60,6 +61,11 @@ pub(crate) struct Research {
     pub(crate) entry: bool,
     /// `TV_GROW_INT8WALK`: the insert walks read the int8 codes and not the 1-bit records
     pub(crate) int8_walk: bool,
+    /// `TV_GROW_TREE`: a parent a row keeps every row reached from the entry, in place of the orphan repair (`tree.rs`)
+    pub(crate) tree: bool,
+    /// `TV_GROW_UNLINK_HOPS` (keeps the in-degree): the old links to a taken row are looked for in the lists within two links of it, and
+    /// not in all lists
+    pub(crate) unlink_hops: bool,
 }
 
 #[cfg(test)]
@@ -80,6 +86,8 @@ impl Research {
             indeg: on("TV_GROW_INDEG"),
             entry: on("TV_GROW_ENTRY"),
             int8_walk: on("TV_GROW_INT8WALK"),
+            tree: on("TV_GROW_TREE"),
+            unlink_hops: on("TV_GROW_UNLINK_HOPS"),
         }
     }
 }
@@ -358,6 +366,10 @@ impl Segment {
     }
 
     fn set_links0(&mut self, r: u32, list: &[u32]) {
+        if let Some(mut tree) = self.tree.take() {
+            tree.relist(r, self.links0(r as usize), list);
+            self.tree = Some(tree);
+        }
         if let Some(mut indeg) = self.indeg.take() {
             for &x in self.links0(r as usize) {
                 indeg[x as usize] -= 1;
@@ -504,6 +516,37 @@ impl Segment {
         }
     }
 
+    /// `unlink` for the lists of the rows within two links of each taken row, while the kept in-degree says that a link to it is left
+    fn unlink_hops(&mut self, taken: &[u32], gone: &[u64]) {
+        let is = |x: u32| gone[x as usize >> 6] >> (x & 63) & 1 != 0;
+        let drop = |seg: &mut Segment, r: u32| {
+            if !is(r) && seg.links0(r as usize).iter().any(|&x| is(x)) {
+                let list: Vec<u32> = seg
+                    .links0(r as usize)
+                    .iter()
+                    .copied()
+                    .filter(|&x| !is(x))
+                    .collect();
+                seg.set_links0(r, &list);
+            }
+        };
+        let left = |seg: &Segment, t: u32| seg.indeg.as_ref().is_none_or(|d| d[t as usize] > 0);
+        for &t in taken {
+            let near = self.links0(t as usize).to_vec();
+            for &r in &near {
+                drop(self, r);
+            }
+            for &r in &near {
+                if !left(self, t) {
+                    break;
+                }
+                for r2 in self.links0(r as usize).to_vec() {
+                    drop(self, r2);
+                }
+            }
+        }
+    }
+
     /// This segment with room for `end` rows, as a growth and the replay of one (`delta.rs`) start: layer 0 in slots, the codes and the slots
     /// in chunks that are shared until they are written, the new rows zero but for their levels, and `by_id` of the old rows only
     /// (`index_new_rows` follows, once the new rows have their ids).
@@ -570,6 +613,7 @@ impl Segment {
             dropped_code_bytes: self.dropped_code_bytes,
             grown: Some(links),
             indeg: self.indeg.clone(),
+            tree: self.tree.clone(),
         })
     }
 
@@ -605,6 +649,9 @@ impl Segment {
         }
         if let Some(indeg) = &mut self.indeg {
             indeg.resize(end, 0);
+        }
+        if let Some(tree) = &mut self.tree {
+            tree.extend_to(end);
         }
     }
 
@@ -813,8 +860,13 @@ impl Segment {
         let part = enter(Part::Copy);
         let research = Research::current();
         let mut out = self.extended(end)?;
-        if research.indeg && out.indeg.is_none() {
+        if (research.indeg || research.unlink_hops) && out.indeg.is_none() {
             out.indeg = Some(out.count_indeg());
+        }
+        // before any list changes, and from the entry of the base
+        if research.tree && out.tree.is_none() {
+            let _part = enter(Part::Orphans);
+            out.tree = Some(tree::Tree::walked(&out));
         }
         drop(part);
         let part = enter(Part::Encode);
@@ -867,7 +919,11 @@ impl Segment {
             for &r in &reused {
                 gone[r as usize >> 6] |= 1 << (r & 63);
             }
-            out.unlink(&gone);
+            if research.unlink_hops {
+                out.unlink_hops(&reused, &gone);
+            } else {
+                out.unlink(&gone);
+            }
             if out.info.flat {
                 let taken = |r: usize| gone[r >> 6] >> (r & 63) & 1 != 0;
                 out.info.entry_row = out
@@ -1035,7 +1091,11 @@ impl Segment {
             out.pick_entry(&mut cache, &hidden);
         }
         let part = enter(Part::Orphans);
-        out.link_orphans(&mut cache, &hidden, &mut scratch, &params);
+        if out.tree.is_some() {
+            out.reattach(&mut cache, &hidden, &mut scratch, &params);
+        } else {
+            out.link_orphans(&mut cache, &hidden, &mut scratch, &params);
+        }
         drop(part);
         if let Some(records) = later {
             out.one_bit = records;

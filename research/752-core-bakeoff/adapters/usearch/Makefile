@@ -5,7 +5,8 @@ USEARCH_DIR ?= $(HOME)/build-scratch/bakeoff-third/usearch
 USEARCH_COMMIT := $(shell cat PIN)
 CXX ?= g++
 # -DNDEBUG: usearch's own release build; without it every usearch_assert_m is a run-time check
-CXXFLAGS ?= -O3 -std=c++17 -fPIC -Wall -Wextra -Wno-unused-parameter -DUSEARCH_USE_NUMKONG=1 -DNK_DYNAMIC_DISPATCH=1 -DUSEARCH_USE_OPENMP=0 -DNDEBUG -DUSEARCH_COMMIT='"$(USEARCH_COMMIT)"'
+MARCH := $(if $(filter x86_64,$(shell uname -m)),-march=x86-64-v3)
+CXXFLAGS ?= -O3 $(MARCH) -std=c++17 -fPIC -Wall -Wextra -Wno-unused-parameter -DUSEARCH_USE_NUMKONG=1 -DNK_DYNAMIC_DISPATCH=1 -DUSEARCH_USE_OPENMP=0 -DNDEBUG -DUSEARCH_COMMIT='"$(USEARCH_COMMIT)"'
 
 all: build/libbk_usearch.so
 

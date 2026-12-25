@@ -27,6 +27,8 @@ pub(crate) const START: u32 = 0;
 pub(crate) const NOW: u64 = LIVE - 1;
 /// what the walk of a writer passes through: the rows of now, and the deleted ones that wait for their repair
 pub(crate) const PASS: u64 = WAITING - 1;
+/// a list takes at most this many deleted rows that wait for their repair beside its `ef`, or eight times the `ef`
+const BESIDE: usize = 1000;
 /// how many rows ahead of the scoring the walk asks the cache for
 const AHEAD: usize = 8;
 
@@ -79,6 +81,8 @@ pub struct Counts {
     pub moved: u64,
     pub tried: u64,
     pub climbed: u64,
+    /// rows that had lost most of their links and were linked again
+    pub renewed: u64,
 }
 
 /// What one thread keeps between walks.
@@ -340,7 +344,7 @@ impl Graph {
     }
 
     /// The walk from `START`: afterwards `s.beam` holds the nearest `ef` slots that a reader of version `see` may read. Rows that came later than
-    /// `see` can be among them, and deleted rows that wait for their repair: the caller asks `Table::answers`.
+    /// `see` can be among them, and deleted rows that wait for their repair, which take no room from the `ef`: the caller asks `Table::answers`.
     pub(crate) fn walk(
         &self,
         t: &Table,
@@ -359,6 +363,17 @@ impl Graph {
         let (mut list, mut pick) = (std::mem::take(&mut s.list), std::mem::take(&mut s.pick));
         self.score(t, q, &[START], |d, x| beam.insert(d, x));
         s.counts.walk += 1;
+        // a group that was just deleted would else fill the list of a search that ends near it
+        let gone = self.store.any_waits();
+        let mut room = if gone { BESIDE.max(8 * ef) } else { 0 };
+        let mut take = |beam: &mut Sorted, d: f32, x: u32| {
+            if room > 0 && t.died(x) != LIVE {
+                room -= 1;
+                beam.insert_beside(d, x);
+            } else {
+                beam.insert(d, x);
+            }
+        };
         while let Some((d, c)) = beam.pop_at() {
             if keep {
                 s.expanded.push((d, c));
@@ -378,11 +393,11 @@ impl Graph {
                     pick.push(list[i]);
                 }
                 if pick.len() - done == 4 {
-                    self.score(t, q, &pick[done..], |d, x| beam.insert(d, x));
+                    self.score(t, q, &pick[done..], |d, x| take(&mut beam, d, x));
                     done += 4;
                 }
             }
-            self.score(t, q, &pick[done..], |d, x| beam.insert(d, x));
+            self.score(t, q, &pick[done..], |d, x| take(&mut beam, d, x));
             s.counts.walk += pick.len() as u64;
             s.counts.dead_links += (list.len() - pick.len()) as u64;
             if let (Some(next), _) = beam.peek_two() {
@@ -527,7 +542,7 @@ impl Graph {
     pub(crate) fn repair(
         &self,
         table: impl FnOnce() -> Arc<Table>,
-        _inside: &Guard<'_>,
+        inside: &Guard<'_>,
         slot: u32,
         s: &mut Scratch,
     ) {
@@ -607,13 +622,41 @@ impl Graph {
                 add.extend(from.iter().take(self.set.repair_out).map(|&(_, b)| (b, a)));
             }
         }
-        let mut of: Vec<u32> = into;
+        let mut of: Vec<u32> = into.clone();
         of.extend(add.iter().map(|x| x.0));
         of.sort_unstable();
         of.dedup();
         for a in of {
             let new: Vec<u32> = add.iter().filter(|x| x.0 == a).map(|x| x.1).collect();
             self.relink(t, a, Some(slot), &new, s);
+        }
+        // when a whole group goes, the rows around it have no neighbor left to pass on
+        for a in into {
+            t.links(a, &mut out);
+            let left = out.iter().filter(|&&x| t.readable(x, NOW)).count();
+            if a != START && left < self.set.degree / 4 && left + 1 < self.store.live() {
+                self.renew(t, inside, a, s);
+            }
+        }
+    }
+
+    /// Links the row `a` as if it were new, beside the links that it has.
+    fn renew(&self, t: &Table, inside: &Guard<'_>, a: u32, s: &mut Scratch) {
+        s.counts.renewed += 1;
+        let f = t.factors(a);
+        // SAFETY: the caller found it readable inside this epoch
+        let code = unsafe { t.code(a) };
+        let mut v: Vec<f32> = code
+            .iter()
+            .map(|&c| f.base + f.delta * f32::from(c))
+            .collect();
+        v.iter_mut().zip(&self.mean).for_each(|(x, m)| *x += m);
+        crate::view::normalize(&self.kernel, self.metric, &mut v);
+        let q = self.query(&v);
+        let chosen = self.choose(t, inside, a, &q, s);
+        self.relink(t, a, None, &chosen, s);
+        for x in chosen {
+            self.relink(t, x, None, &[a], s);
         }
     }
 
@@ -664,5 +707,6 @@ impl Counts {
         self.moved += o.moved;
         self.tried += o.tried;
         self.climbed += o.climbed;
+        self.renewed += o.renewed;
     }
 }

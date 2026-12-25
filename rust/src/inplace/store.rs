@@ -316,6 +316,8 @@ pub(crate) struct Store {
     epoch: AtomicUsize,
     readers: [Readers; 2],
     free: Mutex<Free>,
+    /// deleted slots that wait for their repair
+    waiting: AtomicUsize,
 }
 
 impl Store {
@@ -327,6 +329,7 @@ impl Store {
             epoch: AtomicUsize::new(0),
             readers: [Readers::default(), Readers::default()],
             free: Mutex::new(Free::default()),
+            waiting: AtomicUsize::new(0),
         }
     }
 
@@ -489,7 +492,12 @@ impl Store {
     /// that version is published and the graph is repaired.
     pub(crate) fn kill(&self, table: &Table, slot: u32, version: u64) {
         let (b, i) = table.at(slot);
+        self.waiting.fetch_add(1, Ordering::Relaxed);
         b.meta[i].died.store(version | WAITING, Ordering::Release);
+    }
+
+    pub(crate) fn any_waits(&self) -> bool {
+        self.waiting.load(Ordering::Relaxed) > 0
     }
 
     /// A killed slot waits here for its readers. Not before the version of the delete is published: a reader that enters later must see it.
@@ -497,6 +505,7 @@ impl Store {
         let (b, i) = table.at(slot);
         let died = b.meta[i].died.load(Ordering::Relaxed);
         b.meta[i].died.store(died & !WAITING, Ordering::Release);
+        self.waiting.fetch_sub(1, Ordering::Relaxed);
         lock(&self.free).current.push(slot);
     }
 
@@ -509,6 +518,12 @@ impl Store {
     pub(crate) fn restore(&self, minted: usize, free: Vec<u32>) {
         let mut f = lock(&self.free);
         (f.minted, f.ready) = (minted, free);
+    }
+
+    /// about how many slots hold a row
+    pub(crate) fn live(&self) -> usize {
+        let (minted, free) = self.counts();
+        minted.saturating_sub(free + self.waiting.load(Ordering::Relaxed))
     }
 
     /// slots that were ever given out, and those of them that hold no row

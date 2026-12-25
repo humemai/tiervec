@@ -47,6 +47,14 @@ impl Sorted {
         self.cursor = self.cursor.min(at);
     }
 
+    /// `insert` of a row that takes no room from the others: the array holds one more from here on.
+    pub(crate) fn insert_beside(&mut self, key: f32, row: u32) {
+        if self.items.len() < self.cap || self.items.last().is_some_and(|l| key < l.0) {
+            self.cap += 1;
+            self.insert(key, row);
+        }
+    }
+
     /// the nearest row that is not expanded
     fn peek(&mut self) -> Option<u32> {
         while let Some(x) = self.items.get(self.cursor) {

@@ -380,108 +380,185 @@ fn recall(arm: &mut Arm, queries: &[Vec<f32>], want: &[Vec<i64>], state: &str) {
     }
 }
 
-/// `--mix reach`: many small streams, each with other rows, and after each step how many rows no walk can reach. The steps: load, a stream of
-/// `n` updates and pairs of a delete and an add, then the rows most like one row at once (a tenth of all, then half of the rest), each before
-/// and after the repair, then as many new rows. A search that ends in a group that is cut off shows as a low worst recall of 50 queries.
+/// The forms of `--mix reach`: in place, by versions (`TieredIndex`), and both as built anew from the rows that are left.
+fn tier_of(rows: &[(i64, Vec<f32>)]) -> Arm {
+    let t = TieredIndex::create(DIM, Metric::Cosine, config()).unwrap();
+    let rows = rows.iter().cloned().map(|(id, v)| IdVector { id, v });
+    t.rebuild_from(rows).unwrap();
+    while t.maintain_step().unwrap().is_some() {}
+    Arm::Tier(t, Scratch::new())
+}
+
+fn inplace_of(rows: &[(i64, Vec<f32>)]) -> InplaceIndex {
+    let step = (rows.len() / 1000).max(1);
+    let sample: Vec<Vec<f32>> = rows.iter().step_by(step).map(|r| r.1.clone()).collect();
+    let set = GraphSettings::default();
+    let t = InplaceIndex::new(DIM, Metric::Cosine, set, SEAL, &sample);
+    t.load(rows.iter().cloned(), num("--threads", 2));
+    t
+}
+
+#[derive(Default)]
+struct Seen {
+    recalls: Vec<f64>,
+    least: f64,
+    work: f64,
+    cut: usize,
+    broken: usize,
+    depth: usize,
+}
+
+/// `--mix reach`: small streams, each with other rows, and after each step the recall of 50 queries at ef 80, its instructions, and how many
+/// rows no walk can reach. The steps: load, a stream of `n` updates and pairs of a delete and an add, then the rows most like one row at once
+/// (1%, 10%, and 50% of all), before and after the repair, then as many other rows. Both forms take the same changes.
 fn reach(pool: &Vectors, queries: &[Vec<f32>], n: usize) {
     let seeds = num("--seeds", 10);
-    let mut worst: BTreeMap<&str, (usize, usize, usize, f64, f64)> = BTreeMap::new();
-    let mut steps = 0;
+    let mut seen: BTreeMap<String, Seen> = BTreeMap::new();
     for seed in 0..seeds {
-        let first = seed * 3 * n % 4_000_000;
-        let row = |at: usize| pool.row(first + at);
-        let mut live: Vec<(i64, usize)> = (0..n).map(|i| (i as i64, i)).collect();
-        let sample: Vec<Vec<f32>> = (0..n).step_by((n / 1000).max(1)).map(row).collect();
-        let set = GraphSettings::default();
-        let t = InplaceIndex::new(DIM, Metric::Cosine, set, SEAL, &sample).repair_later(n);
-        t.load(
-            live.iter().map(|&(id, at)| (id, row(at))),
-            num("--threads", 2),
-        );
-        let mut s = InplaceScratch::default();
-        let mut look = |what: &'static str, live: &[(i64, usize)]| {
-            let shape = t.shape();
-            assert_eq!(shape.live, live.len());
-            let rows: Vec<Vec<f32>> = live.iter().map(|r| row(r.1)).collect();
-            let mut least = 1.0f64;
-            let mut sum = 0.0;
-            for q in &queries[..50] {
-                let mut all: Vec<(f32, i64)> = rows
-                    .iter()
-                    .zip(live)
-                    // SAFETY: AVX2 and FMA were looked for
-                    .map(|(v, r)| (-unsafe { dot_fast(q, v) }, r.0))
-                    .collect();
+        let first = seed * 4 * n % 4_000_000;
+        let row = |at: usize| pool.row(first + at % (4 * n));
+        let mut live: Vec<(i64, Vec<f32>)> = (0..n).map(|i| (i as i64, row(i))).collect();
+        let index = inplace_of(&live).repair_later(n);
+        let mut old = tier_of(&live);
+        let mut scratch = InplaceScratch::default();
+        let exact = |live: &[(i64, Vec<f32>)]| -> Vec<Vec<i64>> {
+            let near = |q: &Vec<f32>| {
+                // SAFETY: AVX2 and FMA were looked for
+                let far = |r: &(i64, Vec<f32>)| (-unsafe { dot_fast(q, &r.1) }, r.0);
+                let mut all: Vec<(f32, i64)> = live.iter().map(far).collect();
                 all.select_nth_unstable_by(9, |a, b| a.0.total_cmp(&b.0));
-                let got = t.search(q, 10, 80, &mut s);
-                let hit = |h: &&tiervec::Hit| all[..10].iter().any(|a| a.1 == h.id);
-                let found = got.iter().filter(hit).count() as f64 / 10.0;
-                (least, sum) = (least.min(found), sum + found / 50.0);
-            }
-            let w = worst.entry(what).or_insert((0, 0, 0, 1.0, 1.0));
-            w.0 += shape.unreachable;
-            w.1 += shape.broken;
-            w.2 = w.2.max(shape.depth);
-            (w.3, w.4) = (w.3.min(sum), w.4.min(least));
-            steps += 1;
+                all[..10].iter().map(|x| x.1).collect()
+            };
+            queries[..50].iter().map(near).collect()
         };
-        look("1 loaded", &live);
+        let mut look = |what: String,
+                        want: &[Vec<i64>],
+                        shape: Option<tiervec::inplace::Shape>,
+                        search: &mut dyn FnMut(&[f32]) -> Vec<i64>| {
+            let s = seen.entry(what).or_insert_with(|| Seen {
+                least: 1.0,
+                ..Seen::default()
+            });
+            let count = Instructions::new();
+            let mut sum = 0.0;
+            for (q, want) in queries.iter().zip(want) {
+                let got = count.of(|| search(q));
+                let found = got.iter().filter(|id| want.contains(id)).count() as f64 / 10.0;
+                (s.least, sum) = (s.least.min(found), sum + found / 50.0);
+            }
+            s.recalls.push(sum);
+            s.work += count.k() / 50.0;
+            if let Some(shape) = shape {
+                s.cut += shape.unreachable;
+                s.broken += shape.broken;
+                s.depth = s.depth.max(shape.depth);
+            }
+        };
+        let mut both = |what: &str, live: &[(i64, Vec<f32>)], old: Option<&mut Arm>| {
+            let want = exact(live);
+            let shape = index.shape();
+            assert_eq!(shape.live, live.len());
+            let ids = |h: Vec<tiervec::Hit>| h.iter().map(|h| h.id).collect();
+            look(format!("{what}, in place"), &want, Some(shape), &mut |q| {
+                ids(index.search(q, 10, 80, &mut scratch))
+            });
+            if let Some(old) = old {
+                look(format!("{what}, versions"), &want, None, &mut |q| {
+                    old.search(q, 80)
+                });
+            }
+            if what.ends_with("repaired") {
+                let anew = inplace_of(live);
+                look(format!("{what}, in place anew"), &want, None, &mut |q| {
+                    ids(anew.search(q, 10, 80, &mut scratch))
+                });
+                let mut anew = tier_of(live);
+                look(format!("{what}, versions anew"), &want, None, &mut |q| {
+                    anew.search(q, 80)
+                });
+            }
+        };
+        both("1 loaded", &live, Some(&mut old));
         let (mut fresh, mut x) = (n, seed as u64 + 99);
         for _ in 0..n {
             x = x.wrapping_mul(6364136223846793005).wrapping_add(1);
             let pick = (x >> 3) as usize % live.len();
+            let v = row(fresh);
             if x >> 40 & 1 == 0 {
-                live[pick].1 = fresh;
-                t.add(live[pick].0, &row(fresh));
+                live[pick].1 = v.clone();
+                index.add(live[pick].0, &v);
+                old.add(live[pick].0, &v);
             } else {
-                t.delete(live.swap_remove(pick).0);
-                live.push((fresh as i64, fresh));
-                t.add(fresh as i64, &row(fresh));
+                let gone = live.swap_remove(pick).0;
+                index.delete(gone);
+                old.delete(gone);
+                index.add(fresh as i64, &v);
+                old.add(fresh as i64, &v);
+                live.push((fresh as i64, v));
             }
             fresh += 1;
             if fresh % SEAL == 0 {
-                t.repair_now(usize::MAX);
-                t.seal_now();
+                index.repair_now(usize::MAX);
+                index.seal_now();
+                old.seal();
             }
         }
-        t.repair_now(usize::MAX);
-        t.seal_now();
-        look("2 stream", &live);
-        for (share, before, after, again) in [
-            (10, "3 tenth gone", "4 tenth repaired", "5 tenth back"),
-            (2, "6 half gone", "7 half repaired", "8 half back"),
-        ] {
-            let pivot = row(live[x as usize % live.len()].1);
+        index.repair_now(usize::MAX);
+        index.seal_now();
+        old.seal();
+        both("2 stream", &live, Some(&mut old));
+        for (step, percent) in [(3, 1), (4, 10), (5, 50)] {
+            let pivot = live[(x >> 7) as usize % live.len()].1.clone();
             // SAFETY: as above
-            let like = |r: &(i64, usize)| -unsafe { dot_fast(&pivot, &row(r.1)) };
-            live.sort_by_cached_key(|r| (like(r) * 1e6) as i64);
-            let gone: Vec<i64> = live.drain(..live.len() / share).map(|r| r.0).collect();
-            t.apply(&[], &gone);
-            look(before, &live);
-            t.repair_now(usize::MAX);
-            look(after, &live);
-            for (i, id) in gone.iter().enumerate() {
-                live.push((*id, fresh % (3 * n)));
-                t.add(*id, &row(fresh % (3 * n)));
+            let like = |r: &(i64, Vec<f32>)| (-unsafe { dot_fast(&pivot, &r.1) } * 1e6) as i64;
+            live.sort_by_cached_key(like);
+            let count = live.len() * percent / 100;
+            let gone: Vec<i64> = live.drain(..count).map(|r| r.0).collect();
+            index.apply(&[], &gone);
+            both(&format!("{step} {percent}% gone"), &live, None);
+            let cost = Instructions::new();
+            cost.of(|| index.repair_now(usize::MAX));
+            gone.iter().for_each(|&id| old.delete(id));
+            old.seal();
+            if seed == 0 {
+                let each = cost.k() / count as f64;
+                println!("REACH-REPAIR {n} {percent}%: {each:.0} kinstr per deleted row");
+            }
+            both(
+                &format!("{step} {percent}% repaired"),
+                &live,
+                Some(&mut old),
+            );
+            for (i, id) in gone.into_iter().enumerate() {
+                let v = row(fresh);
+                index.add(id, &v);
+                old.add(id, &v);
+                live.push((id, v));
                 fresh += 1;
                 if i % SEAL == SEAL - 1 {
-                    t.seal_now();
+                    index.seal_now();
+                    old.seal();
                 }
             }
-            t.seal_now();
-            look(again, &live);
+            index.seal_now();
+            old.seal();
+            both(&format!("{step} {percent}% back"), &live, Some(&mut old));
         }
-        let (c, r) = t.take_counts();
-        if seed == 0 {
-            println!("REACH-WORK {n} batch {c:?} repair {r:?}");
-        }
+        let (_, r) = index.take_counts();
+        println!("REACH-WORK {n} seed {seed} repair {r:?}");
     }
-    for (what, (cut, broken, depth, mean, least)) in worst {
+    for (what, s) in seen {
+        let mean = s.recalls.iter().sum::<f64>() / seeds as f64;
+        let low = s.recalls.iter().copied().fold(1.0, f64::min);
         println!(
-            "REACH {n} seeds {seeds} step {what}: cut off {cut} broken {broken} deepest {depth} recall worst seed {mean:.3} worst query {least:.1}"
+            "REACH {n} seeds {seeds} step {what}: recall mean {mean:.3} worst seed {low:.3} worst query {:.1} kinstr {:.0} cut off {} broken {} deepest {}",
+            s.least,
+            s.work / seeds as f64,
+            s.cut,
+            s.broken,
+            s.depth
         );
     }
-    println!("REACH-DONE {n} steps {steps}");
 }
 
 fn main() {
@@ -600,14 +677,15 @@ fn main() {
         );
         let k = r.repairs.max(1) as f64;
         println!(
-            "WORK repair of {k}: pair {:.1} prunes {:.2} led to it {:.2} lists {:.2} children moved {:.3} tried {:.3} steps up {:.2}",
+            "WORK repair of {k}: pair {:.1} prunes {:.2} led to it {:.2} lists {:.2} children moved {:.3} tried {:.3} steps up {:.2} linked again {:.4}",
             r.pair as f64 / k,
             r.prunes as f64 / k,
             r.found_in as f64 / k,
             r.lists as f64 / k,
             r.moved as f64 / k,
             r.tried as f64 / k,
-            r.climbed as f64 / k
+            r.climbed as f64 / k,
+            r.renewed as f64 / k
         );
     }
     let want = truth(&pool, &queries, &live, &format!("{key}-end.txt"));

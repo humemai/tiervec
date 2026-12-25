@@ -487,7 +487,12 @@ impl Segment {
     fn unlink(&mut self, gone: &[u64]) {
         let is = |x: u32| gone[x as usize >> 6] >> (x & 63) & 1 != 0;
         for r in 0..self.info.n as u32 {
-            if !is(r) && self.links0(r as usize).iter().any(|&x| is(x)) {
+            // one bit ORed over the whole list and tested once: no branch a link, and nearly every list of a large graph names no row of `gone`
+            let named = self
+                .links0(r as usize)
+                .iter()
+                .fold(0, |a, &x| a | (gone[x as usize >> 6] >> (x & 63)));
+            if !is(r) && named & 1 != 0 {
                 let list: Vec<u32> = self
                     .links0(r as usize)
                     .iter()

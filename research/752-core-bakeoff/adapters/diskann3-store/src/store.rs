@@ -232,8 +232,8 @@ impl Store {
 
     /// A slot to write into, in state `WRITING`: a reclaimed one first, else a new one. `None`: the index is full.
     pub fn acquire(&self) -> Option<u32> {
-        let mut free = self.free.lock();
-        for attempt in 0..3 {
+        loop {
+            let mut free = self.free.lock();
             if let Some(s) = free.queue.pop_front() {
                 self.set_state(s, WRITING);
                 return Some(s);
@@ -244,11 +244,15 @@ impl Store {
                 self.set_state(s, WRITING);
                 return Some(s);
             }
-            if attempt < 2 {
-                self.advance(&mut free);
+            if free.current.is_empty() && free.previous.is_empty() {
+                return None;
+            }
+            // removed slots wait for the searches that began before the removal; those end, so wait for them
+            if self.advance(&mut free) == 0 {
+                drop(free);
+                std::thread::yield_now();
             }
         }
-        None
     }
 
     /// A retired slot waits here until no reader can hold it.

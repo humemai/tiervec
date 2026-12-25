@@ -26,6 +26,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Waker};
 
 const BITS: usize = 8;
@@ -124,6 +125,8 @@ pub struct Graph {
     pub changes: Option<Changes>,
     /// The redo log, after a save or a load with `"log": true` (one writer).
     pub log: parking_lot::Mutex<Option<Log>>,
+    /// A log write failed: the log lacks an operation that the graph has, so writes are refused until a save.
+    pub log_broken: AtomicBool,
 }
 
 /// Every future of a provider that works in memory is ready at the first poll.
@@ -153,15 +156,22 @@ impl Graph {
     }
 
     fn logged(&self, slot: u32, id: u64, add: bool) -> ANNResult<()> {
-        let mut log = self.log.lock();
-        if let Some(l) = log.as_mut() {
+        if let Some(l) = self.log.lock().as_mut() {
             let code = add.then(|| self.store.code(slot)).flatten();
             let done = l.append(&self.store, slot, id, code);
             if done.is_err() {
-                // nothing may follow a gap: the log stays what it was before this operation
-                *log = None;
+                self.log_broken.store(true, Ordering::SeqCst);
             }
             done.map_err(err)?;
+        }
+        Ok(())
+    }
+
+    fn writable(&self) -> ANNResult<()> {
+        if self.log_broken.load(Ordering::SeqCst) {
+            return Err(ANNError::message(
+                "a write of the redo log failed: save the index before writing on",
+            ));
         }
         Ok(())
     }
@@ -169,6 +179,7 @@ impl Graph {
     /// `v` is prepared (unit length for cosine). The caller has checked that `id` is not live. `Ok(false)`: the index is full.
     pub fn insert(&self, id: u64, v: &[f32]) -> ANNResult<bool> {
         let _w = self.writes.read();
+        self.writable()?;
         // before the guard: our own reader count would keep `acquire` from advancing the epoch to free the slots just retired
         let Some(slot) = self.store.acquire() else {
             return Ok(false);
@@ -202,6 +213,7 @@ impl Graph {
     /// The library's in-place delete (two hops, 3 replacements). `Ok(false)`: the id is not there.
     pub fn delete(&self, id: u64) -> ANNResult<bool> {
         let _w = self.writes.read();
+        self.writable()?;
         let _g = self.store.epochs.enter();
         let Some(slot) = self.ids.lock().remove(&id) else {
             return Ok(false);

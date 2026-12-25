@@ -125,6 +125,7 @@ fn assemble(store: Store, coder: Coder, o: &Options, settings: Settings) -> R<Gr
         ids: Default::default(),
         writes: Default::default(),
         log: Default::default(),
+        log_broken: Default::default(),
     })
 }
 
@@ -319,6 +320,8 @@ impl Backend for Index {
 
     fn search(&self, q: &[f32], k: usize, effort: usize) -> R<Vec<(u64, f32)>> {
         let graph = self.graph()?;
+        // no answer is longer than the index, so larger numbers only allocate
+        let (k, effort) = (k.min(graph.store.slots), effort.min(graph.store.slots));
         let knn = Knn::new(effort.max(k), Some(1)).map_err(|e| (E_ARG, format!("search: {e}")))?;
         let mut ids = vec![0u64; k];
         let mut d = vec![0.0f32; k];
@@ -362,7 +365,12 @@ impl Backend for Index {
         persist::save(graph, *settings, path).map_err(io)?;
         if self.options.log {
             // from here on every write is in the log of this file
-            *graph.log.lock() = Some(log::Log::create(path, graph.store.slots).map_err(io)?);
+            // the old log is closed first: it holds the lock on the file
+            let mut log = graph.log.lock();
+            *log = None;
+            graph.log_broken.store(true, Ordering::SeqCst);
+            *log = Some(log::Log::create(path, graph.store.slots).map_err(io)?);
+            graph.log_broken.store(false, Ordering::SeqCst);
         }
         Ok(())
     }
@@ -467,8 +475,15 @@ mod tests {
         let with = |capacity: usize| -> Params {
             serde_json::from_str(&format!(r#"{{"log":true,"capacity":{capacity}}}"#)).unwrap()
         };
-        churned(true).save(&path).unwrap();
+        let small: Params = serde_json::from_str(r#"{"log":true}"#).unwrap();
+        // the save itself writes the log, with the slots of the smaller store
+        let mut saver = churned(true);
+        saver.options.log = true;
+        saver.save(&path).unwrap();
+        drop(saver);
         let (ix, ids) = Index::load(&path, DIM, true, &with(20_000), 1).unwrap();
+        let second = Index::load(&path, DIM, true, &small, 1);
+        assert_eq!(second.err().map(|e| e.0), Some(E_IO), "a second handle");
         // more rows than the saved capacity (1000 built, none hinted) holds
         for i in 0..3000 {
             ix.add(50_000 + i, &row(50_000 + i)).unwrap();
@@ -478,7 +493,6 @@ mod tests {
         let mut bytes = std::fs::read(&log).unwrap();
         bytes.extend_from_slice(&[0; 64]);
         std::fs::write(&log, bytes).unwrap();
-        let small: Params = serde_json::from_str(r#"{"log":true}"#).unwrap();
         let (_, after) = Index::load(&path, DIM, true, &small, 1).unwrap();
         assert_eq!(after.len(), ids.len() + 3000);
         std::fs::remove_dir_all(dir).unwrap();
@@ -531,9 +545,12 @@ mod tests {
             live.remove(300 + i).unwrap();
             live.maintain(0).unwrap();
         }
+        let want = answers(&live);
+        // one handle at a time holds a log
+        drop(live);
         let (back, ids) = Index::load(&path, DIM, true, &params, 1).unwrap();
         assert_eq!(ids.len(), 1000 - 300 + 150);
-        assert_eq!(answers(&live), answers(&back));
+        assert_eq!(want, answers(&back));
         drop(back);
         // a torn last record is left out, the records before it stand, and the log goes on
         let log = log::path_of(&path);
@@ -542,9 +559,11 @@ mod tests {
         let (torn, ids) = Index::load(&path, DIM, true, &params, 1).unwrap();
         assert_eq!(ids.len(), 1000 - 300 + 150 + 1);
         torn.add(50_000, &row(50_000)).unwrap();
+        let want = answers(&torn);
+        drop(torn);
         let (again, ids) = Index::load(&path, DIM, true, &params, 1).unwrap();
         assert!(ids.contains(&50_000));
-        assert_eq!(answers(&torn), answers(&again));
+        assert_eq!(want, answers(&again));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

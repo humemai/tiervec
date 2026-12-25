@@ -252,7 +252,8 @@ pub fn load(path: &Path, dim: usize, cosine: bool, capacity: usize) -> Result<Lo
         return Err(bad("more slots than the capacity").into());
     }
     let capacity = capacity.max(saved_capacity as usize);
-    let store = Store::new(capacity + 1, saved_bytes, settings.max_degree).map_err(bad)?;
+    let store = Store::new(capacity + 1, saved_bytes, settings.max_degree)
+        .map_err(|e| LoadError::Other(format!("capacity {capacity}: {e}")))?;
     let mut ids = HashMap::new();
     let mut free_slots = HashSet::new();
     for slot in 0..slots as u32 {

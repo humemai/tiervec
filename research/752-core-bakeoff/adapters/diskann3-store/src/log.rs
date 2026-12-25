@@ -46,6 +46,12 @@ pub fn slots_of(saved: &Path) -> usize {
     }
 }
 
+/// Two handles on one log would overwrite each other's records.
+fn lock(file: &File) -> io::Result<()> {
+    file.try_lock()
+        .map_err(|e| io::Error::other(format!("the log is in use by another handle: {e}")))
+}
+
 pub struct Log {
     file: File,
     /// the slots whose list the running operation has changed
@@ -58,7 +64,20 @@ pub struct Log {
 impl Log {
     /// A new, empty log for the file that was just saved.
     pub fn create(saved: &Path, slots: usize) -> io::Result<Self> {
-        let mut file = File::create(path_of(saved))?;
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path_of(saved))?;
+        lock(&file)?;
+        Self::start(file, saved, slots)
+    }
+
+    /// Empties a log file that this handle has locked and writes its header.
+    fn start(mut file: File, saved: &Path, slots: usize) -> io::Result<Self> {
+        file.set_len(0)?;
+        file.seek(io::SeekFrom::Start(0))?;
         file.write_all(MAGIC)?;
         file.write_all(&crc_of(saved)?.to_le_bytes())?;
         file.write_all(&(slots as u32).to_le_bytes())?;
@@ -182,15 +201,18 @@ pub fn replay(saved: &Path, store: &Store, ids: &mut HashMap<u64, u32>) -> io::R
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Log::create(saved, store.slots),
         Err(e) => return Err(e),
     };
+    lock(&file)?;
     let len = file.metadata()?.len();
     let mut r = BufReader::with_capacity(1 << 20, &file);
     let mut head = [0; HEADER as usize];
     if len < HEADER {
-        return Log::create(saved, store.slots);
+        drop(r);
+        return Log::start(file, saved, store.slots);
     }
     r.read_exact(&mut head)?;
     if &head[..8] != MAGIC || head[8..12] != crc_of(saved)?.to_le_bytes() {
-        return Log::create(saved, store.slots);
+        drop(r);
+        return Log::start(file, saved, store.slots);
     }
     let mut end = HEADER;
     let mut records = 0;
@@ -226,6 +248,9 @@ pub fn replay(saved: &Path, store: &Store, ids: &mut HashMap<u64, u32>) -> io::R
     free.previous.clear();
     drop(free);
     let mut file = file;
+    // the records appended from here on may use any slot of this store
+    file.seek(io::SeekFrom::Start(12))?;
+    file.write_all(&(store.slots as u32).to_le_bytes())?;
     file.set_len(end)?;
     file.seek(io::SeekFrom::Start(end))?;
     let mut log = Log::on(file);

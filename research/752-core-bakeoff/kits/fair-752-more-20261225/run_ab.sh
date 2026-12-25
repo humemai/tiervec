@@ -45,7 +45,7 @@ build() { # library
     dir="$src/$a/adapters/$ad"
     export JOBS=4 CARGO_BUILD_JOBS=4 BK_JDK="$JDK"
     export HNSWLIB_DIR="$WORK/third/hnswlib" USEARCH_DIR="$WORK/third/usearch" NGT_ROOT="$WORK/third/ngt" SCANN_ROOT="$WORK/third/scann"
-    export SVS_ROOT="$WORK/third/svs" LUCENE_DIR="$WORK/third/lucene" JVECTOR_DIR="$WORK/third/jvector"
+    export ZVEC_ROOT="$WORK/third/zvec" SVS_ROOT="$WORK/third/svs" LUCENE_DIR="$WORK/third/lucene" JVECTOR_DIR="$WORK/third/jvector"
     case "$l" in
         faiss-flat) # the FAISS and OpenBLAS that the final kit built are read where they are
             make -B -C "$dir" FAISS_ROOT="$(echo "$OLD"/third/faiss-415202ec*)" >> "$R/build.log" 2>&1 || return 1; so="$dir/build/libbk_faiss.so" ;;

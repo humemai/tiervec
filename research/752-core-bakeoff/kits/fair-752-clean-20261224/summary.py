@@ -158,6 +158,13 @@ def live_files(key):
     return lambda r: None if reported("live_files", key)(r) is None else r["live_files"][key] / 1e6
 
 
+def checkpoint_wait(r):
+    """Seconds that the driver waited at the checkpoints for the maintenance call that was running to end. The paced clock stands still in the wait, so
+    that much of a library's maintenance is not beside the timed operations. None when the line does not say."""
+    waits = [c.get("quiet_wait_s") for c in r["checkpoints"][1:]]
+    return None if any(x is None for x in waits) else sum(waits)
+
+
 NONE_ROWS = set()
 
 
@@ -200,6 +207,7 @@ ROWS = [
     ("delete p50 (ms)", paced("delete", "p50"), 3, ""),
     ("delete p99 (ms)", paced("delete", "p99"), 3, ""),
     ("slowest operation (ms), median and worst", slowest, 1, "worst"),
+    ("wait for maintenance at checkpoints, off the paced clock of the latencies above; its CPU is in the CPU figure (s)", checkpoint_wait, 1, ""),
     (*LOAD_S, 1, "rule"),
     ("the adapter's own flush to disk in the build (s), not in the load time", lambda r: None if r["load_flush_s"] is None else r["load_flush_s"], 1, ""),
     (*CPU, 3, "rule"),

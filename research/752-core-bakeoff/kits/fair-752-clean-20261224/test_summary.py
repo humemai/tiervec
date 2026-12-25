@@ -22,7 +22,7 @@ def row(search_ms=1.0, cpu=1.0, mib=1000, meets=True, kept_mib=0, saves=True, ma
     """A result line. Its anonymous memory is mib, and its mapped file pages mapped_mib, in the build, the stream, and in normal use at the end. At equal
     recall at the end a search costs at_target times what it cost at the effort of the run."""
     kib, mapped = int(mib * 1024), int(mapped_mib * 1024)
-    tenth = {"recall": 0.97, "idle_p50_us": search_ms * 1000, "idle_p99_us": search_ms * 2000, "label": "tenth", "op": 1, "library": {"anon_kib": kib, "file_kib": mapped, "total_kib": kib + mapped}, "adapter_stats": {}}
+    tenth = {"recall": 0.97, "idle_p50_us": search_ms * 1000, "idle_p99_us": search_ms * 2000, "label": "tenth", "op": 1, "quiet_wait_s": 0.5, "library": {"anon_kib": kib, "file_kib": mapped, "total_kib": kib + mapped}, "adapter_stats": {}}
     op = {"n": 10, "sched_p50_us": 500, "sched_p99_us": 900, "sched_max_us": 2000, "call_runq_wait_max_us": 0}
     peak = {"anon_kib": kib, "file_kib": mapped, "total_kib": kib + mapped}
     return {
@@ -455,6 +455,7 @@ def test_warm_reads_a_range_and_says_what_is_in_memory():
 
 def test_new_rows_and_the_pool_at_the_end():
     out = say({("faiss", "100k"): both()})
+    assert "latencies above; its CPU is in the CPU figure (s) | 4.5" in out  # nine checkpoints after the first
     assert "| open (s), not in the load time | none |" in out and "| CPU over the build (s) | 3.0" in out
     assert "| files of its own while it ran, at their peak (MB) | none |" in out
     assert "left memory during the run" not in out

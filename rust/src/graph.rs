@@ -476,7 +476,7 @@ impl Scratch {
     }
 }
 
-mod onebit;
+pub(crate) mod onebit;
 
 /// What the walks of this process did, for the measurements of the feature `walk-count`: rows expanded, 1-bit estimates, 8-bit distances
 /// of layer 0, and distances of the upper layers.

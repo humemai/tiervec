@@ -61,6 +61,8 @@ pub use graph::walk_counts;
 mod heap_share;
 mod host;
 mod index;
+#[doc(hidden)]
+pub mod inplace;
 mod intq8;
 mod ivf;
 mod kernel;

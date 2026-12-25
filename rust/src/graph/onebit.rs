@@ -20,20 +20,20 @@ const DONE: u32 = 1 << 31;
 
 /// the `cap` best estimates seen, nearest first, each with a mark for "expanded"
 #[derive(Default)]
-pub(super) struct Sorted {
+pub(crate) struct Sorted {
     items: Vec<(f32, u32)>,
     cap: usize,
     cursor: usize,
 }
 
 impl Sorted {
-    pub(super) fn clear(&mut self, cap: usize) {
+    pub(crate) fn clear(&mut self, cap: usize) {
         self.items.clear();
         (self.cap, self.cursor) = (cap, 0);
     }
 
     #[inline]
-    pub(super) fn insert(&mut self, key: f32, row: u32) {
+    pub(crate) fn insert(&mut self, key: f32, row: u32) {
         // a NaN distance (a NaN in the row or in the query) compares with nothing: it ranks last, and the walk can still go through its row
         let key = if key.is_nan() { f32::INFINITY } else { key };
         if self.items.len() >= self.cap && self.items.last().is_some_and(|l| key >= l.0) {
@@ -59,14 +59,20 @@ impl Sorted {
     }
 
     /// `peek`, and marks the row as expanded
-    pub(super) fn pop(&mut self) -> Option<u32> {
+    pub(crate) fn pop(&mut self) -> Option<u32> {
         let row = self.peek()?;
         self.items[self.cursor].1 |= DONE;
         Some(row)
     }
 
+    /// `pop`, with the key of the row
+    pub(crate) fn pop_at(&mut self) -> Option<(f32, u32)> {
+        let row = self.pop()?;
+        Some((self.items[self.cursor].0, row))
+    }
+
     /// `peek`, and the row that is not expanded after it
-    pub(super) fn peek_two(&mut self) -> (Option<u32>, Option<u32>) {
+    pub(crate) fn peek_two(&mut self) -> (Option<u32>, Option<u32>) {
         let next = self.peek();
         let after = next.and_then(|_| {
             let mut rest = self.items[self.cursor + 1..].iter();
@@ -76,7 +82,7 @@ impl Sorted {
     }
 
     /// the rows of the array with their keys, smallest key first
-    pub(super) fn rows(&self) -> impl Iterator<Item = (f32, u32)> + '_ {
+    pub(crate) fn rows(&self) -> impl Iterator<Item = (f32, u32)> + '_ {
         self.items.iter().map(|x| (x.0, x.1 & !DONE))
     }
 }

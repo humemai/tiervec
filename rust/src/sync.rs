@@ -10,7 +10,7 @@
 mod imp {
     pub(crate) use super::NoWeak as Weak;
     pub(crate) use loom::sync::atomic::{
-        AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering,
+        AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence,
     };
     pub(crate) use loom::sync::{Arc, Mutex, MutexGuard};
 }
@@ -19,7 +19,7 @@ mod imp {
 mod imp {
     pub(crate) use super::NoWeak as Weak;
     pub(crate) use shuttle::sync::atomic::{
-        AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering,
+        AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence,
     };
     pub(crate) use shuttle::sync::{Arc, Mutex, MutexGuard};
 }
@@ -27,7 +27,7 @@ mod imp {
 #[cfg(not(any(loom, shuttle)))]
 mod imp {
     pub(crate) use std::sync::atomic::{
-        AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering,
+        AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence,
     };
     pub(crate) use std::sync::{Arc, Mutex, MutexGuard, Weak};
 }
@@ -55,6 +55,17 @@ impl<T> NoWeak<T> {
 }
 
 pub(crate) use imp::*;
+
+/// One turn of a short wait for another thread (`src/inplace/store.rs`).
+#[inline]
+pub(crate) fn pause() {
+    #[cfg(loom)]
+    loom::thread::yield_now();
+    #[cfg(shuttle)]
+    shuttle::thread::yield_now();
+    #[cfg(not(any(loom, shuttle)))]
+    std::hint::spin_loop();
+}
 
 /// Locks a mutex. A panic while it was held does not make the data wrong for the next holder: every write of this crate is made whole
 /// before the lock is let go, or not made.

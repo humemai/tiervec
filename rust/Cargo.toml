@@ -76,6 +76,11 @@ shuttle = "0.9.11"
 [dev-dependencies]
 proptest = "1.12.0"
 
+# the graph edited in place beside the graph that grows (tiervec#752, examples/inplace_count.rs)
+[[example]]
+name = "inplace_count"
+required-features = ["dist-count", "walk-count"]
+
 # the resting-memory driver of issue #164 (examples/mem164.rs): it opens a SQLite database, so it needs the adapter
 [[example]]
 name = "mem164"

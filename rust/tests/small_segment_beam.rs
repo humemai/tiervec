@@ -17,8 +17,8 @@ fn vector(i: u64) -> Vec<f32> {
 
 fn run(t: &TieredIndex, on: bool) -> (Vec<Vec<i64>>, u64) {
     let mut s = Scratch::new();
-    let params = SearchParams::new(10, 100)
-        .compact_ef(100)
+    let params = SearchParams::new(10, 240)
+        .compact_ef(240)
         .small_segment_beam(on);
     let hits = (0..50)
         .map(|q| {
@@ -74,8 +74,8 @@ fn narrows_only_the_smaller_segments() {
     let filtered = |on: bool| {
         let mut s = Scratch::new();
         let newest = |id: i64| id >= 6000;
-        let params = SearchParams::new(10, 100)
-            .compact_ef(100)
+        let params = SearchParams::new(10, 240)
+            .compact_ef(240)
             .filter(&newest)
             .small_segment_beam(on);
         let hits = t.search(&vector(1_000_000), &params, &mut s).unwrap();
@@ -90,8 +90,8 @@ fn narrows_only_the_smaller_segments() {
     let view = t.view().unwrap();
     let held = || {
         let mut s = Scratch::new();
-        let params = SearchParams::new(10, 100)
-            .compact_ef(100)
+        let params = SearchParams::new(10, 240)
+            .compact_ef(240)
             .small_segment_beam(true);
         let hits = view.search(&vector(1_000_000), &params, &mut s).unwrap();
         (

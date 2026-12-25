@@ -3,7 +3,8 @@
 JVECTOR_DIR ?= $(HOME)/build-scratch/bakeoff-third/jvector
 JAVA_HOME_ ?= $(JVECTOR_DIR)/jdk
 CC ?= gcc
-CFLAGS ?= -O2 -fPIC -Wall -Wextra -Wno-unused-parameter -std=gnu11
+MARCH := $(if $(filter x86_64,$(shell uname -m)),-march=x86-64-v3)
+CFLAGS ?= -O2 $(MARCH) -fPIC -Wall -Wextra -Wno-unused-parameter -std=gnu11
 JAVA_SRC := $(wildcard src/humemai/bakeoff/jvector/*.java)
 
 all: build/libbk_jvector.so build/jars/bk-jvector.jar
@@ -16,7 +17,7 @@ check:
 
 build/caps.h: caps.json
 	mkdir -p build
-	{ echo 'static const char BK_CAPS[] ='; sed 's/\\/\\\\/g; s/"/\\"/g; s/.*/"&\\n"/' caps.json; echo ';'; } > $@
+	{ echo '#include "../../common/cpu.h"'; echo 'static const char BK_CAPS[] ='; sed '$$d; s/\\/\\\\/g; s/"/\\"/g; s/.*/"&\\n"/' caps.json; echo '"," BK_CPU_FEATURES_JSON "}";'; } > $@
 
 build/libbk_jvector.so: ../jvm-bridge/bridge.c ../../include/bakeoff.h build/caps.h
 	$(CC) $(CFLAGS) -shared -I$(JAVA_HOME_)/include -I$(JAVA_HOME_)/include/linux -Ibuild \

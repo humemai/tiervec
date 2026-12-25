@@ -5,7 +5,7 @@
 SVS_ROOT ?= $(HOME)/build-scratch/bakeoff-third/svs-src
 SVS_COMMIT := $(shell awk '$$1=="svs"{print $$2}' PIN)
 CXX ?= g++
-ARCH ?= -march=native -mtune=native
+ARCH ?= $(if $(filter x86_64,$(shell uname -m)),-march=x86-64-v3)
 INC := -I$(SVS_ROOT)/svs/include -I$(SVS_ROOT)/eve/include -I$(SVS_ROOT)/robin-map/include -I$(SVS_ROOT)/fmt/include -I$(SVS_ROOT)/spdlog/include -I$(SVS_ROOT)/tomlplusplus/include
 DEF := -DFMT_HEADER_ONLY=1 -DSPDLOG_HEADER_ONLY -DSPDLOG_FMT_EXTERNAL -DSVS_ENABLE_NUMA=0 -DSVS_ENABLE_IVF=0 -DSVS_INITIALIZE_LOGGER=0 -DSVS_CHECK_BOUNDS=0 \
        -DSVS_VERSION_MAJOR=0 -DSVS_VERSION_MINOR=5 -DSVS_VERSION_PATCH=1 -DSVS_COMMIT='"$(SVS_COMMIT)"'

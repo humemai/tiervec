@@ -1,6 +1,6 @@
 # tiervec in Rust: what exists, and what that leaves
 
-> **Superseded on 2026-12-08.** The recommendations below to stop after the timing run and not to start the write path are replaced by the owner's decision on [#71](https://github.com/humemai/tiervec/issues/71#issuecomment-7510186062): the Rust build aims at full parity with the Java build, and the port does not wait for a host or for the 0.2.0 gates. The research text is kept as written on 2026-11-30. The design that follows from the decision is in [RUST-WRITE-PATH-DESIGN.md](../../docs/RUST-WRITE-PATH-DESIGN.md).
+> **Superseded on 2026-12-08.** The recommendations below to stop after the timing run and not to start the write path are replaced by the owner's decision on [#71](https://github.com/humemai/tiervec/issues/71#issuecomment-7510186062): the Rust build aims at full parity with the Java build, and the port does not wait for a host or for the 0.2.0 gates. The research text is kept as written on 2026-11-30, and a note added later carries its date. The design that follows from the decision is in [RUST-WRITE-PATH-DESIGN.md](../../docs/RUST-WRITE-PATH-DESIGN.md).
 
 Research for [#71](https://github.com/humemai/tiervec/issues/71), written on 2026-11-30 against `main` at `7a57832`. It covers what a Rust build would compete with, reuse, or serve. It decides nothing.
 
@@ -335,7 +335,7 @@ Recommendations only.
 | Package names | Free today. Nothing is ready to publish, so leave them |
 | GPU | Stays a non-goal |
 
-**Note added 2026-12-25: the size of a small memory is an assumption.** A few hundred to a few thousand vectors for one user's memory is not a measurement. The sources found for it are benchmark data sets that their authors built or edited (Mem0's evaluation, LoCoMo, LongMemEval), and no figure from a real deployment was found ([#263](https://github.com/humemai/tiervec/issues/263)). The recommendation above to port the flat part first, since replaced (see the top of this page), rested on it.
+**Note added 2026-12-25: the size of a small memory is an assumption.** The figure used for it, a few hundred to a few thousand vectors per user, is an estimate and not a measurement. The sources found for it are benchmark data sets that their authors built or edited ([Mem0's evaluation](https://arxiv.org/abs/2504.19413), [LoCoMo](https://arxiv.org/abs/2402.17753), [LongMemEval](https://arxiv.org/abs/2410.10813)), and no figure from a real deployment was found ([#263](https://github.com/humemai/tiervec/issues/263)). The recommendation above to port the flat part first, since replaced (see the top of this page), rested on it.
 
 Open decisions:
 

@@ -1532,6 +1532,11 @@ impl GraphBuilder {
         });
     }
 
+    /// drops what `set_warm` gave, when the rows are in
+    pub(crate) fn clear_warm(&mut self) {
+        self.warm = None;
+    }
+
     /// the old neighbors of row `o` that are in the graph, into `out`
     fn seeds_of(&self, o: u32, out: &mut Vec<u32>) {
         out.clear();

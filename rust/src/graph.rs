@@ -963,6 +963,15 @@ impl Search<'_> {
         s.out.clear();
         s.out.extend(sorted.rows());
         s.one_bit = lists;
+        // the array ranks a NaN distance as infinity: such a row is scored again, so that its hit says NaN as in the other walks
+        for i in 0..s.out.len() {
+            if s.out[i].0 == f32::INFINITY {
+                let mut dist = std::mem::take(&mut s.dist);
+                self.score_rows(&s.query, &[s.out[i].1], &mut dist);
+                s.out[i].0 = dist[0];
+                s.dist = dist;
+            }
+        }
         (visited + 1, exhausted)
     }
 

@@ -124,6 +124,9 @@ fn mapping_of(cfg: &Config) -> Mapping {
     }
 }
 
+mod grow;
+#[cfg(all(test, not(any(loom, shuttle))))]
+mod grow_tests;
 #[cfg(all(test, not(any(loom, shuttle))))]
 mod kept_mean_tests;
 mod maintain;
@@ -197,12 +200,10 @@ fn old_neighbors<V: RowVector>(others: &[(i64, u64, V)], first: usize) -> (Vec<u
     for other in others {
         if let Some((seg, row)) = other.2.source()
             && let Some((_, map)) = at.iter().find(|a| a.0 == std::ptr::from_ref(seg))
-            && let Some(list) = seg
-                .edges0
-                .get(seg.off0[row] as usize..seg.off0[row + 1] as usize)
         {
             rows.extend(
-                list.iter()
+                seg.links0(row)
+                    .iter()
                     .filter_map(|&v| map.get(v as usize).copied())
                     .filter(|&v| v != u32::MAX),
             );
@@ -1317,7 +1318,7 @@ impl TieredIndex {
         automatic: bool,
         beside: bool,
     ) -> Result<(Sealed, u64, Option<Permit>), Error> {
-        let (rows, mut cfg, how, permit) = match self.freeze_gated(automatic)? {
+        let (rows, mut cfg, how, permit) = match self.freeze_gated(automatic, beside)? {
             Frozen::Ready(Some(p)) => p,
             Frozen::Ready(None) => return Ok((Sealed::Idle, 0, None)),
             Frozen::NotDue => return Ok((Sealed::NotDue, 0, None)),
@@ -1326,6 +1327,11 @@ impl TieredIndex {
         let busy = (!beside).then(|| self.busy(1)); // beside a merge the activity stays that of the merge
         if beside {
             cfg.build_threads = 1; // the merge has the other cores
+        }
+        // one graph (`MergeMode::Grow`): the rows are linked into the large graph. Not beside a merge, which reads that graph
+        if !beside && self.seal_grown(&rows.refs(), &cfg, how)? {
+            drop(busy);
+            return Ok((Sealed::Ran, rows.len() as u64, Some(permit)));
         }
         let parts = self.build_segments(
             &rows.refs(),
@@ -1353,14 +1359,14 @@ impl TieredIndex {
     /// under the work lock: freezes the active tail (or takes the one a failed seal left) and returns its live rows and the settings
     #[cfg(test)]
     fn freeze(&self) -> Result<Option<FrozenParts>, Error> {
-        match self.freeze_gated(false)? {
+        match self.freeze_gated(false, false)? {
             Frozen::Ready(parts) => Ok(parts),
             Frozen::NotDue | Frozen::Cut => Ok(None), // only an automatic call is gated
         }
     }
 
     /// `freeze`; with `automatic` the gate is checked under the write lock before the tail moves
-    fn freeze_gated(&self, automatic: bool) -> Result<Frozen, Error> {
+    fn freeze_gated(&self, automatic: bool, beside: bool) -> Result<Frozen, Error> {
         let mut w = lock(&self.write);
         self.check_open()?;
         if automatic {
@@ -1388,7 +1394,33 @@ impl TieredIndex {
         let how = self.layout_of(&w);
         let mut pinned = self.pinned(&w.cfg, how);
         let asked = self.check_budget(&w, rows, &pinned, how, "a seal", Build::Seal)?;
-        let (permit, records) = self.permit(BuildKind::Seal, asked, "a seal", rows)?;
+        // a growth copies arrays of the large graph, and asks for that room too. A seal beside a merge grows nothing
+        let grow = if beside {
+            0
+        } else {
+            self.grow_extra(&w, &pinned, how, rows)
+        };
+        let mut granted = None;
+        let fits = || {
+            let held = Self::held_by(&w) + self.maint.merge_reserved.load(Ordering::Acquire);
+            self.memory_room() == u64::MAX || held + asked.0 + grow <= self.memory_budget()
+        };
+        if grow > 0 && fits() {
+            match self.permit(BuildKind::Seal, (asked.0 + grow, asked.1), "a seal", rows) {
+                Err(Error::BuildRefused { .. }) => {}
+                permit => granted = Some(permit?),
+            }
+        }
+        let (permit, records) = match granted {
+            Some(granted) => granted,
+            None => {
+                if grow > 0 {
+                    // no room to grow: this seal builds a segment of its own, which the next merge folds in
+                    pinned.merge_mode = crate::config::MergeMode::Rebuild;
+                }
+                self.permit(BuildKind::Seal, asked, "a seal", rows)?
+            }
+        };
         pinned.one_bit_walk = records > 0; // carried through the build
         if w.frozen.is_none() {
             let fresh = TailWriter::configured(

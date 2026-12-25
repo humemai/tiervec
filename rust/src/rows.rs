@@ -9,9 +9,13 @@
 use std::sync::Arc;
 
 /// the rows of a full chunk, as a power of two so that a lookup is a shift and a mask; small in the tests of the crate, so that they cross
-/// chunks with few rows
-const SHIFT: u32 = if cfg!(test) { 6 } else { 14 };
+/// chunks with few rows. A chunk is what a write to a shared array copies: the rows that come back to a graph that grows lie all over it
+/// (`grow.rs`), and with chunks of 16,384 rows one growth of 500 rows copied most of the codes of a million rows.
+const SHIFT: u32 = if cfg!(test) { 6 } else { 8 };
 pub(crate) const CHUNK_ROWS: usize = 1 << SHIFT;
+
+/// the least rows that a `retain` may copy, whatever the size of the array
+const COPY_FLOOR: usize = if cfg!(test) { 2 << 6 } else { 2 << 14 };
 
 /// `retain` copies shared chunks, the ones with the most removed rows first, until at most one row in this many of the rows that the shared
 /// chunks stored (the copied ones counted without their removed rows) is a removed one, whatever that costs. So an array stores at most 4/3
@@ -22,7 +26,7 @@ const DEAD_SHARE: usize = 4;
 /// chunk is held twice until the old array is dropped, so the removed rows are not all copied out at once but a few chunks a merge.
 const SPARE_DEAD_SHARE: usize = 16;
 
-/// The allowance of a call: this share of the stored rows, and at least two chunks, so that a chunk fits beside the added rows. The rows that
+/// The allowance of a call: this share of the stored rows, and at least `COPY_FLOOR` rows. The rows that
 /// are not shared (those that the caller added before the call) count against it first, so that a merge which already holds many new rows
 /// copies no chunk for the spare rule.
 const COPY_SHARE: usize = 32;
@@ -135,6 +139,22 @@ impl<T: Copy + Default> Rows<T> {
         &mut chunk[from..]
     }
 
+    /// Makes the last chunk, when it has room, one of this array alone, so that the rows added next go into it and no table of slots is
+    /// needed.
+    pub(crate) fn own_last(&mut self) {
+        let full = CHUNK_ROWS.saturating_mul(self.width);
+        if let Some(c) = self.chunks.last_mut().filter(|c| c.len() < full) {
+            Arc::make_mut(c);
+        }
+    }
+
+    /// a row to write: its chunk is copied first when it is shared
+    pub(crate) fn row_mut(&mut self, row: usize) -> &mut [T] {
+        let s = self.slot_of(row);
+        let at = (s & (CHUNK_ROWS - 1)) * self.width;
+        &mut Arc::make_mut(&mut self.chunks[s >> SHIFT])[at..at + self.width]
+    }
+
     pub(crate) fn push(&mut self, row: &[T]) {
         self.push_zeroed().copy_from_slice(row);
     }
@@ -162,7 +182,7 @@ impl<T: Copy + Default> Rows<T> {
             .collect();
         let mut copy = vec![false; self.chunks.len()];
         let mut shared = Vec::new();
-        let allowance = (used.iter().map(Vec::len).sum::<usize>() / COPY_SHARE).max(2 * CHUNK_ROWS);
+        let allowance = (used.iter().map(Vec::len).sum::<usize>() / COPY_SHARE).max(COPY_FLOOR);
         let mut spent = 0; // the rows that this array holds beside the one that it was cloned from
         for (c, chunk) in self.chunks.iter_mut().enumerate() {
             if Arc::get_mut(chunk).is_some() {

@@ -124,6 +124,30 @@ impl OneBit {
         Some(OneBit { rq, rows, wide })
     }
 
+    /// These records for the codes `q` of a grown segment (`grow.rs`): the rows of `changed`, which are rows of these records or follow
+    /// them without a gap, are coded again about the same centroid; every other chunk is shared.
+    pub(crate) fn regrown(&self, q: &Sq8, metric: Metric, changed: &[u32]) -> Option<OneBit> {
+        let dim = self.rq.centroid.len();
+        let rq = Rabitq::new(dim, 1, metric, Some(&self.rq.centroid), RABITQ_SEED).ok()?;
+        let mut rows = self.rows.clone();
+        rows.own_last();
+        let (mut row, mut code) = (vec![0.0f32; dim], Vec::new());
+        let mut changed = changed.to_vec();
+        changed.sort_unstable();
+        for r in changed.into_iter().map(|r| r as usize) {
+            if r == rows.rows() {
+                rows.push_zeroed();
+            }
+            decode(q, r, &mut row);
+            rq.record(&row, &mut code, rows.row_mut(r));
+        }
+        Some(OneBit {
+            rq,
+            rows,
+            wide: self.wide,
+        })
+    }
+
     /// the bytes that the records hold
     pub(crate) fn held_bytes(&self) -> usize {
         self.rows.held_bytes() + 4 * self.rq.centroid.len()

@@ -180,8 +180,7 @@ impl Search<'_> {
                 let Some(c) = sorted.pop() else { break };
                 c
             } as usize;
-            let (from, to) = (self.seg.off0[c] as usize, self.seg.off0[c + 1] as usize);
-            let list = self.seg.edges0.get(from..to).unwrap_or_default();
+            let list = self.seg.links0(c);
             stopped = self.gather(s, list, pick);
             visited += pick.len();
             count_walk(0, 1);

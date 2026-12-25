@@ -646,13 +646,19 @@ impl Segment {
             rabitq,
             one_bit: Cell::new(Arc::new(one_bit.map(Arc::new))),
             dropped_code_bytes: 0,
+            grown: None,
         })
     }
 
     /// Passes the bytes of the file of this segment to `sink`, in order and a chunk at a time, so that a writer holds no image (`emit`).
     #[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // used by the SQLite adapter (and the unit tests) only
     pub(crate) fn emit_image<E>(&self, sink: impl FnMut(&[u8]) -> Result<(), E>) -> Result<(), E> {
-        emit(&self.parts(self.sq8.as_ref(), self.info.sq8), sink).map(|_| ())
+        let (off0, edges0) = self.csr0();
+        emit(
+            &self.parts(self.sq8.as_ref(), self.info.sq8, &off0, &edges0),
+            sink,
+        )
+        .map(|_| ())
     }
 
     /// The bytes of the file of this segment.
@@ -706,11 +712,18 @@ impl Segment {
 
     /// The bytes of this graph with other codes (or none): the same links and vectors, so a change of layout builds no graph.
     pub(crate) fn to_image_with(&self, sq8: Option<&crate::segment::Sq8>, flag: bool) -> Vec<u8> {
-        image(&self.parts(sq8, flag))
+        let (off0, edges0) = self.csr0();
+        image(&self.parts(sq8, flag, &off0, &edges0))
     }
 
     /// what the file of this segment holds, with the codes `sq8`; `flag` is the footer's SQ8 flag
-    fn parts<'a>(&'a self, sq8: Option<&'a crate::segment::Sq8>, flag: bool) -> Parts<'a> {
+    fn parts<'a>(
+        &'a self,
+        sq8: Option<&'a crate::segment::Sq8>,
+        flag: bool,
+        off0: &'a [u32],
+        edges0: &'a [u32],
+    ) -> Parts<'a> {
         let i = &self.info;
         Parts {
             dim: i.dim,
@@ -734,8 +747,8 @@ impl Segment {
             by_id: &self.by_id,
             vectors: self.stored_vectors(),
             level: &self.level,
-            off0: &self.off0,
-            edges0: &self.edges0,
+            off0,
+            edges0,
             up_idx: &self.up_idx,
             up_off: &self.up_off,
             up_edges: &self.up_edges,

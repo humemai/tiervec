@@ -743,6 +743,8 @@ pub struct Segment {
     pub(crate) one_bit: Cell<Option<Arc<OneBit>>>,
     /// the bytes of the SQ8 sections that an open dropped from the file's segment in place: the file still holds them, the segment does not
     pub(crate) dropped_code_bytes: u64,
+    /// layer 0 of a segment that was grown (`grow.rs`): fixed slots, the length of a list and then its links; `off0` and `edges0` are empty
+    pub(crate) grown: Option<crate::rows::Rows<u32>>,
 }
 
 /// Row numbers or offsets as unsigned values, refused when one is not below `limit` (a negative number is above any limit).
@@ -802,6 +804,7 @@ impl Segment {
             + self.vectors.heap_bytes()
             + self.level.len()
             + 4 * (self.off0.len() + self.edges0.len())
+            + self.grown.as_ref().map_or(0, crate::rows::Rows::held_bytes)
             + 4 * (self.up_idx.len() + self.up_off.len() + self.up_edges.len())
             + sq8
             + self.rabitq.as_ref().map_or(0, |r| {
@@ -1111,6 +1114,7 @@ impl Segment {
             rabitq,
             one_bit: Cell::new(Arc::new(None)),
             dropped_code_bytes: 0,
+            grown: None,
         })
     }
 

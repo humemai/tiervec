@@ -428,6 +428,14 @@ impl Scratch {
         self.poll_left = 0;
     }
 
+    /// room for walks of graphs of up to `n` rows, for a caller whose graph gains a row at a time (`grow.rs`)
+    pub(crate) fn reserve(&mut self, n: usize) {
+        if self.stamp.len() < n {
+            self.stamp = vec![0; n];
+            self.walk = 0;
+        }
+    }
+
     fn start_walk(&mut self, n: usize) {
         if self.stamp.len() < n {
             self.stamp = vec![0; n];
@@ -850,8 +858,7 @@ impl Search<'_> {
                 break;
             }
             let c = c as usize;
-            let (from, to) = (self.seg.off0[c] as usize, self.seg.off0[c + 1] as usize);
-            let list = self.seg.edges0.get(from..to).unwrap_or_default();
+            let list = self.seg.links0(c);
             let (mut pick, mut dist) = (std::mem::take(&mut s.pick), std::mem::take(&mut s.dist));
             let stopped = self.gather(s, list, &mut pick);
             visited += pick.len();
@@ -884,6 +891,13 @@ impl Search<'_> {
     #[inline(always)]
     fn ask_links(&self, next: Option<u32>, after: Option<u32>) {
         if self.ahead == Ahead::No {
+            return;
+        }
+        // a graph that grows has fixed slots, so its list is found without an offset to read, and the length is not read ahead of time
+        if let Some(grown) = &self.seg.grown {
+            if let Some(row) = next {
+                prefetch::range(grown.row(row as usize), 0, 32);
+            }
             return;
         }
         if let Some(row) = after {
@@ -995,8 +1009,7 @@ impl Search<'_> {
             }
             s.candidates.pop();
             let c = c as usize;
-            let (from, to) = (self.seg.off0[c] as usize, self.seg.off0[c + 1] as usize);
-            let list = self.seg.edges0.get(from..to).unwrap_or_default();
+            let list = self.seg.links0(c);
             let (mut pick, mut dist) = (std::mem::take(&mut s.pick), std::mem::take(&mut s.dist));
             let stopped = self.gather(s, list, &mut pick);
             visited += pick.len();
@@ -1499,10 +1512,7 @@ fn replacement_entry(
             return (x, level);
         }
     }
-    let lower = seg
-        .edges0
-        .get(seg.off0[left_out] as usize..seg.off0[left_out + 1] as usize)
-        .unwrap_or_default();
+    let lower = seg.links0(left_out);
     (nearest(lower).unwrap_or(usize::from(left_out == 0)), 0)
 }
 

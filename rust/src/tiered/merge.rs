@@ -197,6 +197,16 @@ pub(crate) fn pick(segs: &[Shape], force: bool, cap: usize, cfg: &Config) -> Opt
     best.map(|i| vec![i])
 }
 
+/// `pick` for the in-memory tier, which under `MergeMode::Grow` keeps one graph: a segment beside the large one, which a seal during a
+/// compaction left, is folded into it at once. The SQLite adapter, which grows no graph, asks `pick`.
+fn pick_in_tier(segs: &[Shape], force: bool, cap: usize, cfg: &Config) -> Option<Vec<usize>> {
+    let fits = || segs.iter().map(Shape::live).sum::<usize>() <= cap;
+    if !force && cfg.grows() && segs.len() >= 2 && fits() {
+        return Some((0..segs.len()).collect());
+    }
+    pick(segs, force, cap, cfg)
+}
+
 /// What `MergeMode::Insert` asks about a merge and its base, the largest segment that the merge takes (`largest_of`). The tier and the SQLite
 /// adapter both ask here; what only one kind of storage needs to know, they check themselves.
 pub(crate) struct Reuse {
@@ -266,7 +276,7 @@ impl TieredIndex {
             })
             .collect();
         let cap = self.row_cap(&w.cfg, self.layout_of(w));
-        pick(&shapes, false, cap, &w.cfg).is_some_and(|idx| !idx.is_empty())
+        pick_in_tier(&shapes, false, cap, &w.cfg).is_some_and(|idx| !idx.is_empty())
     }
 
     pub(super) fn merge(&self, force: bool) -> Result<MergeOutcome, Error> {
@@ -309,7 +319,7 @@ impl TieredIndex {
                 .collect();
             let how = self.layout_of(&w);
             let cap = self.row_cap(&w.cfg, how);
-            let Some(idx) = pick(&shapes, force, cap, &w.cfg) else {
+            let Some(idx) = pick_in_tier(&shapes, force, cap, &w.cfg) else {
                 return Ok(MergeOutcome::Idle);
             };
             if idx.is_empty() {
@@ -338,9 +348,14 @@ impl TieredIndex {
                     same_graph: same_graph(&picked[at].segment, &w.cfg.graph),
                     base_churn: 0,
                 };
-                w.cfg.merge_mode == MergeMode::Insert
-                    && idx.len() > 1
-                    && reuse.churn(w.cfg.dead_fraction, f64::INFINITY).is_some()
+                // under `Grow` the graph is copied also for one segment, whatever its hidden share: that is its compaction
+                if w.cfg.grows() {
+                    !force && reuse.churn(1.0, f64::INFINITY).is_some()
+                } else {
+                    w.cfg.merge_mode != MergeMode::Rebuild
+                        && idx.len() > 1
+                        && reuse.churn(w.cfg.dead_fraction, f64::INFINITY).is_some()
+                }
             });
             // whether the merge takes the largest segment of the tier
             let big_merge = idx.contains(&largest_of(&shapes, 0..shapes.len()));

@@ -81,6 +81,26 @@ impl SealedPart {
         }
     }
 
+    /// The part of a segment that was grown from `base` (`grow.rs`): the rows of `base` keep their marks, but for the `taken` ones, which
+    /// hold a new row now. Under the write lock.
+    pub(crate) fn grown(segment: Segment, base: &SealedPart, taken: &[u32]) -> SealedPart {
+        let part = SealedPart::fresh(segment, None);
+        let mut dead = 0;
+        let mut taken = taken.to_vec();
+        taken.sort_unstable();
+        for (row, mark) in base.hidden_marks() {
+            if taken.binary_search(&(row as u32)).is_ok() {
+                continue;
+            }
+            part.marks[row].store(mark, Ordering::Release);
+            part.first_hidden.fetch_min(mark, Ordering::AcqRel);
+            part.last_hidden.fetch_max(mark, Ordering::AcqRel);
+            dead += 1;
+        }
+        part.dead.store(dead, Ordering::Release);
+        part
+    }
+
     /// whether the segment has a file in `dir` that no manifest names yet (a segment that a tier with mapped vectors built there)
     pub(crate) fn pending_in(&self, dir: &std::path::Path) -> bool {
         self.pending.as_ref().is_some_and(|p| p.waits_in(dir))

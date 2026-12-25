@@ -124,7 +124,7 @@ impl TieredIndex {
                     mark(1, rec.as_ptr(), rec.len());
                 }
             } else if let Some(sq8) = seg.sq8.as_ref() {
-                mark(2, sq8.codes.row(r).as_ptr(), seg.info.dim);
+                mark(2, sq8.codes.row(r).as_ptr().cast(), seg.info.dim);
             }
         }
         let t: Vec<usize> = touched.iter().flatten().map(|s| s.len()).collect();

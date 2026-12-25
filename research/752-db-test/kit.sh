@@ -15,7 +15,8 @@ adapters="$here/../752-core-bakeoff/adapters"
 build() {
   local x
   for x in tiervec qdrant diskann3 diskann3-store; do
-    cargo build --release --locked --manifest-path "$adapters/$x/Cargo.toml" --target-dir "$CARGO_TARGET_DIR/adapter"
+    # from its own folder: that is where cargo finds the CPU level (x86-64-v3) the library test builds with
+    (cd "$adapters/$x" && cargo build --release --locked --target-dir "$CARGO_TARGET_DIR/adapter")
   done
   bash "$faiss/fetch.sh"
   bash "$faiss/build-deps.sh"
@@ -51,7 +52,7 @@ parity() {
   local out n="${N:-20000}" ops="${OPS:-4000}" effort="${EFFORT:-96}" bin="$CARGO_TARGET_DIR/release/dbtest"
   local lib="$CARGO_TARGET_DIR/driver/release/bakeoff" fa="$faiss/build/libbk_faiss.so"
   local tv='{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT"}' fs='{"index":"hnswsq","M":16,"rerank_k":0,"ef_construction":200}'
-  cargo build --release --locked --manifest-path "$here/../752-core-bakeoff/Cargo.toml" --target-dir "$CARGO_TARGET_DIR/driver"
+  (cd "$here/../752-core-bakeoff" && cargo build --release --locked --target-dir "$CARGO_TARGET_DIR/driver")
   mkdir -p "$1"; out="$(cd "$1" && pwd)"
   local same=(--pool "${POOL:?}" --queries "${QUERIES:?}" --n "$n" --ops "$ops" --seed 1 --mix write --metric cos)
   "$lib" gen "${same[@]}" --out "$out/lib-truth.bin" > "$out/lib-gen.log" 2>&1

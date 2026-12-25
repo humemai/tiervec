@@ -292,9 +292,7 @@ fn a_flat_graph_grows_and_keeps_a_live_entry() {
         let none = |_: usize| false;
         assert_eq!(segment.walk_start(&near, &none, &none), Some(entry));
         // the entry is taken: one of its neighbours, and when they are all taken too, another row
-        let start = segment
-            .walk_start(&near, &|r| r == entry, &none)
-            .unwrap();
+        let start = segment.walk_start(&near, &|r| r == entry, &none).unwrap();
         assert!(start != entry && near.contains(&(start as u32)));
         let all = |r: usize| r == entry || near.contains(&(r as u32));
         let start = segment.walk_start(&near, &all, &none).unwrap();

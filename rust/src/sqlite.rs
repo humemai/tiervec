@@ -5924,10 +5924,12 @@ impl SqliteIndex {
             }
             _ => 0.0,
         };
-        if mean_share > self.remean_share {
+        if insert.as_ref().is_some_and(|base| base.fresh) && mean_share > self.remean_share {
             insert = None;
             // the codes of the added rows are let go of before those of every row are made
             drop(stored);
+            // the array is now of every row, not of the added ones that the page cache was sized against above
+            release_for_array(conn, rows.len() * self.dim * 4);
             let means = self.piece_means(conn, &mut read, &rows, prec, 1)?;
             stored = self.scan_codes(conn, &mut read, &rows, prec, means)?;
         } else if let Some(base) = insert.as_ref().filter(|base| base.fresh) {

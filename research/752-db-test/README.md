@@ -59,7 +59,7 @@ Against tiervec's native adapter it still lacks: an exact scan of a small allowe
 
 ## How things are counted
 
-Light sleep: a timed run holds `/dev/cpu_dma_latency` at 10 us, because a core in deep sleep takes 65 to 130 us to wake and how deep it sleeps follows from the other jobs of the host; a run during which the limit was above 10 is not counted. The summary's `add wake-up us` (p50 of an add from the time it was due, less the p50 of its work) shows what of a time is waking up.
+Light sleep: a timed run holds `/dev/cpu_dma_latency` at 10 us, because a core in deep sleep takes 65 to 130 us to wake and how deep it sleeps follows from the other jobs of the host; a run during which the limit was above 10 is not counted. The summary's `add start delay us` (p50 of an add from the time it was due, less the p50 of its work) shows what of a time is spent before the work: waking up, and any backlog of earlier operations.
 
 
 The same for every engine, one process per engine in its own control group.

@@ -4,3 +4,4 @@ Engines: qdrant (the common way) and qdrant-own (Qdrant's folder form), diskann3
 diskann3-store and diskann3-own train their quantizer on the same rows (25,000 spread over the table) with the same settings.
 The harness has other sources than that of the first folder, so this is a table of its own, with its own runs of the engines that the first folder also has: summary refuses a mix of the two. It has no baseline without an index.
 bash prepare.sh DEST (from a checkout) installs this folder at DEST and prints the claim of every label; it builds and runs nothing.
+Light sleep: smoke and every timed run need write access to /dev/cpu_dma_latency (held at 10 us, else exit 4); a timed run during which the limit was above 10 is not counted (exit 5, latency.tsv). KIT_LATENCY_FILE (a stand-in file, or none) is for a machine without the right: its timed runs never count.

@@ -44,6 +44,16 @@ need_throttle() { [ -r "$THROTTLE" ] || { say "MISSING $THROTTLE: heat throttlin
 # to set it: such a run is never counted
 LATENCY="${KIT_LATENCY_FILE:-/dev/cpu_dma_latency}"
 latency() { [ "$LATENCY" = none ] && echo unset || od -An -t d4 -N4 "$LATENCY" | tr -d ' '; }
+# holds the limit for as long as this script has the file open. The value is written as hex text in one write: of the 4 bytes of a binary 10,
+# the first is a newline, which bash writes by itself and the kernel refuses
+hold_awake() {
+    [ "$LATENCY" != none ] || return 0
+    [ -r "$LATENCY" ] && [ -w "$LATENCY" ] || { say "cannot open $LATENCY: light sleep cannot be held on this host"; exit 4; }
+    exec 3> "$LATENCY"
+    printf 0x0000000a >&3 || { say "$LATENCY did not take the limit"; exit 4; }
+    # a stand-in file holds the text itself, not a number of microseconds
+    [ "$LATENCY" != /dev/cpu_dma_latency ] || [ "$(latency)" -le 10 ] || { say "the wake-up limit is $(latency) us, not 10 or less"; exit 4; }
+}
 # the sleep states of two CPUs of the job: cpu, state, name, times entered, microseconds in it
 cstates() {
     local c s
@@ -191,6 +201,9 @@ data)
 smoke)
     need "$DONE" data
     need_throttle
+    # a host that cannot hold light sleep shows here, not at the first timed run
+    hold_awake
+    exec 3>&-
     picks
     # small streams on rows of the first 1,000,000, every engine (SMOKE_ENGINES: only these), the sampler outside the program comparing its figures
     N=5000 WRITE_OPS=4000 AGING_OPS=20000 SETTLE=3000 FIRST_ROW=0 DATA="$SMOKE_DATA"
@@ -290,13 +303,7 @@ PY
         [[ " ${ONCE:-} " != *" ${partner%-*-*-r*} "* ]] || { say "$partner runs alone (ONCE) and cannot be a partner"; exit 4; }
         pair=(--pair "$WORK/pair/$(printf '%s\n' "$OUT" "$partner" | sort | paste -sd+)" --me "$OUT" --partner "$partner")
     fi
-    # held for as long as this script has the file open
-    if [ "$LATENCY" != none ]; then
-        [ -r "$LATENCY" ] && [ -w "$LATENCY" ] || { say "cannot open $LATENCY: light sleep cannot be held on this host"; exit 4; }
-        exec 3> "$LATENCY"
-        printf '\x0a\x00\x00\x00' >&3
-        [ "$(latency)" -le 10 ] || { say "the wake-up limit is $(latency) us, not 10 or less"; exit 4; }
-    fi
+    hold_awake
     { echo "cpu_dma_latency at start: $(latency)" && echo "cstates before:" && cstates; } >> "$R/env.txt"
     rm -f "$R/latency.tsv"
     # the same rule for every engine: a run whose package was throttled by heat for more than 1% of its measured time is not counted

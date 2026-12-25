@@ -36,7 +36,8 @@ for (metric, n, mix, arm), rs in sorted(groups.items()):
     svp50 = med([x['search']['p50_us'] for x in rs]); svp99 = med([x['search']['p99_us'] for x in rs])
     sl = med([slowest(x)[0] for x in rs]); sv = med([slowest(x)[1] for x in rs])
     done = f"{med([x['ops_done'] for x in rs]):.0f}/{r['ops']}"
-    ab = any(x["aborted_at_op"] for x in rs) and not arm.endswith(" max")
+    no_rate = arm.endswith(" max")  # no fixed rate: the latency limits are limits at 200 operations a second, so they do not apply
+    ab = any(x["aborted_at_op"] for x in rs) and not no_rate
     ops = med([x["achieved_ops_s"] for x in rs])
     fails = []
     if ab: fails.append("falls behind 200/s")
@@ -44,9 +45,12 @@ for (metric, n, mix, arm), rs in sorted(groups.items()):
     if any(x["probe_not_found"] for x in rs): fails.append("new row not found at once")
     if rmin is None: fails.append("no checkpoint reached")
     elif rmin < 0.95: fails.append(f"recall {rmin:.3f}")
-    if sp99 > 100_000: fails.append("search p99")
-    if sl > 1_000_000: fails.append("slowest op")
-    print(f"| {metric} | {n} | {mix} | {arm} | {len(rs)} | {done} | {ops:.0f} | {"-" if rmin is None else f"{rmin:.3f}"} | {"-" if rend is None else f"{rend:.3f}"} | {ms(sp50)} / {ms(sp99)} | {ms(svp50)} / {ms(svp99)} | {ms(sl)} / {ms(sv)} | {'meets all' if not fails else 'misses: ' + ', '.join(fails)} |")
+    if not no_rate and sp99 > 100_000: fails.append("search p99")
+    if not no_rate and sl > 1_000_000: fails.append("slowest op")
+    verdict = "misses: " + ", ".join(fails) if fails else "meets all"
+    if no_rate:
+        verdict = "no fixed rate, not judged" + (f" ({verdict})" if fails else "")
+    print(f"| {metric} | {n} | {mix} | {arm} | {len(rs)} | {done} | {ops:.0f} | {"-" if rmin is None else f"{rmin:.3f}"} | {"-" if rend is None else f"{rend:.3f}"} | {ms(sp50)} / {ms(sp99)} | {ms(svp50)} / {ms(svp99)} | {ms(sl)} / {ms(sv)} | {verdict} |")
 
 print("\n## Per operation (service time, ms), cost and size\n")
 print("| metric | n | mix | arm | add p50 / p99 / max | update p50 / p99 / max | delete p50 / p99 / max | bytes written per changed row (kB) | CPU s per 1,000 ops (all threads) | file MB after load / end | peak RSS MB | probe not found | deleted rows returned |")

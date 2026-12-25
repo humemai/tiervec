@@ -134,9 +134,10 @@ case "$OUT" in
     # the write gate: no write of the main thread waits long while the sweep runs flat out; and the same test FAILS on the sweep of kit b
     "${TS[@]}" "$BIN" gatetest --pool "$KIT_POOL_100K" --work "$W" --mode gated 2>&1 | tee -a "$OUT/console.txt"
     [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "the gate test failed" >&2; exit 3; }
-    if "${TS[@]}" "$BIN" gatetest --pool "$KIT_POOL_100K" --work "$W" --mode legacy 2>&1 | tee -a "$OUT/console.txt"; [ "${PIPESTATUS[0]}" -eq 0 ]; then
-      echo "the gate test passed on the sweep of kit b: it cannot tell the two apart" >&2; exit 3
-    fi
+    # exit 3 is a write that waited longer than the bound; 0 is a pass, and any other status is another error, which shows nothing
+    st=0
+    "${TS[@]}" "$BIN" gatetest --pool "$KIT_POOL_100K" --work "$W" --mode legacy 2>&1 | tee -a "$OUT/console.txt" || st=${PIPESTATUS[0]}
+    [ "$st" -eq 3 ] || { echo "the gate test on the sweep of kit b exited $st, not 3 (a wait too long): it cannot tell the two apart" >&2; exit 3; }
     ;;
   cache-tests)
     # kit 735: the tests of what a search keeps (rust/tests/sqlite_search_cache.rs), on the sources of this kit

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Fetches vsag (Apache-2.0, https://github.com/antgroup/vsag) at the commit in PIN into $VSAG_ROOT/vsag (default ~/build-scratch/bakeoff-third/vsag-adapter). The source is never copied into this repository.
+# Fetches vsag (Apache-2.0, https://github.com/antgroup/vsag) at the commit in PIN into $VSAG_ROOT/vsag (default ~/build-scratch/churn-bench-third/vsag-adapter). The source is never copied into this repository.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-ROOT="${VSAG_ROOT:-$HOME/build-scratch/bakeoff-third/vsag-adapter}"
+ROOT="${VSAG_ROOT:-$HOME/build-scratch/churn-bench-third/vsag-adapter}"
 source "$HERE/PIN"
 mkdir -p "$ROOT"
 dir="$ROOT/vsag"

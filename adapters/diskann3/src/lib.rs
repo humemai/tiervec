@@ -1,4 +1,4 @@
-//! DiskANN3 (Microsoft, MIT) behind the C interface of include/bakeoff.h (humemai/tiervec#752). Rust adapter, pure in memory, no SQLite.
+//! DiskANN3 (Microsoft, MIT) behind the C interface of include/bakeoff.h. Rust adapter, pure in memory, no SQLite.
 //!
 //! Library: the crate `diskann-inmem` of https://github.com/microsoft/DiskANN at the commit in `PIN` (`main` changed its interface after the release
 //! 0.64.0 under the same version number, so the commit is the pin). `diskann_inmem::Index<R, u64>` is the library's own public in-memory provider:

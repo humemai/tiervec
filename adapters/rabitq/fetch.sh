@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Fetches RaBitQ-Library (Apache-2.0, https://github.com/VectorDB-NTU/RaBitQ-Library) at the commit in PIN into $RABITQ_ROOT/src (default
-# ~/build-scratch/bakeoff-third/rabitq). The source is never copied into this repository.
+# ~/build-scratch/churn-bench-third/rabitq). The source is never copied into this repository.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-ROOT="${RABITQ_ROOT:-$HOME/build-scratch/bakeoff-third/rabitq}"
+ROOT="${RABITQ_ROOT:-$HOME/build-scratch/churn-bench-third/rabitq}"
 source "$HERE/PIN"
 mkdir -p "$ROOT"
 DIR="$ROOT/src"

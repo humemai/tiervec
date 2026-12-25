@@ -1,5 +1,5 @@
 /*
- * A brute-force adapter that is wrong on purpose, for tests/broken_adapter.rs (humemai/tiervec#800). It claims "search_beside_write" and
+ * A brute-force adapter that is wrong on purpose, for tests/broken_adapter.rs. It claims "search_beside_write" and
  * holds a mutex around its rows, so that alone it is correct; params.fault breaks it, and only while a search is in flight, which is what
  * a library does that is not safe beside writes:
  *   "deleted"   a row removed while a search runs stays searchable
@@ -15,7 +15,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "../include/bakeoff.h"
+#include "../../include/bakeoff.h"
 
 typedef struct {
   uint64_t id;

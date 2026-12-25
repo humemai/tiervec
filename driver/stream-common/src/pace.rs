@@ -1,4 +1,4 @@
-//! The pacing of the stream (#723): operation `i` is due at `i / rate` seconds after the start, plus the untimed work done so far (probes,
+//! The pacing of the stream: operation `i` is due at `i / rate` seconds after the start, plus the untimed work done so far (probes,
 //! checkpoints), which moves the schedule. A late operation counts the time it waited: its latency runs from the due time, not from the call.
 use std::time::{Duration, Instant};
 

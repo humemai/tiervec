@@ -1,5 +1,5 @@
-//! `filtered`: search with a filter (humemai/tiervec#800). The stream of `run`, with every row owned by one user and every search asking
-//! for the ten nearest rows of one user (`bakeoff_stream::filter`: who owns what, and the exact answers, from `gen --layout`). The sizes of
+//! `filtered`: search with a filter. The stream of `run`, with every row owned by one user and every search asking
+//! for the ten nearest rows of one user (`churn_stream::filter`: who owns what, and the exact answers, from `gen --layout`). The sizes of
 //! user (0.1, 1, 10 and 50 percent of the rows) take turns, and each gets its own search effort, chosen by the rule of `run`.
 //!
 //! An adapter with `bk_search_filtered` uses its library's own filter. Without it, or with `--filter post`, the driver asks `bk_search` for
@@ -10,14 +10,14 @@ use crate::callstats;
 use crate::driver::{MaintThread, Pool, as_json, metric_code, scored_ids};
 use crate::ffi::{Adapter, Index};
 use crate::memstat::{self, Sampler};
-use bakeoff_stream::Res;
-use bakeoff_stream::data::{Bin, K, NCK, Op, Workload, check_ops, read_queries};
-use bakeoff_stream::filter::{
+use churn_stream::Res;
+use churn_stream::data::{Bin, K, NCK, Op, Workload, check_ops, read_queries};
+use churn_stream::filter::{
     Answers, FilterSpec, SIZES, Spread, exact_filtered, read_truth_filter, size_of_tag, user_of,
     users_of,
 };
-use bakeoff_stream::pace::Pacer;
-use bakeoff_stream::score::{Lat, choose_effort, meets_limits, pct};
+use churn_stream::pace::Pacer;
+use churn_stream::score::{Lat, choose_effort, meets_limits, pct};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::Write;

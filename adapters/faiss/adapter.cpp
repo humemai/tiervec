@@ -1,4 +1,4 @@
-// FAISS (C++ API) behind the C interface of bakeoff.h (humemai/tiervec#752). MIT licensed library, linked statically, built from the pinned tag
+// FAISS (C++ API) behind the C interface of bakeoff.h. MIT licensed library, linked statically, built from the pinned tag
 // by build-deps.sh (not vendored). One adapter, several FAISS indexes, chosen by params {"index": ...}:
 //
 //   ivfflat     IndexIVFFlat                     float32 lists, no codes. Native remove_ids (hash direct map), native add.
@@ -28,7 +28,7 @@
 // Threads: bk_build and the graph rebuild in bk_maintain use `threads` OpenMP threads; every other call uses one (OMP_NUM_THREADS of the process is not read).
 // No "search_beside_write": the FAISS wiki ("Threads and asynchronous calls") says "Faiss CPU indices are thread-safe for concurrent searches,
 // and other operations that do not change the index. A multithreaded use of functions that change the index needs to implement mutual
-// exclusion", so `bakeoff beside` holds its lock around the calls.
+// exclusion", so `churn-bench beside` holds its lock around the calls.
 // BLAS: FAISS needs a BLAS and LAPACK for k-means; build-deps.sh builds OpenBLAS (pinned, OpenMP, no Fortran) next to it and links it dynamically.
 //
 // Settings worth running at 1,000,000 x 768 (params; all other keys default; sources: faiss/IndexIVF*.h, the FAISS wiki "Guidelines to choose an index"
@@ -332,7 +332,7 @@ struct bk_index {
 
 namespace {
 
-// glibc keeps freed memory resident: the build and each rebuild hand it back (tiervec does that for itself)
+// glibc keeps freed memory resident: the build and each rebuild hand it back
 void trim_heap() {
 #ifdef __GLIBC__
   malloc_trim(0);

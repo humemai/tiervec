@@ -3,7 +3,7 @@
 use crate::driver::MaintThread;
 use crate::ffi::Index;
 use crate::memstat::ThreadClock;
-use bakeoff_stream::proc::cpu_s;
+use churn_stream::proc::cpu_s;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};

@@ -2,7 +2,7 @@
 //! can be explained. A row of the pool that is not in the page cache costs a read from disk, milliseconds of it: the
 //! driver reads it before the timer starts and reports that read apart. About the call itself it notes how many took over 2 ms, the major
 //! faults of the calling thread, and the time that thread waited for a CPU.
-use bakeoff_stream::score::pct;
+use churn_stream::score::pct;
 use serde_json::{Value, json};
 use std::fs::File;
 use std::os::unix::fs::FileExt;

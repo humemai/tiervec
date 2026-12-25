@@ -1,9 +1,9 @@
-# RaBitQ-Library adapter for the core bake-off (tiervec#752). Run fetch.sh first; `make` then builds the library (its own CMake, static, Release,
+# RaBitQ-Library adapter for the benchmark. Run fetch.sh first; `make` then builds the library (its own CMake, static, Release,
 # with native optimization off and -march=x86-64-v3 on x86-64; its AVX2 and AVX-512 kernels are chosen at run time) and build/libbk_rabitq.so. Needs g++, cmake or uvx, and OpenMP.
-RABITQ_ROOT ?= $(HOME)/build-scratch/bakeoff-third/rabitq
+RABITQ_ROOT ?= $(HOME)/build-scratch/churn-bench-third/rabitq
 include PIN
 CXX ?= g++
-# the same level for every candidate (humemai/tiervec#752); ARM keeps the default
+# the same level for every candidate; ARM keeps the default
 MARCH := $(if $(filter x86_64,$(shell uname -m)),-march=x86-64-v3)
 CXXFLAGS ?= -O3 $(MARCH) -std=c++17 -fPIC -fopenmp -Wall -Wextra -Wno-unused-parameter -DRABITQ_TAG='"$(RABITQ_TAG)"' -DRABITQ_COMMIT='"$(RABITQ_COMMIT)"'
 CMAKE ?= $(shell command -v cmake >/dev/null && echo cmake || echo "uvx cmake")

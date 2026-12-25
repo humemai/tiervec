@@ -1,20 +1,18 @@
-//! `run`: one run of one adapter on the update stream of #723. Load, pick the search effort (the same rule for every adapter), replay the
+//! `run`: one run of one adapter on the update stream. Load, pick the search effort (the same rule for every adapter), replay the
 //! seeded stream (200 operations per second, latency from the scheduled start), score ten checkpoints against the exact answers, and write
-//! one JSON line in the shape of the #723 result line, with the memory split and the adapter's own stats added.
+//! one JSON line as a flat result line, with the memory split and the adapter's own stats added.
 use crate::Args;
 use crate::callstats::{self, Calls};
 use crate::ffi::{Adapter, Index};
 use crate::maint::Maint;
 use crate::memstat::{self, DiskIo, Now, Sampler, ThreadClock};
 use crate::truth::{self, Ranges};
-use bakeoff_stream::Res;
-use bakeoff_stream::aging::{Aging, AgingSpec, slope};
-use bakeoff_stream::data::{Bin, K, Op, Workload, read_queries};
-use bakeoff_stream::pace::Pacer;
-use bakeoff_stream::proc::{cpu_s, status};
-use bakeoff_stream::score::{
-    Lat, NEAR_BEST, RECALL_LIMIT, choose_effort, meets_limits, pct, recall,
-};
+use churn_stream::Res;
+use churn_stream::aging::{Aging, AgingSpec, slope};
+use churn_stream::data::{Bin, K, Op, Workload, read_queries};
+use churn_stream::pace::Pacer;
+use churn_stream::proc::{cpu_s, status};
+use churn_stream::score::{Lat, NEAR_BEST, RECALL_LIMIT, choose_effort, meets_limits, pct, recall};
 use memmap2::Mmap;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
@@ -528,7 +526,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     // than the scored ones, and the data changes afterwards. Without it a library sits on the limit and passes or fails by chance.
     let target: f64 = a.num("target", Some(0.97));
     let aging = mix == "aging";
-    // the stream of #723 runs at 200 operations per second, the aging stream at 300 (see README)
+    // the write stream runs at 200 operations per second, the aging stream at 300 (see README)
     let rate: f64 = a.num("rate", Some(if aging { 300.0 } else { 200.0 }));
     let max_lag_s: f64 = a.num("max-lag-s", Some(30.0));
     let threads: u32 = a.num("threads", Some(3));

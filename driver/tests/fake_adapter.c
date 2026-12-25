@@ -12,7 +12,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "../include/bakeoff.h"
+#include "../../include/bakeoff.h"
 
 #ifndef DIM
 #define DIM 8

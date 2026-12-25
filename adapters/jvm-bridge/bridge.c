@@ -1,5 +1,5 @@
 /*
- * jvm-bridge: the C half of every JVM adapter of the core bake-off (humemai/tiervec#752).
+ * jvm-bridge: the C half of every JVM adapter of the benchmark.
  *
  * It exports the whole bk_* interface of include/bakeoff.h and forwards each call, over JNI, to ONE static Java method of a "shim" class. An adapter
  * for a Java library is this file compiled with three macros plus a shim class (see README.md in this folder); nothing here knows about Lucene,

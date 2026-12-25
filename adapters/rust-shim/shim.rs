@@ -1,4 +1,4 @@
-//! The C boundary of include/bakeoff.h for the Rust adapters of Qdrant Edge and Lance (humemai/tiervec#752): argument checks, error text, `catch_unwind`, and
+//! The C boundary of include/bakeoff.h for the Rust adapters of Qdrant Edge and Lance: argument checks, error text, `catch_unwind`, and
 //! the set of live ids for BK_E_EXISTS and BK_E_NOT_FOUND. An adapter includes this file with `#[path]` as `mod shim`, implements [`Backend`] for one type
 //! and calls [`export!`]. The shim never filters a search result: a removed id that the library returned reaches the driver.
 

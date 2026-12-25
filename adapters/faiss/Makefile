@@ -1,10 +1,10 @@
-# FAISS adapter for the core bake-off (tiervec#752). Run fetch.sh and build-deps.sh first (they put FAISS and OpenBLAS under FAISS_ROOT, no root needed);
+# FAISS adapter for the benchmark. Run fetch.sh and build-deps.sh first (they put FAISS and OpenBLAS under FAISS_ROOT, no root needed);
 # `make` then builds build/libbk_faiss.so. The OpenBLAS directory goes into the rpath, so the library loads without LD_LIBRARY_PATH.
-FAISS_ROOT ?= $(HOME)/build-scratch/bakeoff-third/faiss-adapter
+FAISS_ROOT ?= $(HOME)/build-scratch/churn-bench-third/faiss-adapter
 INST := $(FAISS_ROOT)/install
 include PIN
 CXX ?= g++
-# the same level for every candidate (humemai/tiervec#752); ARM keeps the default
+# the same level for every candidate; ARM keeps the default
 MARCH := $(if $(filter x86_64,$(shell uname -m)),-march=x86-64-v3)
 CXXFLAGS ?= -O3 $(MARCH) -std=c++20 -fPIC -fopenmp -Wall -Wextra -Wno-unused-parameter -DFAISS_TAG='"$(FAISS_TAG)"' -DFAISS_COMMIT='"$(FAISS_COMMIT)"'
 

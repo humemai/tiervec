@@ -1,4 +1,4 @@
-//! The `aging` workload of tiervec#752: a collection of constant size that is renewed several times, oldest rows first, with new rows that
+//! The `aging` workload: a collection of constant size that is renewed several times, oldest rows first, with new rows that
 //! arrive in clusters and drift, plus one burst of deletes. It is a stream of its own: the streams `read` and `write` of `data.rs` are frozen
 //! (`tests/frozen_streams.rs`) and nothing here touches them.
 //!
@@ -7,7 +7,7 @@
 //! * About 20 percent of the operations are searches, 80 percent writes (an add and its delete are two operations).
 //! * Halfway through, the oldest `n/10` rows are deleted back to back (the burst, operations `ops/2 + 1` to `ops/2 + n/10`); the adds that follow
 //!   refill the collection to `n` without deletes.
-//! * The exact answers of this stream are written by the bake-off driver (research/752-core-bakeoff/src/truth.rs).
+//! * The exact answers of this stream are written by the driver (driver/src/truth.rs).
 //! * The rows arrive in the order of the derived pool file made by `build_pool`: similar vectors in blocks, the blocks in a drifting order.
 //!   The updated vectors are in the same file, after the rows. The stream itself is only ids and pool row numbers, so the driver and the exact
 //!   answers read vectors the same way as for the other mixes.

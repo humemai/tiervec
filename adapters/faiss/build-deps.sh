@@ -4,7 +4,7 @@
 # Run fetch.sh first. JOBS (default 4) bounds the build jobs.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-ROOT="${FAISS_ROOT:-$HOME/build-scratch/bakeoff-third/faiss-adapter}"
+ROOT="${FAISS_ROOT:-$HOME/build-scratch/churn-bench-third/faiss-adapter}"
 JOBS="${JOBS:-4}"
 source "$HERE/PIN"
 for n in faiss:"$FAISS_COMMIT" openblas:"$OPENBLAS_COMMIT"; do
@@ -13,7 +13,7 @@ done
 CMAKE=(cmake); command -v cmake >/dev/null || CMAKE=(uvx cmake)
 INST="$ROOT/install"
 OBF=(DYNAMIC_ARCH=1 USE_OPENMP=1 NO_FORTRAN=1 NO_STATIC=1 NUM_THREADS=64)
-MARCH=""  # the same level for every candidate (humemai/tiervec#752); ARM keeps the default
+MARCH=""  # the same level for every candidate; ARM keeps the default
 if [ "$(uname -m)" = x86_64 ]; then MARCH=-march=x86-64-v3; OBF+=(TARGET=HASWELL); fi  # DYNAMIC_ARCH still chooses kernels at run time
 echo "flags faiss library: Release (-O3), FAISS_OPT_LEVEL=avx2, CMAKE_CXX_FLAGS=$MARCH; openblas: ${OBF[*]}"
 STAMP="$INST/openblas/COMMIT"  # which revision is installed: an older one is built again

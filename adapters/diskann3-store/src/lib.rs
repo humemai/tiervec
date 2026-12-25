@@ -1,4 +1,4 @@
-//! DiskANN3 (Microsoft, MIT) with save and load, behind the C interface of include/bakeoff.h (humemai/tiervec#752): our own provider on the crate
+//! DiskANN3 (Microsoft, MIT) with save and load, behind the C interface of include/bakeoff.h: our own provider on the crate
 //! `diskann` at the commit in `PIN`, with 8-bit scalar codes and the links in memory. The reasons and the limits are in README.md.
 //!
 //! Insert, in-place delete, and search are the library's algorithms; the store under them is `store.rs`, the accessors are `graph.rs`, the file is

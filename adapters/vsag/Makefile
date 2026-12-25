@@ -1,9 +1,9 @@
-# vsag adapter for the core bake-off (tiervec#752). Run fetch.sh and build-deps.sh first (they put vsag and its build under VSAG_ROOT, no root needed); `make`
+# vsag adapter for the benchmark. Run fetch.sh and build-deps.sh first (they put vsag and its build under VSAG_ROOT, no root needed); `make`
 # then builds build/libbk_vsag.so. The directory of libvsag.so goes into the rpath, so the adapter loads without LD_LIBRARY_PATH.
-VSAG_ROOT ?= $(HOME)/build-scratch/bakeoff-third/vsag-adapter
+VSAG_ROOT ?= $(HOME)/build-scratch/churn-bench-third/vsag-adapter
 include PIN
 CXX ?= g++
-# the same level for every candidate (humemai/tiervec#752); ARM keeps the default
+# the same level for every candidate; ARM keeps the default
 MARCH := $(if $(filter x86_64,$(shell uname -m)),-march=x86-64-v3)
 CXXFLAGS ?= -O3 $(MARCH) -std=c++17 -fPIC -Wall -Wextra -Wno-unused-parameter -DVSAG_TAG='"$(VSAG_TAG)"' -DVSAG_COMMIT='"$(VSAG_COMMIT)"'
 VSAG_LIB = $(VSAG_ROOT)/build/src

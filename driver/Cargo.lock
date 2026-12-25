@@ -3,16 +3,16 @@
 version = 4
 
 [[package]]
-name = "bakeoff"
+name = "churn-bench"
 version = "0.0.0"
 dependencies = [
- "bakeoff-stream",
+ "churn-stream",
  "memmap2",
  "serde_json",
 ]
 
 [[package]]
-name = "bakeoff-stream"
+name = "churn-stream"
 version = "0.0.0"
 
 [[package]]

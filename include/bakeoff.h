@@ -1,12 +1,12 @@
 /*
- * bakeoff.h: the C interface of the core bake-off (humemai/tiervec#752).
+ * bakeoff.h: the C interface of the benchmark.
  *
  * One candidate vector index library = one shared library ("adapter") that exports the functions below and is loaded by the driver with
- * dlopen. The driver replays the update stream of #723 against it and scores it; the adapter never sees the stream, the answers or the clock.
+ * dlopen. The driver replays the update stream against it and scores it; the adapter never sees the stream, the answers or the clock.
  * ABI version 1. Plain C, no C++ types, so that Rust, C++, Java (a JVM started inside the adapter) and Go (cgo) adapters can all export it.
  *
  * ---------------------------------------------------------------------------------------------------------------------------------------
- * RULES (every one is checked by `bakeoff conformance`, see README.md)
+ * RULES (every one is checked by `churn-bench conformance`, see README.md)
  *
  * Handles and ownership
  *   - `bk_index` is opaque. An adapter creates it in bk_open or bk_load and destroys it in bk_close. Two handles never share state: a
@@ -68,7 +68,7 @@
  *     worker threads inside the call (at most `threads` of bk_open).
  *   - "search_beside_write": true (optional, default false): bk_search may run while ONE bk_add, bk_update or bk_remove runs on another
  *     thread, and two bk_search calls may run at once. The library must say so itself: the adapter cites the line of its documentation or
- *     code next to the capability. Without it `bakeoff beside` holds one reader-writer lock around the calls, and the wait for the lock is
+ *     code next to the capability. Without it `churn-bench beside` holds one reader-writer lock around the calls, and the wait for the lock is
  *     part of the latency. With it: a search that started after bk_remove returned never returns that id, a row is found by a search that
  *     starts after its bk_add or bk_update returned, and the adapter's own state (scratch buffers, id maps, the error text) is safe for
  *     these overlaps. bk_stats, bk_save and bk_close still run without a write beside them.
@@ -85,7 +85,7 @@
  * say how many in "stats".
  *
  * Filtered search (optional symbols, humemai/tiervec#800): an adapter whose library can search only the rows of one owner exports
- * bk_build_tagged, bk_add_tagged and bk_search_filtered, all three or none, and then `bakeoff filtered` calls them; without them that
+ * bk_build_tagged, bk_add_tagged and bk_search_filtered, all three or none, and then `churn-bench filtered` calls them; without them that
  * test asks bk_search for more rows and drops the other owners' itself, and says so in its result. A tag is a small number; a row added by
  * bk_build or bk_add has tag 0; bk_update keeps the tag of the id; an id added again after bk_remove has the tag of the new add.
  * bk_search_filtered returns only live rows whose tag is `tag` (fewer than k, or none, when the library finds no more), and bk_search
@@ -95,7 +95,7 @@
  *
  * Persistence: bk_save(path) writes the whole index so that bk_load(path) gives the same answers (same ids for the same queries at the same
  * effort, up to ties). `path` is a path that does not exist yet (else BK_E_IO); the adapter creates a file or a directory there. The driver sums
- * the bytes under it as "size on disk". A library that locks its directory (tiervec, Lucene) may keep `path` locked until bk_close of the handle
+ * the bytes under it as "size on disk". A library that locks its directory (Lucene) may keep `path` locked until bk_close of the handle
  * that saved: bk_load of a path is called only after that handle is closed. The handle stays usable after bk_save, and a later bk_save to
  * another path works. bk_load of a missing or damaged path is BK_E_IO. An in-memory-only library says "persist": false and returns
  * BK_E_UNSUPPORTED.

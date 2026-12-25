@@ -1,4 +1,4 @@
-//! Search with a filter (tiervec#800): every row belongs to one user, and a search asks for the nearest rows of one user. The stream is
+//! Search with a filter: every row belongs to one user, and a search asks for the nearest rows of one user. The stream is
 //! the frozen `read`, `write` or `even` mix of `data.rs`, unchanged: this module only gives each id an owner and computes the exact answers
 //! among the rows of one user. An owner is fixed when the id is first added; an update keeps it.
 //!

@@ -1,7 +1,7 @@
-// RaBitQ-Library's HNSW behind the C interface of bakeoff.h (humemai/tiervec#752). Apache-2.0 library, pinned in PIN, built by the Makefile
+// RaBitQ-Library's HNSW behind the C interface of bakeoff.h. Apache-2.0 library, pinned in PIN, built by the Makefile
 // from the fetched source (not vendored). The public class `rabitqlib::HnswIndex` is used as documented (docs/docs/index/hnsw.md and usage.md).
 //
-// Codes. The index stores RaBitQ codes of `nbits` bits per component (params "nbits", 1 to 9; the bake-off runs 4 and 8) and no raw vector:
+// Codes. The index stores RaBitQ codes of `nbits` bits per component (params "nbits", 1 to 9; the benchmark runs 4 and 8) and no raw vector:
 // results are ranked by the distance estimate from the codes, with no rerank. M = 16 (32 base links), ef_construction = 200, 16 centroids
 // (the library's default), seed 100. Cosine is the library's own cosine metric. The library needs dim >= 64: smaller vectors are padded with
 // zeros, which changes neither squared L2 nor cosine.

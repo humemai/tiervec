@@ -1,4 +1,4 @@
-//! Qdrant's index behind the C interface of include/bakeoff.h (humemai/tiervec#752), through the crate `qdrant-edge` (Apache-2.0): the segment, HNSW,
+//! Qdrant's index behind the C interface of include/bakeoff.h, through the crate `qdrant-edge` (Apache-2.0): the segment, HNSW,
 //! quantization and optimizer code of the Qdrant server, in process, as an `EdgeShard` in a directory. The server's network, consensus and background
 //! workers are not in it; optimization runs when the caller asks for it (`EdgeShard::optimize`), which is `bk_maintain` here.
 //!
@@ -147,7 +147,7 @@ impl Opener {
     }
 }
 
-/// Gives freed heap memory back to the kernel, as the tiervec adapter does after its build and merges.
+/// Gives freed heap memory back to the kernel.
 fn trim_heap() {
     #[cfg(target_env = "gnu")]
     {

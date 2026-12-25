@@ -1,4 +1,4 @@
-//! The scorer of tiervec#723 (moved here for #752): percentiles, recall@10 against the exact answers, the per-class latency record and its JSON,
+//! The scorer: percentiles, recall@10 against the exact answers, the per-class latency record and its JSON,
 //! the choice of the search effort, and the limits of the update test.
 use crate::data::K;
 
@@ -128,7 +128,7 @@ pub fn recall(got: &[Vec<u32>], truth: &[Vec<u32>]) -> f64 {
 /// The least recall@10 that the update test accepts.
 pub const RECALL_LIMIT: f64 = 0.95;
 
-/// The limits of the update test (#723, #752): recall@10 at least 0.95 at every checkpoint, search p99 at most 100 ms and the slowest
+/// The limits of the update test: recall@10 at least 0.95 at every checkpoint, search p99 at most 100 ms and the slowest
 /// operation at most 1 s, both from the scheduled start, and the run kept up with its schedule (it was not stopped).
 pub fn meets_limits(recall_min: f64, search_p99_us: u64, slowest_us: u64, stopped: bool) -> bool {
     !stopped && recall_min >= RECALL_LIMIT && search_p99_us <= 100_000 && slowest_us <= 1_000_000

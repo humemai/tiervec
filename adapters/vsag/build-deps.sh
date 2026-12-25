@@ -4,12 +4,12 @@
 # Intel MKL and libaio are off (neither is needed for the in-memory index). Run fetch.sh first. JOBS (default 4) bounds the build jobs.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-ROOT="${VSAG_ROOT:-$HOME/build-scratch/bakeoff-third/vsag-adapter}"
+ROOT="${VSAG_ROOT:-$HOME/build-scratch/churn-bench-third/vsag-adapter}"
 JOBS="${JOBS:-4}"
 source "$HERE/PIN"
 test "$(git -C "$ROOT/vsag" rev-parse HEAD)" = "$VSAG_COMMIT" || { echo "vsag is not at its pinned commit: run fetch.sh" >&2; exit 1; }
 CMAKE=(cmake); command -v cmake >/dev/null || CMAKE=(uvx cmake==3.31.6)
-MARCH=""  # the same level for every candidate (humemai/tiervec#752); ARM keeps the default
+MARCH=""  # the same level for every candidate; ARM keeps the default
 if [ "$(uname -m)" = x86_64 ]; then MARCH=-march=x86-64-v3; export VSAG_OPENBLAS_TARGET=HASWELL; fi
 FLAGS="$MARCH ${VSAG_OPENBLAS_TARGET:-default}"
 if [ -d "$ROOT/build" ] && [ "$(cat "$ROOT/build/bk-flags" 2>/dev/null)" != "$FLAGS" ]; then rm -rf "$ROOT/build"; fi

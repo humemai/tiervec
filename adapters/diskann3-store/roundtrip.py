@@ -19,7 +19,16 @@ from pathlib import Path
 
 import numpy as np
 
-PARAMS = {"repr": "scalar", "bits": 8, "rerank": "none", "R": 28, "max_degree": 32, "L_build": 40, "alpha": 1.2, "scalar_std": 3.0}
+PARAMS = {
+    "repr": "scalar",
+    "bits": 8,
+    "rerank": "none",
+    "R": 28,
+    "max_degree": 32,
+    "L_build": 40,
+    "alpha": 1.2,
+    "scalar_std": 3.0,
+}
 EFFORT = 96.0
 K = 10
 THREADS = 4
@@ -77,8 +86,18 @@ def open_only(so, path, query_path, params):
     answers(a, h, queries[:1])
     first_s = time.perf_counter() - t
     loaded = memory()
-    print(json.dumps({"load_s": load_s, "open_and_first_search_s": first_s, "anon_mib": loaded["RssAnon"] - before["RssAnon"],
-                      "peak_rss_mib": loaded["VmHWM"], "stats": a.stats(h), "answers": answers(a, h, queries)}))
+    print(
+        json.dumps(
+            {
+                "load_s": load_s,
+                "open_and_first_search_s": first_s,
+                "anon_mib": loaded["RssAnon"] - before["RssAnon"],
+                "peak_rss_mib": loaded["VmHWM"],
+                "stats": a.stats(h),
+                "answers": answers(a, h, queries),
+            }
+        )
+    )
 
 
 def main():
@@ -96,7 +115,9 @@ def main():
     pool, queries = big_ann(args.pool), np.array(big_ann(args.queries)[:1000])
     dim, rows = pool.shape[1], args.rows
     a = Adapter(args.adapter)
-    params = json.dumps(PARAMS | {"capacity_hint": rows + rows // 4, "log": not args.no_log, "count_changes": args.count})
+    params = json.dumps(
+        PARAMS | {"capacity_hint": rows + rows // 4, "log": not args.no_log, "count_changes": args.count}
+    )
     h = C.c_void_p()
     a.call("bk_open", dim, 1, params.encode(), THREADS, C.byref(h))
     ids = np.arange(1, rows + 1, dtype=np.uint64)
@@ -142,7 +163,12 @@ def main():
             if f.exists():
                 with f.open("rb") as handle:
                     os.posix_fadvise(handle.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
-    child = subprocess.run([sys.executable, __file__, "--open", args.adapter, str(path), args.queries, params], stdout=subprocess.PIPE, check=True, text=True)
+    child = subprocess.run(
+        [sys.executable, __file__, "--open", args.adapter, str(path), args.queries, params],
+        stdout=subprocess.PIPE,
+        check=True,
+        text=True,
+    )
     opened = json.loads(child.stdout)
     equal = sum(x == y for x, y in zip(before, opened.pop("answers")))
     size = path.stat().st_size
@@ -156,11 +182,27 @@ def main():
     rc = a.lib.bk_load(str(path).encode(), dim, 1, params.encode(), THREADS, C.byref(bad))
     path.unlink()
     log.unlink(missing_ok=True)
-    print(json.dumps({"rows": rows, "changed_rows": changed, "queries": len(queries), "equal_answers": equal, "build_s": round(build_s, 1),
-                      "save_s": round(save_s, 3), "file_bytes": size, "log_bytes": log_bytes,
-                      "log_kb_per_changed_row": round(log_bytes / 1000 / max(changed, 1), 2),
-                      "change_cpu_s_per_1000": round(cpu / max(changed, 1) * 1000, 3), "one_bit_flipped_rc": rc, "cache_dropped": args.drop_cache,
-                      "open": {k: v for k, v in opened.items() if k != "stats"}, "changes": stats.get("changes"), "load_1min": os.getloadavg()[0]}))
+    print(
+        json.dumps(
+            {
+                "rows": rows,
+                "changed_rows": changed,
+                "queries": len(queries),
+                "equal_answers": equal,
+                "build_s": round(build_s, 1),
+                "save_s": round(save_s, 3),
+                "file_bytes": size,
+                "log_bytes": log_bytes,
+                "log_kb_per_changed_row": round(log_bytes / 1000 / max(changed, 1), 2),
+                "change_cpu_s_per_1000": round(cpu / max(changed, 1) * 1000, 3),
+                "one_bit_flipped_rc": rc,
+                "cache_dropped": args.drop_cache,
+                "open": {k: v for k, v in opened.items() if k != "stats"},
+                "changes": stats.get("changes"),
+                "load_1min": os.getloadavg()[0],
+            }
+        )
+    )
     if equal != len(queries) or rc == 0:
         sys.exit(1)
 

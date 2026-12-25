@@ -1,4 +1,4 @@
-//! `beside`: searches at the same time as writes (humemai/tiervec#800). The stream, the truth files and the effort rule are those of `run`;
+//! `beside`: searches at the same time as writes. The stream, the truth files and the effort rule are those of `run`;
 //! its searches and its writes are taken apart and given to two threads with their own schedules. Each of the ten checkpoint blocks has
 //! three phases on the same index:
 //!   quiet   the searches of the block, the writes stopped
@@ -21,10 +21,10 @@ use crate::driver::{self, MaintThread, Pool, as_json, scored_ids};
 use crate::ffi::{Adapter, Caps, Index};
 use crate::memstat::{self, Sampler};
 use crate::truth;
-use bakeoff_stream::Res;
-use bakeoff_stream::data::{Bin, K, Op, Workload, exact, read_queries};
-use bakeoff_stream::pace::Pacer;
-use bakeoff_stream::score::{Lat, meets_limits, pct};
+use churn_stream::Res;
+use churn_stream::data::{Bin, K, Op, Workload, exact, read_queries};
+use churn_stream::pace::Pacer;
+use churn_stream::score::{Lat, meets_limits, pct};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::Write;

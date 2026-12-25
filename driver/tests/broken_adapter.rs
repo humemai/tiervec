@@ -1,5 +1,5 @@
 //! An adapter that returns deleted rows, or loses new ones, when a search runs beside the write (tests/broken_adapter.c) must be caught by
-//! `conformance` and counted by `beside` (humemai/tiervec#800), as must one that returns another user's row from a
+//! `conformance` and counted by `beside`, as must one that returns another user's row from a
 //! filtered search (`conformance` and `filtered`). Needs a C compiler (`CC`, default `cc`).
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -27,8 +27,8 @@ fn adapter(d: &Path) -> String {
     so.to_str().unwrap().to_string()
 }
 
-fn bakeoff(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_bakeoff"))
+fn churn_bench(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_churn-bench"))
         .args(args)
         .output()
         .unwrap()
@@ -59,7 +59,7 @@ fn conformance_catches_what_only_shows_beside_writes() {
         ("lost_new", Some("was not found by a search")),
     ] {
         let params = format!("{{\"fault\":\"{fault}\"}}");
-        let out = bakeoff(&[
+        let out = churn_bench(&[
             "conformance",
             "--adapter",
             &so,
@@ -103,7 +103,7 @@ fn beside_counts_what_a_broken_adapter_returns_and_loses() {
         "--scored-queries",
         "100",
     ];
-    let out = bakeoff(
+    let out = churn_bench(
         &[
             &[
                 "gen",
@@ -126,7 +126,7 @@ fn beside_counts_what_a_broken_adapter_returns_and_loses() {
     let run = |fault: &str| -> serde_json::Value {
         let params = format!("{{\"fault\":\"{fault}\"}}");
         let result = p(&format!("{fault}.jsonl"));
-        let out = bakeoff(
+        let out = churn_bench(
             &[
                 &[
                     "beside",
@@ -214,7 +214,7 @@ fn another_users_row_is_caught_by_conformance_and_counted_by_filtered() {
     let so = adapter(&d);
     for (fault, ok) in [("none", true), ("other_user", false)] {
         let params = format!("{{\"fault\":\"{fault}\"}}");
-        let out = bakeoff(&[
+        let out = churn_bench(&[
             "conformance",
             "--adapter",
             &so,
@@ -236,7 +236,7 @@ fn another_users_row_is_caught_by_conformance_and_counted_by_filtered() {
     let stream = [
         "--n", "2000", "--ops", "1000", "--mix", "even", "--metric", "l2", "--layout", "topic",
     ];
-    let out = bakeoff(
+    let out = churn_bench(
         &[
             &[
                 "gen",
@@ -259,7 +259,7 @@ fn another_users_row_is_caught_by_conformance_and_counted_by_filtered() {
     let run = |name: &str, fault: &str, filter: &str| -> serde_json::Value {
         let params = format!("{{\"fault\":\"{fault}\"}}");
         let result = p(&format!("{name}.jsonl"));
-        let out = bakeoff(
+        let out = churn_bench(
             &[
                 &[
                     "filtered",

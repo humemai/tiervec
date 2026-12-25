@@ -1,4 +1,4 @@
-// vsag (HGraph) behind the C interface of bakeoff.h (humemai/tiervec#752). C++ adapter over vsag's C++ API at the release in PIN (Apache-2.0); the source is
+// vsag (HGraph) behind the C interface of bakeoff.h. C++ adapter over vsag's C++ API at the release in PIN (Apache-2.0); the source is
 // fetched by fetch.sh and built by build-deps.sh, never copied here. The C API of vsag is not used: at this release it has no remove.
 //
 // params: {"base":"sq8"|"sq4"|"sq8_uniform"|"sq4_uniform"|"fp16"|"fp32"|"rabitq8", "rerank":"fp16"|"fp32"|"none", "max_degree":32, "ef_construction":200, "remove_batch":1, "graph_type":"nsw"|"odescent"}.

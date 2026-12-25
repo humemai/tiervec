@@ -1,5 +1,4 @@
-//! Real vectors (the Wikipedia Cohere 768-d prefix of tiervec#338), the seeded stream, and the exact answers. Moved from
-//! research/723-reuse/diskann3/src/data.rs (tiervec#752) so that the #723 harness and the bake-off driver run the same stream and the same scorer.
+//! Real vectors (the Wikipedia Cohere 768-d prefix), the seeded stream, and the exact answers.
 use crate::Res;
 use std::collections::HashMap;
 use std::fs::File;
@@ -58,7 +57,7 @@ pub enum Op {
     Delete(u32),
 }
 
-/// The stream of #723, from a seed. `map` is the live set (row id to
+/// The stream, from a seed. `map` is the live set (row id to
 /// the index of its vector in the pool file) after the last returned operation.
 pub struct Workload {
     rng: u64,
@@ -72,7 +71,7 @@ pub struct Workload {
     sp: u64,
 }
 impl Workload {
-    /// `mix`: `read` (4 searches per write, as #632), `write` (1 search per 8 writes), or `even` (50 percent searches).
+    /// `mix`: `read` (4 searches per write, a read-heavy mix), `write` (1 search per 8 writes), or `even` (50 percent searches).
     pub fn new(seed: u64, n: usize, nq: usize, mix: &str) -> Workload {
         let sp = match mix {
             "read" => 800,

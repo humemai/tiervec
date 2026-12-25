@@ -1,9 +1,9 @@
-//! The common test driver of the core bake-off (humemai/tiervec#752). Subcommands:
-//!   gen          the exact answers of the stream (the `gen` of #723, same code; `--mix aging` for the aging workload)
+//! The common test driver of the benchmark. Subcommands:
+//!   gen          the exact answers of the stream (`--mix aging` for the aging workload)
 //!   aging-pool   the pool file of the aging workload (arrival order and updated vectors)
 //!   run          one adapter, one stream, one result line
-//!   beside       searches at the same time as writes, and the same searches with the writes stopped (humemai/tiervec#800)
-//!   filtered     the stream with every search limited to the rows of one user (humemai/tiervec#800; `gen --layout` first)
+//!   beside       searches at the same time as writes, and the same searches with the writes stopped
+//!   filtered     the stream with every search limited to the rows of one user (`gen --layout` first)
 //!   conformance  what an adapter must pass before it may be measured
 //!   caps         print the capabilities of an adapter
 //! Options are `--key value`. See README.md.
@@ -18,9 +18,9 @@ mod maint;
 mod memstat;
 mod truth;
 
-use bakeoff_stream::Res;
-use bakeoff_stream::aging::{AgingSpec, ROWS_PER_CLUSTER, build_pool};
-use bakeoff_stream::filter::{FilterSpec, Spread, write_truth_filter};
+use churn_stream::Res;
+use churn_stream::aging::{AgingSpec, ROWS_PER_CLUSTER, build_pool};
+use churn_stream::filter::{FilterSpec, Spread, write_truth_filter};
 
 pub struct Args(Vec<(String, String)>);
 impl Args {
@@ -118,7 +118,7 @@ fn gen_cmd(a: &Args) -> Res<()> {
 fn main() {
     let v: Vec<String> = std::env::args().collect();
     if v.len() < 2 {
-        die("usage: bakeoff gen|run|beside|filtered|conformance|caps --key value ...");
+        die("usage: churn-bench gen|run|beside|filtered|conformance|caps --key value ...");
     }
     if !v.len().is_multiple_of(2) {
         die("every --key needs a value");

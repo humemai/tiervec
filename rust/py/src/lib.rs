@@ -562,7 +562,7 @@ impl TieredIndex_ {
         py.detach(|| self.0.merge_now()).map_err(err)
     }
 
-    /// Writes a generation to `path` that the Java build can open.
+    /// Writes a generation to `path`.
     fn checkpoint(&self, py: Python<'_>, path: PathBuf) -> PyResult<()> {
         not_in_filter(&self.0)?;
         py.detach(|| self.0.checkpoint(path)).map_err(err)

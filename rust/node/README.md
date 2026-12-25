@@ -1,6 +1,6 @@
 # tiervec (Node.js)
 
-Node.js binding of the Rust build of [tiervec](https://github.com/humemai/tiervec), made with napi-rs: a flat index, an IVF index, and a tiered index (a flat tail, graph segments, seal, merge, checkpoint). A directory that the Java build writes opens here, and the reverse. Pre-release, `private` in `package.json`: nothing is published.
+Node.js binding of the Rust build of [tiervec](https://github.com/humemai/tiervec), made with napi-rs: a flat index, an IVF index, and a tiered index (a flat tail, graph segments, seal, merge, checkpoint). A directory that the last Java build (branch `java-final`) wrote opens here. Pre-release, `private` in `package.json`: nothing is published.
 
 ```js
 const { FlatIndex, TieredIndex } = require('tiervec');

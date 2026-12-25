@@ -620,7 +620,7 @@ impl TieredIndex {
         self.inner.merge_now().map_err(err)
     }
 
-    /// Writes a generation to `path` that the Java build can open.
+    /// Writes a generation to `path`.
     #[napi]
     pub fn checkpoint(&self, path: String) -> Result<()> {
         not_in_filter(&self.inner)?;

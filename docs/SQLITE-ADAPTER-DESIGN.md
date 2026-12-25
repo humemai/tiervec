@@ -101,7 +101,7 @@ Each item says what it asserts and which slice builds it. All run on `sqlite-bun
 3. **`check` call and rebuild path; fault injection** if a VFS hook is available.
 4. **Paged images.** Read a segment by parts or by page (`sqlite3_blob_open` incremental I/O) and keep one parsed copy per process, so reopen is not O(index bytes). Needs the segment reader to take a positioned read; a larger change to `segment.rs`, gated on a measurement of cold start from slice 3.
 5. **Incremental `hidden_bits`** (cache by `manifest.version` and the mark count), and the host-column triggers' cost under a bulk update. Done in #735 in the whole: the marks are kept with the tail under the tag, and read again after every change; an incremental form that reads only the new marks is not made.
-6. **ArcadeDB adapter** from the same rules ([#499](https://github.com/humemai/tiervec/issues/499), second half): the host's transaction is the unit, shadow storage is the host's, the core is unchanged.
+6. **ArcadeDB adapter** from the same rules ([#649](https://github.com/humemai/tiervec/issues/649)): the host's transaction is the unit, shadow storage is the host's, the core is unchanged.
 
 A later change to the core that adds mutable in-memory state (a delete bitmap kept across calls, a built-in tail copy) must be added to this page under "Rollback reaches the core's memory" first.
 

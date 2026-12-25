@@ -1,6 +1,6 @@
 # tiervec (Python)
 
-Python binding of the Rust build of [tiervec](https://github.com/humemai/tiervec): a flat index, an IVF index, and a tiered index (a flat tail, graph segments, seal, merge, checkpoint). A directory that the Java build writes opens here, and the reverse. Pre-release; not published.
+Python binding of the Rust build of [tiervec](https://github.com/humemai/tiervec): a flat index, an IVF index, and a tiered index (a flat tail, graph segments, seal, merge, checkpoint). A directory that the last Java build (branch `java-final`) wrote opens here. Pre-release; not published.
 
 ```python
 from tiervec import FlatIndex, TieredIndex

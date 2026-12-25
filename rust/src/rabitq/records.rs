@@ -13,7 +13,7 @@
 //! bytes longer and saves a fifth of the kernel's counting: a walk took about 4% less CPU time (tiervec#752, 1M rows of 768 dimensions).
 
 use super::{Rabitq, RabitqQuery, add_to, average};
-use crate::rows::Rows;
+use crate::rows::{GROW_CHUNK_ROWS, Rows};
 use crate::segment::{Metric, RABITQ_SEED, Sq8};
 
 /// bytes of the factors and the popcount behind the code of a record
@@ -118,6 +118,8 @@ impl OneBit {
                 rows.shrink_to_fit();
                 rows
             }
+            // the records follow the codes into the small chunks of a growing graph
+            None if q.codes.chunk_rows() == GROW_CHUNK_ROWS => Rows::from_vec_to_grow(width, fresh),
             None => Rows::from_vec(width, fresh),
         };
         let wide = rq.form.name.starts_with("avx");

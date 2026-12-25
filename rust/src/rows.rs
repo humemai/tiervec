@@ -300,11 +300,26 @@ impl<T: Copy + Default> Rows<T> {
     /// Cuts the rows into the chunks of an array of a graph that grows, in their order, without the removed ones. A chunk that this array
     /// alone holds is let go as soon as its rows are copied.
     pub(crate) fn chunk_to_grow(&mut self) {
-        if self.shift == GROW_SHIFT {
-            return;
+        // an array that is cut smaller still (`chunk_to`) stays as it is
+        if self.shift > GROW_SHIFT {
+            self.recut(GROW_SHIFT);
         }
+    }
+
+    /// Cuts the rows into chunks of `rows` rows, a power of two, so that a growth copies less of an array that an older view holds; 0 leaves
+    /// the chunks as they are. A test build keeps its own small chunks when they are smaller.
+    pub(crate) fn chunk_to(&mut self, rows: usize) {
+        if rows > 0 {
+            let shift = rows.trailing_zeros().min(GROW_SHIFT);
+            if self.shift != shift {
+                self.recut(shift);
+            }
+        }
+    }
+
+    fn recut(&mut self, shift: u32) {
         let mut out = Rows::new(self.width);
-        out.shift = GROW_SHIFT;
+        out.shift = shift;
         if self.slot.is_empty() {
             let mut left = self.len;
             for chunk in std::mem::take(&mut self.chunks) {

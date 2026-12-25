@@ -382,6 +382,12 @@ impl SqliteIndex {
                 ef,
                 None,
                 self.cfg.graph.pruned() as usize,
+                // the codes stay in the chunks of 256 rows that the image has
+                crate::grow::Sizes {
+                    link_chunk_rows: self.cfg.grow_link_chunk_rows as usize,
+                    code_chunk_rows: 0,
+                    decoded_rows: self.cfg.grow_decoded_rows as usize,
+                },
                 &|_| {
                     during_build();
                     self.build_tick()

@@ -573,7 +573,9 @@ fn a_delta_replays_its_growth_and_refuses_a_cut_or_changed_one() {
         .collect();
     let added: Vec<crate::grow::Added<'_>> =
         rows.iter().map(|(id, v)| (*id, 9, v.as_slice())).collect();
-    let (grown, taken) = base.grow(&added, &dead, 64, None, 0, &|_| Ok(())).unwrap();
+    let (grown, taken) = base
+        .grow(&added, &dead, 64, None, 0, Default::default(), &|_| Ok(()))
+        .unwrap();
     let delta = encode(base, &grown, &taken).unwrap();
     let again = apply(base, &delta).unwrap();
     assert!(
@@ -588,7 +590,9 @@ fn a_delta_replays_its_growth_and_refuses_a_cut_or_changed_one() {
         .iter()
         .map(|(id, v)| (*id, 10, v.as_slice()))
         .collect();
-    let (second, taken) = grown.grow(&added, &[], 64, None, 0, &|_| Ok(())).unwrap();
+    let (second, taken) = grown
+        .grow(&added, &[], 64, None, 0, Default::default(), &|_| Ok(()))
+        .unwrap();
     let next = encode(&grown, &second, &taken).unwrap();
     assert!(image(&apply(&again, &next).unwrap()) == image(&second));
     // cut, changed, and of another segment
@@ -683,4 +687,38 @@ fn a_flat_graph_with_pruned_lists_grows() {
     }
     let r = recall(&s.t, &s.live, 96);
     assert!(r > 0.95, "recall {r}");
+}
+
+/// The sizes of `Config::grow_*` change what a growth holds beside the graph and not what it makes: the same stream under small chunks and a
+/// small cache of decoded rows gives the same links, and an older view keeps its answers.
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn small_chunks_and_a_small_cache_grow_the_same_graph() {
+    let run = |small: bool| {
+        let mut cfg = config();
+        cfg.graph.flat = true;
+        cfg.graph.alpha = 1.2;
+        cfg.graph.pruned_degree = cfg.graph.m * 3 / 2;
+        if small {
+            (
+                cfg.grow_link_chunk_rows,
+                cfg.grow_code_chunk_rows,
+                cfg.grow_decoded_rows,
+            ) = (8, 8, 64);
+        }
+        let mut s = Stream::new(cfg, 3000);
+        let mut seen = Vec::new();
+        for round in 0..20 {
+            s.round(round);
+            s.t.merge_if_due().unwrap();
+            let w = lock(&s.t.write);
+            let segment = &w.segs[0].segment;
+            let lists: Vec<Vec<u32>> = (0..segment.info().n)
+                .map(|r| segment.links0(r).to_vec())
+                .collect();
+            seen.push((lists, segment.info().entry_row));
+        }
+        (seen, recall(&s.t, &s.live, 96))
+    };
+    assert!(run(false) == run(true));
 }

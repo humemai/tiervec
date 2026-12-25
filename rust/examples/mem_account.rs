@@ -4,7 +4,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
-use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::fs::FileExt;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
@@ -40,7 +40,7 @@ fn site() -> String {
         {
             let file = at.rsplit("/rust/src/").next().unwrap_or(at);
             out.push(file.rsplit_once(':').map_or(file, |x| x.0).to_string());
-            if out.len() == 2 {
+            if out.len() == 4 {
                 break;
             }
         }
@@ -141,6 +141,17 @@ fn rss_anon() -> f64 {
     l.split_whitespace().nth(1).unwrap().parse::<f64>().unwrap() / 1024.0
 }
 
+/// the resident high-water mark of anonymous and file memory since the last reset, MiB
+fn hwm() -> f64 {
+    let s = std::fs::read_to_string("/proc/self/status").unwrap();
+    let l = s.lines().find(|l| l.starts_with("VmHWM")).unwrap();
+    l.split_whitespace().nth(1).unwrap().parse::<f64>().unwrap() / 1024.0
+}
+
+fn reset_hwm() {
+    std::fs::write("/proc/self/clear_refs", "5").unwrap();
+}
+
 fn arg(name: &str, default: &str) -> String {
     let mut a = std::env::args().skip_while(|a| a != name);
     a.nth(1).unwrap_or_else(|| default.to_string())
@@ -154,21 +165,29 @@ fn has(name: &str) -> bool {
     std::env::args().any(|a| a == name)
 }
 
-fn read(file: &str, from: usize, n: usize) -> Vec<f32> {
-    let mut f = std::fs::File::open(file).unwrap();
-    f.seek(SeekFrom::Start(8 + (from * DIM * 4) as u64))
-        .unwrap();
-    let mut out = vec![0f32; n * DIM];
-    let mut bytes = vec![0u8; DIM * 4];
-    for v in out.as_chunks_mut::<DIM>().0 {
-        f.read_exact(&mut bytes).unwrap();
-        for (x, b) in v.iter_mut().zip(bytes.as_chunks::<4>().0) {
-            *x = f32::from_le_bytes(*b);
-        }
+/// the rows of a vector file, read one at a time and of length 1, so that a run of 1M rows holds no copy of them
+struct Vectors(std::fs::File);
+
+impl Vectors {
+    fn open(file: &str) -> Vectors {
+        Vectors(std::fs::File::open(file).unwrap())
+    }
+
+    fn row(&self, row: usize) -> Vec<f32> {
+        let mut bytes = [0u8; DIM * 4];
+        self.0
+            .read_exact_at(&mut bytes, 8 + (row * DIM * 4) as u64)
+            .unwrap();
+        let mut v: Vec<f32> = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect();
         let len = v.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-20);
         v.iter_mut().for_each(|x| *x /= len);
+        v
     }
-    out
 }
 
 fn config() -> Config {
@@ -191,6 +210,9 @@ fn config() -> Config {
         ("graph.M", arg("--m", "16")),
         ("graph.efConstruction", arg("--efc", "140")),
         ("graph.alpha", arg("--alpha", "1.0")),
+        ("growLinkChunkRows", arg("--link-rows", "0")),
+        ("growCodeChunkRows", arg("--code-rows", "0")),
+        ("growDecodedRows", arg("--decoded", "0")),
     ] {
         map.insert(k.to_string(), v);
     }
@@ -239,8 +261,9 @@ fn main() {
     let data = arg("--data", "");
     let (n, ops) = (num("--n", 100_000), num("--ops", 60_000));
     let sites = num("--sites", 0);
-    let pool = read(&format!("{data}/base.bin"), 0, n + ops);
-    let queries = read(&format!("{data}/q.bin"), 1500, 100);
+    let pool = Vectors::open(&format!("{data}/base.bin"));
+    let queries = Vectors::open(&format!("{data}/q.bin"));
+    let queries: Vec<Vec<f32>> = (1500..1600).map(|i| queries.row(i)).collect();
     let mut live: Vec<i64> = Vec::with_capacity(n + ops);
     live.extend(0..n as i64);
     let m = Meter {
@@ -249,12 +272,24 @@ fn main() {
     };
     let t = TieredIndex::create(DIM, Metric::Cosine, config()).unwrap();
     m.reset_peak();
+    if has("--sites-load") {
+        *SITES.lock().unwrap() = Some(Sites::default());
+        SITES_ON.store(true, Relaxed);
+    }
+    reset_hwm();
+    let resident = hwm();
     t.rebuild_from((0..n).map(|i| IdVector {
         id: i as i64,
-        v: pool[i * DIM..(i + 1) * DIM].to_vec(),
+        v: pool.row(i),
     }))
     .unwrap();
-    println!("PEAK load {:.1}", m.peak());
+    SITES_ON.store(false, Relaxed);
+    println!(
+        "PEAK load {:.1} resident rise {:.1}",
+        m.peak(),
+        hwm() - resident
+    );
+    print_sites("load", 0.0);
     while t.maintain_step().unwrap().is_some() {}
     m.line("load", &t);
     if has("--trim") {
@@ -266,37 +301,38 @@ fn main() {
     let params = t.default_params(10).compact_ef(120);
     let (mut next, mut fresh, mut pending, mut seals, mut x) = (n as i64, n, 0, 0usize, 7u64);
     let mut worst = (0.0f64, 0.0f64, 0usize);
+    let mut worst_resident = 0.0f64;
     for op in 0..ops {
         x = x.wrapping_mul(6364136223846793005).wrapping_add(1);
         let (kind, pick) = ((x >> 40) % 1000, (x >> 3) as usize % live.len());
         // the mix of the write test: 444 adds, 268 updates, 179 deletes, 109 searches in 1000
         if kind < 444 {
-            let v = &pool[fresh * DIM..(fresh + 1) * DIM];
-            t.add(next, v).unwrap();
+            t.add(next, &pool.row(fresh)).unwrap();
             live.push(next);
             (next, fresh, pending) = (next + 1, fresh + 1, pending + 1);
         } else if kind < 712 {
-            let v = &pool[fresh * DIM..(fresh + 1) * DIM];
-            t.add(live[pick], v).unwrap();
+            t.add(live[pick], &pool.row(fresh)).unwrap();
             (fresh, pending) = (fresh + 1, pending + 1);
         } else if kind < 891 {
             t.delete(live[pick]).unwrap();
             live.swap_remove(pick);
         } else {
-            let q = &queries[(op % 100) * DIM..(op % 100 + 1) * DIM];
-            t.search(q, &params, &mut s).unwrap();
+            t.search(&queries[op % 100], &params, &mut s).unwrap();
         }
         if pending == 500 || op + 1 == ops {
             pending = 0;
             seals += 1;
             let before = m.live();
             m.reset_peak();
+            reset_hwm();
+            let resident = hwm();
             if seals == sites {
                 *SITES.lock().unwrap() = Some(Sites::default());
                 SITES_ON.store(true, Relaxed);
             }
             t.seal_now().unwrap();
             let sealed = m.peak();
+            worst_resident = worst_resident.max(hwm() - resident);
             if seals == sites {
                 SITES_ON.store(false, Relaxed);
                 print_sites("seal", before);
@@ -304,18 +340,26 @@ fn main() {
             m.reset_peak();
             let merged = t.merge_if_due().unwrap();
             if merged {
-                println!("MERGE at op {op} before {before:.1} peak {:.1} after {:.1}", m.peak(), m.live());
+                println!(
+                    "MERGE at op {op} before {before:.1} peak {:.1} after {:.1}",
+                    m.peak(),
+                    m.live()
+                );
             }
             while t.maintain_step().unwrap().is_some() {}
             if sealed - before > worst.0 - worst.1 {
                 worst = (sealed, before, seals);
             }
         }
-        if (op + 1) % 10_000 == 0 {
+        if (op + 1) % (ops / 6).max(1) == 0 {
             m.line(&format!("op{}", op + 1), &t);
         }
     }
-    println!("PEAK seal {:.1} from {:.1} at seal {} of {seals}", worst.0, worst.1, worst.2);
+    println!("PEAK seal resident rise {worst_resident:.1}");
+    println!(
+        "PEAK seal {:.1} from {:.1} at seal {} of {seals}",
+        worst.0, worst.1, worst.2
+    );
     if has("--trim") {
         // SAFETY: as above
         unsafe { malloc_trim(0) };
@@ -330,8 +374,23 @@ fn main() {
         if i % 500 == 499 {
             m.reset_peak();
             let from = m.live();
-            if t.merge_if_due().unwrap() {
-                println!("CLEANUP after {} deletes: from {from:.1} peak {:.1} after {:.1} (stream end {before:.1})", i + 1, m.peak(), m.live());
+            reset_hwm();
+            let resident = hwm();
+            if sites > 0 {
+                *SITES.lock().unwrap() = Some(Sites::default());
+                SITES_ON.store(true, Relaxed);
+            }
+            let merged = t.merge_if_due().unwrap();
+            SITES_ON.store(false, Relaxed);
+            if merged {
+                println!("CLEANUP resident rise {:.1}", hwm() - resident);
+                print_sites("cleanup", from);
+                println!(
+                    "CLEANUP after {} deletes: from {from:.1} peak {:.1} after {:.1} (stream end {before:.1})",
+                    i + 1,
+                    m.peak(),
+                    m.live()
+                );
                 break;
             }
         }
@@ -339,7 +398,11 @@ fn main() {
     m.line("cleaned", &t);
     drop(s);
     drop(t);
-    println!("MEM dropped live {:.1} rss {:.1}", m.live(), rss_anon() - m.rss_base);
+    println!(
+        "MEM dropped live {:.1} rss {:.1}",
+        m.live(),
+        rss_anon() - m.rss_base
+    );
 }
 
 fn print_sites(what: &str, before: f64) {
@@ -348,7 +411,10 @@ fn print_sites(what: &str, before: f64) {
     };
     let mut all: Vec<_> = s.at_best.into_iter().collect();
     all.sort_by_key(|x| std::cmp::Reverse(x.1.0));
-    println!("SITES {what}: live before {before:.1}; new and held at the peak {:.1} MiB", s.best as f64 / MIB);
+    println!(
+        "SITES {what}: live before {before:.1}; new and held at the peak {:.1} MiB",
+        s.best as f64 / MIB
+    );
     for (at, (bytes, count)) in all.into_iter().take(25) {
         println!("SITE {:.2} MiB x{count} {at}", bytes as f64 / MIB);
     }

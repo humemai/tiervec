@@ -104,6 +104,11 @@ impl TieredIndex {
             ef,
             held.as_deref(),
             cfg.graph.pruned() as usize,
+            crate::grow::Sizes {
+                link_chunk_rows: cfg.grow_link_chunk_rows as usize,
+                code_chunk_rows: cfg.grow_code_chunk_rows as usize,
+                decoded_rows: cfg.grow_decoded_rows as usize,
+            },
             &|linked| self.batch_done(started, linked, rate),
         )?;
         grown_effort(

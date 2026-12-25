@@ -42,7 +42,15 @@ pub(crate) fn takes(seg: &Segment) -> bool {
 const ENTRY_SAMPLE: usize = 2048;
 
 /// the rows of a segment as construction reads them, decoded once per step
-struct Decoded(HashMap<u32, Arc<[f32]>>);
+struct Decoded(HashMap<u32, Arc<[f32]>>, usize);
+
+/// The sizes that change what a growth holds and not what it makes (`Config`): 0 is the usual one.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Sizes {
+    pub(crate) link_chunk_rows: usize,
+    pub(crate) code_chunk_rows: usize,
+    pub(crate) decoded_rows: usize,
+}
 
 /// the most rows that the cache of a growth holds; a growth that filled it would else hold much of the graph as fp32
 const DECODED_ROWS: usize = 8192;
@@ -50,7 +58,7 @@ const DECODED_ROWS: usize = 8192;
 impl Decoded {
     /// between two rows of a growth
     fn trim(&mut self) {
-        if self.0.len() > DECODED_ROWS {
+        if self.0.len() > self.1 {
             self.0.clear();
         }
     }
@@ -371,7 +379,7 @@ impl Segment {
         q.codes.chunk_to_grow();
         let held = self.one_bit.load();
         if let Some(records) = held.as_ref()
-            && records.rows.chunk_rows() != GROW_CHUNK_ROWS
+            && records.rows.chunk_rows() > GROW_CHUNK_ROWS
             && let Some(records) = records.regrown(q, metric, &[])
         {
             drop(held);
@@ -609,6 +617,7 @@ impl Segment {
     /// throttled seal. `records` are the 1-bit records of this segment:
     /// those of the new rows are coded before the rows are linked, the walks of the growth take them as a search does, and the grown segment
     /// holds them. The caller sets the measured effort.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn grow(
         &self,
         added: &[Added<'_>],
@@ -616,6 +625,7 @@ impl Segment {
         ef: usize,
         records: Option<&crate::rabitq::records::OneBit>,
         pruned: usize,
+        sizes: Sizes,
         tick: &dyn Fn(u64) -> Result<(), Error>,
     ) -> Result<(Segment, Vec<u32>), Error> {
         let Some(q) = self.sq8.as_ref().filter(|_| takes(self)) else {
@@ -656,6 +666,12 @@ impl Segment {
             }
         }
         let mut out = self.extended(end)?;
+        if let Some(links) = out.grown.as_mut() {
+            links.chunk_to(sizes.link_chunk_rows);
+        }
+        if let Some(q) = out.sq8.as_mut() {
+            q.codes.chunk_to(sizes.code_chunk_rows);
+        }
         let q_out = out.sq8.as_mut().expect("takes");
         for (&(id, ver, v), &r) in added.iter().zip(&at) {
             let r = r as usize;
@@ -673,7 +689,8 @@ impl Segment {
         if let (Some(records), Some(q)) = (records, &out.sq8) {
             let mut changed = reused.clone();
             changed.extend(n as u32..end as u32);
-            if let Some(records) = records.regrown(q, out.info.metric, &changed) {
+            if let Some(mut records) = records.regrown(q, out.info.metric, &changed) {
+                records.rows.chunk_to(sizes.code_chunk_rows);
                 out.one_bit = Cell::new(Arc::new(Some(Arc::new(records))));
             }
         }
@@ -704,7 +721,11 @@ impl Segment {
                     .unwrap_or(at[0] as usize);
             }
         }
-        let mut cache = Decoded(HashMap::new());
+        let cap = match sizes.decoded_rows {
+            0 => DECODED_ROWS,
+            rows => rows,
+        };
+        let mut cache = Decoded(HashMap::new(), cap);
         let mut scratch = Scratch::new();
         scratch.reserve(end);
         let params = SearchParams::new(ef, ef).compact_ef(ef);

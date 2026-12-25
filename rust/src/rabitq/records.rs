@@ -119,7 +119,7 @@ impl OneBit {
                 rows
             }
             // the records follow the codes into the small chunks of a growing graph
-            None if q.codes.chunk_rows() == GROW_CHUNK_ROWS => Rows::from_vec_to_grow(width, fresh),
+            None if q.codes.chunk_rows() <= GROW_CHUNK_ROWS => Rows::from_vec_to_grow(width, fresh),
             None => Rows::from_vec(width, fresh),
         };
         let wide = rq.form.name.starts_with("avx");

@@ -228,6 +228,15 @@ pub struct Config {
     /// `false` never does. It changes no file format and is not part of the fingerprint; the effort that a segment file keeps is measured on the
     /// walk that the segment has, so that number can differ
     pub one_bit_walk: bool,
+    /// Under `mergeMode` `GROW`: the rows of one chunk of the layer 0 lists of the graph that grows (`growLinkChunkRows`), a power of two from 8
+    /// to 256; 0 is 256. A seal copies every chunk that it writes a list in, so smaller chunks hold less beside the graph that searches read.
+    /// Like the two settings below it changes neither the graph nor a file, and is not part of the fingerprint.
+    pub grow_link_chunk_rows: u32,
+    /// The same for the codes and the 1-bit records of the in-memory tier (`growCodeChunkRows`). The SQLite adapter keeps chunks of 256 rows.
+    pub grow_code_chunk_rows: u32,
+    /// The most rows that a growth keeps decoded as fp32 from one new row to the next (`growDecodedRows`); 0 is 8192. Fewer rows hold less
+    /// memory and decode more often.
+    pub grow_decoded_rows: u32,
 }
 
 /// the beam of a segment that walks on SQ8 codes when a search names none
@@ -268,6 +277,9 @@ impl Config {
             max_segment_rows: 0,
             compact_ef_search: DEFAULT_COMPACT_EF_SEARCH,
             one_bit_walk: true,
+            grow_link_chunk_rows: 0,
+            grow_code_chunk_rows: 0,
+            grow_decoded_rows: 0,
         }
     }
 
@@ -279,6 +291,22 @@ impl Config {
             return Err(Error::Argument(format!(
                 "outsideDraws is {draws}, it must be from 0 to {}",
                 GraphParams::MAX_OUTSIDE_DRAWS
+            )));
+        }
+        for (key, rows) in [
+            ("growLinkChunkRows", self.grow_link_chunk_rows),
+            ("growCodeChunkRows", self.grow_code_chunk_rows),
+        ] {
+            if rows != 0 && !(rows.is_power_of_two() && (8..=256).contains(&rows)) {
+                return Err(Error::Argument(format!(
+                    "{key} is {rows}, it must be 0 or a power of two from 8 to 256"
+                )));
+            }
+        }
+        if self.grow_decoded_rows != 0 && self.grow_decoded_rows < 64 {
+            return Err(Error::Argument(format!(
+                "growDecodedRows is {}, it must be 0 or at least 64",
+                self.grow_decoded_rows
             )));
         }
         let (pruned, m) = (self.graph.pruned_degree, self.graph.m);
@@ -412,6 +440,16 @@ impl Config {
             ONE_BIT_WALK,
             if self.one_bit_walk { "AUTO" } else { "false" }.into(),
         );
+        // only when set, so that the keys of a configuration without them are those of before
+        for (key, value) in [
+            ("growLinkChunkRows", self.grow_link_chunk_rows),
+            ("growCodeChunkRows", self.grow_code_chunk_rows),
+            ("growDecodedRows", self.grow_decoded_rows),
+        ] {
+            if value != 0 {
+                m.push((key, value.to_string()));
+            }
+        }
         m
     }
 
@@ -606,7 +644,17 @@ fn read<K: AsRef<str>, V: AsRef<str>>(
         "false" => false,
         _ => return Err(bad(&m, ONE_BIT_WALK, "AUTO or false")),
     };
+    let optional = |key: &str| -> Result<u32, Error> {
+        if m.contains_key(key) {
+            Ok(whole(&m, key, 0, int)? as u32)
+        } else {
+            Ok(0)
+        }
+    };
     let config = Config {
+        grow_link_chunk_rows: optional("growLinkChunkRows")?,
+        grow_code_chunk_rows: optional("growCodeChunkRows")?,
+        grow_decoded_rows: optional("growDecodedRows")?,
         one_bit_walk,
         tail_limit: whole(&m, "tailLimit", 1, int)? as u32,
         // tailAgeMs and mergeRatePerSec take any number: 0 and below mean "never by age" and "no cap"

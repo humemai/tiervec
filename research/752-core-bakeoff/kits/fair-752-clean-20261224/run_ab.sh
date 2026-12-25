@@ -190,14 +190,14 @@ so_of() { if [ "${KIND[$1]:-library}" = version ]; then tiervec_so "${COMMIT[$1]
 
 MAIN_RANGES=(--first-scored-query "$SCORED_FIRST" --scored-queries "$SCORED" --first-tune-query "$EFFORT_FIRST" --tune-queries "$EFFORT")
 DEV_RANGES=(--first-scored-query "$DEV_SCORED_FIRST" --scored-queries "$SCORED" --first-tune-query "$DEV_EFFORT_FIRST" --tune-queries "$EFFORT")
-data_line() { echo "pool $POOL_SOURCE queries $QUERIES_SOURCE rows $NEW_START+$NEW_ROWS used $USED_RANGES scored $SCORED_FIRST+$SCORED effort $EFFORT_FIRST+$EFFORT used $USED_QUERIES"; }
+data_line() { echo "driver $DRIVER_SHA pool $POOL_SOURCE queries $QUERIES_SOURCE rows $NEW_START+$NEW_ROWS used $USED_RANGES scored $SCORED_FIRST+$SCORED effort $EFFORT_FIRST+$EFFORT used $USED_QUERIES"; }
 runs_in() { # folder : whether it holds a counted run of the main rounds (not a repeat of a settings run)
     local s; for s in $SIZES; do ! compgen -G "$1/*-$s-*-r[1-5]/RAN" > /dev/null || return 0; done; return 1; }
 local_runs() { runs_in "$HERE/results"; } # one on this host
 main_runs() { # one on this host or, copied to peers/, on another
     local h; ! local_runs || return 0; for h in "$HERE"/peers/*/; do ! runs_in "${h%/}" || return 0; done; return 1; }
 # the data line without the folders of the pool and the queries: they differ by host, the files and everything else may not
-data_anywhere() { sed -E 's#^pool ([^ ]*/)?([^ ]+) queries ([^ ]*/)?([^ ]+) #pool \2 queries \4 #'; }
+data_anywhere() { sed -E 's#^(driver [^ ]+ )pool ([^ ]*/)?([^ ]+) queries ([^ ]*/)?([^ ]+) #\1pool \3 queries \5 #'; }
 # what the files are, beside what data_line says of them: the queries by content, and a fixed sample of the pool rows the kit uses (4096 of them, evenly
 # spread from the first to the last; hashing all of them would take as long as the check)
 files_line() {
@@ -375,13 +375,13 @@ room_rows() {
         for d in "$HERE/results/$s-write" "$HERE/results/$s-write-$c-r"[2-5]; do
             [ -f "$d/RAN" ] && [ "$(cat "$d/LINE")" = "$(setting_line "$s" "$c")" ] || continue
             p="$(uv run --no-project python -I -B "$HERE/pick.py" room "$d" "${SETTING[$s]}")" || refuse "${d##*/}: cannot read its result"
-            [ -z "$p" ] || { SETTING[$s-room]="$p"; SETLIB[$s-room]=rabitq; break; }
+            [ -z "$p" ] || { SETTING[$s-room]="$p"; SETLIB[$s-room]=rabitq; [ -z "${THREADS_OF[$s]:-}" ] || THREADS_OF[$s-room]=1; break; }
         done
         [ -z "${SETTING[$s-room]:-}" ] || continue
         for d in "$HERE/results/$s-aging-$c-r"[1-3]; do # its aging runs on development rows too
             [ -f "$d/RAN" ] && [ "$(cat "$d/LINE")" = "$(setting_aging_line "$s" "$c")" ] || continue
             p="$(uv run --no-project python -I -B "$HERE/pick.py" room "$d" "${SETTING[$s]}")" || refuse "${d##*/}: cannot read its result"
-            [ -z "$p" ] || { SETTING[$s-room]="$p"; SETLIB[$s-room]=rabitq; break; }
+            [ -z "$p" ] || { SETTING[$s-room]="$p"; SETLIB[$s-room]=rabitq; [ -z "${THREADS_OF[$s]:-}" ] || THREADS_OF[$s-room]=1; break; }
         done
     done
 }
@@ -801,7 +801,7 @@ case "$KIND_OF_OUT" in
             tm="MEM_truth_$size"; tx="EXPECT_truth_$size"; [ "$mix" != aging ] || { tm="MEM_truth_aging_$size"; tx="EXPECT_truth_aging_$size"; }
             echo "claim of $([ "$mix" = aging ] && echo "truth-aging-$size" || echo "truth-$size"): cpu 4, memory_gb ${!tm}, expect_gb ${!tx}"
             wm="MEM_warm_$size"; wx="EXPECT_warm_$size"
-            echo "claim of warm on $host ($size), after its truth files: cpu 1, memory_gb ${!wm}, expect_gb ${!wx}"
+            [ "$mix" != write ] || echo "claim of warm on $host ($size), after its truth files and before its main runs: cpu 1, memory_gb ${!wm}, expect_gb ${!wx}"
             v="AGING_LONG_OPS_$size"
             [ "$mix" != aging ] || [ -z "${!v:-}" ] || echo "only for a name that summary says needs the long run: truth-aginglong-$size (the claim of truth-aging-$size), then <name>-$size-aginglong-$core-r1 (the claim of a $what run)"
             uv run --no-project python -I -B "$HERE/order.py" "${args[@]}" "$lanes" "$what" "$core" "${names[@]}" || fail order

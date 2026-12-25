@@ -157,10 +157,12 @@ fn no_table_of_the_index_holds_a_vector_and_the_segment_says_so() {
         tables,
         [
             "h",
+            "x_tv_chunk",
             "x_tv_del",
             "x_tv_img",
             "x_tv_log",
             "x_tv_manifest",
+            "x_tv_ref",
             "x_tv_seg"
         ]
     );
@@ -175,12 +177,14 @@ fn no_table_of_the_index_holds_a_vector_and_the_segment_says_so() {
     assert!(info.external && info.sq8 && !info.fp16);
     assert_eq!(info.minor, 2);
     assert_eq!(info.n, 200);
-    for id in [4u16, 13] {
+    for id in [4u16, 11, 13] {
         assert!(
             info.section(id).is_none(),
-            "section {id} (VEC, VEC16) is in the image"
+            "section {id} (VEC, SQ8_CODES, VEC16) is in the image"
         );
     }
+    // the codes are in chunks of their own
+    assert!(info.section(18).is_some());
     // a file reader has no source for the rows, and says so
     assert!(matches!(loaded, Err(tiervec::Error::Unsupported(_))));
     // the rows of an index over a host column are not written through the index
@@ -1312,7 +1316,7 @@ fn drop_index_refuses_triggers_that_are_not_its_text_and_unreadable_fields() {
         )
         .unwrap()
     };
-    assert_eq!((n(&c, "trigger"), n(&c, "table")), (4, 5));
+    assert_eq!((n(&c, "trigger"), n(&c, "table")), (4, 7));
     c.execute_batch(
         "DROP TRIGGER x_tv_ins; DROP TRIGGER x_tv_upd; DROP TRIGGER x_tv_del; DROP TRIGGER x_tv_nul",
     )
@@ -1337,7 +1341,7 @@ fn drop_index_refuses_triggers_that_are_not_its_text_and_unreadable_fields() {
         e.contains("x_tv_manifest") && e.contains("nothing was dropped"),
         "{e}"
     );
-    assert_eq!((n(&c, "trigger"), n(&c, "table")), (4, 5));
+    assert_eq!((n(&c, "trigger"), n(&c, "table")), (4, 7));
     // a stray table of the name of the vector table does not turn a host-column index into an own-vector one
     let c = host_db();
     SqliteIndex::create_over(&c, "x", "h", "v", DIM, Metric::L2, only_config()).unwrap();
@@ -1347,7 +1351,7 @@ fn drop_index_refuses_triggers_that_are_not_its_text_and_unreadable_fields() {
         e.contains("`_tv_vec`") && e.contains("nothing was dropped"),
         "{e}"
     );
-    assert_eq!((n(&c, "trigger"), n(&c, "table")), (4, 6));
+    assert_eq!((n(&c, "trigger"), n(&c, "table")), (4, 8));
     c.execute_batch("DROP TABLE x_tv_vec").unwrap();
     SqliteIndex::drop_index(&c, "x").unwrap();
     assert_eq!((n(&c, "trigger"), n(&c, "table")), (0, 0));
@@ -1370,7 +1374,7 @@ fn drop_index_refuses_a_masked_table_info() {
         .unwrap()
     };
     let before = count(&c);
-    assert_eq!(before, 9);
+    assert_eq!(before, 12);
     c.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
         AuthAction::Read {
             table_name: "pragma_table_info",

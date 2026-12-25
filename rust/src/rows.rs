@@ -6,7 +6,7 @@
 //! each row lies. A segment that was built from all its rows has no table: row `r` lies in slot `r`. A slot is the number of the chunk times
 //! `CHUNK_ROWS`, plus the place in the chunk; a chunk can hold fewer rows than that.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// the rows of a full chunk, as a power of two so that a lookup is a shift and a mask; small in the tests of the crate, so that they cross
 /// chunks with few rows
@@ -27,11 +27,72 @@ const SPARE_DEAD_SHARE: usize = 16;
 /// copies no chunk for the spare rule.
 const COPY_SHARE: usize = 32;
 
+/// Where a host keeps a copy of a chunk (the SQLite adapter, a row of `<name>_tv_chunk`). The host checks that the copy is still there
+/// before it names it: a tag is a hint, and it stays after a rollback that took the copy away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ChunkTag {
+    pub(crate) id: i64,
+    /// random: an id that a rollback gives out again does not pass for the old copy
+    pub(crate) uid: i64,
+}
+
+/// A host's copy of a chunk. It can hold rows that the chunk in memory does not: an open leaves out the rows that no segment names.
+#[derive(Clone, Debug)]
+pub(crate) struct Stored {
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // the SQLite adapter
+    pub(crate) tag: ChunkTag,
+    /// the rows of the copy, and the CRC32C of its bytes
+    pub(crate) rows: u32,
+    pub(crate) crc: u32,
+    /// bit `p` set: row `p` of the copy is in memory, in the order of the set bits; `None` when all are
+    pub(crate) held: Option<Arc<[u64]>>,
+}
+
+impl Stored {
+    /// for each row of the chunk in memory, its place in the copy; `None` when they are the same places
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
+    pub(crate) fn places(&self) -> Option<Vec<u32>> {
+        self.held.as_ref().map(|h| {
+            (0..self.rows)
+                .filter(|&p| h[p as usize / 64] >> (p % 64) & 1 != 0)
+                .collect()
+        })
+    }
+}
+
+/// the elements of one chunk, and a host's copy of them; a change of the elements forgets the copy (`Chunk::change`)
+#[derive(Debug)]
+pub(crate) struct Chunk<T> {
+    data: Vec<T>,
+    stored: Mutex<Option<Stored>>,
+}
+
+impl<T> Chunk<T> {
+    fn new(data: Vec<T>) -> Arc<Chunk<T>> {
+        Arc::new(Chunk {
+            data,
+            stored: Mutex::new(None),
+        })
+    }
+
+    fn change(&mut self) -> &mut Vec<T> {
+        *self.stored.get_mut().unwrap_or_else(|p| p.into_inner()) = None;
+        &mut self.data
+    }
+
+    fn stored(&self) -> Option<Stored> {
+        self.stored
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+}
+
 /// `len` rows of `width` elements each
 #[derive(Clone, Debug)]
 pub(crate) struct Rows<T> {
     width: usize,
-    chunks: Vec<Arc<Vec<T>>>,
+    chunks: Vec<Arc<Chunk<T>>>,
     /// the slot of each row; empty when row `r` is in slot `r`
     slot: Vec<u32>,
     len: usize,
@@ -57,12 +118,12 @@ impl<T: Copy + Default> Rows<T> {
         let full = CHUNK_ROWS.saturating_mul(width);
         while all.len() > full {
             let at = (all.len() - 1) / full * full;
-            chunks.push(Arc::new(all.split_off(at)));
+            chunks.push(Chunk::new(all.split_off(at)));
             all.shrink_to_fit();
         }
         if !all.is_empty() {
             all.shrink_to_fit();
-            chunks.push(Arc::new(all));
+            chunks.push(Chunk::new(all));
         }
         chunks.reverse();
         Rows {
@@ -71,6 +132,117 @@ impl<T: Copy + Default> Rows<T> {
             slot: Vec::new(),
             len,
         }
+    }
+
+    /// Rows from the chunks that a host kept, each with its copy (`held` is `None`), and the slot in those copies of each of the `len` rows
+    /// (empty: row `r` is in slot `r`). The rows of a copy that no slot names are left out of memory, and each chunk remembers which, so
+    /// that the copy can be named again. `None` when a slot lies outside its chunk or a chunk is not of the rows that its copy says.
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // the SQLite adapter
+    pub(crate) fn from_chunks(
+        width: usize,
+        chunks: Vec<(Vec<T>, Stored)>,
+        mut slot: Vec<u32>,
+        len: usize,
+    ) -> Option<Rows<T>> {
+        let width = width.max(1);
+        if chunks.iter().any(|(c, s)| {
+            s.rows as usize > CHUNK_ROWS || Some(c.len()) != (s.rows as usize).checked_mul(width)
+        }) || !(slot.is_empty() || slot.len() == len)
+        {
+            return None;
+        }
+        let identity = slot.is_empty();
+        let slot_at = |r: usize, slot: &[u32]| if identity { r } else { slot[r] as usize };
+        let mut named: Vec<Vec<bool>> = chunks
+            .iter()
+            .map(|(_, s)| vec![false; s.rows as usize])
+            .collect();
+        for r in 0..len {
+            let s = slot_at(r, &slot);
+            *named.get_mut(s >> SHIFT)?.get_mut(s & (CHUNK_ROWS - 1))? = true;
+        }
+        // for each chunk that loses rows, the new place of each old one
+        let mut moved: Vec<Option<Vec<u32>>> = Vec::with_capacity(chunks.len());
+        let chunks = chunks
+            .into_iter()
+            .zip(&named)
+            .map(|((mut data, mut stored), named)| {
+                let mut to = None;
+                if named.contains(&false) {
+                    let mut held = vec![0u64; named.len().div_ceil(64)];
+                    let mut places = vec![0u32; named.len()];
+                    let mut at = 0;
+                    for (p, _) in named.iter().enumerate().filter(|(_, n)| **n) {
+                        held[p / 64] |= 1 << (p % 64);
+                        data.copy_within(p * width..(p + 1) * width, at * width);
+                        places[p] = at as u32;
+                        at += 1;
+                    }
+                    data.truncate(at * width);
+                    data.shrink_to_fit();
+                    stored.held = Some(held.into());
+                    to = Some(places);
+                }
+                moved.push(to);
+                Arc::new(Chunk {
+                    data,
+                    stored: Mutex::new(Some(stored)),
+                })
+            })
+            .collect();
+        if moved.iter().any(Option::is_some) {
+            slot = (0..len)
+                .map(|r| {
+                    let s = slot_at(r, &slot);
+                    match &moved[s >> SHIFT] {
+                        Some(places) => {
+                            ((s & !(CHUNK_ROWS - 1)) as u32) + places[s & (CHUNK_ROWS - 1)]
+                        }
+                        None => s as u32,
+                    }
+                })
+                .collect();
+            if slot.iter().enumerate().all(|(r, &s)| r == s as usize) {
+                slot = Vec::new();
+            }
+        }
+        Some(Rows {
+            width,
+            chunks,
+            slot,
+            len,
+        })
+    }
+
+    /// the elements of each chunk, in the order that the slots count them, with the rows that were removed from this array
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // the SQLite adapter
+    pub(crate) fn chunks(&self) -> impl ExactSizeIterator<Item = &[T]> {
+        self.chunks.iter().map(|c| c.data.as_slice())
+    }
+
+    /// the slot of each row, empty when row `r` is in slot `r`
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // the SQLite adapter
+    pub(crate) fn slots(&self) -> &[u32] {
+        &self.slot
+    }
+
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // the SQLite adapter
+    pub(crate) fn stored(&self, k: usize) -> Option<Stored> {
+        self.chunks[k].stored()
+    }
+
+    /// Records that a host has a copy of chunk `k`, for every array that shares the chunk.
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // the SQLite adapter
+    pub(crate) fn set_stored(&self, k: usize, stored: Stored) {
+        *self.chunks[k]
+            .stored
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(stored);
+    }
+
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // the SQLite adapter
+    pub(crate) fn width(&self) -> usize {
+        self.width
     }
 
     /// the number of rows (not called `len`, so that code that means the number of elements cannot take it for that)
@@ -91,7 +263,7 @@ impl<T: Copy + Default> Rows<T> {
     pub(crate) fn row(&self, row: usize) -> &[T] {
         let s = self.slot_of(row);
         let at = (s & (CHUNK_ROWS - 1)) * self.width;
-        &self.chunks[s >> SHIFT][at..at + self.width]
+        &self.chunks[s >> SHIFT].data[at..at + self.width]
     }
 
     /// the rows in their order
@@ -101,7 +273,7 @@ impl<T: Copy + Default> Rows<T> {
 
     /// the bytes that the array holds: its chunks, with the removed rows that they still store, and the table of the slots
     pub(crate) fn held_bytes(&self) -> usize {
-        let elements: usize = self.chunks.iter().map(|c| c.len()).sum();
+        let elements: usize = self.chunks.iter().map(|c| c.data.len()).sum();
         elements * size_of::<T>() + self.slot.len() * 4
     }
 
@@ -112,12 +284,14 @@ impl<T: Copy + Default> Rows<T> {
             .chunks
             .last_mut()
             .and_then(Arc::get_mut)
-            .is_some_and(|c| c.len() < full);
+            .is_some_and(|c| c.data.len() < full);
         if !room {
-            self.chunks.push(Arc::new(Vec::new()));
+            self.chunks.push(Chunk::new(Vec::new()));
         }
         let at = self.chunks.len() - 1;
-        let chunk = Arc::get_mut(&mut self.chunks[at]).expect("a chunk of this array alone");
+        let chunk = Arc::get_mut(&mut self.chunks[at])
+            .expect("a chunk of this array alone")
+            .change();
         let from = chunk.len();
         if chunk.capacity() < from + self.width {
             // doubles, and never beyond a chunk
@@ -151,7 +325,7 @@ impl<T: Copy + Default> Rows<T> {
         let mut used: Vec<Vec<bool>> = self
             .chunks
             .iter()
-            .map(|c| vec![false; c.len() / self.width])
+            .map(|c| vec![false; c.data.len() / self.width])
             .collect();
         for &s in &slots {
             used[s >> SHIFT][s & (CHUNK_ROWS - 1)] = true;
@@ -160,16 +334,24 @@ impl<T: Copy + Default> Rows<T> {
             .iter()
             .map(|u| u.iter().filter(|&&x| x).count())
             .collect();
+        // the rows that each chunk stores, those that only a host's copy still has included: a merge copies the same chunks after an open
+        // as before it
+        let rows: Vec<usize> = self
+            .chunks
+            .iter()
+            .zip(&used)
+            .map(|(c, u)| c.stored().map_or(u.len(), |s| s.rows as usize))
+            .collect();
         let mut copy = vec![false; self.chunks.len()];
         let mut shared = Vec::new();
-        let allowance = (used.iter().map(Vec::len).sum::<usize>() / COPY_SHARE).max(2 * CHUNK_ROWS);
+        let allowance = (rows.iter().sum::<usize>() / COPY_SHARE).max(2 * CHUNK_ROWS);
         let mut spent = 0; // the rows that this array holds beside the one that it was cloned from
         for (c, chunk) in self.chunks.iter_mut().enumerate() {
             if Arc::get_mut(chunk).is_some() {
                 spent += used[c].len();
             } else if live[c] == 0 {
                 continue;
-            } else if used[c].len() < CHUNK_ROWS / 2 {
+            } else if rows[c] < CHUNK_ROWS / 2 {
                 copy[c] = true; // so that the number of chunks stays small over many merges
                 spent += live[c];
             } else {
@@ -177,9 +359,9 @@ impl<T: Copy + Default> Rows<T> {
             }
         }
         // of the rows that the shared chunks store now; a chunk that is copied takes its removed rows out of both numbers
-        let mut stored: usize = shared.iter().map(|&c| used[c].len()).sum();
-        let mut dead: usize = shared.iter().map(|&c| used[c].len() - live[c]).sum();
-        shared.sort_by_key(|&c| live[c] * CHUNK_ROWS / used[c].len()); // most removed rows first
+        let mut stored: usize = shared.iter().map(|&c| rows[c]).sum();
+        let mut dead: usize = shared.iter().map(|&c| rows[c] - live[c]).sum();
+        shared.sort_by_key(|&c| live[c] * CHUNK_ROWS / rows[c]); // most removed rows first
         for c in shared {
             let due = dead * DEAD_SHARE > stored;
             let spare = dead * SPARE_DEAD_SHARE > stored && spent + live[c] <= allowance;
@@ -188,8 +370,8 @@ impl<T: Copy + Default> Rows<T> {
             }
             spent += live[c];
             copy[c] = true;
-            dead -= used[c].len() - live[c];
-            stored -= used[c].len() - live[c];
+            dead -= rows[c] - live[c];
+            stored -= rows[c] - live[c];
         }
         // the chunks that stay, and for each old slot of one of them its new slot
         let mut moved: Vec<Vec<u32>> = used.iter().map(|u| vec![u32::MAX; u.len()]).collect();
@@ -204,7 +386,9 @@ impl<T: Copy + Default> Rows<T> {
                 continue;
             }
             let base = self.chunks.len() * CHUNK_ROWS;
-            if let Some(v) = Arc::get_mut(&mut chunk) {
+            // a chunk of this array alone that loses no row stays as it is, and so does a host's copy of it
+            if let Some(v) = Arc::get_mut(&mut chunk).filter(|_| live[c] < used[c].len()) {
+                let v = v.change();
                 let mut to = 0;
                 for (at, &u) in used[c].iter().enumerate() {
                     if u {
@@ -216,6 +400,9 @@ impl<T: Copy + Default> Rows<T> {
                 v.truncate(to * self.width);
                 v.shrink_to_fit();
             } else {
+                if let Some(v) = Arc::get_mut(&mut chunk) {
+                    v.data.shrink_to_fit();
+                }
                 for (at, m) in moved[c].iter_mut().enumerate() {
                     *m = (base + at) as u32;
                 }
@@ -228,7 +415,7 @@ impl<T: Copy + Default> Rows<T> {
         for (c, chunk) in left {
             for (at, &u) in used[c].iter().enumerate() {
                 if u {
-                    self.push(&chunk[at * self.width..(at + 1) * self.width]);
+                    self.push(&chunk.data[at * self.width..(at + 1) * self.width]);
                     moved[c][at] = self.slot_of(self.len - 1) as u32;
                 }
             }
@@ -246,7 +433,7 @@ impl<T: Copy + Default> Rows<T> {
     /// gives back the room that the chunks of this array alone have to spare
     pub(crate) fn shrink_to_fit(&mut self) {
         for c in self.chunks.iter_mut().filter_map(Arc::get_mut) {
-            c.shrink_to_fit();
+            c.data.shrink_to_fit();
         }
         self.slot.shrink_to_fit();
     }
@@ -261,7 +448,7 @@ impl<T: Copy + Default> Rows<T> {
     }
 
     #[cfg(all(test, not(any(loom, shuttle))))]
-    pub(crate) fn weak_chunks(&self) -> Vec<std::sync::Weak<Vec<T>>> {
+    pub(crate) fn weak_chunks(&self) -> Vec<std::sync::Weak<Chunk<T>>> {
         self.chunks.iter().map(Arc::downgrade).collect()
     }
 }
@@ -385,5 +572,35 @@ mod tests {
             assert!(stored <= rows.rows() * 4 / 3 + 2 * CHUNK_ROWS, "{stored}");
             assert!(rows.chunks.len() <= 2 * rows.rows() / CHUNK_ROWS + 2);
         }
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn rows_that_no_slot_names_are_left_out_and_the_copy_is_remembered() {
+        let copy = |rows: usize| {
+            let tag = ChunkTag { id: 1, uid: 2 };
+            let data: Vec<u16> = (0..rows).flat_map(row).collect();
+            let stored = Stored {
+                tag,
+                rows: rows as u32,
+                crc: 0,
+                held: None,
+            };
+            (data, stored)
+        };
+        let slot: Vec<u32> = (0..CHUNK_ROWS as u32).filter(|s| s % 3 != 0).collect();
+        let want: Vec<usize> = slot.iter().map(|&s| s as usize).collect();
+        let n = slot.len();
+        let rows = Rows::from_chunks(W, vec![copy(CHUNK_ROWS)], slot, n).unwrap();
+        holds(&rows, &want);
+        assert_eq!(rows.held_bytes(), n * W * 2);
+        let stored = rows.stored(0).unwrap();
+        assert_eq!(stored.rows as usize, CHUNK_ROWS);
+        let places = stored.places().unwrap();
+        assert_eq!(places.len(), n);
+        assert!(places.iter().zip(&want).all(|(&p, &w)| p as usize == w));
+        // a slot outside its chunk is refused
+        assert!(Rows::from_chunks(W, vec![copy(4)], vec![4], 1).is_none());
+        assert!(Rows::from_chunks(W, vec![copy(4)], Vec::new(), 5).is_none());
     }
 }

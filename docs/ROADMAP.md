@@ -216,7 +216,7 @@ The open [milestones](https://github.com/humemai/tiervec/milestones):
 | Milestone | What it holds |
 |---|---|
 | `Core bake-off at 1M` | The choice of the engine ([#752](https://github.com/humemai/tiervec/issues/752)). It comes first |
-| `Ready for HumemDB` | What the SQLite adapter needs before HumemDB can use tiervec in place of `vec1`. It comes after the choice of the engine |
+| `Ready for HumemDB` | What the SQLite adapter needs before HumemDB can use tiervec in place of `vec1` |
 | `Other databases and packages` | The SQLite extension with the SQL of `vec1`, ArcadeDB through the C interface, native libraries per platform, and later other databases. It comes after `Ready for HumemDB` |
 | `0.2.0 release gates` | The gates and what they need. It comes after the choice of the engine |
 | `100 million vectors on one machine` | The next scale target, a graph on disk and IVF. It comes after the release gates |

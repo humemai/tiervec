@@ -29,6 +29,12 @@ Qdrant has a segment without a graph for new points, and tiervec has its tail: n
   It stays in the list until the inner `bk_add` has returned, so a search during a move finds it, once.
 - The limit: the list holds at most `list_limit` rows (default 500, as tiervec's `tailLimit`). A writer that needs a slot and finds none moves
   the oldest row itself, ONE row, and then takes the slot.
+- A move that the library refuses (full, or an error) leaves the row in the list and no copy in the library; the write that needed the slot
+  gets the error. A full library first gets its own `bk_maintain`, which is where deleted slots come back. `bk_maintain` leaves half of its
+  budget to the library's maintenance.
+- A redo log of the library (`log: true` of diskann3-store) is refused: after a reopen it would run ahead of the list.
+- Owner tags need not survive save and load ([bakeoff.h](../../include/bakeoff.h)). The list keeps those of its own rows, and the rows that
+  are in the library have what the library kept: FAISS keeps none, with or without the list.
 - Save writes a directory: `inner` (the inner library's save) and `list` (the rows in the list, and which ids and tags the library holds).
 - No threads of its own. Moves run on the caller's `bk_maintain` thread (or the writer's), so their CPU is in the process's counters.
 
@@ -36,6 +42,13 @@ Qdrant has a segment without a graph for new points, and tiervec has its tail: n
 diskann3-store and `hnswsq`), as tiervec's list does. The stats say so (`merge`), with `list_rows`, `list_bytes`, `list_moved_by_maintain`,
 `list_moved_by_writer`, `results_from_list` and `results_from_inner`. The test `recall_with_a_full_list_and_an_empty_one` measures recall on
 real vectors with 500 rows in the list and with the same rows moved into the library.
+
+What that test showed (20,000 wiki vectors built, 500 added, 1,000 queries, cosine, efforts 16 to 128): recall over all rows with a full list
+is within 0.006 of the empty one for both libraries. For the 500 new rows themselves it differs. FAISS `hnswsq` returns distances that match the
+exact ones (mean error 0.00001), and its new rows are found at least as often from the list. diskann3-store returns cosine distances that are
+too low on average (mean -0.0016, root mean square 0.0024), so its rows go before the list's: at effort 48 and 128, 0.88 of the new rows in
+the true top 10 are returned with a full list, against 0.99 to 1.00 once they are in the library. Anything that scores the newest rows alone
+sees this.
 
 ## Threads: what it assumes of the inner adapter
 

@@ -127,7 +127,8 @@ impl List {
         let mut out: Vec<(f32, u64)> = Vec::with_capacity(self.len());
         for (slot, row) in self.rows.iter().enumerate() {
             let Some(row) = row else { continue };
-            if tag.is_some() && row.tag != tag {
+            // a row of bk_add has tag 0 (bakeoff.h)
+            if tag.is_some_and(|t| row.tag.unwrap_or(0) != t) {
                 continue;
             }
             let v = self.vector(slot);

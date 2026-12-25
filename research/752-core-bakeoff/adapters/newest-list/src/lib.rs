@@ -24,6 +24,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 const E_UNSUPPORTED: c_int = -4;
+const E_FULL: c_int = -7;
 /// tiervec's tail holds this many rows by default
 const LIST_LIMIT: usize = 500;
 
@@ -122,6 +123,8 @@ pub struct Newest {
     keep: usize,
     list: RwLock<List>,
     gate: Mutex<State>,
+    /// one inner `bk_maintain` at a time: the maintenance thread's, or a writer's on a full library. Taken after `gate`.
+    maintenance: Mutex<()>,
     /// rows in the inner library; raised before a moved row leaves the list, so a search that misses it in the list sees it here
     in_inner: AtomicUsize,
     built: AtomicBool,
@@ -149,6 +152,11 @@ fn config(params: &Params) -> R<Config> {
     let keep = count("list_keep", 0.0)?;
     if limit == 0 || keep > limit {
         return arg("params: list_limit is at least 1 and list_keep at most list_limit");
+    }
+    if shim::flag(params, "log", false)? {
+        return arg(
+            "params: `log` (a redo log of the library) is not supported: after a reopen it would run ahead of the list",
+        );
     }
     let mut rest = params.clone();
     for k in ["list_limit", "list_keep", "list_test_panic"] {
@@ -182,6 +190,7 @@ impl Newest {
                 inner: HashMap::new(),
                 kept: Vec::new(),
             }),
+            maintenance: Mutex::new(()),
             in_inner: AtomicUsize::new(0),
             built: AtomicBool::new(false),
             counters: Counters::default(),
@@ -208,18 +217,20 @@ impl Newest {
         } else {
             &v
         };
-        let put = match row.tag {
+        let put = || match row.tag {
             Some(tag) => self.inner.add_tagged(row.id, v, tag),
             None => self.inner.add(row.id, v),
         };
-        match put {
-            Ok(()) => {}
-            // a call that failed after the inner add: the row is there
-            Err(e) if e.code == ffi::E_EXISTS => {}
-            Err(e) => {
-                self.counters.move_errors.fetch_add(1, Ordering::Relaxed);
-                return Err(from_inner(e));
-            }
+        let mut done = put();
+        if done.as_ref().is_err_and(|e| e.code == ffi::E_EXISTS) {
+            // a copy of an earlier move that did not finish, maybe of an older vector
+            done = self.inner.remove(row.id).and_then(|()| put());
+        }
+        if let Err(e) = done {
+            // the library may hold the row all the same: it is taken out, so that no later delete or update can be undone by it
+            let _ = self.inner.remove(row.id);
+            self.counters.move_errors.fetch_add(1, Ordering::Relaxed);
+            return Err(from_inner(e));
         }
         if s.inner.insert(row.id, row.tag).is_none() {
             self.in_inner.fetch_add(1, Ordering::Release);
@@ -230,11 +241,25 @@ impl Newest {
 
     /// The rule of the limit: a writer that needs a slot and finds none moves the oldest row itself, one row, then takes its slot.
     fn make_room(&self, s: &mut State) -> R<()> {
+        let mut tries = 0;
         while self.list.read().full() {
-            if self.move_one(s)? {
-                self.counters
-                    .moved_by_writer
-                    .fetch_add(1, Ordering::Relaxed);
+            match self.move_one(s) {
+                Ok(moved) => {
+                    if moved {
+                        self.counters
+                            .moved_by_writer
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                // slots of deleted rows come back in the library's maintenance only
+                Err((E_FULL, m)) if self.a.caps.maintain && tries < 3 => {
+                    tries += 1;
+                    let _one = self.maintenance.lock();
+                    if !self.inner.maintain(1000).map_err(from_inner)? {
+                        return Err((E_FULL, m));
+                    }
+                }
+                Err(e) => return Err(e),
             }
         }
         Ok(())
@@ -516,31 +541,53 @@ impl Backend for Newest {
     fn maintain(&self, budget_us: u64) -> R<bool> {
         let start = Instant::now();
         let budget = Duration::from_micros(budget_us);
+        // half of the budget is left to the library's own maintenance, however many rows wait
+        let moves = if self.a.caps.maintain {
+            budget / 2
+        } else {
+            budget
+        };
         let mut moved = false;
+        let mut failed = None;
         loop {
             let mut s = self.gate.lock();
             if self.list.read().len() <= self.keep {
                 break;
             }
-            if self.move_one(&mut s)? {
-                moved = true;
-                self.counters
-                    .moved_by_maintain
-                    .fetch_add(1, Ordering::Relaxed);
+            match self.move_one(&mut s) {
+                Ok(true) => {
+                    moved = true;
+                    self.counters
+                        .moved_by_maintain
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+                Ok(false) => {}
+                // the library's maintenance runs all the same: it may be what makes room
+                Err(e) => {
+                    failed = Some(e);
+                    break;
+                }
             }
             // fair: a writer or search that waits for the gate goes before the next move
             MutexGuard::unlock_fair(s);
-            if start.elapsed() >= budget {
+            if start.elapsed() >= moves {
                 break;
             }
         }
         let mut inner = false;
         if self.a.caps.maintain {
             let _gate = (!self.a.caps.maintain_concurrent).then(|| self.gate.lock());
-            let left = budget.saturating_sub(start.elapsed()).as_micros() as u64;
-            inner = self.inner.maintain(left.max(1)).map_err(from_inner)?;
+            let _one = self.maintenance.lock();
+            let left = budget.saturating_sub(start.elapsed()).max(budget / 2);
+            inner = self
+                .inner
+                .maintain((left.as_micros() as u64).max(1))
+                .map_err(from_inner)?;
         }
-        Ok(moved || inner)
+        match failed {
+            Some(e) if !inner => Err(e),
+            _ => Ok(moved || inner),
+        }
     }
 
     fn stats(&self) -> serde_json::Value {
@@ -562,8 +609,9 @@ impl Backend for Newest {
         if let Some(b) = v["bytes_held"].as_f64() {
             v["bytes_held"] = (b as u64 + held as u64).into();
         }
-        let inner_full = v["saved_full_vector_bytes"].as_u64().unwrap_or(0);
-        v["saved_full_vector_bytes"] = (inner_full + full).into();
+        if let Some(b) = v["saved_full_vector_bytes"].as_u64() {
+            v["saved_full_vector_bytes"] = (b + full).into();
+        }
         v["list_rows"] = rows.into();
         v["list_limit"] = self.limit.into();
         v["list_keep"] = self.keep.into();
@@ -642,28 +690,46 @@ impl shim::Filtered for Newest {
 #[cfg(feature = "filtered")]
 export_filtered!();
 
+/// What the inner `bk_build_from` reads from: the caller's rows, and what was wrong with them.
+#[cfg(feature = "by-source")]
+struct Rows<'a> {
+    source: &'a mut shim::Source,
+    failed: Option<(c_int, String)>,
+}
+
 #[cfg(feature = "by-source")]
 unsafe extern "C" fn rows_of(ctx: *mut c_void, first: u64, count: u64) -> *const f32 {
-    // SAFETY: ctx is the Source of the running build_from, used by one call at a time
-    let source = unsafe { &mut *ctx.cast::<shim::Source>() };
+    // SAFETY: ctx is the Rows of the running build_from, used by one call at a time
+    let rows = unsafe { &mut *ctx.cast::<Rows>() };
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        source
-            .rows(first as usize, count as usize)
-            .map_or(std::ptr::null(), <[f32]>::as_ptr)
+        match rows.source.rows(first as usize, count as usize) {
+            Ok(v) => v.as_ptr(),
+            Err(e) => {
+                rows.failed = Some(e);
+                std::ptr::null()
+            }
+        }
     }))
     .unwrap_or(std::ptr::null())
 }
 #[cfg(feature = "by-source")]
 impl shim::BySource for Newest {
-    fn build_from(&self, ids: &[u64], rows: &mut shim::Source) -> R<()> {
+    fn build_from(&self, ids: &[u64], source: &mut shim::Source) -> R<()> {
         let mut s = self.gate.lock();
-        let block = rows.block as u64;
+        let block = source.block as u64;
+        let mut rows = Rows {
+            source,
+            failed: None,
+        };
         // SAFETY: rows_of gives `count` checked rows that stay until its next call, or null
-        unsafe {
+        let built = unsafe {
             self.inner
-                .build_from(ids, rows_of, std::ptr::from_mut(rows).cast(), block)
+                .build_from(ids, rows_of, std::ptr::from_mut(&mut rows).cast(), block)
+        };
+        if let Some(e) = rows.failed {
+            return Err(e);
         }
-        .map_err(from_inner)?;
+        built.map_err(from_inner)?;
         self.set_built(&mut s, ids, None);
         Ok(())
     }

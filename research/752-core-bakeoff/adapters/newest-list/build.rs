@@ -14,6 +14,7 @@ fn main() {
         "src",
         "Cargo.toml",
         "../rust-shim/shim.rs",
+        "../rust-shim/cpu.rs",
         "../../src/ffi.rs",
     ] {
         println!("cargo:rerun-if-changed={p}");

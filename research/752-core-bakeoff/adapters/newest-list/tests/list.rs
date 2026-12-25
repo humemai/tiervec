@@ -22,11 +22,12 @@ fn wrapped() -> Vec<Arc<Adapter>> {
         .map(|k| Adapter::load(&var(k)).unwrap())
         .collect()
 }
+// scalar_std: the codes of diskann3-store clip at that many standard deviations, and the made-up rows reach 3.5 of them
 fn params(a: &Adapter, extra: &str) -> String {
     let inner = if a.caps.name.starts_with("faiss") {
         r#""index":"hnswsq","M":16,"rerank_k":0,"ef_construction":200"#
     } else {
-        r#""repr":"scalar","bits":8,"rerank":"none","R":28,"max_degree":32,"L_build":100,"alpha":1.2,"scalar_std":3.0,"capacity_hint":40000"#
+        r#""repr":"scalar","bits":8,"rerank":"none","R":28,"max_degree":32,"L_build":100,"alpha":1.2,"scalar_std":6.0,"capacity_hint":40000"#
     };
     format!("{{{inner}{extra}}}")
 }
@@ -163,7 +164,18 @@ fn differential() {
             let mut m = Model::new();
             let (mut ids, mut vs, mut tags) = (Vec::new(), Vec::new(), Vec::new());
             for id in 0..600u64 {
-                let v = r.vector();
+                // rows at the ends of the range, for L2 (all 3.4) and for cosine (one dimension each): the inner library trains its codes on
+                // these rows, and a later value outside what it saw would be clipped, which looks like the distance of an old vector
+                let v = match id as usize {
+                    i if i < 2 * DIM => {
+                        let mut v = vec![0.0; DIM];
+                        v[i / 2] = if i % 2 == 0 { 3.4 } else { -3.4 };
+                        v
+                    }
+                    i if i == 2 * DIM => vec![3.4; DIM],
+                    i if i == 2 * DIM + 1 => vec![-3.4; DIM],
+                    _ => r.vector(),
+                };
                 let tag = (id % 3) as u32;
                 ids.push(id);
                 vs.extend_from_slice(&v);
@@ -190,9 +202,10 @@ fn differential() {
                         };
                         let v = r.vector();
                         let tag = tagged.then(|| r.below(3) as u32);
+                        // a row of a plain bk_add has owner 0
                         match tag {
-                            Some(t) => ix.add_tagged(id, &v, t).unwrap(),
-                            None => ix.add(id, &v).unwrap(),
+                            Some(t) if t > 0 => ix.add_tagged(id, &v, t).unwrap(),
+                            _ => ix.add(id, &v).unwrap(),
                         }
                         m.insert(id, (v, tag));
                     }
@@ -215,7 +228,9 @@ fn differential() {
                     }
                     _ => {
                         let q = r.vector();
-                        let tag = (tagged && r.below(3) == 0).then(|| r.below(3) as u32);
+                        // owners need not survive a save and load (bakeoff.h), and FAISS does not keep them: filtered searches until then
+                        let tag =
+                            (tagged && saves == 0 && r.below(3) == 0).then(|| r.below(3) as u32);
                         sum += check(&a, &ix, &m, &q, cos, tag);
                         n += 1;
                         // the newest rows answer for their own vector
@@ -226,7 +241,7 @@ fn differential() {
                 }
                 assert!(stat(&ix, "list_rows") <= 64);
                 assert_eq!(stat(&ix, "live"), m.len() as u64);
-                if op % 700 == 699 && a.caps.persist {
+                if op > 3000 && op % 700 == 699 && a.caps.persist {
                     let path = dir.join(format!("diff-{}-{cos}-{saves}", a.caps.name));
                     let _ = std::fs::remove_dir_all(&path);
                     let path = path.to_str().unwrap().to_string();
@@ -303,6 +318,37 @@ fn the_list_is_exact_and_bounded() {
             assert_eq!(stat(&ix, "list_moved_by_maintain"), 0);
         }
     }
+}
+
+/// A library with a fixed room: the writer is told when it is full, and goes on once rows are deleted, because the library's own
+/// maintenance, which gives the slots back, runs on the writer's path too.
+#[test]
+fn a_full_library_recovers() {
+    let a = Adapter::load(&var("WRAP_DISKANN")).unwrap();
+    let mut r = Rng(17);
+    let p = params(&a, r#","list_limit":10"#)
+        .replace("\"capacity_hint\":40000", "\"capacity_hint\":200");
+    let ix = a.open(DIM as u32, 0, &p, THREADS).unwrap();
+    let base: Vec<Vec<f32>> = (0..150).map(|_| r.vector()).collect();
+    let ids: Vec<u64> = (0..150).collect();
+    ix.build(&ids, &base.concat()).unwrap();
+    let full = (1000..1200u64)
+        .find_map(|id| ix.add(id, &r.vector()).err())
+        .expect("200 slots do not hold 350 rows");
+    assert_eq!(full.code, -7, "{full}");
+    assert_eq!(stat(&ix, "list_rows"), 10);
+    for id in 0..100u64 {
+        ix.remove(id).unwrap();
+    }
+    for id in 2000..2050u64 {
+        ix.add(id, &r.vector()).unwrap();
+    }
+    for _ in 0..100 {
+        if !ix.maintain(50_000).unwrap() {
+            break;
+        }
+    }
+    assert_eq!(stat(&ix, "list_rows"), 0);
 }
 
 /// While one thread moves 300 rows out of the list, every search for one of them finds it exactly once. Where the library searches beside
@@ -466,7 +512,7 @@ fn recall_with_a_full_list_and_an_empty_one() {
         .count();
     for a in wrapped() {
         let p =
-            params(&a, r#","list_limit":500"#).replace("\"scalar_std\":3.0", "\"scalar_std\":2.0");
+            params(&a, r#","list_limit":500"#).replace("\"scalar_std\":6.0", "\"scalar_std\":2.0");
         let open = || {
             let ix = a.open(dim as u32, 1, &p, THREADS).unwrap();
             ix.build(&ids[..BASE], &rows[..BASE * dim]).unwrap();

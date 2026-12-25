@@ -1,6 +1,6 @@
 name: ci
 
-# Static checks, the driver's tests, and the adapter conformance check against the test adapter, hnswlib, and DiskANN3.
+# Static checks, the driver's tests, and the adapter conformance check against hnswlib and DiskANN3.
 on:
   pull_request:
   push:
@@ -48,10 +48,9 @@ jobs:
           (cd driver && cargo test --workspace --release --locked)
       - name: Conformance
         run: |
-          d=$PWD/driver/target/release/churn-bench
-          cc -O2 -fPIC -shared driver/tests/fake_adapter.c -o "$RUNNER_TEMP/libbk_fake.so" -lm
+          # the test adapter takes 8 dimensions only and is covered by the driver's tests above
           bash adapters/hnswlib/fetch.sh && make -C adapters/hnswlib
           (cd adapters/diskann3-store && cargo build --release --locked)
-          for so in "$RUNNER_TEMP/libbk_fake.so" adapters/hnswlib/build/libbk_hnswlib.so adapters/diskann3-store/target/release/libbk_diskann3_store.so; do
-              "$d" conformance --adapter "$PWD/$(realpath --relative-to="$PWD" "$so")" --work "$RUNNER_TEMP"
+          for so in adapters/hnswlib/build/libbk_hnswlib.so adapters/diskann3-store/target/release/libbk_diskann3_store.so; do
+              driver/target/release/churn-bench conformance --adapter "$PWD/$so" --work "$RUNNER_TEMP"
           done

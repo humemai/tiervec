@@ -10,8 +10,10 @@ from pathlib import Path
 
 FIGURES = [
     ("recall_min", ["recall_min"]),
-    ("search p50 back to back, us", ["search", "p50_us"]),
-    ("search p99 back to back, us", ["search", "p99_us"]),
+    ("search p50 back to back, us", ["idle", "p50_us"]),
+    ("search p99 back to back, us", ["idle", "p99_us"]),
+    ("search p50 in the stream, us", ["search", "p50_us"]),
+    ("search p99 in the stream, us", ["search", "p99_us"]),
     ("add p50, us", ["add", "p50_us"]),
     ("update p50, us", ["update", "p50_us"]),
     ("delete p50, us", ["delete", "p50_us"]),
@@ -27,16 +29,21 @@ def get(row, keys):
 
 
 def main(results):
-    runs, left_out = {}, []
+    runs, failed = {}, {}
     for ran in sorted(Path(results).glob("*/RAN")):
         parts = ran.parent.name.split("-")
         if len(parts) != 4:
             continue
         arm, mix, core, _ = parts
+        if ran.read_text().strip() != "result":
+            failed.setdefault((mix, core, arm), []).append(ran.parent.name)
+            continue
         row = json.loads((ran.parent / "result.jsonl").read_text())
+        # back to back: the searches at the checkpoints, with nothing else going on
+        row["idle"] = {k: statistics.median(c[f"idle_{k}"] for c in row["checkpoints"]) for k in ("p50_us", "p99_us")}
         # a run that stopped early or returned a deleted row has figures of another stream: named, not counted
         if row.get("aborted_at_op") or row.get("violations_deleted_returned"):
-            left_out.append(ran.parent.name)
+            failed.setdefault((mix, core, arm), []).append(ran.parent.name)
             continue
         runs.setdefault((mix, core), {}).setdefault(arm, []).append(row)
     for (mix, core), arms in sorted(runs.items()):
@@ -50,10 +57,11 @@ def main(results):
                 cells.append(f"{medians[-1]:g} ({min(values):g} to {max(values):g})" if values else "")
             ratio = f"{medians[1] / medians[0]:.2f}" if medians[0] and medians[1] is not None else ""
             print(f"| {name} | {cells[0]} | {cells[1]} | {ratio} |")
-        met = [f"{sum(bool(r.get('meets_limits')) for r in arms.get(a, []))} of {len(arms.get(a, []))}" for a in ("plain", "store")]
+        total = {a: len(arms.get(a, [])) + len(failed.get((mix, core, a), [])) for a in ("plain", "store")}
+        met = [f"{sum(bool(r.get('meets_limits')) for r in arms.get(a, []))} of {total[a]}" for a in ("plain", "store")]
         print(f"| runs that met every limit | {met[0]} | {met[1]} | |")
-    if left_out:
-        print(f"\nLeft out, stopped early or returned a deleted row: {', '.join(left_out)}.")
+    for names in failed.values():
+        print(f"\nNot in the medians (crashed, stopped early, or returned a deleted row): {', '.join(names)}.")
 
 
 if __name__ == "__main__":

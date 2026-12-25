@@ -122,6 +122,7 @@ case "$OUT" in
         drive "$a" "$mix" "$TRUTHS" "$N" "$WRITE_OPS" "$AGING_OPS" "$R/result.jsonl" "$OUT" || rc=$?
         env_end
         case "$rc" in 129 | 130 | 137 | 143) fail "killed from outside: not counted, run it again" 4 ;; 2) fail "the driver refused its arguments" 4 ;; esac
-        [ "$rc" = 0 ] && [ "$(wc -l < "$R/result.jsonl")" = 1 ] || fail "no result row (exit $rc)"
+        # a crash of the program is the result of that run: counted, named by the summary, not repeated
+        [ "$rc" = 0 ] && [ "$(wc -l < "$R/result.jsonl")" = 1 ] || { echo "program failed" > "$R/RAN"; fail "no result row (exit $rc)"; }
         echo result > "$R/RAN" ;;
 esac

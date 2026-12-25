@@ -461,20 +461,7 @@ fn searches_and_writes_go_on_beside_growths_and_folds() {
                             &mut scratch,
                         )
                         .unwrap();
-                    if hits[0].id != q as i64 {
-                        // a graph that grew can leave a row that no walk reaches, so the exact search (`k` above the rows) says
-                        // whether the row is there with its vector
-                        let all = ix
-                            .search(
-                                &c,
-                                &vector(q),
-                                &SearchParams::new(100_000, 100_000).compact_ef(100_000),
-                                &mut scratch,
-                            )
-                            .unwrap();
-                        assert_eq!(all[0].id, q as i64);
-                        assert!(all[0].score > 0.99);
-                    }
+                    assert_eq!(hits[0].id, q as i64);
                 }
             });
         }

@@ -14,3 +14,30 @@ Sources of jvector, Lucene HNSW and hnswlib (Apache-2.0 or MIT) may be read, and
 | Jegou, Douze and Schmid, product quantization, IVFADC (paper) | TPAMI 2011 | n/a (paper) | IVF index | the IVF part only; no product quantization or residual codes |
 | Arthur and Vassilvitskii, k-means++ (paper) | SODA 2007 | n/a (paper) | IVF index | seeding of the Lloyd k-means iterations; no third-party source was read or adapted |
 | RaBitQ (Gao and Long, SIGMOD 2024, arXiv 2405.12497) and extended RaBitQ (Gao et al., SIGMOD 2025, arXiv 2409.09913), with `VectorDB-NTU/RaBitQ-Library` | library commit `68724b362c34fa9e27bab00708735a5195024845` | Apache-2.0 (the reference code `gaoj0017/RaBitQ` is Apache-2.0 too and was not read) | `rust/src/rabitq.rs` | codes of 1, 2 and 4 bits: the centred code of a rotated unit residual, the distance estimator with its factors and its error bound (epsilon 1.9), the 4-bit query of the 1-bit estimator, the event sweep for the magnitude scale of the extra bits. The library was read (`src/core/rabitq_impl.cpp`, `core/estimator.hpp`, `core/query.cpp`) and the code written again for tiervec, not copied: the rotation is a seeded sign, Walsh-Hadamard and permutation transform, a row has one B-bit code (not the base and extra split), and there is no FastScan layout yet. VectorChord (AGPL/ELv2) was not read or used. |
+| DiskANN3 (`microsoft/DiskANN`, `diskann-inmem`) | commit `b5030451cabbba0bd66cc3f7155a0d99051317ce` | MIT | the bake-off adapter `research/752-core-bakeoff/adapters/diskann3-store` only | the shape of its accessors (the element wrapper of the prune view, the truncating append, the delete and prefetch settings) follows `diskann-inmem`; the crates it calls are dependencies fetched by cargo. Notice below |
+
+## MIT notice of DiskANN
+
+```
+Copyright (c) Microsoft Corporation.
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED *AS IS*, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

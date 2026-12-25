@@ -323,11 +323,11 @@ impl Segment {
         self.set_list(x, l, &list);
     }
 
-    /// Takes the layer 0 links to the rows of `gone`, one bit a row, out of every list.
+    /// Takes the layer 0 links to the rows of `gone`, one bit a row, out of the lists of the other rows. Their own lists stay until their turn.
     fn unlink(&mut self, gone: &[u64]) {
         let is = |x: u32| gone[x as usize >> 6] >> (x & 63) & 1 != 0;
         for r in 0..self.info.n as u32 {
-            if self.links0(r as usize).iter().any(|&x| is(x)) {
+            if !is(r) && self.links0(r as usize).iter().any(|&x| is(x)) {
                 let list: Vec<u32> = self
                     .links0(r as usize)
                     .iter()

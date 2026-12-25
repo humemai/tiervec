@@ -31,14 +31,21 @@ impl TieredIndex {
     }
 
     /// the bytes that a growth copies beside what a build of its rows takes: the link slots, the arrays of one value a row and the marks
-    pub(super) fn grow_extra(&self, w: &Writer, cfg: &Config, how: Layout, rows: usize) -> u64 {
+    pub(super) fn grow_extra(
+        &self,
+        w: &Writer,
+        cfg: &Config,
+        how: Layout,
+        rows: usize,
+        with_records: bool,
+    ) -> u64 {
         self.grow_base(w, cfg, how, rows).map_or(0, |i| {
             // The slots and the arrays of one value a row, whole. Of the codes and the 1-bit records only the chunks that the growth writes
             // in: one a row that it takes back, and the last one
             let part = &w.segs[i];
             let all = part.rows() + rows;
             let touched = all.min((rows + 1).saturating_mul(CHUNK_ROWS));
-            let records = if part.segment.one_bit_bytes() > 0 {
+            let records = if with_records && part.segment.one_bit_bytes() > 0 {
                 crate::rabitq::records::record_bytes(self.dim)
             } else {
                 0

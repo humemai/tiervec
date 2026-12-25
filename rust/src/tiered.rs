@@ -1395,17 +1395,19 @@ impl TieredIndex {
         let mut pinned = self.pinned(&w.cfg, how);
         let asked = self.check_budget(&w, rows, &pinned, how, "a seal", Build::Seal)?;
         // a growth copies arrays of the large graph, and asks for that room too. A seal beside a merge grows nothing
-        let grow = if beside {
+        let mut grow = if beside {
             0
         } else {
-            self.grow_extra(&w, &pinned, how, rows)
+            self.grow_extra(&w, &pinned, how, rows, true)
         };
-        // the 1-bit records never cause a refusal: they go before a growth is given up for room
+        // the 1-bit records never cause a refusal: they go before a growth is given up for room, and are then not copied either
         if grow > 0 && self.memory_room() != u64::MAX {
             let held = Self::held_by(&w) + self.maint.merge_reserved.load(Ordering::Acquire);
-            let without = held - Self::one_bit_held(&w) + asked.0 + grow;
+            let bare = self.grow_extra(&w, &pinned, how, rows, false);
+            let without = held - Self::one_bit_held(&w) + asked.0 + bare;
             if held + asked.0 + grow > self.memory_budget() && without <= self.memory_budget() {
                 self.drop_one_bit(&w);
+                grow = bare;
             }
         }
         let mut granted = None;

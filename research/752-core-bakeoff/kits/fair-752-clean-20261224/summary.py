@@ -50,9 +50,12 @@ def kept(r):
     return r["vectors_caller_must_keep_bytes_end"]
 
 
+PHASES = ("load", "save", "stream", "end")  # the phases whose peaks are the library's figure; the effort sweep (tune) is ours and is shown apart
+
+
 def library_peak(key):
     """MiB of the library's own peak, without what the driver held before the adapter opened: the largest of the load, the save and effort sweep, and the stream."""
-    return lambda r: max(r["mem"][f"library_peak_{p}"][key] for p in ("load", "save_and_tune", "stream")) / 1024
+    return lambda r: max(r["mem"][f"library_peak_{p}"][key] for p in PHASES) / 1024
 
 
 # the figure that the rules take: total_kib, the anonymous memory and the library's own mapped file pages, the largest sum at one time. anon_kib is used
@@ -75,14 +78,14 @@ def normal_use(r):
 
 
 def order_search(r):
-    """The search time of the order, ms: the p50 inside the paced stream (the median of the last six tenths), times what the same search costs at equal
-    recall at the end of the run (back to back at recall 0.97 over back to back at the effort the run used). A library that does not reach 0.97 is
-    given the time of its best tried effort."""
+    """The search time of the order, ms: back to back at recall 0.97 at the end of the run (the driver's equal_recall_end.p50_us_at_target), so that a
+    library whose recall fell during the stream does not count as faster. A library that does not reach 0.97 is given the time of its best tried effort.
+    None when the search failed."""
     e = r["equal_recall_end"]
     if "error" in e:  # the driver records a failed search and keeps the run's other figures: not measured
         return None
     at_target = e["p50_us_at_target"] if e["p50_us_at_target"] is not None else e["hi"]["p50_us"]
-    return in_stream(r) * at_target / e["used"]["p50_us"]
+    return at_target / 1000
 
 
 def stream_throttled(r):
@@ -141,6 +144,28 @@ def missed_target(r):
 
 
 EFFORT = ("effort", lambda r: r["setting"])
+def reported(*path):
+    """A figure of the result line that may be null with a reason: None then, and the table says `none`, never 0."""
+    def get(r):
+        for key in path:
+            r = (r or {}).get(key)
+        return r
+
+    return get
+
+
+def live_files(key):
+    return lambda r: None if reported("live_files", key)(r) is None else r["live_files"][key] / 1e6
+
+
+NONE_ROWS = set()
+
+
+def none_row(title, get, digits):
+    NONE_ROWS.add(title)
+    return (title, get, digits, "")
+
+
 LOAD_S = ("load and build, without the flush (s)", lambda r: r["load_s"])
 CPU = ("CPU s per 1,000 operations", lambda r: r["cpu_s_per_1000_ops"])
 # 0: the adapter cannot save, so nothing was measured
@@ -181,6 +206,14 @@ ROWS = [
     ("peak own memory (MiB)", own_memory, 0, "rule"),
     ("of it anonymous: the largest anonymous peak (MiB)", library_peak("anon_kib"), 0, ""),
     ("its own file pages at their peak (MiB)", library_peak("file_kib"), 0, ""),
+    ("peak during the effort sweep, in no rule (MiB)", lambda r: r["mem"]["library_peak_tune"][MEMORY] / 1024, 0, ""),
+    none_row("open (s), not in the load time", reported("open_s"), 2),
+    none_row("CPU over the build (s)", reported("load_cpu_s"), 1),
+    none_row("files of its own while it ran, at their peak (MB)", live_files("peak_bytes_sampled"), 1),
+    none_row("files of its own at the end of the stream (MB)", live_files("end_bytes"), 1),
+    none_row("note: the driver's sampler thread, CPU taken out (s)", reported("cpu", "sampler_thread_s"), 1),
+    none_row("note: idle maintenance polls, CPU (s)", reported("cpu", "idle_polls_s"), 1),
+    ("note: idle polls taken out of the CPU", lambda r: {True: 1, False: 0}.get(r["cpu"].get("idle_polls_taken_out")), 0, ""),
     ("own memory in normal use: at the end after malloc_trim (MiB)", normal_use, 0, ""),
     ("of it anonymous (MiB)", lambda r: r["mem"]["library_end_trimmed"]["anon_kib"] / 1024, 0, ""),
     ("vectors the caller must keep, beside memory and disk (MiB)", lambda r: kept(r) / 2**20, 0, ""),
@@ -189,7 +222,7 @@ ROWS = [
     ("bytes written during the stream and its drain (MB)", written("stream"), 1, ""),
     ("bytes written by the saves (MB)", written("save", "save_end"), 1, ""),
     ("search p50 at equal recall at the end, back to back (ms)", lambda r: None if r["equal_recall_end"].get("p50_us_at_target") is None else r["equal_recall_end"]["p50_us_at_target"] / 1000, 3, ""),
-    ("search time for the order (ms): in the stream, scaled to equal recall", order_search, 3, ""),
+    ("search time for the order (ms): at recall 0.97, or at the best effort when it is not reached", order_search, 3, ""),
     ("dead rows at the end of the stream", lambda r: (r["checkpoints"][-1].get("adapter_stats") or {}).get("dead_rows"), 0, ""),
     ("dead rows after the drain", lambda r: (r.get("adapter_stats_end") or {}).get("dead_rows"), 0, ""),
     ("maintenance still owed at the end (s)", lambda r: r["maintain"]["drain"]["wall_s"], 1, ""),
@@ -303,13 +336,10 @@ def read(kit, names):
         r["save_s"] = float(said[-1]) if said else None
         if r.get("result_version") != RESULT_VERSION:
             sys.exit(f"summary: {d.name} on {host}: result_version {r.get('result_version')}, the kit reads {RESULT_VERSION} only")
-        if r["mem"].get("pool_populated") is False:
-            notes.append(f"**WARNING** {d.name} on {host}: the pool rows were not made resident before the library was opened: its memory figures hold pool pages, run it again")
         if "error" in r["equal_recall_end"]:
             notes.append(f"**WARNING** {d.name} on {host}: the search at equal recall failed ({r['equal_recall_end']['error']}): the run is left out of the order's search time")
-        pages = r.get("pool_pages") or {}
-        if (pages.get("resident_kib_end") or 0) < (pages.get("resident_kib_start") or 0):
-            notes.append(f"**WARNING** {d.name} on {host}: rows of the pool left memory during the run ({pages['resident_kib_start']} to {pages['resident_kib_end']} KiB): its times may hold reads from disk")
+        if "pool rows at the end of the run: LEFT" in (d / "env.txt").read_text():
+            notes.append(f"**WARNING** {d.name} on {host}: rows of the pool left memory during the run: an add may hold a read from disk")
         if not r["maintain"]["drain"]["complete"]:
             notes.append(f"{d.name} on {host}: cleanup not finished: maintenance was still owed when the driver stopped waiting, so its CPU figure is a lower bound")
         if doublings(r):
@@ -360,7 +390,7 @@ def table(cells, names, rows, counts_too=True, gone=()):
         for n in shown:
             v = values[n]
             if not v:
-                out.append("unknown" if title.startswith("dead rows") else "not measured")  # qdrant exports no count: never 0
+                out.append("unknown" if title.startswith("dead rows") else "none" if title in NONE_ROWS else "not measured")  # qdrant exports no count: never 0
                 continue
             if kind == "worst":
                 out.append(f"{median(v):.{digits}f}, worst {max(v):.{digits}f}")
@@ -484,10 +514,9 @@ ORDER_RULE = (
     "latency, or alike), or any run crashed, was killed by its own memory limit, or returned a deleted row; one miss alone keeps it in, and the table says so. "
     "In the order: the other candidates with runs of both tests that are not dropped by the drop rule, at that size "
     "or at 100k (the lead stays while its limits do not put it out), ordered by the geometric mean of three equal "
-    "parts, the smaller the better. Search time: for each test, the search p50 inside the paced stream (median of the last six tenths) times the back-to-back "
-    "p50 at recall 0.97 over the back-to-back p50 at the effort the run used, both measured at the end of the run on the same queries (so a library is "
-    "not faster for being less exact after aging); then the geometric mean of the two tests. CPU: the geometric mean of the CPU per 1,000 operations of both tests. Peak memory (anonymous memory and its own mapped file pages): the highest of normal use after aging (at the end, after malloc_trim), build peak, and aging "
-    "peak. A database that uses a library has to hold the vectors that the library makes its caller keep, so they are added to the peak memory, and that view "
+    "parts, the smaller the better. Search time: for each test, the back-to-back search p50 at recall 0.97 measured at the end of the run on the tuning queries against the rows "
+    "then live (equal_recall_end.p50_us_at_target; the best tried effort when 0.97 is not reached); then the geometric mean of the two tests. CPU: the geometric mean of the CPU per 1,000 operations of both tests. Peak memory (anonymous memory and its own mapped file pages): the highest of normal use after aging (at the end, after malloc_trim), build peak, aging "
+    "peak, and save and end peak (the peak memory figure is the largest of the load, save, stream, and end phases; the effort sweep is ours and not in it). A database that uses a library has to hold the vectors that the library makes its caller keep, so they are added to the peak memory, and that view "
     "decides the places; the view without them is printed for information. For each place all candidates within 10% of the best one left count as equal, and the one with the lowest peak memory gets it. At most two are "
     "versions of tiervec. The lead and the first other library always have a place while their limits do not put them out, also when the drop rule drops them (the library: when it leaves no other library in). 100k fills 4 places, 1m fills 3."
 )
@@ -722,7 +751,8 @@ def memory(groups, size, name):
         "normal": mid(normal_use, aging),
         "build": max(builds, default=None),
         "aging": mid(phase_peak("stream"), aging),
-        "anonymous": max((mid(phase_peak(p, "anon_kib"), runs) for p, runs in (("load", write), ("load", aging), ("stream", aging)) if runs), default=None),
+        "save_end": max((mid(phase_peak(p), runs) for p in ("save", "end") for runs in (write, aging) if runs), default=None),
+        "anonymous": max((mid(phase_peak(p, "anon_kib"), runs) for p in PHASES for runs in (write, aging) if runs), default=None),
         "kept": mid(lambda r: kept(r) / 2**20, aging or write),
     }
 
@@ -730,15 +760,15 @@ def memory(groups, size, name):
 def memory_table(groups, size, names, gone):
     print(f"### Memory at {size} (MiB, medians; its anonymous memory and its own mapped file pages, without the driver's share)\n")
     print(
-        "| candidate | normal use after aging | build peak | aging peak | live rebuild (calculated: normal use + build peak) "
-        "| highest of the three measured | of it anonymous: the highest anonymous figure | vectors the caller must keep, not in the columns before |\n|---|---|---|---|---|---|---|---|"
+        "| candidate | normal use after aging | build peak | aging peak | save and end peak | live rebuild (calculated: normal use + build peak) "
+        "| highest of the four measured | of it anonymous: the highest anonymous figure | vectors the caller must keep, not in the columns before |\n|---|---|---|---|---|---|---|---|---|"
     )
     for n in names:
         m = memory(groups, size, n)
         if m["build"] is None:
             continue
         whole = m["normal"] is not None
-        values = [m["normal"], m["build"], m["aging"], m["normal"] + m["build"] if whole else None, max(m["normal"], m["build"], m["aging"]) if whole else None, m["anonymous"], m["kept"]]
+        values = [m["normal"], m["build"], m["aging"], m["save_end"], m["normal"] + m["build"] if whole else None, max(m["normal"], m["build"], m["aging"], m["save_end"]) if whole else None, m["anonymous"], m["kept"]]
         print(f"| {marked(n, gone)} | " + " | ".join("not measured" if v is None else f"{v:.0f}" for v in values) + " |")
     print()
 
@@ -784,7 +814,7 @@ def order_parts(groups, size, names):
             "search": {test: median(x) for test, x in searches.items()},
             "cpu": {test: f[test]["CPU"] for test in f},
             "unfinished": [test for test in f if f[test]["unfinished"]],
-            "peak": max(m["normal"], m["build"], m["aging"]),
+            "peak": max(m["normal"], m["build"], m["aging"], m["save_end"]),
             "kept": m["kept"],
             "missed": ", ".join(missed) or "none",
         }

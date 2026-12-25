@@ -27,16 +27,17 @@ def row(search_ms=1.0, cpu=1.0, mib=1000, meets=True, kept_mib=0, saves=True, ma
     peak = {"anon_kib": kib, "file_kib": mapped, "total_kib": kib + mapped}
     return {
         "result_version": 3, "setting": 64,
-        "equal_recall_end": {"target_met": True, "used": {"p50_us": 400}, "hi": {"p50_us": 400}, "p50_us_at_target": 400 * at_target},
+        "equal_recall_end": {"target_met": True, "used": {"p50_us": 400}, "hi": {"p50_us": 400}, "p50_us_at_target": search_ms * 1000 * at_target},
+        "open_s": None, "load_cpu_s": 3.0, "live_files": {"end_bytes": None, "peak_bytes_sampled": None, "reason": "no file seen"},
+        "cpu": {"sampler_thread_s": 0.5, "idle_polls_s": 0.25, "idle_polls_taken_out": True},
         "load_flush_s": None, "disk_io": {k: {"write_bytes": 3_000_000, "cancelled_write_bytes": 1_000_000} for k in ("load", "save", "stream", "save_end")},
-        "pool_pages": {"resident_kib_start": 10, "resident_kib_end": 10},
         "cgroup_stream": {k: {"cpu_stat": {"throttled_usec": v}} for k, v in (("start", 1_000_000), ("end", 3_500_000))}, "checkpoints": [tenth] * 10, "search_by_tenth": [{"sched_p50_us": search_ms * 1000}] * 10,
         "search": op, "add": op, "update": op, "delete": op, "load_s": 10.0, "cpu_s_per_1000_ops": cpu, "aborted_at_op": 0, "ops_done": 9, "ops": 9,
         "meets_limits": meets, "target_met": True, "probe_not_found": 0, "probe_checked": 1, "late_probe_not_found": 0, "late_probe_checked": 1,
         "vectors_caller_must_keep_bytes_end": kept_mib * 2**20, "size_after_load": 5_000_000 if saves else 0, "size_end": 6_000_000 if saves else 0,
         "maintain": {"drain": {"complete": True, "wall_s": 0, "cpu_s": 0}, "full_cleanups": 0},
         "mem": {
-            "driver_before_open": {"rss_anon_kib": 100, "rss_file_kib": 50}, "library_peak_load": peak, "library_peak_save_and_tune": peak, "library_peak_stream": peak,
+            "driver_before_open": {"rss_anon_kib": 100, "rss_file_kib": 50}, **{f"library_peak_{p}": peak for p in ("load", "save", "tune", "stream", "end")},
             "library_end_anon_trimmed_kib": kib, "library_end": peak, "library_end_trimmed": peak,
         },
     }  # fmt: skip
@@ -220,14 +221,10 @@ def test_mapped_files_count_and_are_named():
     out = say(cases)
     places = part(out, "### Places in the database test from 100k")
     show("mapped files", part(out, "### Memory at 100k") + places)
-    assert "| qdrant | 1000 | 1000 | 1000 | 2000 | 1000 | 100 | 0 |" in out, part(out, "### Memory at 100k")
+    assert "| qdrant | 1000 | 1000 | 1000 | 1000 | 2000 | 1000 | 100 | 0 |" in out, part(out, "### Memory at 100k")
     assert "**Places: faiss, tiervec, vsag, diskann3.**" in places, places
     # only those that would go in or out are named, not those that would only change places
     assert "**Decided in the database test under equal memory: diskann3, qdrant, vsag.**" in places, places
-    # a run whose pool was not resident is flagged
-    cold = row()
-    cold["mem"]["pool_populated"] = False
-    assert "the pool rows were not made resident" in say({("faiss", "100k"): {"write": cold, "aging": row()}})
     # without mapped files nobody is named
     plain = say({("tiervec", "100k"): both(mib=500), ("faiss", "100k"): both(mib=300)})
     assert "Decided in the database test under equal memory" not in plain
@@ -259,7 +256,7 @@ def test_memory_and_save():
     cases = {("tiervec", "100k"): both(mib=500), ("diskann3", "100k"): both(mib=300, saves=False)}
     out = say(cases)
     show("memory, save, and open", part(out, "### Memory at 100k") + part(out, "### Save and open at 100k"))
-    assert "| tiervec | 500 | 500 | 500 | 1000 | 500 | 500 | 0 |" in out
+    assert "| tiervec | 500 | 500 | 500 | 500 | 1000 | 500 | 500 | 0 |" in out
     assert "| tiervec | 1.5 | 5.0 | 6.0 | measured in the database test |" in out
     assert "| diskann3 | cannot save | cannot save | cannot save | cannot save |" in out
 
@@ -454,6 +451,21 @@ def test_warm_reads_a_range_and_says_what_is_in_memory():
         assert done.returncode == 0 and "1.0000 of it in memory" in done.stdout, done
         assert run("check", f"{f}:0:all").returncode == 0
         assert "ends before row" in run("check", f"{f}:900:200").stderr
+
+
+def test_new_rows_and_the_pool_at_the_end():
+    out = say({("faiss", "100k"): both()})
+    assert "| open (s), not in the load time | none |" in out and "| CPU over the build (s) | 3.0" in out
+    assert "| files of its own while it ran, at their peak (MB) | none |" in out
+    assert "left memory during the run" not in out
+
+
+def test_claims_add_what_the_driver_holds():
+    text = (HERE / "run_ab.sh").read_text()
+    function = re.search(r"^claim_gb\(\) \{.*?^\}$", text, re.M | re.S).group(0)
+    script = f"set -a; . {HERE}/config.env; set +a\n{function}\nclaim_gb faiss 100k write; claim_gb rabitq 100k aging; claim_gb tiervec 1m write; claim_gb rabitq 1m aginglong"
+    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True).stdout.split("\n")
+    assert out[:4] == ["6 2.5", "7 4.5", "15 5", "25 16"], out
 
 
 def test_memory_kill():

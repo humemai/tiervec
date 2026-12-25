@@ -342,6 +342,11 @@ timed() { # line name params threads seed mix n ops pool queries truth : a count
     LABEL="$OUT" run_one "$@" "$R/result.jsonl" --cpus "$allowed" "${EXTRA[@]}" 9>&- || rc=$?
     trap '' TERM # from here to the verdict, what is started ignores the stop too: a late one must not empty a reading
     b="$(snap)"; held "after the run"; kill "$mon" 2> /dev/null || true; wait "$mon" 2> /dev/null || true
+    # the rows that a main run reads must still be in memory at its end: a row that was not there was read from disk inside a timed add
+    if [ -n "${SPAN:-}" ]; then
+        local state=stayed; warmth check "$SPAN" > "$R/pool-end.txt" 2>&1 || state=LEFT
+        echo "pool rows at the end of the run: $state memory ($(tail -n 1 "$R/pool-end.txt"))" >> "$R/env.txt"
+    fi
     echo "other cores during the run: mean $(other_cores "$a" "$b"), loadavg after $(cat /proc/loadavg)" >> "$R/env.txt"
     echo "driver exit $rc; memory.events: $(tr '\n' ' ' < "$cg/memory.events" 2> /dev/null)" >> "$R/env.txt"
     # the run's own limit reached (oom) and a process killed for it (oom_kill): the library's own failure. A kill because the host ran out of memory
@@ -355,8 +360,13 @@ timed() { # line name params threads seed mix n ops pool queries truth : a count
     ! deleted_back "$R/result.jsonl" || { echo "a deleted row came back" > "$R/RAN"; fail "$s: a deleted row came back"; }
     echo "result" > "$R/RAN"
 }
+# a truth file that is there is kept (its bytes do not change with the driver): only its tuning answers are made, after the driver checked its header
 gen() { # pool queries n ops mix seed out extra...
     local p="$1" qf="$2" n="$3" ops="$4" mix="$5" seed="$6" o="$7"; shift 7
+    if [ -s "$o" ]; then
+        "$D" gen --tune-only 1 --pool "$p" --queries "$qf" --n "$n" ${ops:+--ops "$ops"} --mix "$mix" --metric cos --seed "$seed" --out "$o" "$@" >> "$R/console.txt" 2>&1
+        return
+    fi
     rm -f "$o.tmp.tune"
     # gen writes the tuning queries' answers beside its file, as <file>.tune: both move into place, the truth file last
     "$D" gen --pool "$p" --queries "$qf" --n "$n" ${ops:+--ops "$ops"} --mix "$mix" --metric cos --seed "$seed" --out "$o.tmp" "$@" >> "$R/console.txt" 2>&1 &&
@@ -386,6 +396,12 @@ room_rows() {
     done
 }
 type_word() { if [ "$1" = p ]; then echo performance; else echo efficiency; fi; }
+# the memory_gb and expect_gb of a run: the test's figures, and what the driver holds for this library (config.env, BLOCK_ and KEPT_)
+claim_gb() { # library size test(write|aging|aginglong)
+    local m="MEM_${2}_${3%long}" x="EXPECT_${2}_${3%long}" add
+    if [ "$1" = rabitq ]; then add="KEPT_${2}_$3"; echo "$((${!m} + ${!add})) $(awk -v a="${!x}" -v b="${!add}" 'BEGIN{print a+b}')"
+    else add="BLOCK_$2"; echo "$((${!m} + ${!add})) ${!x}"; fi
+}
 host_of() { local v="HOST_$1"; echo "${!v}"; } # size
 check_settings() { uv run --no-project python -I -B "$HERE/pick.py" check settings.tsv >> "$R/console.txt" 2>&1 || { tail -n 3 "$R/console.txt"; refuse "settings.tsv is refused" 2; }; }
 
@@ -426,7 +442,8 @@ case "$KIND_OF_OUT" in
         mkdir -p "$TREE/versions"
         unpack "$TREE/frozen" "$DRIVER_SHA:research"
         a_=research/752-core-bakeoff
-        git -C "$SRC" ls-tree "$DRIVER_SHA" "$a_/src" "$a_/include" "$a_/Cargo.toml" "$a_/Cargo.lock" "$a_/rust-toolchain.toml" research/stream-common | sha256sum | cut -c1-16 > "$TREE/KEY"
+        have "$TRUTH_SHA"
+        git -C "$SRC" ls-tree "$TRUTH_SHA" "$a_/src" "$a_/include" "$a_/Cargo.toml" "$a_/Cargo.lock" "$a_/rust-toolchain.toml" research/stream-common | sha256sum | cut -c1-16 > "$TREE/KEY"
         date -Is > "$TREE/BUILT_HERE"
         crate "$FROZEN" || { tail -n 30 "$R/build.log"; fail "build of the driver"; }
         for s in "${VERSIONS[@]}"; do
@@ -617,16 +634,18 @@ case "$KIND_OF_OUT" in
     truth-dev-aging)
         [ -x "$D" ] || refuse "run OUT=build first"
         mkdir -p "$TRUTHS"
-        aging_pool "$POOL_DEV" "$TUNE_N" "$AGING_OPS_100k" "$TUNE_SEED" "$SETTLE_100k" "$AGING_DEV.bin" || fail "aging pool"
+        [ -s "$AGING_DEV.bin" ] || aging_pool "$POOL_DEV" "$TUNE_N" "$AGING_OPS_100k" "$TUNE_SEED" "$SETTLE_100k" "$AGING_DEV.bin" || fail "aging pool"
         gen "$AGING_DEV.bin" "$QUERIES_SOURCE" "$TUNE_N" "$AGING_OPS_100k" aging "$TUNE_SEED" "$TRUTH_DEV_AGING" --settle-ops "$SETTLE_100k" "${DEV_RANGES[@]}" || fail "truth of the aging stream" ;;
     truth-aging-* | truth-aginglong-*)
         [ -x "$D" ] && data_checked || refuse "run OUT=build and OUT=data first"
         size_vars "${OUT##*-}"
         [[ "$OUT" != truth-aginglong-* ]] || long_stream "${OUT##*-}"
         mkdir -p "$TRUTHS"
-        aging_pool "$POOL_SOURCE" "$N" "$AGING_OPS" "$SEED" "$SETTLE" "$AGING_POOL" --first-row "$NEW_START" || fail "aging pool"
-        took="$(grep -o '"ordered":[0-9]*' "$R/console.txt" | tail -n 1 | cut -d: -f2)"
-        [ -n "$took" ] && [ "$took" -le "$NEW_ROWS" ] || { rm -f "${AGING_POOL:?}"; fail "the aging stream takes ${took:-?} rows, NEW_ROWS is $NEW_ROWS"; }
+        if [ ! -s "$AGING_POOL" ]; then
+            aging_pool "$POOL_SOURCE" "$N" "$AGING_OPS" "$SEED" "$SETTLE" "$AGING_POOL" --first-row "$NEW_START" || fail "aging pool"
+            took="$(grep -o '"ordered":[0-9]*' "$R/console.txt" | tail -n 1 | cut -d: -f2)"
+            [ -n "$took" ] && [ "$took" -le "$NEW_ROWS" ] || { rm -f "${AGING_POOL:?}"; fail "the aging stream takes ${took:-?} rows, NEW_ROWS is $NEW_ROWS"; }
+        fi
         gen "$AGING_POOL" "$QUERIES_SOURCE" "$N" "$AGING_OPS" aging "$SEED" "$TRUTH_AGING" --settle-ops "$SETTLE" "${MAIN_RANGES[@]}" || fail "truth of the aging stream" ;;
     truth-*)
         [ -x "$D" ] && data_checked || refuse "run OUT=build and OUT=data first"
@@ -666,7 +685,8 @@ case "$KIND_OF_OUT" in
         EXTRA=("${DEV_RANGES[@]}")
         # shellcheck disable=SC2154 # from config.env
         SET_CORE="${SET_CORE:-$(core_of "${SETLIB[$s]}")}"
-        claim "$TUNE_CPU" "$SET_CORE" "$MEM_100k_write" "$EXPECT_100k_write"
+        read -r mem expect <<< "$(claim_gb "${SETLIB[$s]}" 100k write)"
+        claim "$TUNE_CPU" "$SET_CORE" "$mem" "$expect"
         timed "$(setting_line "$s" "$SET_CORE")" "$l" "${SETTING[$s]}" "${THREADS_OF[$s]:-$TUNE_THREADS}" "$TUNE_SEED" write "$TUNE_N" "$TUNE_OPS" "$POOL_DEV" "$QUERIES_SOURCE" "$TRUTH_DEV" ;;
     setting-aging)
         s="$SET_NAME"
@@ -678,7 +698,8 @@ case "$KIND_OF_OUT" in
         [ -s "$TRUTH_DEV_AGING" ] && [ -s "$TRUTH_DEV_AGING.tune" ] && [ -s "$AGING_DEV.bin" ] || refuse "run OUT=truth-dev-aging first"
         [ "$HOST_LABEL" = "$PICK_HOST" ] || refuse "the settings step runs on $PICK_HOST"
         EXTRA=("${DEV_RANGES[@]}")
-        claim "$TUNE_CPU" "$SET_CORE" "$MEM_100k_aging" "$EXPECT_100k_aging"
+        read -r mem expect <<< "$(claim_gb "${SETLIB[$s]}" 100k aging)"
+        claim "$TUNE_CPU" "$SET_CORE" "$mem" "$expect"
         timed "$(setting_aging_line "$s" "$SET_CORE")" "$l" "${SETTING[$s]}" "${THREADS_OF[$s]:-$TUNE_THREADS}" "$TUNE_SEED" aging "$TUNE_N" "$AGING_OPS_100k" "$AGING_DEV.bin" "$QUERIES_SOURCE" "$TRUTH_DEV_AGING" ;;
     pick)
         ! { main_runs && [ -s "$R/picked.tsv" ]; } || refuse "main runs exist: the picked settings and versions do not move"
@@ -766,7 +787,8 @@ case "$KIND_OF_OUT" in
         if ! picked_is_current && [ "$HOST_LABEL" = "$PICK_HOST" ]; then
             for core in p e; do
                 v="SETTING_LANES_$core"; lanes="${!v}"
-                echo "claim of each: cpu $TUNE_CPU, core_type $(type_word "$core"), memory_gb $MEM_100k_write, expect_gb $EXPECT_100k_write"
+                read -r mem expect <<< "$(claim_gb faiss 100k write)"; read -r kmem kexpect <<< "$(claim_gb rabitq 100k write)"
+                echo "claim of each: cpu $TUNE_CPU, core_type $(type_word "$core"), memory_gb $mem, expect_gb $expect; of a rabitq run memory_gb $kmem, expect_gb $kexpect"
                 for s in "${SECOND[@]}"; do [ "$(core_of "${SETLIB[$s]}")" != "$core" ] || echo "${SETLIB[$s]} $s"; done | LC_ALL=C sort |
                     awk '{n[$1]++; row[NR] = $1 " " n[$1] " " $2} END {for (i = 1; i <= NR; i++) {split(row[i], a, " "); printf "%.6f %s %s-write\n", (a[2] - 0.5) / n[a[1]], a[1], a[3]}}' |
                     LC_ALL=C sort | awk -v lanes="$lanes" -v core="$core" 'BEGIN {print "second settings pass, before pick, on " (core == "p" ? "performance" : "efficiency") " cores, " lanes " at a time, in this order (est_hours 0.2 a run):"} {printf "%s%s", (NR % lanes == 1 ? "  " : " "), $3; if (NR % lanes == 0) print ""} END {if (NR % lanes) print ""}'
@@ -796,8 +818,9 @@ case "$KIND_OF_OUT" in
             for n in "${base[@]}"; do [[ "$what" == 1m-* && "$dropped" == *" $n "* ]] || names+=("$n"); done
             [ "$what" != 1m-write ] || args+=(--first "$(IFS=,; echo "${extra[*]}")")
             [[ "$what" != 1m-* ]] || args+=(--use "$(IFS=,; echo "${use[*]}")")
-            size="${what%-*}"; mix="${what#*-}"; m="MEM_${size}_$mix"; x="EXPECT_${size}_$mix"
-            echo "claim of each run of $what: cpu $CLAIM_CPU, core_type $(type_word "$core"), memory_gb ${!m}, expect_gb ${!x}"
+            size="${what%-*}"; mix="${what#*-}"
+            read -r mem expect <<< "$(claim_gb faiss "$size" "$mix")"; read -r kmem kexpect <<< "$(claim_gb rabitq "$size" "$mix")"
+            echo "claim of each run of $what: cpu $CLAIM_CPU, core_type $(type_word "$core"), memory_gb $mem, expect_gb $expect; of a rabitq run memory_gb $kmem, expect_gb $kexpect"
             tm="MEM_truth_$size"; tx="EXPECT_truth_$size"; [ "$mix" != aging ] || { tm="MEM_truth_aging_$size"; tx="EXPECT_truth_aging_$size"; }
             echo "claim of $([ "$mix" = aging ] && echo "truth-aging-$size" || echo "truth-$size"): cpu 4, memory_gb ${!tm}, expect_gb ${!tx}"
             wm="MEM_warm_$size"; wx="EXPECT_warm_$size"
@@ -851,8 +874,9 @@ case "$KIND_OF_OUT" in
         fi
         data_checked && [ -s "$t" ] && [ -s "$t.tune" ] && [ -s "$p" ] || refuse "no truth file: run OUT=truth-$size, OUT=truth-aging-$size, or OUT=truth-aginglong-$size"
         if [ "$mix" = write ]; then span="$p:$NEW_START:$(truth_rows "$t")"; else span="$p:0:all"; fi
-        v="MEM_${size}_${mix%long}"; w="EXPECT_${size}_${mix%long}" # the long aging run claims what the aging run does
-        claim "$CLAIM_CPU" "$core" "${!v}" "${!w}"
+        read -r mem expect <<< "$(claim_gb "${LIB[$s]:-tiervec}" "$size" "$mix")" # the long aging run claims what the aging run does, and rabitq's more rows
+        claim "$CLAIM_CPU" "$core" "$mem" "$expect"
+        SPAN="$span"
         warmth check "$span" >> "$R/console.txt" 2>&1 || refuse "the pool rows of this run are not in memory ($(tail -n 1 "$R/console.txt")): run OUT=warm"
         timed "${LINE[$s]} $(sizes "$size" "$mix")" "$s" "${PARAMS[$s]}" "${THREADS_OF[$s]:-$THREADS}" "$SEED" "${mix%long}" "$N" "$ops" "$p" "$QUERIES_SOURCE" "$t" ;;
 esac

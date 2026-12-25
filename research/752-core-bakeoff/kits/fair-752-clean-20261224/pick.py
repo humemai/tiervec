@@ -140,7 +140,7 @@ def measures(r):
         ("add p50", paced("add"), True),
         ("update p50", paced("update"), True),
         ("CPU", r["cpu_s_per_1000_ops"], False),
-        ("own memory", max(r["mem"][f"library_peak_{p}"][MEMORY] for p in ("load", "save_and_tune", "stream")) / 1024, False),
+        ("own memory", max(r["mem"][f"library_peak_{p}"][MEMORY] for p in ("load", "save", "stream", "end")) / 1024, False),
         ("disk", r["size_end"] / 1e6 if r["size_end"] else None, False),  # 0: the index cannot be saved
         ("build time", r["load_s"], False),
     ]
@@ -262,7 +262,7 @@ def merged(runs):
     for kind in ("add", "update"):
         if out[kind]["n"]:
             out[kind]["sched_p50_us"] = mid(lambda r: r[kind]["sched_p50_us"])
-    for phase in ("load", "save_and_tune", "stream"):
+    for phase in ("load", "save", "stream", "end"):
         for key in ("total_kib", "anon_kib"):
             out["mem"][f"library_peak_{phase}"][key] = mid(lambda r: r["mem"][f"library_peak_{phase}"][key])
     out["size_end"] = mid(lambda r: r["size_end"])

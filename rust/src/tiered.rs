@@ -1525,10 +1525,22 @@ impl TieredIndex {
     ) -> Result<Built, Error> {
         let seg = &base.segment;
         let mut b = match packed_params(&params) {
-            Some(p) => {
-                GraphBuilder::from_segment_packed(self.dim, self.metric, self.kernel, &p, seg)?
-            }
-            None => GraphBuilder::from_segment(self.dim, self.metric, self.kernel, &params, seg)?,
+            Some(p) => GraphBuilder::from_segment_packed(
+                self.dim,
+                self.metric,
+                self.kernel,
+                &p,
+                seg,
+                others.len(),
+            )?,
+            None => GraphBuilder::from_segment(
+                self.dim,
+                self.metric,
+                self.kernel,
+                &params,
+                seg,
+                others.len(),
+            )?,
         };
         let removed = seen.iter().map(|b| b.count_ones() as usize).sum();
         let carried = Carried::over(seg.info(), removed, others.len());

@@ -460,6 +460,8 @@ fn capabilities_of(a: &Adapter) -> serde_json::Value {
     }
     c["list_cpu_features"] = own.into();
     c["search_beside_write"] = searches_beside(a).into();
+    // the C boundary of this crate takes an effort of 1 or more only
+    c["effort_auto"] = false.into();
     c["maintain"] = true.into();
     c["maintain_concurrent"] = true.into();
     c["list_note"] = "newest-list: new and changed rows sit in an exact float32 list (500 by default), moved into the library by bk_maintain or, when the list is full, one row by the writer; a search merges exact list distances with the library's own".into();
@@ -472,8 +474,11 @@ impl Backend for Newest {
     fn capabilities() -> serde_json::Value {
         match inner_adapter() {
             Ok(a) => capabilities_of(a),
-            // the driver refuses this, and bk_open says why
-            Err(e) => serde_json::json!({ "name": "newest-list", "error": e }),
+            // a loader refuses this before it calls bk_open, so the reason is also written out here
+            Err(e) => {
+                eprintln!("newest-list: {e}");
+                serde_json::json!({ "name": "newest-list", "error": e })
+            }
         }
     }
 

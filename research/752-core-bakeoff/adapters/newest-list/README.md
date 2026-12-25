@@ -67,7 +67,7 @@ cargo build --release --locked --features filtered,by-source      # for FAISS
 bash wrap.sh target/release/libbk_newest_list.so ../faiss/build/libbk_faiss.so /some/dir/libbk_faiss_list.so
 ```
 
-The features must match the functions the inner adapter exports (an exported symbol cannot depend on a file); a mismatch is reported by
-`bk_open`. Params: `list_limit`, `list_keep`; all other keys go to the inner adapter. `effort` reaches it as a whole number.
+The features must match the functions the inner adapter exports (an exported symbol cannot depend on a file); a mismatch is written to
+stderr when the library is loaded. Params: `list_limit`, `list_keep`; all other keys go to the inner adapter. `effort` reaches it as a whole number.
 
 `test.sh` builds everything and runs the tests of this folder and the driver's conformance checks over FAISS and diskann3-store inside.

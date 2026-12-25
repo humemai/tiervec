@@ -133,7 +133,8 @@ impl List {
             }
             let v = self.vector(slot);
             let d = if self.cosine {
-                1.0 - sum(q, v, |a, b| a * b) * q_scale * row.scale
+                // scaled before the product, which cannot overflow then
+                1.0 - sum(q, v, |a, b| (a * q_scale) * (b * row.scale))
             } else {
                 sum(q, v, |a, b| (a - b) * (a - b))
             };

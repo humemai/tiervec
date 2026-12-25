@@ -15,7 +15,7 @@ name = "bk_newest_list"
 crate-type = ["cdylib"]
 
 # Exported symbols cannot depend on the library inside, so the optional functions of include/bakeoff.h are features: build with those
-# that the inner adapter has (wrap.sh checks that the two agree).
+# that the inner adapter has (checked when the pair is loaded).
 [features]
 filtered = []
 by-source = []

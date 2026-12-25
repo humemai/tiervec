@@ -124,10 +124,10 @@ for r in (1, 2, 3):
         lines += round_lines + ([[f"{e}-{mix}-{core}-r1"] for e in once] if r == 1 else [])
 # the leftovers are paired inside their mix: the two streams of a pair are the same length
 lines += [o[i:i + 2] for o in odd.values() for i in range(0, len(o), 2)] if pair else [[f"{e}-{m}-{core}-r1"] for e in once for m in mixes] + [flat[i:i + lanes] for i in range(0, len(flat), lanes)]
-if not engines:
+if not engines and not once:
     sys.exit("RUN_ENGINES is empty")
 for single in [line[0] for line in lines if pair and len(line) == 1 and line[0].rsplit("-", 3)[0] not in once]:
-    print(f"# {single} has no partner: start it with KIT_PARTNER=<a counted label of this order and the same mix>, and that label with KIT_FILLER=1 KIT_PARTNER={single}")
+    print(f"# {single} has no partner: start it with KIT_PARTNER=<a counted label of this order and the same mix, not one of ONCE>, and that label with KIT_FILLER=1 KIT_PARTNER={single}")
 for line in lines:
     print(*line)
 ' "$RUN_ENGINES" "$MIXES" "${CORE:-p}" "$PAIR" "$LANES" "${ONCE:-}" > "$R/order.body" || { say "no order: see the message above"; exit 3; }
@@ -260,6 +260,7 @@ PY
         order="$HERE/results/order/order-${BASH_REMATCH[3]}.txt"
         partner="${KIT_PARTNER:-$([ ! -f "$order" ] || awk -v me="$OUT" '!/^#/ && NF == 2 && ($1 == me || $2 == me) { print ($1 == me ? $2 : $1); exit }' "$order")}"
         [ -n "$partner" ] || { say "no partner for $OUT: run the label order first, or set KIT_PARTNER"; exit 4; }
+        [[ " ${ONCE:-} " != *" ${partner%-*-*-r*} "* ]] || { say "$partner runs alone (ONCE) and cannot be a partner"; exit 4; }
         pair=(--pair "$WORK/pair/$(printf '%s\n' "$OUT" "$partner" | sort | paste -sd+)" --me "$OUT" --partner "$partner")
     fi
     # the same rule for every engine: a run whose package was throttled by heat for more than 1% of its measured time is not counted

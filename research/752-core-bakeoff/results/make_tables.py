@@ -279,7 +279,7 @@ def row(run, test):
     if r is None:
         return head + ["-"] * (width - len(head) - 1) + [state]
     mem = r["mem"]
-    mapped = mem["peak_stream"]["file_kib"] - mem["pool_mapping_rss_kib"]
+    mapped = mem["peak_stream"]["file_kib"] - mem.get("pool_mapping_rss_kib", 0)
     cells = head + [
         effort(r),
         f"{r['recall_min']:.3f}",

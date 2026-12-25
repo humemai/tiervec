@@ -659,7 +659,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     unsafe { std::env::set_var("TMPDIR", &live) };
     // what the driver's own setup freed goes back first, so that the adapter does not fill it unseen
     memstat::trim_heap();
-    // the driver's own peak up to here, the pool's populated pages included: what the job holds at least before any library
+    // the driver's own peak up to here: what the job holds at least before any library
     let driver_peak = status("VmHWM:");
     memstat::reset_hwm();
     let base = memstat::now();
@@ -691,9 +691,9 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     // disk writes are read around each phase. The driver itself writes no file inside a window: what it prints is printed after the
     // reading, and the saved index that it removes is removed between two readings (its cancelled bytes are counted apart).
     let io0 = DiskIo::read();
-    let (load_cpu0, load_sampler0) = (cpu_s(), sampler.cpu_s());
     let t_open = Instant::now();
     let idx = Arc::new(adapter.open(dim as u32, metric, &pj.to_string(), threads)?);
+    let (load_cpu0, load_sampler0) = (cpu_s(), sampler.cpu_s());
     let open_s = t_open.elapsed().as_secs_f64();
     let t0 = Instant::now();
     idx.build(&ids0, &pool.block()[..n * dim])?;
@@ -1005,6 +1005,9 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let c0 = driver_clock.s();
     let dead_at_stream_end = as_json(&idx.stats()?)["dead_rows"].clone();
     untimed_cpu += (driver_clock.s() - c0).max(0.0);
+    // no new call starts, and one that is running ends first: what it has used so far would else count as idle polling
+    maint.hold(true);
+    let (before_drain_s, before_drain_ended) = maint.wait_quiet(max_drain);
     // read right before the drain starts its own reading: maintenance that runs beside bk_stats is counted, the driver's own call is not
     let stream_cpu = cpu_s() - cpu0;
     let sampler_cpu = (sampler.cpu_s() - sampler0 - sampler_in_blocks).max(0.0);
@@ -1159,7 +1162,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             "library_peak_stream": library(peak_stream, base_after_load), "library_peak_end": library(peak_end, base_after_load),
             "hwm_ge_sampled": {"load": hwm_ge_sampled[0], "save": hwm_ge_sampled[1], "tune": hwm_ge_sampled[2], "stream": hwm_ge_sampled[3], "end": hwm_ge_sampled[4]},
             "library_end_anon_kib": end.anon_kib.saturating_sub(base.anon_kib), "library_end_anon_trimmed_kib": end_trimmed.anon_kib.saturating_sub(base.anon_kib),
-            "pool_populated": true, "driver_load_block_kib": if caps.borrows_vectors { 0 } else { block_kib },
+            "driver_load_block_kib": if caps.borrows_vectors { 0 } else { block_kib },
             "driver_kept_rows_kib": if caps.borrows_vectors { block_kib } else { 0 },
             "library_end": library_end, "library_end_trimmed": library_end_trimmed,
             "peak_load": raw(peak_load), "peak_save": raw(peak_save), "peak_tune": raw(peak_tune),
@@ -1182,7 +1185,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         "sweep": sweep, "checkpoints": ck, "adapter_stats_load": stats_load, "adapter_stats_end": stats_end,
         "maintain": {"mode": if caps.maintain_concurrent {"thread"} else if caps.maintain {"inline"} else {"none"}, "calls_with_work": maint.calls(), "busy_ms": maint.busy_ms(), "cpu_s": maint.cpu_s(), "longest_call_ms": maint.longest_call_ms(),
             "idle_polls": maint.idle_polls(), "idle_poll_cpu_s": maint.idle_cpu_s(), "thread_cpu_s": maint_thread_cpu_s,
-            "drain": {"wall_s": drain.wall_s, "cpu_s": drain.cpu_s, "calls_with_work": drain.calls_with_work, "complete": drain.complete},
+            "drain": {"wait_before_s": before_drain_s, "wait_before_ended": before_drain_ended, "wall_s": drain.wall_s, "cpu_s": drain.cpu_s, "calls_with_work": drain.calls_with_work, "complete": drain.complete},
             "full_cleanups": full("full_cleanups"), "full_cleanup_ms": full("full_cleanup_ms"), "full_cleanup_cpu_ms": full("full_cleanup_cpu_ms"),
             "error": maint_failed},
         "search_by_tenth": by_tenth, "search": sj, "add": aj, "update": uj, "delete": dj,

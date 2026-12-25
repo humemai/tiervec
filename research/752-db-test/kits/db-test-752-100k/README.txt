@@ -5,7 +5,7 @@ Engines: none (no vector index, the baseline), tiervec-own-grow (tiervec's own w
 Claim 2 cores of one type and the memory of the library test. A run stays in its job's own control group. No expected CPU count.
 An aging run is 810,000 operations at 300 a second: 45 minutes of stream plus builds.
 engines.tsv (name, params, threads; tabs) holds each engine's settings: the library test's picks, written and checked by ../../picks.py (build, smoke, and every timed run stop on a difference). tiervec is built from ONEGRAPH_SHA (the -grow engines). With SEGTWO_SHA set in config.env (empty: off) a second commit is built beside it, and tiervec-own-segtwo and tiervec-common-segtwo (sealed segments) run too. Every result line names the tiervec commit.
-bash ./prepare.sh runs build, data, and smoke one after the other (claim the largest of the three, 12 GB).
+bash prepare.sh DEST (from a checkout) installs this folder at DEST and prints the claim of every label; it builds and runs nothing.
 Data: rows from 5,000,000 of the 10M prefix, scored queries 3000 to 3999, effort queries 500 to 1499, 1,000 queries at every checkpoint. The smoke stays in the first 1,000,000 rows.
 Claims: 5 GB for every run and the smoke, 8 GB for data; 12 GB for build. Disk under WORK: about 10 GB.
 Reads: every run asks the kernel for the pool rows of the next 60 s of its own streams and reads a row before the operation's clock. A run with an operation that started late because its read came from disk is not counted (exit 5, result.refused-<time>.jsonl).

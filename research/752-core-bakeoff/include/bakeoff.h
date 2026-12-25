@@ -159,6 +159,12 @@ uint32_t bk_abi_version(void);
  *   "add_before_build" bool    optional, default true: false for a library that must train on data first (IVF, PQ); bk_add on an index that never
  *                              had a bk_build is then BK_E_STATE (a search of such an index is still BK_OK with 0 rows). The driver always builds first.
  *   "search_beside_write" bool optional, default false: see "Threads"
+ *   "background_work" bool     optional, default false: the library works on threads of its own outside the calls (Lucene's merge scheduler).
+ *                              `run` then takes only its own thread's CPU out of its untimed work, and after the last operation waits
+ *                              until the process is idle.
+ *   "search_threads_own" bool  optional, default false: bk_search does its work on threads of the library's own, not only the calling one. Beside a
+ *                              running bk_maintain `run` then takes the CPU of the process less the maintenance thread out of its untimed
+ *                              searches, not its own thread's CPU. Only for a library whose bk_maintain does all its work on the calling thread.
  *   "maintain"        bool     bk_maintain does anything
  *   "maintain_concurrent" bool bk_maintain may run on a second thread beside the other calls
  *   "persist"         bool     bk_save and bk_load work

@@ -14,13 +14,17 @@
 //! in place.
 #![allow(non_camel_case_types, clippy::missing_safety_doc)]
 
+#[path = "../../rust-shim/cpu.rs"]
+mod cpu;
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
-use tiervec::{Config, Error, IdFilter, IdVector, Metric, Scratch, SearchParams, TieredIndex};
+use tiervec::{
+    Config, Error, IdFilter, IdVector, Metric, Scratch, SearchParams, TieredIndex, Work,
+};
 
 #[path = "../../rust-shim/tags.rs"]
 mod tags;
@@ -52,10 +56,44 @@ const E_INTERNAL: c_int = -8;
 
 const COMMIT: &str = env!("TIERVEC_COMMIT");
 
+#[repr(C)]
+struct Timespec {
+    s: i64,
+    n: i64,
+}
+unsafe extern "C" {
+    fn clock_gettime(clock: i32, t: *mut Timespec) -> i32;
+    fn pthread_self() -> usize;
+    fn pthread_getcpuclockid(thread: usize, clock: *mut i32) -> i32;
+}
+const CLOCK_PROCESS_CPUTIME_ID: i32 = 2;
+
+fn cpu_us(clock: i32) -> u64 {
+    let mut t = Timespec { s: 0, n: 0 };
+    // SAFETY: room for one timespec
+    if unsafe { clock_gettime(clock, &mut t) } != 0 {
+        return 0;
+    }
+    t.s as u64 * 1_000_000 + t.n as u64 / 1000
+}
+
+fn opener() -> (std::thread::ThreadId, Option<i32>) {
+    let mut clock = 0;
+    // SAFETY: the calling thread, and room for one clock id
+    let ok = unsafe { pthread_getcpuclockid(pthread_self(), &mut clock) } == 0;
+    (std::thread::current().id(), ok.then_some(clock))
+}
+
 pub struct bk_index {
     dim: usize,
     cosine: bool,
     tier: TieredIndex,
+    /// the big merges that `bk_maintain` ran: how many the library had counted at the last one, and their wall and CPU time
+    big_seen: AtomicU64,
+    cleanup_us: AtomicU64,
+    cleanup_cpu_us: AtomicU64,
+    /// the thread that opened the index (the driver's) and its CPU clock
+    opener: (std::thread::ThreadId, Option<i32>),
     live: Mutex<HashSet<u64>>,
     /// for the filtered search
     tags: RwLock<Tags>,
@@ -262,6 +300,10 @@ fn make(
         dim: dim as usize,
         cosine,
         tier,
+        big_seen: AtomicU64::new(0),
+        cleanup_us: AtomicU64::new(0),
+        cleanup_cpu_us: AtomicU64::new(0),
+        opener: opener(),
         touched: AtomicBool::new(load.is_some()),
         live: Mutex::new(live),
         tags: RwLock::new(Tags::default()),
@@ -286,6 +328,8 @@ pub extern "C" fn bk_capabilities() -> *const c_char {
     static CAPS: std::sync::OnceLock<CString> = std::sync::OnceLock::new();
     CAPS.get_or_init(|| {
         let v = serde_json::json!({
+            "cpu_features": cpu::cpu_features(),
+            "library_simd": [tiervec::rabitq_kernel_name()],
             "name": "tiervec", "version": env!("CARGO_PKG_VERSION"), "commit": COMMIT, "license": "Apache-2.0", "language": "rust",
             "metrics": ["l2", "cosine"], "code_widths": [32, 8, 4, 2, 1],
             "code_note": "default: float32 graph, no codes; params graph.sq8=true (8 bit), graph.codes=rabitq1|rabitq2|rabitq4, graph.fp16=true (fp16 vectors), graph.sq8Only=true, mappedDir=<dir> (vectors on disk, mapped)",
@@ -633,7 +677,25 @@ pub unsafe extern "C" fn bk_maintain(
         }
         // SAFETY: writable
         unsafe { *did_work = 0 };
-        match ix.tier.maintain_step() {
+        // three clock reads a step, and the library's counters only after a merge: nothing is added to a timed call
+        let t = std::time::Instant::now();
+        let driver = ix
+            .opener
+            .1
+            .filter(|_| ix.opener.0 != std::thread::current().id());
+        let (p0, o0) = (cpu_us(CLOCK_PROCESS_CPUTIME_ID), driver.map_or(0, cpu_us));
+        let step = ix.tier.maintain_step();
+        if let Ok(Some(Work::Merge)) = step {
+            let cpu = (cpu_us(CLOCK_PROCESS_CPUTIME_ID) - p0)
+                .saturating_sub(driver.map_or(0, cpu_us).saturating_sub(o0));
+            let big = ix.tier.stats().big_merges;
+            if ix.big_seen.swap(big, Ordering::SeqCst) < big {
+                ix.cleanup_us
+                    .fetch_add(t.elapsed().as_micros() as u64, Ordering::SeqCst);
+                ix.cleanup_cpu_us.fetch_add(cpu, Ordering::SeqCst);
+            }
+        }
+        match step {
             Ok(Some(_)) => unsafe { *did_work = 1 },
             Ok(None) | Err(Error::BuildRefused { .. }) | Err(Error::Closed) => {}
             Err(e) => return Err(lib_err(e)),
@@ -660,6 +722,10 @@ pub unsafe extern "C" fn bk_stats(
             sealed * ix.dim as u64 * ix.sealed_full_width + st.tail_size as u64 * ix.dim as u64 * 4;
         let v = serde_json::json!({
             "saved_full_vector_bytes": saved_full,
+            // the big merges are its full cleanups (CPU: the process less the driver's thread during them, an upper bound beside searches);
+            // the dead rows are those that the segments still hold hidden
+            "full_cleanups": st.big_merges, "full_cleanup_ms": ix.cleanup_us.load(Ordering::SeqCst) / 1000,
+            "full_cleanup_cpu_ms": ix.cleanup_cpu_us.load(Ordering::SeqCst) / 1000, "dead_rows": st.floor_entries,
             "bytes_held": st.bytes_held, "live": st.live, "segments": st.segments, "segment_sizes": st.segment_sizes, "tail_size": st.tail_size,
             "seals": st.seals, "merges": st.merges, "big_merges": st.big_merges, "seal_ms": st.seal_millis, "merge_ms": st.merge_millis,
             "max_seal_ms": st.max_seal_millis, "max_merge_ms": st.max_merge_millis, "floor_entries": st.floor_entries, "failures": st.failures,

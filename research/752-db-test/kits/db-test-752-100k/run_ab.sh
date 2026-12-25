@@ -116,8 +116,12 @@ summary)
     : > "$R/summary.md"
     for mix in $MIXES; do
         for c in p e; do
-            files=("$HERE"/results/*-"$mix"-"$c"-r*/result.jsonl)
-            [ -f "${files[0]}" ] || continue
+            # counted runs only: a label without RAN has not passed every check
+            files=()
+            for d in "$HERE"/results/*-"$mix"-"$c"-r*/; do
+                [ ! -f "$d/RAN" ] || files+=("${d}result.jsonl")
+            done
+            [ "${#files[@]}" != 0 ] || continue
             { echo "## $mix, $c cores" && uv run --no-project python "$SRC/summary.py" "${files[@]}" 2>&1; } | tee -a "$R/summary.md"
         done
     done
@@ -149,7 +153,7 @@ def cpus(spec):
 sys.exit(0 if cpus(sys.argv[2]) <= cpus(sys.argv[1]) else 1)
 PY
     fi
-    rm -f "$R/result.jsonl"
+    rm -f "$R/result.jsonl" "$R/throttle.txt" "$R/throttle.tsv" "$R/limits.txt"
     hostname > "$R/HOST"
     { nproc && grep Cpus_allowed_list /proc/self/status && uname -r; } > "$R/env.txt"
     # the job's limits, which every counted run of a table must share

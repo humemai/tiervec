@@ -125,6 +125,8 @@ fn build_under_load(
     let (mut writes, mut found) = (Vec::new(), Vec::new());
     let (mut temps, mut added, mut rng) = (VecDeque::new(), 0u64, 0x2545_F491_4F6C_DD1Du64);
     let (mut pending_max, mut i) = (0u64, 0usize);
+    // the added rows are held to a twentieth of the table: however long a build takes, it stays inside the room an engine was told
+    let most_temps = (live.len() / 20).max(1000);
     let t0 = Instant::now();
     e.start_build()?;
     let mut pace = Pacer::start(rate);
@@ -144,7 +146,7 @@ fn build_under_load(
             }
             _ => {
                 let w = (rng >> 40) % 100;
-                if w >= 80 && !temps.is_empty() {
+                if (w >= 80 || temps.len() >= most_temps && w < 50) && !temps.is_empty() {
                     let id = temps.pop_front().ok_or("no temp row")?;
                     e.write(&[Change::Delete { id }])?;
                 } else if (50..80).contains(&w) {

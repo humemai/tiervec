@@ -28,10 +28,11 @@ case "$(stat -f -c %T "$WORK")" in tmpfs | ramfs) refuse "WORK is in memory ($WO
 export TMPDIR="$WORK/tmp"
 allowed="$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status)"
 cg="/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)"
-[ -n "${KIT_SRC:-}" ] || [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || refuse "config.env: COMMIT is not set (or set KIT_SRC)" 2
-BUILD="$WORK/build-${COMMIT:-local}"; SRC="${KIT_SRC:-$BUILD/src}"
+[ -z "${KIT_SRC:-}" ] || COMMIT=local # a local tree has its own build and truth folders
+[[ "$COMMIT" == local || "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || refuse "config.env: COMMIT is not set (or set KIT_SRC)" 2
+BUILD="$WORK/build-$COMMIT"; SRC="${KIT_SRC:-$BUILD/src}"
 D="$BUILD/target/churn-bench/release/churn-bench"
-TRUTHS="$WORK/truth-${COMMIT:-local}"
+TRUTHS="$WORK/truth-$COMMIT"
 
 # --- the libraries: settings.tsv (KIT_SETTINGS names another file, for a trial; env.txt records it) ---
 declare -A ADAPTER=() PARAMS=() THREADS_OF=() SO_OF=()
@@ -127,7 +128,7 @@ timed() { # line library mix n ops pool truth span : a counted run
     # no deep sleep of the cores while the run is timed: the request holds as long as the file is open
     local sleep_held="not held by the kit (/dev/cpu_dma_latency is not writable)"
     if [ -w /dev/cpu_dma_latency ] && exec 8> /dev/cpu_dma_latency; then printf '0000000a' >&8; sleep_held="wake-up latency held at 10 us"; fi
-    { date -Is; echo "label $OUT commit ${COMMIT:-local} cpus $allowed"; echo "line $line"; echo "light sleep: $sleep_held"
+    { date -Is; echo "label $OUT commit $COMMIT cpus $allowed"; echo "line $line"; echo "light sleep: $sleep_held"
       echo "cpu.max $(cat "$cg/cpu.max" 2> /dev/null || echo unknown), memory.max $(cat "$cg/memory.max" 2> /dev/null || echo unknown)"
       echo "KIT overrides: $(env | grep -o '^KIT_[A-Za-z0-9_]*' | sort | tr '\n' ' ')"; cat /proc/loadavg; grep -E 'MemTotal|MemAvailable' /proc/meminfo
       sha256sum < "$D"; sha256sum < "$(so_of "${ADAPTER[$l]}")"; } > "$R/env.txt"
@@ -254,7 +255,7 @@ case "$OUT" in
         v="MEM_${size}_$mix"; c="CORE_$mix"
         claim "${!v}" "${!c}"
         warmth check "$span" >> "$R/console.txt" 2>&1 || refuse "the rows of this run are not in memory: run OUT=keep-$size beside the runs"
-        line="$l ${PARAMS[$l]} adapter ${ADAPTER[$l]} commit ${COMMIT:-local} size $size n $N ops ${ops:-default} settle $SETTLE rate $RATE seed $SEED threads ${THREADS_OF[$l]} core ${!c:-any} memory_gb ${!v} rows $NEW_START+$NEW_ROWS scored $SCORED_FIRST+$SCORED effort $EFFORT_FIRST+$EFFORT"
+        line="$l ${PARAMS[$l]} adapter ${ADAPTER[$l]} commit $COMMIT size $size n $N ops ${ops:-default} settle $SETTLE rate $RATE seed $SEED threads ${THREADS_OF[$l]} core ${!c:-any} memory_gb ${!v} rows $NEW_START+$NEW_ROWS scored $SCORED_FIRST+$SCORED effort $EFFORT_FIRST+$EFFORT"
         timed "$line" "$l" "$mix" "$N" "$ops" "$pool" "$truth" "$span" ;;
 esac
 echo "KIT PASS $OUT" | tee -a "$R/console.txt"

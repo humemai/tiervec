@@ -32,7 +32,9 @@ so_of() {
         *) cat "$WORK/so/$1" 2> /dev/null || echo "$WORK/so/$1-not-built" ;;
     esac
 }
+# a name is a library, or <library>.<variant> for a step of the fallback (its own line of settings.tsv)
 params_of() { awk -F'\t' -v l="$1" '$1 == l {print $2}' settings.tsv; }
+grid_of() { local v="GRID_${1//-/_}"; echo "${!v:-$EFFORT_GRID}"; }
 
 build() { # library
     local l="$1" src a dir so ad="$1"
@@ -70,12 +72,12 @@ build() { # library
 
 one_run() { # library mix n ops pool truth
     local l="$1" mix="$2" n="$3" ops="$4" pool="$5" truth="$6" w="$WORK/run/$OUT" so rc=0
-    so="$(so_of "$l")"; [ -s "$so" ] || fail "$l is not built: $so"
+    so="$(so_of "${l%%.*}")"; [ -s "$so" ] || fail "$l is not built: $so"
     [ -s "$truth" ] && [ -s "$truth.tune" ] || fail "no truth $truth"
     rm -rf "${w:?}" "$R/result.jsonl"; mkdir -p "$w"
     echo "$l $(params_of "$l") adapter $(sha256sum < "$so" | cut -c1-16) cpus ${HUMEM_HOST_CPUS:-} $(date -Is)" > "$R/env.txt"
     TMPDIR="$w" "$D" run --adapter "$so" --pool "$pool" --queries "$QUERIES" --truth "$truth" --n "$n" ${ops:+--ops "$ops"} --seed "$SEED" --mix "$mix" --metric cos \
-        --threads "$THREADS" --effort-grid "$EFFORT_GRID" --label "$l" --params "$(params_of "$l")" --work "$w" --out "$R/result.jsonl" "${RANGES[@]}" >> "$R/console.txt" 2>&1 || rc=$?
+        --threads "$THREADS" --effort-grid "$(grid_of "${l%%.*}")" --label "$l" --params "$(params_of "$l")" --work "$w" --out "$R/result.jsonl" "${RANGES[@]}" >> "$R/console.txt" 2>&1 || rc=$?
     rm -rf "${w:?}"
     echo "memory_peak $(cat "/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)/memory.peak" 2> /dev/null || echo unknown)" >> "$R/env.txt"
     return "$rc"

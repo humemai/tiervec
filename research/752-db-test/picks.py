@@ -21,13 +21,14 @@ PICKS = {
     "faiss": ("settings.tsv", "faiss-s12", 2),
     "qdrant": ("settings.tsv", "qdrant-s8", 1),
     "diskann3": ("settings.tsv", "diskann3-s12", 2),
+    "diskann3-own": ("settings.tsv", "diskann3-s12", 2),
     "diskann3-store": ("settings.tsv", "diskann3-s12", 2),
     "faiss-list": ("settings.tsv", "faiss-s12", 2),
     "diskann3-list": ("settings.tsv", "diskann3-s12", 2),
 }
 # not of the library test: the baseline without an index, and the reference
 OTHERS = {"none": ("{}", 2), "vec1": ('{"index":"flat"}', 2)}
-ORDER = ["none", "tiervec-own", "tiervec-own-grow", "tiervec-common", "tiervec-common-grow", "faiss", "qdrant", "diskann3", "diskann3-store", "faiss-list", "diskann3-list", "vec1"]
+ORDER = ["none", "tiervec-own", "tiervec-own-grow", "tiervec-common", "tiervec-common-grow", "faiss", "qdrant", "diskann3", "diskann3-own", "diskann3-store", "faiss-list", "diskann3-list", "vec1"]
 # rows of the exact list in front of the -list engines
 LIST_LIMIT = 500
 HEADER = "# name\tparams\tthreads (the library test's picks: written and checked by picks.py, never typed)\n"

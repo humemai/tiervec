@@ -220,8 +220,7 @@ ROWS = [
     none_row("files of its own while it ran, at their peak (MB)", live_files("peak_bytes_sampled"), 1),
     none_row("files of its own at the end of the stream (MB)", live_files("end_bytes"), 1),
     none_row("note: the driver's sampler thread, CPU taken out (s)", reported("cpu", "sampler_thread_s"), 1),
-    none_row("note: idle maintenance polls, CPU (s)", reported("cpu", "idle_polls_s"), 1),
-    ("note: idle polls taken out of the CPU", lambda r: {True: 1, False: 0}.get(r["cpu"].get("idle_polls_taken_out")), 0, ""),
+    none_row("note: maintenance calls that found no work, CPU inside the library, counted (s)", reported("maintain", "idle_poll_cpu_s"), 1),
     ("own memory in normal use: at the end after malloc_trim (MiB)", normal_use, 0, ""),
     ("of it anonymous (MiB)", lambda r: r["mem"]["library_end_trimmed"]["anon_kib"] / 1024, 0, ""),
     ("vectors the caller must keep, beside memory and disk (MiB)", lambda r: kept(r) / 2**20, 0, ""),
@@ -337,6 +336,19 @@ def why_it_failed(folder):
     return f" (it said: {said[-1][:300]})" if said else " (it said nothing)"
 
 
+def count_idle_polls_alike(r):
+    """The CPU figure of a result line, counted the same way for every library. The driver asks the adapter for maintenance about 1,000 times a second.
+    Of the CPU of the calls that find no work, the part inside the adapter is the library's and stays in; the part of the driver's own loop goes out.
+    The driver's figure took both out for five libraries and left both in for Qdrant. Both parts are in the result line."""
+    cpu, inside = r["cpu"], (r.get("maintain") or {}).get("idle_poll_cpu_s")
+    if inside is None or not r["ops_done"]:
+        return r
+    polls = cpu.get("idle_polls_s") or 0.0
+    taken = polls if cpu.get("idle_polls_taken_out") else 0.0
+    r["cpu_s_per_1000_ops"] += (taken - max(0.0, polls - inside)) * 1000 / r["ops_done"]
+    return r
+
+
 def read(kit, names):
     """(size, test, host, core) -> name -> the runs of it. names: (name, size) -> the line a run of it records; size "1mlong" for the long aging run."""
     groups, notes = {}, []
@@ -365,7 +377,7 @@ def read(kit, names):
         if state != "result":
             cell["failed"].append(f"{d.name}: FAILED, {state}{why_it_failed(d)}")
             continue
-        r = json.loads((d / "result.jsonl").read_text())
+        r = count_idle_polls_alike(json.loads((d / "result.jsonl").read_text()))
         r["label"] = d.name
         cell["env"][d.name] = (*cell["env"][d.name][:4], stream_throttled(r))
         # the driver says how long the save after the load took on stderr only, which the run's console.txt holds
@@ -536,7 +548,7 @@ PICK_RULE = (
 DROP_RULE = (
     "Drop rule: X is dropped when another candidate that meets all limits is, in the write test and in the aging test of the same size, no worse than X "
     "in every main measure and at least 1.3 times better in at least two. Main measures: lowest recall (no worse: within 0.005; not one of the two), "
-    "search p50 (write test: the back-to-back searches at the checkpoints; aging test: inside the paced stream, the median of the last six tenths), add p50, update p50, CPU per 1,000 operations, peak own memory, disk, build time. CPU is the library's, with the maintenance owed "
+    "search p50 (write test: the back-to-back searches at the checkpoints; aging test: inside the paced stream, the median of the last six tenths), add p50, update p50, CPU per 1,000 operations, peak own memory, disk, build time. CPU is the library's, its maintenance calls that found no work included and the driver's loop around them not, with the maintenance owed "
     "at the end; own memory is the largest sum at one time of its anonymous memory and its own mapped file pages, without the driver's share. No worse allows 10% when one of the two "
     "has one run, 5% on medians later; times under 0.1 ms are equal when they differ by less than 0.02 ms. A limit failed in the only run is repeated "
     "once. A candidate is dropped by its limits when two or more runs of one test miss one, or when any run crashed, was killed by its memory limit, or "

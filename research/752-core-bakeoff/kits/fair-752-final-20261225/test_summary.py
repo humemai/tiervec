@@ -502,6 +502,20 @@ def test_the_save_line_is_the_drivers():
     assert said == "saved after the load: {} bytes in {save_s:.1}s", said
 
 
+def test_idle_polls_count_alike():
+    spec = importlib.util.spec_from_file_location("pick", HERE / "pick.py")
+    pick = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pick)
+    for count in (pick.count_idle_polls_alike, summary.count_idle_polls_alike):
+        # 100 s of work, 3 s of polls of which 1 s is inside the library, 1,000 operations: 101 s for both ways of the driver
+        for driver, out in ((100.0, True), (103.0, False)):
+            r = {"ops_done": 1000, "cpu_s_per_1000_ops": driver, "cpu": {"idle_polls_s": 3.0, "idle_polls_taken_out": out}, "maintain": {"idle_poll_cpu_s": 1.0}}
+            assert abs(count(r)["cpu_s_per_1000_ops"] - 101.0) < 1e-9
+        # nothing to share out: no maintenance thread
+        r = {"ops_done": 1000, "cpu_s_per_1000_ops": 5.0, "cpu": {"idle_polls_s": 0.0, "idle_polls_taken_out": True}, "maintain": {"idle_poll_cpu_s": None}}
+        assert count(r)["cpu_s_per_1000_ops"] == 5.0
+
+
 def test_the_heat_rule():
     # about 1 s of measured time: 0 ms counts, 5 ms is under 1%, 200 ms is over it and the run is not counted
     assert timed_run(0, 0, 0, throttle_ms=5) == (0, "result")

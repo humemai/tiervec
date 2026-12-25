@@ -384,6 +384,19 @@ def pick(runs):
     return name, f"{word}: geometric mean {cost(r):.3f}"
 
 
+def count_idle_polls_alike(r):
+    """The CPU figure of a result line, counted the same way for every library. The driver asks the adapter for maintenance about 1,000 times a second.
+    Of the CPU of the calls that find no work, the part inside the adapter is the library's and stays in; the part of the driver's own loop goes out.
+    The driver's figure took both out for five libraries and left both in for Qdrant. Both parts are in the result line."""
+    cpu, inside = r["cpu"], (r.get("maintain") or {}).get("idle_poll_cpu_s")
+    if inside is None or not r["ops_done"]:
+        return r
+    polls = cpu.get("idle_polls_s") or 0.0
+    taken = polls if cpu.get("idle_polls_taken_out") else 0.0
+    r["cpu_s_per_1000_ops"] += (taken - max(0.0, polls - inside)) * 1000 / r["ops_done"]
+    return r
+
+
 def read(folder):
     if not (folder / "RAN").is_file():
         sys.exit(f"pick: {folder.name} has no counted run")
@@ -391,7 +404,7 @@ def read(folder):
     lines = [x for x in path.read_text().split("\n") if x.strip()] if path.is_file() else []
     if not lines or (folder / "RAN").read_text().strip() != "result":
         return None
-    r = json.loads(lines[-1])
+    r = count_idle_polls_alike(json.loads(lines[-1]))
     if r.get("result_version") != RESULT_VERSION:
         sys.exit(f"pick: {folder.name}: result_version {r.get('result_version')}, the kit reads {RESULT_VERSION} only: build the pinned driver and run it again")
     return r

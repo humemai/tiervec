@@ -488,7 +488,7 @@ impl SqliteIndex {
         Ok(Some(uid))
     }
 
-    /// Writes a segment whose deltas have passed [`DELTA_SHARE`] of its image as a new image, and repoints it there. True when it did. Call
+    /// Writes a segment whose deltas have passed half of the size of its image as a new image, and repoints it there. True when it did. Call
     /// it outside a transaction; `maintain` does. Writes and searches go on beside it: the image is staged in small transactions, and the
     /// publish changes one row.
     pub fn compact_deltas(&self, conn: &Connection) -> Result<bool> {

@@ -22,9 +22,9 @@ The run does not show how 8 behaves at its limit. With 8 the limit is 16,000 tai
 | File | What it is |
 |---|---|
 | `counting/` | One result line per arm and round |
-| `analysis.md` | Every figure per arm and round, and the decision, written by `analyze_hardtail.py` |
+| `analysis.md` | The main figures per arm and round, and the decision, written by `analyze_hardtail.py`. Seals, merges, `forced_runs`, and `lag_runs` are only in `counting/` |
 | `rounds.tsv`, `ATTEMPT-COUNTS` | Load and heat per round, and which attempt counts |
 
 The kit and its rules are in [`research/645-hardtail-timed/`](../../research/645-hardtail-timed/README.md). The table above is printed by `uv run --no-project python -I research/645-hardtail-timed/table.py results/645/counting`. The record of the host that ran it is not published.
 
-Commit `d343058` is reachable with `git fetch origin refs/pull/706/head`. The kit is published as it ran. Two faults in it did not affect these numbers and should be fixed before it is used again: an unreadable throttle sample counts as 0, and the analysis script gives a verdict even when rounds are missing.
+Commit `d343058` is reachable with `git fetch origin refs/pull/706/head`. The kit is published as it ran. `table.py` was added after the run and is not in `SHA256SUMS`. Faults in the kit that did not change these numbers, to fix before it is used again: an unreadable throttle sample counts as 0; the analysis script gives a verdict even when rounds are missing, and uses all rounds where the kit's rule lets the first three decide; and a second run into the same folder keeps the old result files.

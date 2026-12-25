@@ -47,6 +47,16 @@ unsafe impl Sync for Tail {}
 // SAFETY: plain values
 unsafe impl Send for Tail {}
 
+impl Drop for Tail {
+    fn drop(&mut self) {
+        // so that no deleted vector stays in freed memory; volatile, or the compiler leaves it out
+        for x in &mut self.rows {
+            // SAFETY: a valid place that only this call reaches
+            unsafe { std::ptr::write_volatile(x.get(), 0.0) };
+        }
+    }
+}
+
 impl Tail {
     fn new(dim: usize, rows: usize) -> Tail {
         let words = |x: u64| (0..rows).map(|_| AtomicU64::new(x)).collect();
@@ -272,17 +282,20 @@ impl InplaceIndex {
     /// Repairs the graph around at most `max` of the deleted rows that wait, and gives their slots back. How many it repaired.
     pub fn repair_now(&self, max: usize) -> usize {
         let mut s = lock(&self.repairing);
-        for done in 0..max {
+        let mut done = 0;
+        while done < max {
             let Some(slot) = lock(&self.waiting).pop() else {
-                return done;
+                break;
             };
+            done += 1;
             let inside = self.graph.store.enter();
             let table = || Arc::clone(&self.view.load().table);
             self.graph.repair(table, &inside, slot, &mut s);
             drop(inside);
             self.graph.store.retire(&table(), slot);
         }
-        max
+        self.graph.store.settle(&self.view.load().table);
+        done
     }
 
     /// the caller holds the writer's lock

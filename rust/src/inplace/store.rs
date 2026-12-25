@@ -409,6 +409,15 @@ impl Store {
         })
     }
 
+    /// Clears the slots that no reader is left for.
+    pub(crate) fn settle(&self, table: &Table) {
+        let mut free = lock(&self.free);
+        if !(free.current.is_empty() && free.previous.is_empty()) {
+            self.advance(&mut free, table);
+            self.advance(&mut free, table);
+        }
+    }
+
     /// The epoch moves on when no reader of the epoch before is left. What was deleted in epoch `e` is ready when the epoch is `e + 2`: a
     /// reader that was inside at the delete had entered in `e - 1` or `e`, and holds up the step to `e + 1` or the one to `e + 2`.
     fn advance(&self, free: &mut Free, table: &Table) {
@@ -421,6 +430,17 @@ impl Store {
         for &s in &ripe {
             let (b, i) = table.at(s);
             b.meta[i].died.store(FREE, Ordering::Release);
+            // a deleted vector does not wait in memory for the next row
+            #[cfg(loom)]
+            b.seen[i].0.with_mut(|_| ());
+            for line in &b.codes[i * table.lines..(i + 1) * table.lines] {
+                // SAFETY: no reader is left that may read the slot, and nobody owns it before `ready` holds it
+                unsafe { *line.0.get() = [0; 64] };
+            }
+            b.meta[i]
+                .factors
+                .iter()
+                .for_each(|f| f.store(0, Ordering::Relaxed));
         }
         free.ready.extend(ripe);
         self.epoch.store(e + 1, Ordering::Release);

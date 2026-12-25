@@ -338,3 +338,27 @@ fn every_row_stays_within_reach() {
         }
     }
 }
+
+/// The code of a deleted row is gone from its slot once no search is inside that could read it.
+#[test]
+fn a_deleted_vector_leaves_no_code() {
+    let t = index(12, Metric::L2, 10);
+    let mut x = 8;
+    for id in 0..30 {
+        t.add(id, &vector(&mut x, 12));
+        t.seal_now();
+    }
+    let inside = t.graph.store.enter();
+    let slot = lock(&t.writer)
+        .slots
+        .get(17, |s| t.view.load().table.id(s))
+        .unwrap();
+    assert!(t.delete(17));
+    let view = t.view.load();
+    // SAFETY: nothing writes in this test
+    let code = || unsafe { view.table.code(slot) }.to_vec();
+    assert!(code().iter().any(|&c| c != 0));
+    drop(inside);
+    t.repair_now(0);
+    assert!(code().iter().all(|&c| c == 0));
+}

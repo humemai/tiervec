@@ -205,6 +205,7 @@ impl Arm {
             repair_out: num("--rout", base.repair_out),
             repair_two_hops: !has("--onehop"),
             degree: num("--degree", base.degree),
+            cap: num("--cap", base.cap),
             ef_build: num("--efc", base.ef_build),
             alpha: arg("--alpha", &base.alpha.to_string()).parse().unwrap(),
             ..base

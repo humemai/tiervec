@@ -16,9 +16,9 @@ mkdir -p "$R" "$WORK/tmp"
 export TMPDIR="$WORK/tmp" CARGO_TARGET_DIR="$WORK/target-$SHA"
 SRC="$WORK/src-$SHA/research/752-db-test"
 SRC2="$WORK/src-$SHA-tiervec-$SEGTWO_SHA"
-export SEGTWO_TARGET_DIR="$WORK/target-$SHA-tiervec-$SEGTWO_SHA"
+export SEGTWO_TARGET_DIR="${SEGTWO_SHA:+$WORK/target-$SHA-tiervec-$SEGTWO_SHA}"
 SRC3="$WORK/src-$SHA-tiervec-$VAMANA_SHA"
-export VAMANA_TARGET_DIR="$WORK/target-$SHA-tiervec-$VAMANA_SHA"
+export VAMANA_TARGET_DIR="${VAMANA_SHA:+$WORK/target-$SHA-tiervec-$VAMANA_SHA}"
 export ENGINES_FILE="$HERE/engines.tsv"
 # the exact answers and the pools: a folder of their own for every set of inputs (and `run` checks the key beside the answers again). DATA_SHA
 # (config.env): the commit that made them, when SHA moved on and nothing that makes data changed
@@ -202,16 +202,21 @@ summary)
             { echo "## $mix, $c cores" && uv run --no-project python "$SRC/summary.py" "${files[@]}" 2>&1; } | tee -a "$R/summary.md"
         done
     done
-    for d in $(for k in "${roots[@]}"; do printf '%s\n' "$k"/results/*/; done); do
-        [ ! -f "$d/RAN" ] || continue
-        f=("$d"FAILED-*)
-        [ ! -f "${f[0]}" ] || echo "failed and never counted: $(basename "$d") (${#f[@]} attempts)" | tee -a "$R/summary.md"
-        x=("$d"result.refused-*)
-        [ ! -f "${x[0]}" ] || echo "late reads or no partner, never counted: $(basename "$d") (${#x[@]} attempts)" | tee -a "$R/summary.md"
-        t=("$d"result.throttled-*)
-        [ ! -f "${t[0]}" ] || echo "throttled by heat and never counted: $(basename "$d") (${#t[@]} attempts)" | tee -a "$R/summary.md"
-        # stopped or killed before the kit could say why
-        [ -f "${f[0]}" ] || [ -f "${t[0]}" ] || [ -f "${x[0]}" ] || [ ! -f "$d/HOST" ] || echo "not finished, not counted: $(basename "$d")" | tee -a "$R/summary.md"
+    for k in "${roots[@]}"; do
+        # with two folders, the same label may be in both
+        in=
+        [ "${#roots[@]}" = 1 ] || in=" in ${k##*/}"
+        for d in "$k"/results/*/; do
+            [ ! -f "$d/RAN" ] || continue
+            f=("$d"FAILED-*)
+            [ ! -f "${f[0]}" ] || echo "failed and never counted: $(basename "$d")$in (${#f[@]} attempts)" | tee -a "$R/summary.md"
+            x=("$d"result.refused-*)
+            [ ! -f "${x[0]}" ] || echo "late reads or no partner, never counted: $(basename "$d")$in (${#x[@]} attempts)" | tee -a "$R/summary.md"
+            t=("$d"result.throttled-*)
+            [ ! -f "${t[0]}" ] || echo "throttled by heat and never counted: $(basename "$d")$in (${#t[@]} attempts)" | tee -a "$R/summary.md"
+            # stopped or killed before the kit could say why
+            [ -f "${f[0]}" ] || [ -f "${t[0]}" ] || [ -f "${x[0]}" ] || [ ! -f "$d/HOST" ] || echo "not finished, not counted: $(basename "$d")$in" | tee -a "$R/summary.md"
+        done
     done
     ;;
 *)

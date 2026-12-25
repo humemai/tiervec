@@ -13,7 +13,7 @@ mkdir -p "$dest"
 sha="$(. "$dest/config.env" > /dev/null && echo "$SHA")"
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "SHA is not set in config.env" >&2; exit 2; }
 # shellcheck source=config.env
-vamana="$(. "$dest/config.env" > /dev/null && echo "$VAMANA_SHA")"
+vamana="$(unset KIT_VAMANA_SHA && . "$dest/config.env" > /dev/null && echo "$VAMANA_SHA")" # the jobs do not have the caller's environment
 [[ "$vamana" =~ ^[0-9a-f]{40}$ ]] || { echo "VAMANA_SHA is not set in config.env" >&2; exit 2; }
 echo "installed at $dest from $(git -C "$here" rev-parse HEAD); it builds and runs $sha"
 cat <<'CLAIMS'

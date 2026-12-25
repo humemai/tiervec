@@ -59,6 +59,9 @@ class Waves(unittest.TestCase):
                 paths.append(str(p))
             self.assertEqual([r["engine"] for r in summary.lines_of(paths)], ["a, wave 1", "a, wave 2"])
             self.assertEqual([r["engine"] for r in summary.lines_of(paths[1:])], ["a"])
+            pathlib.Path(paths[1]).write_text(json.dumps({"engine": "a", "threads": 1}) + "\n")
+            with self.assertRaises(SystemExit):
+                summary.lines_of(paths)
 
 
 if __name__ == "__main__":

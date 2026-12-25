@@ -195,11 +195,15 @@ def wave(path):
 def lines_of(paths):
     """The result lines. With runs of more than one wave the engine's name carries the wave: a column of its own for each."""
     several = len({wave(p) for p in paths}) > 1
-    rows = []
+    rows, settings = [], {}
     for p in paths:
         for x in open(p):
             if x.strip():
                 r = json.loads(x)
+                # an engine of both waves must be the same one (its adapter is built in each folder, so the file's hash may differ)
+                mine = [r.get(k) for k in ("params", "threads", "tiervec")]
+                if settings.setdefault(r["engine"], mine) != mine:
+                    sys.exit(f"refused: the runs of {r['engine']} differ in params, threads, or tiervec commit")
                 if several:
                     r["engine"] = f"{r['engine']}, wave {wave(p)}"
                 rows.append(r)

@@ -261,11 +261,15 @@ impl Graph {
     }
 
     /// One epoch advance; returns the slots that became free.
-    /// One epoch advance: the slots that became free, and whether any removed slot was waiting for it.
+    /// One epoch advance: the slots that became free, and whether there was work (the same as the plain adapter's: the epoch moved and removed
+    /// slots still wait, or slots became free). Searches that hold the epoch back are not work, so a caller sleeps instead of spinning.
     pub fn reclaim(&self) -> (usize, bool) {
         let mut free = self.store.free.lock();
+        let before = self.store.epochs.current();
+        let n = self.store.advance(&mut free);
+        let moved = self.store.epochs.current() != before;
         let waiting = !free.current.is_empty() || !free.previous.is_empty();
-        (self.store.advance(&mut free), waiting)
+        (n, n > 0 || (moved && waiting))
     }
 }
 

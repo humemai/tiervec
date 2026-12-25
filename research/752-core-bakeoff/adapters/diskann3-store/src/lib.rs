@@ -343,9 +343,9 @@ impl Backend for Index {
     }
 
     fn maintain(&self, _budget_us: u64) -> R<bool> {
-        let (n, waiting) = self.graph.get().map_or((0, false), |(g, _)| g.reclaim());
+        let (n, work) = self.graph.get().map_or((0, false), |(g, _)| g.reclaim());
         self.reclaimed.fetch_add(n, Ordering::Relaxed);
-        Ok(waiting)
+        Ok(work)
     }
 
     fn stats(&self) -> serde_json::Value {

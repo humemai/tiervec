@@ -76,6 +76,10 @@ impl Drop for Guard<'_> {
 }
 
 impl Epochs {
+    pub fn current(&self) -> usize {
+        self.now.load(Ordering::SeqCst)
+    }
+
     pub fn enter(&self) -> Guard<'_> {
         loop {
             let e = self.now.load(Ordering::SeqCst);

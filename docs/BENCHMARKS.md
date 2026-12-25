@@ -467,7 +467,7 @@ What a host should also know:
 - **Reopening an idle tier is cheap.** A cold open plus the first search took 1.2 to 6.6 ms at p50 (16.2 ms at the worst p99) for 20 to 2,000 rows, in 3 runs of 200 tiers per size.
 - **Unloading cost more.** `checkpoint` took 26.1 to 26.6 ms at p50, with or without a change since the last one, and `close` 0.024 to 0.027 ms ([#226](https://github.com/humemai/tiervec/issues/226)). Since that study, a `checkpoint` with nothing to record writes no new generation ([SEGMENT-FORMAT.md](SEGMENT-FORMAT.md#a-checkpoint-with-nothing-to-record)), so these figures no longer describe an unchanged tier; the study did not measure the new path. A checkpoint after a change works as it did.
 - **Use a `HostEnv`.** Without one every tier starts its own thread (1,000 threads for 1,000 tiers).
-- **Raise the file limit.** A tier that was opened from a directory, or checkpointed into one, keeps the lock file of that directory open until `close` (see the doc comments of `checkpoint` and `open`). A host with 10,000 such tiers needs a limit above that.
+- **Raise the file limit.** A tier that was opened from a directory, or checkpointed into one, keeps the lock file of that directory open until `close` (see the Javadoc of `checkpoint` and `open`). A host with 10,000 such tiers needs a limit above that.
 
 ## The release gates
 

@@ -56,7 +56,8 @@ build() { # library
                         *) make -B -C "$dir" ;;
                     esac
             } >> "$R/build.log" 2>&1 || return 1
-            so="$dir/build/libbk_$l.so" ;;
+            so="$dir/build/libbk_$l.so"
+            [ "$l" != svs ] || so="$dir/build/libbk_svs_plain.so" ;; # 8-bit codes are in the plain index only
     esac
     echo "$so" > "$WORK/so/$l"
     "$D" caps --adapter "$so" > "$R/caps.json" 2>> "$R/build.log" || return 1

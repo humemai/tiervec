@@ -202,6 +202,16 @@ pub fn exact_allowed(c: &Connection, q: &[f32], k: usize, owner: u32, l2: bool) 
     let mut rows = s.query([owner])?;
     let mut top: Vec<(f32, u64)> = Vec::with_capacity(k + 1);
     let mut v = vec![0f32; q.len()];
+    // scaled as the exact answers are (`data::exact`): for cosine the query and every row to length 1, for L2 as they are
+    let unit = |x: &[f32]| {
+        if l2 {
+            1.0
+        } else {
+            1.0 / dot(x, x).sqrt().max(1e-20)
+        }
+    };
+    let scale = unit(q);
+    let q: Vec<f32> = q.iter().map(|x| x * scale).collect();
     while let Some(r) = rows.next()? {
         let id = r.get::<_, i64>(0)? as u64;
         let (chunks, rest) = r.get_ref(1)?.as_blob()?.as_chunks::<4>();
@@ -211,11 +221,12 @@ pub fn exact_allowed(c: &Connection, q: &[f32], k: usize, owner: u32, l2: bool) 
         for (x, b) in v.iter_mut().zip(chunks) {
             *x = f32::from_le_bytes(*b);
         }
-        // the query's length is the same for every row: cosine needs the row's only
         let score = if l2 {
-            2.0 * dot(q, &v) - dot(&v, &v)
+            2.0 * dot(&q, &v) - dot(&v, &v)
         } else {
-            dot(q, &v) / dot(&v, &v).sqrt().max(1e-20)
+            let scale = unit(&v);
+            v.iter_mut().for_each(|x| *x *= scale);
+            dot(&q, &v)
         };
         if top.len() < k || score > top[k - 1].0 {
             let at = top.partition_point(|b| b.0 >= score);

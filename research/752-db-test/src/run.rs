@@ -13,7 +13,6 @@ use bakeoff_stream::data::{Bin, K, NCK, Op, Workload, read_queries};
 use bakeoff_stream::filter::{Answers, read_truth_filter, user_of};
 use bakeoff_stream::pace::Pacer;
 use bakeoff_stream::score::{EFFORT_STEP, Lat, meets_limits, pct, recall, search_effort};
-use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
@@ -334,9 +333,6 @@ struct Filtered {
     qs: Vec<Vec<f32>>,
     /// (size, filter, effort, recall on the tuning queries)
     arms: Vec<(usize, Filter, f64, f64)>,
-    /// a reader of the database, for its own exact search, and whether the metric is L2
-    db: Connection,
-    l2: bool,
 }
 impl Filtered {
     fn at(&self, e: &mut dyn Engine, truth: &Answers, ck: usize) -> Res<Vec<Value>> {
@@ -351,18 +347,26 @@ impl Filtered {
             out.push(json!({"ckpt": ck, "allowed_share": share(z), "filter": how.name(), "effort": effort, "recall": r,
                             "returned_per_search": returned as f64 / NCK as f64, "p50_us": pct(&mut lat, 0.5), "p99_us": pct(&mut lat, 0.99)}));
         }
-        // no engine in it, the same for every engine: what the database does by itself with its index on the owner. Outside the timed stream
+        Ok(out)
+    }
+
+    /// What the database does by itself with its index on the owner: no engine in it, the same for every engine. It reads through a reader of
+    /// its own that is closed again, so that no memory of it stays and the engine's close stays the database's last.
+    fn exact(&self, cfg: &Config, truth: &Answers, ck: usize) -> Res<Vec<Value>> {
+        let conn = db::open(&db::file(&cfg.dir), cfg.sync, false)?;
+        let l2 = cfg.metric == "l2";
+        let mut out = Vec::new();
         for z in FILTER_SIZES {
             let mut most = 0;
             for q in 0..NCK {
-                most = most.max(db::owned_rows(&self.db, user_of(z, q))?);
+                most = most.max(db::owned_rows(&conn, user_of(z, q))?);
             }
             if most > db::EXACT_MOST_ROWS {
                 out.push(json!({"ckpt": ck, "allowed_share": share(z), "filter": "exact", "skipped": "too many rows", "rows": most}));
                 continue;
             }
             let (r, mut lat, returned) = measure(NCK, &truth[z], |q| {
-                db::exact_allowed(&self.db, &self.qs[q], K, user_of(z, q), self.l2)
+                db::exact_allowed(&conn, &self.qs[q], K, user_of(z, q), l2)
             })?;
             out.push(json!({"ckpt": ck, "allowed_share": share(z), "filter": "exact", "rows": most, "recall": r,
                             "returned_per_search": returned as f64 / NCK as f64, "p50_us": pct(&mut lat, 0.5), "p99_us": pct(&mut lat, 0.99)}));
@@ -626,8 +630,6 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let mut filtered = Filtered {
         qs: qs[..NCK].to_vec(),
         arms: Vec::new(),
-        db: db::open(&db::file(&cfg.dir), cfg.sync, false)?,
-        l2,
     };
     if !aging {
         let by_size: Vec<Vec<Vec<u32>>> = serde_json::from_value(tune_json["filtered"].clone())?;
@@ -654,7 +656,9 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let mut filtered_out = if aging {
         Vec::new()
     } else {
-        filtered.at(&mut *e, &filter_truth[0], 0)?
+        let mut first = filtered.at(&mut *e, &filter_truth[0], 0)?;
+        first.extend(filtered.exact(&cfg, &filter_truth[0], 0)?);
+        first
     };
 
     // ---- the stream
@@ -837,6 +841,10 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         / done.max(1) as f64
         * 1000.0;
     line["rest"] = meter::at_rest();
+    // after the stream's phase and the reading at rest: in none of the engine's figures. The rows are those of the last checkpoint
+    if !aging && !aborted {
+        filtered_out.extend(filtered.exact(&cfg, &filter_truth[10], 10)?);
+    }
     line["stream"] = json!({"ops_done": done, "aborted": aborted, "seconds": stream_s, "cpu_s_per_1000_ops": cpu, "phase": phase,
         "search": sj, "add": aj, "update": uj, "delete": dj,
         "deleted_returned": deleted_returned, "probes": probes, "probe_not_found": not_found, "reads": reads.json(),

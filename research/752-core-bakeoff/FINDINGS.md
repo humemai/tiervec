@@ -40,26 +40,28 @@ In the write test, one slow period hit nearly every library about once, so the m
 
 ### Qdrant's index can lose its vectors from memory because of a neighbour
 
-With the setting that was picked for it, Qdrant's index maps its 8-bit vectors from a file and keeps only its graph pinned in memory. (The adapter's older int8 setting pinned the codes too.) The other libraries hold everything in memory of their own. When large jobs beside it started or ended, the operating system dropped file pages from memory, although several GB were free. Then the searches of Qdrant's index had to read from disk.
+With the setting that was picked for it (it arrives on `main` with the pull request of the results), Qdrant's index maps its 8-bit vectors from a file and keeps only its graph pinned in memory. (The adapter's older int8 setting pinned the codes too.) The other libraries hold everything in memory of their own. When large jobs beside it started or ended, the operating system dropped file pages from memory, although several GB were free. Then the searches of Qdrant's index had to read from disk.
 
 | Qdrant run | Searches | Reads from disk in searches | Searches over 100 ms | Slowest operation, ms | Meets the limits |
 |---|---:|---:|---:|---:|---|
-| 100K, write, five runs | 10,258 each | 0 to 197 | 0 | 47 to 58 | yes |
+| 100K, write, run 1 | 10,258 | 197 | 0 | 49 | yes |
+| 100K, write, runs 2 to 5 | 10,258 each | 0 | 0 | 47 to 58 | yes |
 | 100K, aging, runs 1 to 4 | 162,393 each | 0 to 530 | 0 | 51 to 99 | yes |
 | 100K, aging, run 5 | 162,393 | 16,871 | 38 | 310 | yes |
-| 1M, write, build effort 100 | 103,764 | 6,377 | 0 | 102 | yes |
-| 1M, write, build effort 200 | 103,764 | 221,842 | 116 | 1,439 | no |
+| 1M, write, build effort 100, run 1 | 103,764 | 6,377 | 0 | 102 | yes |
+| 1M, write, build effort 200, run 1 | 103,764 | 221,842 | 116 | 1,439 | no |
 
 None of the 76 finished runs of the other libraries read from disk in any operation.
 
 **The rule**, written after these runs were seen and before any repeat:
 
-- It holds for every library and does not look at the speed: a run is repeated when its searches read from disk more than once per 100 searches while the operating system was dropping file pages. In the table that is run 5 of aging and both runs at 1M.
+- It holds for every library and does not look at the speed: a run is repeated when its searches read from disk more than once per 100 searches while the operating system was dropping file pages. In the table that is run 1 of the write test and run 5 of aging at 100K, and the write run of each of the two settings at 1M (build effort 100 and 200).
+- The repeats are made before any decision to drop or place a library uses those runs.
 - The repeat takes the place of the run in the median and in the check of the limits. Both are shown, with the reason.
 - When the repeat has the same trouble, it is not counted either, and the runs wait until the files stay in memory.
 - The repeats are made only while Qdrant is still in the comparison.
 
-From now on a small job keeps the files of Qdrant's index in memory during its 1M runs. The runs inside SQLite record their reads from disk too, for every engine.
+From now on a small job keeps the files of Qdrant's index in memory during its 1M runs and while it is repeated. The runs inside SQLite record their reads from disk too, for every engine.
 
 This is also a property of the design: on a machine with little free memory, an index that is mapped from a file can become slow at any time.
 
@@ -67,11 +69,12 @@ This is also a property of the design: on a machine with little free memory, an 
 
 | Change | Why | How it stays fair |
 |---|---|---|
-| A new version of tiervec with a Vamana graph (one flat graph, linked by DiskANN3's rule) is being tried | DiskANN3 did well at 100K, and tiervec had never been tested with the same kind of graph and a low build effort together | It was added after the first results, and every table will say so. It is tuned on practice vectors only, with at most 12 settings (each library had 7 to 10). It enters a step only beside new runs of DiskANN3 and of the lead version of tiervec, and no running step waits for it. It is not the lead: it can take the lead's place only after fresh runs on vectors not used before, the same rule as for every other version |
+| A new version of tiervec with a Vamana graph (one flat graph, linked by DiskANN3's rule) is being tried | DiskANN3 did well at 100K, and tiervec had never been tested with the same kind of graph and a low build effort together | It was added after the first results, and every table will say so. It is tuned on practice vectors only, with at most 10 settings (the libraries had 7 to 10). It enters a step only beside new runs of DiskANN3 and of the lead version of tiervec, and no running step waits for it. It is not the lead: it can take the lead's place only after fresh runs on vectors not used before, the same rule as for every other version |
+| A small separate job keeps Qdrant's files in memory while Qdrant is repeated: it touches the mapped files every 2 seconds | The operating system dropped these file pages when large jobs beside Qdrant started or ended | The pages are still counted as Qdrant's memory, because Qdrant writes them first. The help is disclosed here |
 
 ## What was found in the code
 
-None of these change a finished run. Each was found by a test or a review before the database test starts.
+None of these change a finished run. Each was found by a test or a review before the database test starts. The fixes are not on `main` yet: they arrive with the pull request of the results.
 
 | Where | Found | State |
 |---|---|---|

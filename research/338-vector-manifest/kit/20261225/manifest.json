@@ -215,7 +215,7 @@
    "tool": "bench/vectors/derive_truth.py",
    "rebuild": [
     "uv run python bench/vectors/vectors.py download DIR wiki-cohere-768/wikipedia_query.bin",
-    "curl -f --create-dirs -r 0-9216000007 -o DIR/wiki-cohere-768/wikipedia_base_prefix3M.bin https://comp21storage.z5.web.core.windows.net/wiki-cohere-35M/wikipedia_base.bin",
+    "curl -f --max-filesize 9216000008 --create-dirs -r 0-9216000007 -o DIR/wiki-cohere-768/wikipedia_base_prefix3M.bin https://comp21storage.z5.web.core.windows.net/wiki-cohere-35M/wikipedia_base.bin",
     "uv run --no-project --python 3.12 --with numpy==2.5.5 python bench/vectors/derive_truth.py DIR/wiki-cohere-768/wikipedia_base_prefix3M.bin DIR/wiki-cohere-768/wikipedia_query.bin DIR/wiki-cohere-768/wikipedia-3M-derived --rows 3000000 --k 100 --metric ip",
     "uv run python bench/vectors/vectors.py verify DIR wiki-cohere-768/wikipedia-3M-derived --source DIR/wiki-cohere-768/wikipedia_base_prefix3M.bin"
    ]

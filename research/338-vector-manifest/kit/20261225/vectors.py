@@ -167,6 +167,8 @@ def main(argv=None):
     entries = load_manifest(a.manifest) + derived
     if a.source and (a.command != "verify" or len(a.files) != 1 or a.files[0] not in ours):
         p.error("--source goes with `verify` and exactly one derived file")
+    if a.source and a.skip_missing:
+        p.error("--source with --skip-missing could pass without reading the source")
     if a.source and not a.source.is_file():
         p.error(f"--source {a.source} is not a file")
     if a.files:

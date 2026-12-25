@@ -245,6 +245,8 @@ def test_a_derived_entry_is_rebuilt_and_verified(tmp_path, capsys):
     assert vectors.main(["download", *everything]) == 0
     with pytest.raises(SystemExit):
         vectors.main(["verify", *everything, "--source", str(longer)])
+    with pytest.raises(SystemExit):
+        vectors.main(["verify", *args, "--source", str(longer), "--skip-missing"])
 
 
 def test_the_derived_entry_of_the_manifest_agrees_with_its_sources():
@@ -256,5 +258,12 @@ def test_the_derived_entry_of_the_manifest_agrees_with_its_sources():
     assert src["bytes"] == 8 + src["rows"] * one["header_dim"] * 4 and src["range"] == [0, src["bytes"] - 1]
     assert d["header_count"] == query["header_count"] and d["bytes"] == 8 + 8 * d["header_count"] * d["header_dim"]
     text = " ".join(d["rebuild"])
-    for part in (f"-r 0-{src['bytes'] - 1} ", src["url"], f"--rows {src['rows']} ", f"DIR/{d['file']}", d["tool"]):
+    for part in (
+        f"-r 0-{src['bytes'] - 1} ",
+        f"--max-filesize {src['bytes']} ",
+        src["url"],
+        f"--rows {src['rows']} ",
+        f"DIR/{d['file']}",
+        d["tool"],
+    ):
         assert part in text, part

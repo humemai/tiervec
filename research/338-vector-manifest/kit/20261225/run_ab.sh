@@ -34,8 +34,9 @@ export OMP_NUM_THREADS="$THREADS" OPENBLAS_NUM_THREADS="$THREADS"
 RUN=("${PY[@]}" --with "numpy==$NUMPY" python -I derive_truth.py "$B" "$Q")
 rm -f "$OUT/check1m.txt" "$OUT/derive3m.txt" "$OUT/verify.txt" "$OUT/wikipedia-3M-derived"
 TREE="$REBUILD_WORK/tree"; rm -rf "$TREE"; mkdir -p "$TREE/wiki-cohere-768"
-"${RUN[@]}" "$TREE/check1m.out" --rows "$CHECK_ROWS" --queries-limit 300 --check "$VEC_DIR/wiki-cohere-768/wikipedia-1M" > "$OUT/check1m.txt" 2>&1
-"${RUN[@]}" "$TREE/$NAME" --rows "$ROWS" > "$OUT/derive3m.txt" 2>&1
+"${RUN[@]}" "$TREE/check1m.out" --rows "$CHECK_ROWS" --queries-limit 300 --check "$VEC_DIR/wiki-cohere-768/wikipedia-1M" > "$OUT/check1m.txt" 2>&1 \
+  || { rc=$?; cat "$OUT/check1m.txt"; exit "$rc"; }
+"${RUN[@]}" "$TREE/$NAME" --rows "$ROWS" > "$OUT/derive3m.txt" 2>&1 || { rc=$?; cat "$OUT/derive3m.txt"; exit "$rc"; }
 cp "$TREE/$NAME" "$OUT/wikipedia-3M-derived"
 rc=0; "${PY[@]}" python -I vectors.py verify "$TREE" "$NAME" --source "$B" > "$OUT/verify.txt" 2>&1 || rc=$?
 cat "$OUT/check1m.txt" "$OUT/derive3m.txt" "$OUT/verify.txt"

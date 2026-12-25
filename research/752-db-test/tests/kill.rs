@@ -180,6 +180,34 @@ fn vec1_reference_survives_kills() {
 }
 
 #[test]
+fn a_save_newer_than_the_table_is_not_used() {
+    let tiervec = adapter("BK_TIERVEC")
+        .expect("BK_TIERVEC is the path of the built tiervec adapter (run_check.sh)");
+    let d = Data::new("newer");
+    let engine = [
+        "--mode",
+        "common",
+        "--adapter",
+        &tiervec,
+        "--params",
+        TV_PARAMS,
+    ];
+    let mut args = engine.to_vec();
+    args.extend(["--kills", "1", "--kill-window-ms", "200"]);
+    d.dbtest("gen", &[]);
+    d.dbtest("killtest", &args);
+    let index = d.dir.join("db/index");
+    let save = std::fs::read_dir(&index)
+        .unwrap()
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with("save-"))
+        .unwrap();
+    std::fs::rename(save.path(), index.join("save-999999999")).unwrap();
+    let o = d.dbtest("open", &engine);
+    assert!(o["source"].as_str().unwrap().contains("newer"), "{o}");
+}
+
+#[test]
 fn a_damaged_save_means_a_rebuild() {
     let tiervec = adapter("BK_TIERVEC")
         .expect("BK_TIERVEC is the path of the built tiervec adapter (run_check.sh)");

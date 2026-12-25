@@ -5,11 +5,16 @@ use crate::memstat::{DiskIo, reset_hwm};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{Read, Seek, Write};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+static LIVE: OnceLock<std::path::PathBuf> = OnceLock::new();
+/// The folder of the database and every file an engine keeps: its largest allocated size is taken every 200 ms of a phase.
+pub fn live_dir(p: &std::path::Path) {
+    let _ = LIVE.set(p.to_path_buf());
+}
 fn field(s: &str, k: &str) -> u64 {
     s.lines()
         .find_map(|l| l.strip_prefix(k)?.split_whitespace().next()?.parse().ok())
@@ -61,6 +66,9 @@ struct Max {
     file: AtomicU64,
     shmem: AtomicU64,
     sqlite: AtomicU64,
+    live: AtomicU64,
+    /// the sampler's own CPU, microseconds: taken out of the phase's CPU
+    sampler_us: AtomicU64,
 }
 impl Max {
     fn look(&self) {
@@ -94,8 +102,17 @@ impl Meter {
         let (max, stop) = (Arc::new(Max::default()), Arc::new(AtomicBool::new(false)));
         let (m, s) = (max.clone(), stop.clone());
         let h = std::thread::spawn(move || {
+            let mut turn = 0u32;
             while !s.load(Relaxed) {
                 m.look();
+                if turn.is_multiple_of(40)
+                    && let Some(d) = LIVE.get()
+                {
+                    m.live
+                        .fetch_max(crate::memstat::size_under(d).allocated, Relaxed);
+                }
+                turn = turn.wrapping_add(1);
+                m.sampler_us.store((thread_cpu_s() * 1e6) as u64, Relaxed);
                 std::thread::sleep(Duration::from_millis(5));
             }
         });
@@ -132,7 +149,8 @@ impl Meter {
             "rss_peak_mb": mb(field(&status, "VmHWM:")), "anon_peak_mb": mb(m.anon.load(Relaxed)), "file_peak_mb": mb(m.file.load(Relaxed)),
             "shmem_peak_mb": mb(m.shmem.load(Relaxed)), "sqlite_peak_mb": mb(m.sqlite.load(Relaxed)),
             "cgroup_peak_mb": group_peak.map(|b| mb(b / 1024)),
-            "cpu_user_s": cpu.0 - self.cpu.0, "cpu_system_s": cpu.1 - self.cpu.1, "cpu_checks_s": checks_cpu_s, "write_bytes": written})
+            "cpu_user_s": cpu.0 - self.cpu.0, "cpu_system_s": cpu.1 - self.cpu.1, "cpu_checks_s": checks_cpu_s, "cpu_sampler_s": m.sampler_us.load(Relaxed) as f64 / 1e6,
+            "live_peak_bytes": m.live.load(Relaxed), "write_bytes": written})
     }
 }
 impl Drop for Meter {

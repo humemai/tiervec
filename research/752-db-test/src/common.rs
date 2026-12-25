@@ -395,6 +395,8 @@ impl Common {
                 .as_deref()
                 .ok_or("--adapter is required for --mode common")?,
         )?;
+        // working copies of a process that was killed: nothing else removes them
+        let _ = fs::remove_dir_all(cfg.dir.join("engine"));
         let w = db::open(&db::file(&cfg.dir), cfg.sync, true)?;
         w.execute_batch(
             "CREATE TABLE IF NOT EXISTS ix_log(seq INTEGER PRIMARY KEY, id INTEGER NOT NULL);
@@ -423,6 +425,10 @@ impl Common {
         let why = match newest_save(&cfg.dir) {
             _ if !e.adapter.caps.persist => "the library has no save".to_string(),
             None => "no save".to_string(),
+            // a save must never be ahead of the table: `save` makes the table durable first, and this refuses one anyway
+            Some((upto, _)) if upto > e.max_seq()? => {
+                "the save is newer than the table".to_string()
+            }
             Some((upto, save)) => match e.load(&save) {
                 Ok(mut live) => {
                     let (n, _) = replay(&mut live, &e.adapter, &e.r, upto, u64::MAX)?;
@@ -530,6 +536,11 @@ impl Common {
             if done.exists() {
                 fs::remove_dir_all(&done)?;
             }
+            // a commit with FULL syncs the WAL, so every change the save holds survives a power cut before the save appears
+            self.w.execute_batch(&format!(
+                "PRAGMA synchronous=FULL; INSERT OR REPLACE INTO meta(k, v) VALUES ('save_barrier', '{upto}'); PRAGMA synchronous={}",
+                self.cfg.sync.name()
+            ))?;
             fs::rename(&tmp, &done)?;
             sync_path(&dir)?;
         }
@@ -543,8 +554,10 @@ impl Common {
             }
         }
         self.trim(upto)?;
-        self.saves
-            .push((t.elapsed().as_secs_f64(), memstat::size_under(&done)));
+        self.saves.push((
+            t.elapsed().as_secs_f64(),
+            memstat::size_under(&done).allocated,
+        ));
         Ok(())
     }
 }
@@ -718,7 +731,7 @@ impl Engine for Common {
     }
 
     fn files_bytes(&self) -> u64 {
-        newest_save(&self.cfg.dir).map_or(0, |(_, p)| memstat::size_under(&p))
+        newest_save(&self.cfg.dir).map_or(0, |(_, p)| memstat::size_under(&p).allocated)
     }
 }
 

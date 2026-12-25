@@ -11,6 +11,7 @@ faiss="$here/../752-core-bakeoff/adapters/faiss"
 tiervec="$CARGO_TARGET_DIR/adapter/release/libbk_tiervec.so"
 adapters="$here/../752-core-bakeoff/adapters"
 # shellcheck source=engines.sh
+engines_dir="$here"
 . "$here/engines.sh"
 build() {
   local x
@@ -26,7 +27,7 @@ build() {
 run() {
   local out n="${N:-100000}" bin="$CARGO_TARGET_DIR/release/dbtest"
   mkdir -p "$1"; out="$(cd "$1" && pwd)"
-  local common=(--pool "${POOL:?}" --queries "${QUERIES:?}" --truth-dir "$out/truth" --n "$n" --ops "${OPS:-20000}" --mix write --tune-queries 200)
+  local common=(--pool "${POOL:?}" --queries "${QUERIES:?}" --truth-dir "$out/truth" --n "$n" --ops "${OPS:-20000}" --mix write)
   # the exact answers belong to these inputs: another pool or size needs another OUT
   local inputs="$POOL $(stat -c %s "$POOL") $QUERIES $(stat -c %s "$QUERIES") $n ${OPS:-20000}"
   [ ! -f "$out/inputs" ] || [ "$(cat "$out/inputs")" = "$inputs" ] || { echo "$out holds answers of other inputs" >&2; exit 2; }
@@ -48,15 +49,21 @@ run() {
   return $failed
 }
 # The library driver and this harness, same pool, queries, parameters, rows, stream, and effort: their recall must agree (not timed).
+# MIX=aging takes the aging pool of the same N, OPS and SETTLE and runs that stream in both.
 parity() {
-  local out n="${N:-20000}" ops="${OPS:-4000}" effort="${EFFORT:-96}" bin="$CARGO_TARGET_DIR/release/dbtest"
+  local out n="${N:-20000}" ops="${OPS:-4000}" mix="${MIX:-write}" effort="${EFFORT:-96}" bin="$CARGO_TARGET_DIR/release/dbtest"
   local lib="$CARGO_TARGET_DIR/driver/release/bakeoff" fa="$faiss/build/libbk_faiss.so"
   local tv='{"graph.sq8":true,"graph.sq8Only":true,"mergeMode":"INSERT"}' fs='{"index":"hnswsq","M":16,"rerank_k":0,"ef_construction":200}'
   (cd "$here/../752-core-bakeoff" && cargo build --release --locked --target-dir "$CARGO_TARGET_DIR/driver")
   mkdir -p "$1"; out="$(cd "$1" && pwd)"
-  local same=(--pool "${POOL:?}" --queries "${QUERIES:?}" --n "$n" --ops "$ops" --seed 1 --mix write --metric cos)
-  # the harness scores the first 100 queries at each checkpoint; the library driver is told the same
-  local ranges=(--scored-queries 100 --min-dead-share 0)
+  local pool="${POOL:?}" stream=(--n "$n" --ops "$ops" --seed "${SEED:-1}" --mix "$mix" --metric cos)
+  if [ "$mix" = aging ]; then
+    stream+=(--settle-ops "${SETTLE:-3000}")
+    "$bin" aging-pool --pool "$POOL" --out "$out/aging-pool.bin" --n "$n" --ops "$ops" --settle-ops "${SETTLE:-3000}" --seed "${SEED:-1}" > "$out/pool.log" 2>&1
+    pool="$out/aging-pool.bin"
+  fi
+  local same=(--pool "$pool" --queries "${QUERIES:?}" "${stream[@]}")
+  local ranges=(--min-dead-share 0)
   "$lib" gen "${same[@]}" "${ranges[@]}" --out "$out/lib-truth.bin" > "$out/lib-gen.log" 2>&1
   "$bin" gen "${same[@]}" --truth-dir "$out/truth" > "$out/gen.log" 2>&1
   local e so p mode
@@ -76,8 +83,8 @@ parity() {
     "$bin" run "${same[@]}" --truth-dir "$out/truth" --effort "$effort" --first-build no --rebuild no --engine "$e" --dir "$out/db" \
       --out "$out/$e.jsonl" "${mode[@]}" > "$out/$e.log" 2>&1
   done
-  rm -rf "$out/db" "$out/work"
-  uv run --no-project python "$here/parity.py" "$out" tiervec-own=tiervec tiervec-common=tiervec faiss=faiss | tee "$out/parity.md"
+  rm -rf "$out/db" "$out/work" "$out/aging-pool.bin"
+  uv run --no-project python "$here/parity.py" "$out" tiervec-own=tiervec tiervec-common=tiervec faiss=faiss $([ "$mix" != aging ] || echo --aging) | tee "$out/parity.md"
 }
 case "${1:-}" in
   build) build ;;

@@ -4,5 +4,7 @@ The Worker starts `bash ./run_ab.sh` with OUT=<label>, one after the other: buil
 Engines: none (no vector index, the baseline), tiervec-own, tiervec-common, faiss, qdrant, diskann3 (no save: rebuilt at every open), diskann3-store, vec1 (the reference).
 Claim 2 cores of one type and the memory of the library test. A run stays in the job's own control group. No expected CPU count.
 An aging run is 810,000 operations at 300 a second: 45 minutes of stream plus builds.
-The settings of the libraries in engines.sh are first choices, not the library test's pick: set PARAMS_<name> in config.env before the first timed run.
+engines.tsv (name, params, threads; tabs) holds each engine's settings. Its lines are first choices: put the library test's pick there before the first timed run.
+Data: rows from 5,000,000 of the 10M prefix, scored queries 3000 to 3999, effort queries 500 to 1499, 1,000 queries at every checkpoint. The smoke stays in the first 1,000,000 rows.
+Claims: 5 GB for every run and the smoke, 8 GB for data; 4 GB for build. Disk under WORK: about 10 GB.
 Results: results/$OUT/{result.jsonl, console.txt, env.txt, HOST, RAN}. A label with RAN is not run again. Exit: 0 ran, 2 usage, 3 the program failed, 4 precondition.

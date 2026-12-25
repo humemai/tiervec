@@ -4,7 +4,7 @@
 import json
 import sys
 
-GROUP = ("version", "n", "ops", "seed", "mix", "rate", "threads", "sync", "metric", "save_every", "sqlite", "pool")
+GROUP = ("version", "n", "ops", "seed", "mix", "rate", "sync", "metric", "save_every", "sqlite", "data")
 
 
 def rss(rest):
@@ -20,10 +20,15 @@ def row(r, base):
         "rest MB": rss(r["rest"]) - own,
         "build peak MB": b["rss_peak_mb"] - own,
         "writes peak MB": ph["rss_peak_mb"] - own,
+        "writes peak: SQLite MB": ph["sqlite_peak_mb"],
+        "writes peak: engine and the rest MB": ph["rss_peak_mb"] - own - ph["sqlite_peak_mb"],
+        "rest: SQLite MB": r["rest"]["sqlite_mb"],
+        "rest: engine and the rest MB": rss(r["rest"]) - own - r["rest"]["sqlite_mb"],
+        "live folder peak MB": ph["live_peak_bytes"] / 1e6,
         "rebuild peak MB": rb["rss_peak_mb"] - own if rb else "n/a",
         "reopen peak MB, whole process": reopen.get("rss_peak_mb"),
         "cgroup peak MB": ph["cgroup_peak_mb"],
-        "CPU user+sys s": ph["cpu_user_s"] + ph["cpu_system_s"] - ph["cpu_checks_s"],
+        "CPU user+sys s": ph["cpu_user_s"] + ph["cpu_system_s"] - ph["cpu_checks_s"] - ph["cpu_sampler_s"],
         "disk MB": r["size"]["disk_total_bytes"] / 1e6,
         "written MB": ph["write_bytes"] / 1e6,
     }
@@ -86,13 +91,13 @@ def merge(runs):
 
 def main(paths):
     rows = [json.loads(x) for p in paths for x in open(p) if x.strip()]
-    groups = {tuple(r.get(k) for k in GROUP) for r in rows}
+    groups = {tuple(json.dumps(r.get(k)) for k in GROUP) for r in rows}
     if len(groups) != 1:
         sys.exit("refused: lines of different versions or groups: " + "; ".join(str(dict(zip(GROUP, g))) for g in groups))
     print(dict(zip(GROUP, next(iter(groups)))))
     # one adapter build and one set of params for all runs of an engine
     for e in {r["engine"] for r in rows}:
-        if len({(r["params"], r.get("adapter_hash")) for r in rows if r["engine"] == e}) != 1:
+        if len({(r["params"], r.get("adapter_hash"), r["threads"]) for r in rows if r["engine"] == e}) != 1:
             sys.exit(f"refused: the runs of {e} differ in params or adapter build")
     # what an index adds is counted against the median of all baseline runs
     baselines = [r for r in rows if r["mode"] == "none"]
@@ -105,7 +110,7 @@ def main(paths):
                 "rest MB": rss(r["rest"]) - own,
                 "build peak MB": r["build"]["phase"]["rss_peak_mb"] - own,
                 "writes peak MB": ph["rss_peak_mb"] - own,
-                "CPU user+sys s": ph["cpu_user_s"] + ph["cpu_system_s"] - ph["cpu_checks_s"],
+                "CPU user+sys s": ph["cpu_user_s"] + ph["cpu_system_s"] - ph["cpu_checks_s"] - ph["cpu_sampler_s"],
                 "disk MB": r["size"]["disk_total_bytes"] / 1e6,
                 "written MB": ph["write_bytes"] / 1e6,
             }

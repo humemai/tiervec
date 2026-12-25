@@ -8,13 +8,17 @@ The rows are the truth: `items(id, owner, v)` holds fp32 vectors, `docs(id, stam
 
 `journal_mode=WAL`, `synchronous=NORMAL` (`FULL` as a second case at 100K), `page_size=4096` with 8 reserved bytes and the `cksumvfs` page checksum, `cache_size=-32768` on the writer, `mmap_size=0`, `wal_autocheckpoint=1000`, `journal_size_limit=64 MiB`, `foreign_keys=ON`, `busy_timeout=5000` (a writer that times out tries again; the wait counts), one writer, readers for searches.
 
-A `kill -9` loses no committed transaction with either `NORMAL` or `FULL`. Only `FULL` is durable against a power cut.
+A `kill -9` loses no committed transaction with either `NORMAL` or `FULL`. Only `FULL` keeps every commit through a power cut.
+
+## Data
+
+Main runs take rows from 5,000,000 of the 10M prefix on. Queries 3000 to 3999 are scored (1,000 at each checkpoint) and 500 to 1499 choose the effort; the stream's own searches read the others. The harness reads the scored queries first and the effort queries last in its query file (`--scored`, `--tune-queries`), and the kit writes that file and the write pool with `dbtest slice`. Development runs stay in the first 1,000,000 rows. `gen` writes `key.json` beside the exact answers (sizes, seed, mix, settle, metric, query ranges, a mark of the pool and query files), and `run` refuses answers whose key differs.
 
 ## Three ways to connect an engine (`--mode`)
 
 | mode | what it is |
 |---|---|
-| `common` | The same code for every library. Index in memory. Triggers name each changed row in `ix_log` in the row's transaction. The index is changed after the commit, so a rolled back transaction never reaches it. A save every `--save-every` changed rows (default a tenth of n) and at a clean close: written to a temporary directory, synced, renamed to `save-<last log entry>`, then the log is cut. Open: newest save whose checksums match, loaded from a private copy (a library may write into what it loads; the copy is part of the open time), then replay. No usable save, or a library without one (DiskANN3): build from the table, and the result says so. |
+| `common` | The same code for every library. Index in memory. Triggers name each changed row in `ix_log` in the row's transaction. The index is changed after the commit, so a rolled back transaction never reaches it. A save every `--save-every` changed rows (default a tenth of n) and at a clean close: written to a temporary directory, synced, renamed to `save-<last log entry>`, then the log is cut. Open: newest save whose checksums match, loaded from a private copy (a library may write into what it loads; the copy is part of the open time), then replay. No usable save, or a library without one (DiskANN3): build from the table, and the result says so. A save is never newer than the table: before one is published, a commit with `synchronous=FULL` makes every change it holds durable, and at open a save beyond the log's last entry is not used. Working copies that a killed process left behind are removed at open. |
 | `own` | The engine's native storage in the file. Only tiervec's SQLite adapter (codes and graph in tables, its own triggers, maintenance on a second thread). Another native store is one more module behind the `Engine` trait. |
 | `vec1` | The reference: what HumemDB ships today, `vec1` with a flat index (exact); its trained index (`{"index":"ivf"}`) can be run by hand. Not a candidate and not tuned. |
 
@@ -39,11 +43,12 @@ The same for every engine, one process per engine in its own control group.
 
 | what | how |
 |---|---|
+| Three rows of memory | the whole process, SQLite's own part (page cache included), and the engine and the rest (the difference), at rest and at the peak of the writes |
 | Memory | resident anonymous + mapped files + shared memory of the whole process. The peak of each phase is the kernel's (`VmHWM`), so a short one is not missed; the three parts and SQLite's own (`sqlite3_memory_used`, page cache included) are sampled every 5 ms. `memory.peak` of the group, which also counts the file cache, is beside it. `held_vector_bytes` is the float vectors the caller must keep for the engine |
 | Benchmark's own share | resident memory before the engine opens, taken out in the table; the rest of it (stream maps, answers) shows in the baseline |
 | Baseline (`--mode none`) | the same table and vectors with no vector index: the table shows each total and, in brackets, what the index adds |
-| CPU | user and system time of the group for the phase, every thread, with the owed work waited for; the checks' own time (main thread) is taken out |
-| Disk | database, WAL, and every index file after a checkpoint; all bytes written in the phase (`/proc/self/io`) |
+| CPU | user and system time of the group for the phase, every thread, with the owed work waited for; the checks' own time (main thread) and the memory sampler's are taken out |
+| Disk | database, WAL, and every index file after a checkpoint, and the folder's largest size during a phase (sampled every 200 ms), both in allocated blocks; all bytes written in the phase (`/proc/self/io`). The pool is read with `pread` and never mapped |
 | Time | a write until its `COMMIT` has returned and the index has the change; a search until the caller has the ids of live rows |
 | Versions | every line carries a hash of the harness's sources and of the adapter; `summary.py` refuses mixed versions or groups |
 | Cross-check | `crosscheck.py` reads `/proc` and the group from a separate process and compares peaks, CPU, and bytes with the line |
@@ -60,10 +65,10 @@ Limits as in the clean kit: recall at least 0.95, search p99 at most 100 ms, no 
 
 ## Where the comparison could be unfair
 
-- The engines are tiervec (both ways), FAISS, Qdrant's segment, DiskANN3 with no save (built again at every open, and the line says so), our DiskANN3 provider with save and load (redo log off), and `vec1`. RaBitQ-Library and VSAG are not in the kit. The libraries' settings in [`engines.sh`](engines.sh) are first choices, not the library test's pick.
+- The engines are tiervec (both ways), FAISS, Qdrant's segment, DiskANN3 with no save (built again at every open, and the line says so), our DiskANN3 provider with save and load (redo log off), and `vec1`. RaBitQ-Library and VSAG are not in the kit. Each engine's params and threads are one line of [`engines.tsv`](engines.tsv); the lines there are first choices, not the library test's pick.
 
 - The `own` way exists for tiervec only, and was developed in this repository. It was built for this database, the common way is a small generic layer.
-- tiervec had more tuning than the libraries (see the clean kit). Each engine runs one setting here, given by `--params`.
+- tiervec had more tuning than the libraries (see the clean kit). Each engine runs one setting here.
 - Common way: a save blocks writes and searches (the interface allows nothing beside `bk_save`), so a library with a slow or large save pays in the slowest operation. One save interval for all.
 - Common way: a build first writes all vectors from the table to a file and reads that through a mapping, so its bytes written include the file and its peak includes the pages in use. The own way reads the table in parts.
 - Common way: the index is private to the writer's process, so a second connection sees the rows but cannot search them through it. The own way and `vec1` are checked from a second handle too.
@@ -71,20 +76,21 @@ Limits as in the clean kit: recall at least 0.95, search p99 at most 100 ms, no 
 - Common way: a search does not see the changes of the transaction that is still open, and another process cannot see the index at all. The own way has neither limit.
 - The own way is run with 8-bit codes only, as in the library test. It could rank candidates again from the table; no library in the common way does that.
 - RaBitQ's index keeps pointers to its caller's vectors and does not save them: after a reopen it serves and takes writes, but it cannot clean up deleted rows until it is built again from the table.
+- Filtered answers are scored on 100 queries, not 1,000.
 - The `post` filter is told the share of allowed rows. A real database would have to estimate it.
 - `vec1` keeps its own second copy of every vector, and its build holds the write lock.
 
 ## Not measured
 
-Power cuts (only process kills). A cold page cache (the open times are with the file cache warm). Several writing processes, and searches from several threads at once. The first build and the rebuild use one write mix at 200 operations per second, not the full stream. The filtered test uses one condition (an owner column) and no filtered search after a rebuild. No filtered search in the `aging` stream. Kill moments are random, not placed at each step of a save.
+Power cuts (only process kills; a save newer than the table is tested by renaming one). A cold page cache (the open times are with the file cache warm). Several writing processes, and searches from several threads at once. The first build and the rebuild use one write mix at 200 operations per second, not the full stream. The filtered test uses one condition (an owner column) and no filtered search after a rebuild. No filtered search in the `aging` stream. Kill moments are random, not placed at each step of a save.
 
 ## Run
 
 ```
 bash run_check.sh                          # adapter, fmt, clippy, tests with kill -9
 bash kit.sh build                          # harness and the adapters
-POOL=P QUERIES=Q bash kit.sh parity OUT    # recall against the library driver at 20,000 rows, same effort
-POOL=P QUERIES=Q bash kit.sh run OUT       # baseline and every engine of engines.sh, 100,000 rows; table in OUT/table.md
+POOL=P QUERIES=Q bash kit.sh parity OUT    # recall against the library driver at 20,000 rows, same effort (MIX=aging: the aging stream)
+POOL=P QUERIES=Q bash kit.sh run OUT       # baseline and every engine of engines.sh, 100,000 rows; table in OUT/table.md (settings: engines.tsv)
 dbtest run --mode vec1 ...                 # the vec1 reference
 ```
 
@@ -92,4 +98,4 @@ dbtest run --mode vec1 ...                 # the vec1 reference
 
 The queries must come from the same embedding set as the pool: with a pool of another set every engine falls short of the recall it has in the library test, and nothing else looks wrong.
 
-The kit for a benchmark host is in [`kits/db-test-752-100k`](kits/db-test-752-100k).
+The kits for a benchmark host are [`kits/db-test-752-100k`](kits/db-test-752-100k) and [`kits/db-test-752-1m`](kits/db-test-752-1m).

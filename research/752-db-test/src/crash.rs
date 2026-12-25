@@ -22,7 +22,8 @@ fn hash(v: &[f32]) -> u64 {
 }
 
 struct Row {
-    v: Vec<f32>,
+    /// a hash of the vector: the table is never held whole in memory
+    h: u64,
     stamp: Option<i64>,
 }
 fn table(cfg: &Config) -> Res<BTreeMap<u64, Row>> {
@@ -35,7 +36,7 @@ fn table(cfg: &Config) -> Res<BTreeMap<u64, Row>> {
         out.insert(
             r.get::<_, i64>(0)? as u64,
             Row {
-                v: db::floats(r.get_ref(1)?.as_blob()?),
+                h: hash(&db::floats(r.get_ref(1)?.as_blob()?)),
                 stamp: r.get(2)?,
             },
         );
@@ -65,7 +66,7 @@ fn check_expected(rows: &BTreeMap<u64, Row>, expect: &Value) -> (u64, u64) {
         .collect();
     let have: BTreeMap<u64, (u64, i64)> = rows
         .iter()
-        .map(|(id, r)| (*id, (hash(&r.v), r.stamp.unwrap_or(-1))))
+        .map(|(id, r)| (*id, (r.h, r.stamp.unwrap_or(-1))))
         .collect();
     let differ = |w: &BTreeMap<u64, (u64, i64)>| {
         let missing = w.iter().filter(|(k, v)| have.get(k) != Some(v)).count() as u64;
@@ -91,7 +92,7 @@ fn check_expected(rows: &BTreeMap<u64, Row>, expect: &Value) -> (u64, u64) {
 pub fn expect_now(cfg: &Config) -> Res<std::path::PathBuf> {
     let rows: Vec<Value> = table(cfg)?
         .iter()
-        .map(|(id, r)| json!([id, hash(&r.v), r.stamp.unwrap_or(-1)]))
+        .map(|(id, r)| json!([id, r.h, r.stamp.unwrap_or(-1)]))
         .collect();
     let path = cfg.dir.join("expect.json");
     std::fs::write(&path, json!({"rows": rows, "in_flight": null}).to_string())?;
@@ -138,10 +139,13 @@ pub fn open_cmd(a: &Args) -> Res<()> {
         .copied()
         .chain(rows.keys().step_by(step).copied())
         .collect();
+    let conn = db::open(&db::file(&cfg.dir), cfg.sync, false)?;
     let (mut asked, mut unfound) = (0u64, 0u64);
     for id in &sample {
-        let Some(r) = rows.get(id) else { continue };
-        let got = e.search(&r.v, K, top)?;
+        let Some(r) = db::row(&conn, *id)? else {
+            continue;
+        };
+        let got = e.search(&r.1, K, top)?;
         asked += 1;
         unfound += u64::from(!got.contains(id));
         returned_gone += got.iter().filter(|g| !rows.contains_key(g)).count() as u64;
@@ -161,28 +165,30 @@ pub fn open_cmd(a: &Args) -> Res<()> {
             1.0 / dot(v, v).sqrt().max(1e-20)
         }
     };
-    let scale: Vec<(u64, &Row, f32, f32)> = rows
-        .iter()
-        .map(|(id, r)| (*id, r, norm(&r.v), dot(&r.v, &r.v)))
-        .collect();
+    // one pass over the table, keeping the nearest of each query
+    let mut best: Vec<Vec<(f32, u64)>> = vec![Vec::new(); qs.len()];
+    let mut s = conn.prepare("SELECT id, v FROM items")?;
+    let mut all = s.query([])?;
+    while let Some(r) = all.next()? {
+        let id = r.get::<_, i64>(0)? as u64;
+        let v = db::floats(r.get_ref(1)?.as_blob()?);
+        let (inv, sq) = (norm(&v), dot(&v, &v));
+        for (q, best) in qs.iter().zip(&mut best) {
+            let d = dot(q, &v);
+            let score = if cfg.metric == "l2" {
+                2.0 * d - sq
+            } else {
+                d * inv
+            };
+            if best.len() < K || score > best[K - 1].0 {
+                let at = best.partition_point(|b| b.0 >= score);
+                best.insert(at, (score, id));
+                best.truncate(K);
+            }
+        }
+    }
     let mut hits = 0usize;
-    for q in &qs {
-        let mut best: Vec<(f32, u64)> = scale
-            .iter()
-            .map(|(id, r, inv, sq)| {
-                let d = dot(q, &r.v);
-                (
-                    if cfg.metric == "l2" {
-                        2.0 * d - sq
-                    } else {
-                        d * inv
-                    },
-                    *id,
-                )
-            })
-            .collect();
-        best.sort_by(|a, b| b.0.total_cmp(&a.0));
-        best.truncate(K);
+    for (q, best) in qs.iter().zip(&best) {
         let got = e.search(q, K, effort)?;
         returned_gone += got.iter().filter(|g| !rows.contains_key(g)).count() as u64;
         hits += got
@@ -296,8 +302,14 @@ pub fn killtest(a: &Args, rounds: usize) -> Res<Value> {
         let base = table(&cfg)?;
         let mut rows: BTreeMap<u64, (u64, i64)> = base
             .iter()
-            .map(|(id, r)| (*id, (hash(&r.v), r.stamp.unwrap_or(-1))))
+            .map(|(id, r)| (*id, (r.h, r.stamp.unwrap_or(-1))))
             .collect();
+        // a read snapshot from before the writer starts: the vectors of the rows it deletes are read from it
+        let snap = db::open(&db::file(&cfg.dir), cfg.sync, false)?;
+        snap.execute_batch("BEGIN")?;
+        snap.query_row("SELECT count(*) FROM items WHERE id < 2", [], |r| {
+            r.get::<_, i64>(0)
+        })?;
         let mut proc = child(&writer.with("round", &round.to_string()), "crash-writer")?
             .stdout(Stdio::piped())
             .spawn()?;
@@ -327,8 +339,7 @@ pub fn killtest(a: &Args, rounds: usize) -> Res<Value> {
         }
         let (mut in_flight, mut acked, mut touched, mut deleted) =
             (None::<Vec<u64>>, 0u64, Vec::new(), BTreeMap::new());
-        let mut vectors: BTreeMap<u64, Vec<f32>> =
-            base.into_iter().map(|(id, r)| (id, r.v)).collect();
+        let mut vectors: BTreeMap<u64, Vec<f32>> = BTreeMap::new();
         for line in rx.try_iter() {
             let p: Vec<&str> = line.split_whitespace().collect();
             match p.as_slice() {
@@ -340,7 +351,11 @@ pub fn killtest(a: &Args, rounds: usize) -> Res<Value> {
                     let (id, gone, pi, stamp) = (f[0], f[1] == 1, f[2], f[3]);
                     if gone {
                         rows.remove(&id);
-                        deleted.insert(id, vectors.remove(&id));
+                        let was = match vectors.remove(&id) {
+                            Some(v) => Some(v),
+                            None => db::row(&snap, id)?.map(|r| r.1),
+                        };
+                        deleted.insert(id, was);
                     } else {
                         rows.insert(id, (hash(&data.vec(pi as usize)), stamp as i64));
                         vectors.insert(id, data.vec(pi as usize));
@@ -364,6 +379,8 @@ pub fn killtest(a: &Args, rounds: usize) -> Res<Value> {
             "deleted": deleted.iter().take(200).filter_map(|(id, v)| Some(json!([id, v.as_ref()?]))).collect::<Vec<_>>(),
         });
         std::fs::write(&expect_path, expect.to_string())?;
+        snap.execute_batch("COMMIT")?;
+        drop(snap);
         let mut r = open_child(&a.with("expect", expect_path.to_str().ok_or("path")?))?;
         r["killed_after_ms"] = json!(wait);
         r["committed_ops"] = json!(acked);

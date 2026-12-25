@@ -76,6 +76,7 @@ fn main() {
     }
     let r = match v[1].as_str() {
         "gen" => truth::gen_cmd(&a),
+        "slice" => truth::slice_cmd(&a),
         "aging-pool" => truth::aging_pool_cmd(&a),
         "run" => run::run_cmd(&a),
         "open" => crash::open_cmd(&a),

@@ -7,7 +7,7 @@ use crate::meter::{self, Meter};
 use crate::truth::{FILTER_SIZES, aging_spec, filter_spec, share};
 use bakeoff_stream::Res;
 use bakeoff_stream::aging::Aging;
-use bakeoff_stream::data::{Bin, K, NCK, Op, Workload, read_queries, read_truth};
+use bakeoff_stream::data::{Bin, K, NCK, Op, Workload, read_queries};
 use bakeoff_stream::filter::{Answers, read_truth_filter, user_of};
 use bakeoff_stream::pace::Pacer;
 use bakeoff_stream::score::{Lat, choose_effort, meets_limits, pct, recall};
@@ -59,7 +59,7 @@ fn lat_json(v: &mut [u64]) -> Value {
 fn db_bytes(cfg: &Config) -> u64 {
     ["test.db", "test.db-wal", "test.db-shm"]
         .iter()
-        .map(|f| size_under(&cfg.dir.join(f)))
+        .map(|f| size_under(&cfg.dir.join(f)).allocated)
         .sum()
 }
 
@@ -139,7 +139,7 @@ fn build_under_load(
         let t = Instant::now();
         let is_search = match &searches {
             Some(s) if kind < 11 => {
-                e.search(&s.qs[NCK + pick % (s.qs.len() - NCK)], K, s.effort)?;
+                e.search(&s.qs[pick % s.qs.len()], K, s.effort)?;
                 true
             }
             _ => {
@@ -429,12 +429,23 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let path = |f: &str| dir.join(f).to_string_lossy().into_owned();
     let (pool, queries) = (a.req("pool")?, a.req("queries")?);
     let qs = read_queries(&queries, 5000)?;
+    let key: Value = serde_json::from_str(&std::fs::read_to_string(path("key.json"))?)?;
+    if key != crate::truth::key(a)? {
+        return Err(format!(
+            "the exact answers in {} belong to other inputs",
+            dir.display()
+        )
+        .into());
+    }
+    let (scored, tune_n) = crate::truth::ranges(a)?;
+    // the queries the stream's searches read: neither scored nor tuned on
+    let stream_qs = &qs[scored..qs.len() - tune_n];
     let tune_json: Value = serde_json::from_str(&std::fs::read_to_string(path("tune.json"))?)?;
     let tune_truth: Vec<Vec<u32>> = serde_json::from_value(tune_json["unfiltered"].clone())?;
     let tune_qs: Vec<Vec<f32>> = qs[qs.len() - tune_truth.len()..].to_vec();
     let (truth, mut stream, ck_ops): (_, Stream, Vec<usize>) = if aging {
         let spec = aging_spec(a)?;
-        let (settle_ops, truth) = crate::truth::read_aging(&path("truth.bin"))?;
+        let (settle_ops, truth) = crate::truth::read_answers(&path("truth.bin"))?;
         let spec = bakeoff_stream::aging::AgingSpec { settle_ops, ..spec };
         let w = Aging::new(spec, Aging::layout(spec).ordered);
         (
@@ -444,7 +455,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         )
     } else {
         (
-            read_truth(&path("truth.bin"))?,
+            crate::truth::read_answers(&path("truth.bin"))?.1,
             Stream::Std(Workload::new(seed, n, 5000, &mix)),
             (1..=10).map(|c| c * (ops / 10)).collect(),
         )
@@ -467,12 +478,13 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     // pool rows for the rows that are not part of the stream (builds, checks): from the end of the pool
     let spare = data.rows.saturating_sub(data.rows / 20);
 
+    crate::meter::live_dir(&cfg.dir);
     // the benchmark's own memory, before any engine is open
     let driver = meter::at_rest();
     let mut line = json!({
         "engine": a.get("engine").unwrap_or_else(|| mode.clone()), "mode": mode, "params": cfg.params, "n": n, "ops": ops, "seed": seed, "mix": mix,
         "rate": rate, "threads": cfg.threads, "sync": cfg.sync.name(), "metric": cfg.metric, "save_every": cfg.save_every,
-        "sqlite": rusqlite::version(), "page_checksum": "cksumvfs, 8 bytes a page",
+        "sqlite": rusqlite::version(), "data": key, "page_checksum": "cksumvfs, 8 bytes a page",
         "driver": driver, "version": env!("DBTEST_VERSION"), "adapter_hash": cfg.adapter.as_deref().map(meter::file_hash), "cgroup": meter::cgroup(),
         "pool": std::path::Path::new(&pool).file_name().map(|f| f.to_string_lossy().into_owned()),
     });
@@ -519,9 +531,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
 
     // ---- checkpoint 0
     let ck = |e: &mut dyn Engine, c: usize| -> Res<(Value, f64)> {
-        let (r, mut lat, _) = measure(if aging { truth[c].len() } else { NCK }, &truth[c], |q| {
-            e.search(&qs[q], K, effort)
-        })?;
+        let (r, mut lat, _) = measure(truth[c].len(), &truth[c], |q| e.search(&qs[q], K, effort))?;
         Ok((
             json!({"ckpt": c, "recall": r, "p50_us": pct(&mut lat, 0.5), "p99_us": pct(&mut lat, 0.99)}),
             r,
@@ -572,7 +582,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         let t = Instant::now();
         let class = match (&op, change) {
             (Op::Search(q), _) => {
-                let ids = e.search(&qs[*q], K, effort)?;
+                let ids = e.search(&stream_qs[*q % stream_qs.len()], K, effort)?;
                 deleted_returned += ids
                     .iter()
                     .filter(|id| !stream.map().contains_key(&(**id as u32)))
@@ -656,7 +666,8 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let phase = phase.end(checks_cpu);
     let cpu = (phase["cpu_user_s"].as_f64().unwrap_or(0.0)
         + phase["cpu_system_s"].as_f64().unwrap_or(0.0)
-        - checks_cpu)
+        - checks_cpu
+        - phase["cpu_sampler_s"].as_f64().unwrap_or(0.0))
         / done.max(1) as f64
         * 1000.0;
     line["rest"] = meter::at_rest();
@@ -668,7 +679,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     line["filtered"] = json!(filtered_out);
     line["recall_min"] = json!(recall_min);
     line["meets_limits"] = json!(meets_limits(recall_min, p99, slowest, aborted));
-    line["size"] = json!({"db_bytes": db_bytes(&cfg), "index_files_bytes": e.files_bytes(), "disk_total_bytes": size_under(&cfg.dir)});
+    line["size"] = json!({"db_bytes": db_bytes(&cfg), "index_files_bytes": e.files_bytes(), "disk_total_bytes": size_under(&cfg.dir).allocated});
     line["engine_held_bytes"] = e.stats()?["held_vector_bytes"].clone();
     line["close"] = close;
     line["engine_stats"] = e.stats()?;
@@ -685,7 +696,10 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             &data,
             &live,
             (rate, spare),
-            Some(Searches { qs: &qs, effort }),
+            Some(Searches {
+                qs: stream_qs,
+                effort,
+            }),
             mode == "own",
         )?;
         r["recall_after"] = ck(&mut *e, ck_ops.len())?.0["recall"].clone();

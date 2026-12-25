@@ -60,6 +60,13 @@ impl AgingSpec {
             return Err("aging: n must be at least 100".into());
         }
         crate::data::check_ops(self.ops)?;
+        if self.reuse_after >= self.ops {
+            return Err(format!(
+                "aging: --reuse-after {} is not below --ops {}: no row could return",
+                self.reuse_after, self.ops
+            )
+            .into());
+        }
         let last = self.burst_at() + self.burst_len() + self.settle_ops;
         if self.settle_ops == 0 || last > self.ops {
             return Err(format!(
@@ -266,7 +273,7 @@ impl Aging {
             // the vector the update moves towards: the next fresh row, or, once rows return, the one that returned last
             let back = match self.last_returned {
                 // a row is not moved towards itself
-                Some(pi) if pi == self.map[&id] => self.returned_before.or(Some(pi)),
+                Some(pi) if pi == self.map[&id] => self.returned_before,
                 other => other,
             };
             let fresh = back.unwrap_or_else(|| {

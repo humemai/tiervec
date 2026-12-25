@@ -131,6 +131,12 @@ impl Stream {
             };
             if let Some(pool) = pool {
                 let first = a.num("first-row", Some(0usize));
+                if spec.reuse_after > 0 && first > 0 {
+                    return Err(
+                        "--first-row is for `aging-pool`: its output is read from the first row"
+                            .into(),
+                    );
+                }
                 let bin = Bin::open(&pool)?;
                 let held = pool_rows_in_file(&pool, bin.d)?.saturating_sub(first);
                 // a file of another size than the fresh stream needs is refused with the header, which says the size
@@ -320,7 +326,7 @@ pub fn header(
         .into());
     }
     if s.aging().is_some() && held != r.first_row + shape.rows {
-        return Err(format!("{pool} holds {held} rows, the aging stream needs {} (made by `aging-pool` for the same --n, --ops, --seed)", shape.rows).into());
+        return Err(format!("{pool} holds {held} rows, the aging stream needs {} (made by `aging-pool` for the same --n, --ops, --seed, and --reuse-after)", shape.rows).into());
     }
     let q_held = pool_rows_in_file(queries, dim)?;
     if q_held < QUERY_ROWS {

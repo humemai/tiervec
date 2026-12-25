@@ -324,6 +324,17 @@ fn fresh_control(
 /// The vectors of `rows` in their order, as one file of raw f32, mapped and read in. A run that finds the file whole uses it.
 fn live_rows_file(path: &Path, pool: &Pool, rows: &[(u32, usize)]) -> Res<Mmap> {
     let bytes = (rows.len() * pool.d * 4) as u64;
+    // FNV-1a over the ids, their pool rows, and the vectors of 64 of them: a file of other rows gets another name
+    let mut h = 0xcbf29ce484222325u64;
+    let mut mix = |x: u64| h = (h ^ x).wrapping_mul(0x100000001b3);
+    for r in rows {
+        mix(r.0 as u64);
+        mix(r.1 as u64);
+    }
+    for r in rows.iter().step_by(rows.len().div_ceil(64).max(1)) {
+        pool.row(r.1).iter().for_each(|x| mix(x.to_bits() as u64));
+    }
+    let path = &path.with_extension(format!("{h:016x}.f32"));
     if fs::metadata(path).map_or(true, |m| m.len() != bytes) {
         let nanos = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos());
         let tmp = path.with_extension(format!("tmp{}-{nanos}", std::process::id()));
@@ -335,6 +346,7 @@ fn live_rows_file(path: &Path, pool: &Pool, rows: &[(u32, usize)]) -> Res<Mmap> 
                 }
             }
             out.flush()?;
+            out.get_ref().sync_all()?;
             fs::rename(&tmp, path)
         })();
         if let Err(e) = written {

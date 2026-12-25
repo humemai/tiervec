@@ -456,7 +456,7 @@ case "$KIND_OF_OUT" in
         done
         : > "$R/copied.sha256"
         while read -r sum f; do
-            mkdir -p "$(dirname "$WORK/$f")"; cp "$MAIN_WORK/$f" "$WORK/$f" || fail "no $MAIN_WORK/$f"
+            mkdir -p "$(dirname "$WORK/$f")"; cp "$MAIN_WORK/$f" "$WORK/$f.new" && mv "$WORK/$f.new" "$WORK/$f" || fail "no $MAIN_WORK/$f" # a running program keeps its old file
             echo "$sum  $WORK/$f" | sha256sum --quiet -c - || fail "$f differs from the main kit's checksum"
             echo "$sum  $f" >> "$R/copied.sha256"
         done < <(grep -E "($wanted)\$" "$WORK/main-programs.sha256")

@@ -222,6 +222,9 @@ static int start_jvm(const char* params, uint32_t threads) {
     opts[n++].optionString = "--enable-native-access=ALL-UNNAMED";
     opts[n++].optionString = "-Xrs";
     opts[n++].optionString = "-XX:-UsePerfData";
+#if defined(__x86_64__)
+    opts[n++].optionString = "-XX:UseAVX=2"; /* the CPU level of every candidate (x86-64-v3) */
+#endif
     static char extra[2048];
     const char* o = getenv(ENV("JVM_OPTS"));
     if (o && *o) {

@@ -349,7 +349,7 @@ fn measure(o: &HashMap<String, String>, rebuild: bool) -> Res<()> {
     let threads = o.get("threads").map_or(Ok(4), |t| t.parse())?;
     let conn = open(&db)?;
     let mut cfg = config(threads);
-    if std::env::var("TV_CODES").is_err() {
+    if !std::env::var("TV_CODES").is_ok_and(|v| v == "1") {
         cfg.tail_limit = 2000;
     }
     // for the rebuild design: a merge that keeps the graph, and segments of at most `--cap` rows

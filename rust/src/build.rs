@@ -1463,6 +1463,8 @@ impl GraphBuilder {
         self.qbase.extend_from_slice(&base);
         self.qdelta.extend_from_slice(&delta);
         self.qnorm.extend_from_slice(&norm);
+        // the builder has the added rows now: the arrays that brought them are not held through the inserts
+        drop((codes, base, delta, norm));
         self.qsum = self.codes.iter().map(code_sum).collect();
         let n = ids.len() + k;
         self.ids.reserve_exact(n);

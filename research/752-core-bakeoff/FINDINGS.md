@@ -71,11 +71,11 @@ This is also a property of the design: on a machine with little free memory, an 
 |---|---|---|
 | A new version of tiervec with a Vamana graph (one flat graph, linked by DiskANN3's rule) is being tried | DiskANN3 did well at 100K, and tiervec had never been tested with the same kind of graph and a low build effort together | It was added after the first results, and every table will say so. It is tuned on practice vectors only, with at most 10 settings (each library had 13 to 15). It enters a step only beside new runs of DiskANN3 and of the lead version of tiervec, and no running step waits for it. It is not the lead: it can take the lead's place only after fresh runs on vectors not used before, the same rule as for every other version |
 | A run whose searches read from disk is repeated, by [the rule above](#qdrants-index-can-lose-its-vectors-from-memory-because-of-a-neighbour) | The operating system had dropped Qdrant's file pages because of a neighbour | The rule was written after those runs were seen. It holds for every library, does not look at the speed, and both runs are shown |
-| A small separate job keeps Qdrant's files in memory during its 1M runs and while Qdrant is repeated: it touches the mapped files every 2 seconds | The operating system dropped these file pages when large jobs beside Qdrant started or ended | The pages are still counted as Qdrant's memory, because Qdrant writes them first. The help is disclosed here |
+| A small separate job keeps Qdrant's files in memory during its 1M runs and while Qdrant is repeated: it touches the mapped files every 2 seconds | The operating system dropped these file pages when large jobs beside Qdrant started or ended | The memory figure in the tables is taken from Qdrant's own process and counts the file pages that it has touched itself. The helper is another process and adds nothing to that figure. The help is disclosed here |
 
 ## What was found in the code
 
-None of these change a finished run. Each was found by a test or a review before the database test starts. The fixes are not on `main` yet: they arrive with the pull request of the results.
+None of these change a finished run. Each was found by a test or a review before the database test starts. The fixes marked "Fixed" are not on `main` yet: they arrive with the pull request of the results. The other rows are still open.
 
 | Where | Found | State |
 |---|---|---|

@@ -34,6 +34,9 @@ const MAX_LEVEL: usize = 15;
 const WARM_FIFTHS: usize = 3;
 /// the fewest old neighbors that must be in the graph for the smaller beam; with fewer the insert takes the whole `efConstruction`
 const WARM_MIN: usize = 4;
+/// a row is far from the graph that it goes into when this many of its old neighbors (or all, when it has fewer) are nearer than the row
+/// that the descent reached: it is then inserted as if it had none
+const WARM_FAR: usize = 10;
 
 /// What a merge by insertion knows of the rows that it adds: the neighbors that each had in the graph of its own segment, as ordinals of this
 /// builder. The layer 0 walk of such a row starts from them too, with a smaller beam: they lie near the row already.
@@ -1554,6 +1557,12 @@ impl GraphBuilder {
         }));
     }
 
+    /// whether `WARM_FAR` of the `seeds` (all of them when there are fewer) are nearer to the row of `q` than `entry_d`
+    fn lies_apart(&self, q: &Probe, seeds: &[u32], entry_d: f32) -> bool {
+        let near = seeds.iter().filter(|&&x| self.dist_probe(q, x) < entry_d);
+        near.take(WARM_FAR).count() >= seeds.len().min(WARM_FAR)
+    }
+
     /// the inserts of rows that `prepare_row` has registered, with up to `threads` threads
     fn insert_prepared(
         &mut self,
@@ -1678,7 +1687,14 @@ impl GraphBuilder {
                 if l == 0 {
                     self.seeds_of(o, &mut seeds);
                     if seeds.len() >= WARM_MIN {
-                        ef = ef * WARM_FIFTHS / 5;
+                        // the old neighbors are rows that the merge adds. Where the descent ends far from them (the added rows lie apart
+                        // from the rest, as the rows of a new topic do), a walk that starts from them does not leave them, and the new row
+                        // gets no link into the rest of the graph: walk as a plain insert does (issue #752)
+                        if self.lies_apart(&q, &seeds, d0) {
+                            seeds.clear();
+                        } else {
+                            ef = ef * WARM_FIFTHS / 5;
+                        }
                     }
                 }
                 self.beam_from(work, &q, cur, d0, &seeds, ef, l);
@@ -2527,6 +2543,28 @@ mod tests {
             }
         }
         seen.iter().filter(|s| **s).count()
+    }
+
+    #[test]
+    fn a_row_lies_apart_when_ten_old_neighbors_are_nearer_than_where_the_descent_ended() {
+        let p = GraphParams::defaults();
+        let mut b = GraphBuilder::new(DIM, Metric::L2, Kernel::of(SumOrder::Scalar), &p).unwrap();
+        // row `i` lies at distance `i` from row 0 along one axis
+        for i in 0..30 {
+            let mut v = [0.0f32; DIM];
+            v[0] = i as f32;
+            b.add(i, &v).unwrap();
+        }
+        let q = b.probe(0);
+        let apart = |seeds: std::ops::Range<u32>, cur: u32| {
+            b.lies_apart(&q, &seeds.collect::<Vec<_>>(), b.dist_probe(&q, cur))
+        };
+        // the descent ended farther than 10 of the old neighbors, and nearer than all but 9
+        assert!(apart(1..21, 11));
+        assert!(!apart(1..21, 10));
+        // with fewer than 10, all of them have to be nearer
+        assert!(apart(1..6, 6));
+        assert!(!apart(1..6, 5));
     }
 
     #[test]

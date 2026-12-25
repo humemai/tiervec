@@ -27,6 +27,11 @@ fi
 [ -f "$FINAL/config.env" ] || fail "no final kit at $FINAL" 4
 eval "$(cd "$FINAL" && { . ./config.env; for v in DRIVER_SHA ADAPTERS_SHA DISKANN3 WORK POOL_SOURCE QUERIES_SOURCE NEW_START SCORED SCORED_FIRST EFFORT EFFORT_FIRST SEED THREADS; do printf 'F_%s=%q\n' "$v" "${!v}"; done; })"
 TREE="$F_WORK/driver-$F_DRIVER_SHA"
+# a build that the final kit imported from another host: its libraries are found as that kit finds them
+if [ -f "$TREE/IMPORTED" ]; then
+    libs=""; while IFS= read -r d; do [ -z "$d" ] || libs="$libs${libs:+:}$F_WORK/$d"; done < "$TREE/IMPORTED"
+    export LD_LIBRARY_PATH="$libs"
+fi
 BAKEOFF="$TREE/frozen/research/752-core-bakeoff/target/release/bakeoff"
 CRATE="$LOST_WORK/src-$LOST_SHA/research/752-core-bakeoff"
 BIN="$CRATE/target/release/lost-rows"

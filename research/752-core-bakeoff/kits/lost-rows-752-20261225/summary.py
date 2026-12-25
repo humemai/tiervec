@@ -25,7 +25,14 @@ def main():
         load, end = line["after_load"], line["end"]
         if load["live_rows"] <= 0 or end["live_rows"] <= 0:
             sys.exit(f"{name}: no rows were searched")
-        cells = [name, f"{line['effort']:g}", str(load["not_found_exhaustively"]), str(end["not_found_exhaustively"])]
+        # a drain that did not finish leaves maintenance owed: the end counts are not those of a drained index
+        mark = "" if line["drain_complete"] else " (drain not complete)"
+        cells = [
+            name + mark,
+            f"{line['effort']:g}",
+            str(load["not_found_exhaustively"]),
+            str(end["not_found_exhaustively"]),
+        ]
         cells += [
             str(line["lost_at_load_and_still_lost_at_end"]),
             f"{load['not_in_own_top10']} / {end['not_in_own_top10']}",

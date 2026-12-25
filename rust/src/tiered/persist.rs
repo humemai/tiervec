@@ -359,7 +359,8 @@ fn publish_generation(
                 let path = dir.join(manifest::segment_name(id));
                 // a segment that was opened with mapped vectors did not check them (issue #716), and the new file gets a checksum of its own
                 part.segment.verify_vectors()?;
-                fs.write_file(&path, &part.segment.to_image(), true)
+                part.segment
+                    .write_through(fs, &path)
                     .map_err(io_error(&path))?;
                 fs.sync_file(&path).map_err(io_error(&path))?;
                 // the header of the file that was written: a segment whose codes were made in memory at open has an image that differs from the

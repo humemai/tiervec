@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 /// the rows of a full chunk, as a power of two so that a lookup is a shift and a mask; small in the tests of the crate, so that they cross
 /// chunks with few rows
-const SHIFT: u32 = if cfg!(test) { 6 } else { 14 };
+const SHIFT: u32 = if cfg!(test) { 6 } else { 11 };
 pub(crate) const CHUNK_ROWS: usize = 1 << SHIFT;
 
 /// `retain` copies shared chunks, the ones with the most removed rows first, until at most one row in this many of the rows that the shared
@@ -144,6 +144,13 @@ impl<T: Copy + Default> Rows<T> {
     /// (`DEAD_SHARE`, `SPARE_DEAD_SHARE`) or it is less than half full: then its live rows are copied to a chunk of this array, and it is
     /// let go.
     pub(crate) fn retain(&mut self, keep: impl Fn(usize) -> bool) {
+        // a plain build: every row stays and every chunk is this array's own, so no row would move
+        if self.slot.is_empty()
+            && (0..self.len).all(&keep)
+            && self.chunks.iter_mut().all(|c| Arc::get_mut(c).is_some())
+        {
+            return;
+        }
         let slots: Vec<usize> = (0..self.len)
             .filter(|&r| keep(r))
             .map(|r| self.slot_of(r))

@@ -5,14 +5,13 @@
 //! image is made to make it. A writer of the file (a host's database, a file of a directory) takes the bytes from the segment.
 
 use crate::sync::Arc;
-use std::fs::OpenOptions;
-use std::io::Write;
 use std::path::Path;
 
 use crate::build::Built;
 use crate::config::GraphParams;
 use crate::crc32c::{Crc32c, crc32c};
 use crate::error::Error;
+use crate::fs::{Fs, StdFs};
 use crate::kernel::{Kernel, SumOrder};
 use crate::mapped::{HalfWords, Vectors};
 use crate::rabitq::records::OneBit;
@@ -650,12 +649,44 @@ impl Segment {
     }
 
     /// Passes the bytes of the file of this segment to `sink`, in order and a chunk at a time, so that a writer holds no image (`emit`).
-    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // used by the SQLite adapter (and the unit tests) only
     pub(crate) fn emit_image<E>(&self, sink: impl FnMut(&[u8]) -> Result<(), E>) -> Result<(), E> {
         emit(&self.parts(self.sq8.as_ref(), self.info.sq8), sink).map(|_| ())
     }
 
+    /// Writes the file of this segment through `fs`, a piece of [`PIECE`] bytes at a time, so that no writer holds the image of a whole
+    /// segment beside the segment (about as large as the segment itself). With `fresh` semantics: the name must be free, and a file that could
+    /// not be written completely is removed. Not flushed.
+    pub(crate) fn write_through(&self, fs: &dyn Fs, path: &Path) -> std::io::Result<()> {
+        const PIECE: usize = 1 << 20;
+        let mut piece = Vec::new();
+        let mut at = 0u64; // the bytes of the file that are written; 0 until the file is there
+        let mut flush = |piece: &mut Vec<u8>| -> std::io::Result<()> {
+            if at == 0 {
+                fs.write_file(path, piece, true)?;
+            } else {
+                fs.write_at(path, at, piece)?;
+            }
+            at += piece.len() as u64;
+            piece.clear();
+            Ok(())
+        };
+        let done = self
+            .emit_image(|chunk| {
+                piece.extend_from_slice(chunk);
+                if piece.len() < PIECE {
+                    return Ok(());
+                }
+                flush(&mut piece)
+            })
+            .and_then(|()| flush(&mut piece));
+        if done.is_err() && at > 0 {
+            let _ = fs.remove(path);
+        }
+        done
+    }
+
     /// The bytes of the file of this segment.
+    #[cfg(test)]
     pub(crate) fn to_image(&self) -> Vec<u8> {
         self.to_image_with(self.sq8.as_ref(), self.info.sq8)
     }
@@ -687,6 +718,7 @@ impl Segment {
             q.delta.push(d);
             q.norm.push(nn);
         }
+        q.codes.shrink_to_fit(); // the last chunk has room to spare, which `held_bytes` would not count
         q
     }
 
@@ -753,15 +785,8 @@ impl Segment {
     /// and a file that could not be written completely is removed. The bytes are those that Java writes for the same graph.
     pub fn write(&self, path: impl AsRef<Path>) -> Result<SegmentInfo, Error> {
         let path = path.as_ref();
-        let bytes = self.to_image();
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .map_err(Error::io(path))?;
-        let done = file.write_all(&bytes).and_then(|()| file.sync_all());
-        if let Err(e) = done {
-            drop(file);
+        self.write_through(&StdFs, path).map_err(Error::io(path))?;
+        if let Err(e) = StdFs.sync_file(path) {
             let _ = std::fs::remove_file(path);
             return Err(Error::Io {
                 path: path.to_path_buf(),

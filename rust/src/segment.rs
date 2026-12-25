@@ -791,7 +791,8 @@ impl Segment {
     }
 
     /// The bytes that this segment owns: the length of every array that it holds (the vectors only when they are on the heap). With the
-    /// vectors on the heap this is the sum of the lengths of the sections of its file.
+    /// vectors on the heap this is the sum of the lengths of the sections of its file, but for a segment that shares chunks or has a table of
+    /// slots (`rows.rs`): its arrays count the removed rows that they still store, and the table.
     pub(crate) fn heap_bytes(&self) -> usize {
         let sq8 = self.sq8.as_ref().map_or(0, |q| {
             q.codes.held_bytes() + 4 * (q.base.len() + q.delta.len() + q.norm.len() + q.mean.len())

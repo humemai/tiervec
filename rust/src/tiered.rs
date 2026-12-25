@@ -1546,9 +1546,8 @@ impl TieredIndex {
                 out.push((segment, None));
                 continue;
             };
-            let bytes = segment.to_image();
-            drop(segment);
-            out.push(self.spill_image(spill, &bytes, mapping_of(cfg))?);
+            let write = move |path: &Path| segment.write_through(&StdFs, path);
+            out.push(self.spill_image(spill, write, mapping_of(cfg))?);
         }
         Ok(out)
     }
@@ -1656,18 +1655,17 @@ impl TieredIndex {
         let Some(spill) = &spill else {
             return Ok((segment, None));
         };
-        let bytes = segment.to_image();
-        drop(segment);
         let mapping = mapping_of(&lock(&self.write).cfg);
-        self.spill_image(spill, &bytes, mapping)
+        let write = move |path: &Path| segment.write_through(&StdFs, path);
+        self.spill_image(spill, write, mapping)
     }
 
-    /// writes the bytes of a segment file to a new file of the directory, as the next id, and maps it; the file is removed again when the segment is
+    /// writes a segment to a new file of the directory, as the next id, and maps it; the file is removed again when the segment is
     /// dropped before a manifest names it
     fn spill_image(
         &self,
         spill: &(PathBuf, i64),
-        bytes: &[u8],
+        write: impl FnOnce(&Path) -> std::io::Result<()>,
         mapping: Mapping,
     ) -> Result<Built, Error> {
         let (dir, floor) = spill;
@@ -1680,7 +1678,7 @@ impl TieredIndex {
             path: path.clone(),
             source,
         };
-        StdFs.write_file(&path, bytes, true).map_err(io)?;
+        write(&path).map_err(io)?; // `write` owns what it wrote: it is gone before the file is mapped
         StdFs.sync_file(&path).map_err(io)?;
         let segment = Segment::load_mapped(&path, self.order, mapping)?;
         Ok((segment, Some(file)))

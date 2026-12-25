@@ -343,6 +343,29 @@ def test_tier_worker_seals_without_seal_now():
     assert tier.health() != "failed"  # a worker stopped by close is not a failure
 
 
+def test_close_stops_a_running_merge_and_then_frees_the_directory(tmp_path):
+    d = tmp_path / "index"
+    # at 100 rows a second, the merge of the 4,000 rows takes about 40 seconds
+    cfg = {"maxSegments": "1", "mergeRatePerSec": "100", "tailAgeMs": "0", "tailLimit": "100000"}
+    tier = TieredIndex.create(8, "dot", cfg)
+    for i in range(2000):
+        tier.add(i, vec(1, i, 8))
+    assert tier.seal_now() is True
+    tier.checkpoint(d)
+    for i in range(2000, 4000):
+        tier.add(i, vec(1, i, 8))
+    assert tier.seal_now() is True
+    time.sleep(1)  # the worker has started the merge
+    assert tier.await_idle(0.05) is False and tier.metrics()["tiervec.merges"] == 0
+    with pytest.raises(LockedError):
+        TieredIndex.open(d)
+    start = time.monotonic()
+    tier.close()
+    assert time.monotonic() - start < 10
+    with TieredIndex.open(d) as again:
+        assert len(again) == 2000
+
+
 def test_opened_tier_has_a_worker(tmp_path):
     d = tmp_path / "index"
     with TieredIndex.create(8, "dot", SEAL_CFG) as tier:

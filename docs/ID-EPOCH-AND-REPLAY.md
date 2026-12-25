@@ -111,7 +111,7 @@ A process kill is assumed. No claim is made about power loss until a test says o
 | In the middle of a replay | Nothing new. A replay changes nothing durable until the next publish. | The same replay again. It is idempotent. |
 | A segment or manifest is damaged | Whatever damage the file has. | A damaged manifest falls back to an older generation. When none is usable, or a damaged segment section is found while it loads, `open` returns an error and `open_records` builds cold. |
 
-`exists today` for a process kill: `a_crash_at_every_step_of_a_publish_leaves_an_index_that_matches_the_host` ends the publish after each step, in `tests/record_source.rs`. The row for a crash in the middle of a replay has no test of its own: a replay changes nothing durable, and applying a batch again is tested. No claim is made about power loss ([#17]).
+`exists today` for a process kill: `a_crash_at_every_step_of_a_publish_leaves_an_index_that_matches_the_host` ends the publish after each step, in `tests/record_source.rs`, and `tests/crash.rs` kills a process at each publish step and at random moments. The row for a crash in the middle of a replay has no test of its own: a replay changes nothing durable, and applying a batch again is tested. No claim is made about power loss ([#17]).
 
 ## Open questions for a host
 

@@ -24,7 +24,7 @@ The contract is written in host terms and names no particular database. The host
 
 Non-goals:
 
-- Transactions. The library has no rollback and no notion of uncommitted rows. They stay on the host side. Under design: [#499](https://github.com/humemai/tiervec/issues/499) puts segments and the manifest in the host's transaction.
+- Transactions. The library has no rollback and no notion of uncommitted rows. They stay on the host side. The SQLite adapter puts segments and the manifest in the host's transaction ([#576](https://github.com/humemai/tiervec/issues/576)).
 - Record storage. The host's records are the source of truth. Everything the library keeps is derived and can be rebuilt from them.
 - A query language, a server, or a network. The host parses its own queries and hands the library vectors and allowed-id sets.
 - Ordering across several indexes.
@@ -216,4 +216,4 @@ Rows marked `exists today` or `partly` name the item and the Rust test file that
 | Contract version and capabilities | `exists today` | `CONTRACT_VERSION`, `ContractVersion`, `capabilities()`, `Capability` | unit test in `rust/src/host.rs` | |
 | Errors for the state of an index | `exists today` | `Error` | `tests/host.rs`, `tests/search_context.rs`, `tests/crash.rs` | |
 | Kernels chosen at run time, scalar kernel for each | `exists today` | `rust/src/kernel.rs` | `tests/conformance.rs` (score bits per `SumOrder`) | |
-| SQLite adapter | `partly` | `rust/src/sqlite.rs` | `tests/sqlite.rs`, `tests/sqlite_host.rs`, `tests/sqlite_merge.rs` | HumemDB and ArcadeDB are not wired yet: [#499](https://github.com/humemai/tiervec/issues/499), [#649](https://github.com/humemai/tiervec/issues/649) |
+| SQLite adapter | `partly` | `rust/src/sqlite.rs` | `tests/sqlite.rs`, `tests/sqlite_host.rs`, `tests/sqlite_merge.rs` | HumemDB and ArcadeDB are not wired yet: [#849](https://github.com/humemai/tiervec/issues/849), [#649](https://github.com/humemai/tiervec/issues/649) |

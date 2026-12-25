@@ -169,6 +169,10 @@ pub struct Common {
     saves: Vec<(f64, u64)>,
     /// writes after which a save was due and was put off because maintenance was in the middle of a step
     deferred: u64,
+    /// the save that is being published, at most one
+    publishing: Option<Publishing>,
+    /// the longest a save kept the writer
+    writer_max_s: f64,
 }
 
 fn metric(m: &str) -> Res<i32> {
@@ -481,6 +485,7 @@ impl Common {
         )?;
         // working copies of a process that was killed: nothing else removes them
         let _ = fs::remove_dir_all(cfg.dir.join("engine"));
+        let _ = fs::remove_dir_all(saves_dir(cfg).join("tmp"));
         let w = db::open(&db::file(&cfg.dir), cfg.sync, true)?;
         w.execute_batch(
             "CREATE TABLE IF NOT EXISTS ix_log(seq INTEGER PRIMARY KEY, id INTEGER NOT NULL);
@@ -503,6 +508,8 @@ impl Common {
             build_from: 0,
             saves: Vec::new(),
             deferred: 0,
+            publishing: None,
+            writer_max_s: 0.0,
         };
         if fresh {
             return Ok((e, Opened::default()));
@@ -614,55 +621,124 @@ impl Common {
         };
         self.since_save = 0;
         let dir = saves_dir(&self.cfg);
-        let done = dir.join(format!("save-{upto}"));
-        // written again even when a save of this position exists: that one may be the damaged one this open rebuilt around
-        {
-            let tmp = dir.join("tmp");
-            let _ = fs::remove_dir_all(&tmp);
-            fs::create_dir_all(&tmp)?;
-            let data = tmp.join("data");
-            live.idx.save(data.to_str().ok_or("path")?)?;
-            drop(gate);
-            let mut sums = String::new();
-            for (rel, p) in files(&data)? {
-                sync_path(&p)?;
-                // every folder between the file and the save's own
-                for folder in p.ancestors().skip(1).take_while(|f| f.starts_with(&data)) {
-                    sync_path(folder)?;
-                }
-                let (len, h) = checksum(&p)?;
-                sums += &format!("{len} {h} {}\n", rel.to_str().ok_or("path")?);
-            }
-            fs::write(tmp.join("sum"), sums)?;
-            sync_path(&tmp.join("sum"))?;
-            sync_path(&tmp)?;
-            if done.exists() {
-                fs::remove_dir_all(&done)?;
-            }
-            // a commit with FULL syncs the WAL, so every change the save holds survives a power cut before the save appears
-            self.w.execute_batch(&format!(
-                "PRAGMA synchronous=FULL; INSERT OR REPLACE INTO meta(k, v) VALUES ('save_barrier', '{upto}'); PRAGMA synchronous={}",
-                self.cfg.sync.name()
-            ))?;
-            fs::rename(&tmp, &done)?;
-            sync_path(&dir)?;
-        }
-        for e in fs::read_dir(&dir)?.flatten() {
-            if e.path() != done
-                && e.file_name()
-                    .to_str()
-                    .is_some_and(|n| n.starts_with("save-"))
-            {
-                fs::remove_dir_all(e.path())?;
-            }
-        }
-        self.trim(upto)?;
-        self.saves.push((
-            t.elapsed().as_secs_f64(),
-            memstat::size_under(&done).allocated,
-        ));
+        let tmp = dir.join("tmp");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp)?;
+        // nothing but bk_save itself is exclusive: an adapter writes nothing into a save once the call has returned
+        live.idx.save(tmp.join("data").to_str().ok_or("path")?)?;
+        drop(gate);
+        let db = db::file(&self.cfg.dir);
+        let h = std::thread::spawn(move || {
+            let bytes = publish(&dir, &db, upto).map_err(|e| e.to_string())?;
+            Ok((t.elapsed().as_secs_f64(), bytes))
+        });
+        self.publishing = Some(Publishing { upto, h: Some(h) });
+        self.writer_max_s = self.writer_max_s.max(t.elapsed().as_secs_f64());
         Ok(())
     }
+
+    /// Takes in a save that the second thread has published (`wait`: the one in flight, however long it needs), and only then cuts the log:
+    /// until the new save is in place the old one and the log after it are what an open uses.
+    fn publish_done(&mut self, wait: bool) -> Res<()> {
+        if !self
+            .publishing
+            .as_ref()
+            .is_some_and(|p| wait || p.h.as_ref().is_some_and(JoinHandle::is_finished))
+        {
+            return Ok(());
+        }
+        let Some(mut p) = self.publishing.take() else {
+            return Ok(());
+        };
+        let h = p.h.take().ok_or("no publish")?;
+        let saved = h.join().map_err(|_| "publishing a save panicked")??;
+        self.trim(p.upto)?;
+        self.saves.push(saved);
+        Ok(())
+    }
+}
+
+/// A save that `bk_save` has written and that the second thread is making durable and visible.
+struct Publishing {
+    /// the last log entry the save holds
+    upto: i64,
+    h: Option<JoinHandle<Result<(f64, u64), String>>>,
+}
+impl Drop for Publishing {
+    fn drop(&mut self) {
+        if let Some(h) = self.h.take()
+            && let Ok(Err(e)) = h.join()
+        {
+            eprintln!("publishing a save failed: {e}");
+        }
+    }
+}
+
+/// The stage at which a crash writer kills itself inside `publish`, for the kill tests.
+static DIE_IN_SAVE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+pub fn die_in_save(stage: String) {
+    let _ = DIE_IN_SAVE.set(stage);
+}
+fn die_at(stage: &str) {
+    if DIE_IN_SAVE.get().is_some_and(|s| s == stage) {
+        unsafe extern "C" {
+            fn raise(sig: i32) -> i32;
+        }
+        // SAFETY: SIGKILL to this process; no pointers
+        unsafe { raise(9) };
+    }
+}
+
+/// The save in `dir/tmp` becomes `dir/save-<upto>`: its files and their checksums durable, then the changes it holds, then the name. Returns
+/// its size on disk. Runs beside the writes and searches.
+fn publish(dir: &Path, db: &Path, upto: i64) -> Res<u64> {
+    die_at("saved");
+    let tmp = dir.join("tmp");
+    let data = tmp.join("data");
+    let mut sums = String::new();
+    for (rel, p) in files(&data)? {
+        sync_path(&p)?;
+        // every folder between the file and the save's own
+        for folder in p.ancestors().skip(1).take_while(|f| f.starts_with(&data)) {
+            sync_path(folder)?;
+        }
+        let (len, h) = checksum(&p)?;
+        sums += &format!("{len} {h} {}\n", rel.to_str().ok_or("path")?);
+    }
+    fs::write(tmp.join("sum"), sums)?;
+    sync_path(&tmp.join("sum"))?;
+    sync_path(&tmp)?;
+    die_at("summed");
+    // written again even when a save of this position exists: that one may be the damaged one this open rebuilt around
+    let done = dir.join(format!("save-{upto}"));
+    if done.exists() {
+        fs::remove_dir_all(&done)?;
+    }
+    // every change the save holds was committed before bk_save: syncing the write-ahead log makes them survive a power cut before the save
+    // appears (what a checkpoint has moved to the database file since, SQLite synced then). No SQLite lock is taken, so no writer waits; and
+    // SQLite keeps no lock on this file that closing it here could drop
+    let mut wal = db.as_os_str().to_owned();
+    wal.push("-wal");
+    match fs::File::open(&wal) {
+        Ok(f) => f.sync_all()?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    sync_path(db.parent().ok_or("no parent")?)?;
+    fs::rename(&tmp, &done)?;
+    sync_path(dir)?;
+    die_at("renamed");
+    for e in fs::read_dir(dir)?.flatten() {
+        if e.path() != done
+            && e.file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with("save-"))
+        {
+            fs::remove_dir_all(e.path())?;
+        }
+    }
+    die_at("removed");
+    Ok(memstat::size_under(&done).allocated)
 }
 
 impl Engine for Common {
@@ -697,6 +773,7 @@ impl Engine for Common {
         if let Some(m) = &mut self.maint {
             m.check()?;
         }
+        self.publish_done(false)?;
         let a = self.adapter.clone();
         let borrows = a.caps.borrows_vectors;
         // the index shows a transaction only after its commit, so a rolled back one never reaches it
@@ -725,8 +802,9 @@ impl Engine for Common {
             .iter()
             .filter(|c| !matches!(c, Change::Doc { .. }))
             .count() as u64;
-        // a build in flight needs the log: no save and no trim until it is current
+        // a build in flight needs the log: no save until it is current (the cut of an earlier save's log ends before the build's rows)
         if self.since_save >= self.cfg.save_every
+            && self.publishing.is_none()
             && self.building.is_none()
             && self.catching.is_none()
         {
@@ -835,7 +913,9 @@ impl Engine for Common {
 
     fn close(&mut self) -> Res<Value> {
         self.settle()?;
+        self.publish_done(true)?;
         self.save(true)?;
+        self.publish_done(true)?;
         // the maintenance thread goes on: the engine stays usable, and `Drop` stops it
         Ok(
             json!({"saves": self.saves.iter().map(|s| json!({"s": s.0, "bytes": s.1})).collect::<Vec<_>>()}),
@@ -855,7 +935,7 @@ impl Engine for Common {
         Ok(
             json!({"held_vector_bytes": self.live.as_ref().map_or(0, |l| if self.adapter.caps.borrows_vectors { l.base.as_ref().map_or(0, |m| m.len() as u64) + l.held.iter().map(|v| v.capacity() as u64 * 4).sum::<u64>() } else { 0 }), "adapter": self.adapter.caps.raw, "adapter_stats": adapter, "log_rows": logged, "saves": self.saves.len(), "saves_deferred": self.deferred,
                   "build_path": self.live.as_ref().map(|l| l.built_by),
-                  "save_max_s": max, "save_total_s": self.saves.iter().map(|s| s.0).sum::<f64>()}),
+                  "save_max_s": max, "save_writer_max_s": self.writer_max_s, "save_total_s": self.saves.iter().map(|s| s.0).sum::<f64>()}),
         )
     }
 

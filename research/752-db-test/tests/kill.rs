@@ -261,3 +261,36 @@ fn a_damaged_save_means_a_rebuild() {
     );
     check_open(&o, "damaged save", 0.9);
 }
+
+#[test]
+fn a_kill_inside_the_publishing_of_a_save_loses_nothing() {
+    let tiervec = adapter("BK_TIERVEC")
+        .expect("BK_TIERVEC is the path of the built tiervec adapter (run_check.sh)");
+    // after bk_save, after the checksums, after the rename, and after the older save is gone (the log not yet cut)
+    for stage in ["saved", "summed", "renamed", "removed"] {
+        let d = Data::new(&format!("die-{stage}"));
+        d.dbtest("gen", &[]);
+        let r = d.dbtest(
+            "killtest",
+            &[
+                "--mode",
+                "common",
+                "--adapter",
+                &tiervec,
+                "--params",
+                TV_PARAMS,
+                "--kills",
+                "2",
+                "--kill-save-every",
+                "300",
+                "--die-in-save",
+                stage,
+            ],
+        );
+        for k in r.as_array().unwrap() {
+            assert_eq!(k["died_in_save"], true, "{stage}: {k}");
+            assert_eq!(k["source"], "save+replay", "{stage}: {k}");
+            check_open(k, stage, 0.9);
+        }
+    }
+}

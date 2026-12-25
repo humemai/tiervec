@@ -9,6 +9,7 @@ use bakeoff_stream::data::{K, dot, read_queries};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -228,6 +229,9 @@ pub fn writer_cmd(a: &Args) -> Res<()> {
     let data = Data::open(&a.req("pool")?)?;
     let cfg = Config::from_args(a, data.bin.d, a.num("n", 0)?)?;
     let round: u64 = a.num("round", 0)?;
+    if let Some(stage) = a.get("die-in-save") {
+        crate::common::die_in_save(stage);
+    }
     let (mut e, _) = engine::open(&a.req("mode")?, &cfg, false)?;
     let mut live: Vec<u64> = table(&cfg)?.into_keys().collect();
     let mut rng = 0x9E37_79B9_7F4A_7C15u64 ^ (round + 1).wrapping_mul(0xD1B5_4A32_D192_ED03);
@@ -330,12 +334,25 @@ pub fn killtest(a: &Args, rounds: usize) -> Res<Value> {
         seed ^= seed >> 7;
         seed ^= seed << 17;
         let wait = 50 + seed % a.num("kill-window-ms", 3000u64)?;
-        std::thread::sleep(Duration::from_millis(wait));
+        let in_save = a.get("die-in-save").is_some();
+        if in_save {
+            // the writer kills itself inside the publishing of its first save
+            let t = Instant::now();
+            while proc.try_wait()?.is_none() && t.elapsed() < Duration::from_secs(120) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        } else {
+            std::thread::sleep(Duration::from_millis(wait));
+        }
         let alive = proc.try_wait()?.is_none();
         proc.kill()?;
-        proc.wait()?;
+        let status = proc.wait()?;
         let _ = reader.join();
-        if !alive {
+        let died_in_save = in_save && !alive && status.signal() == Some(9);
+        if in_save && !died_in_save {
+            return Err(format!("the writer did not die inside a save: {status}").into());
+        }
+        if !in_save && !alive {
             return Err("the writer ended by itself".into());
         }
         let (mut in_flight, mut acked, mut touched, mut deleted) =
@@ -385,6 +402,7 @@ pub fn killtest(a: &Args, rounds: usize) -> Res<Value> {
         let mut r = open_child(&a.with("expect", expect_path.to_str().ok_or("path")?))?;
         r["killed_after_ms"] = json!(wait);
         r["committed_ops"] = json!(acked);
+        r["died_in_save"] = json!(died_in_save);
         out.push(r);
     }
     Ok(json!(out))

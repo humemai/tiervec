@@ -5927,7 +5927,7 @@ impl SqliteIndex {
         if mean_share > self.remean_share {
             insert = None;
             // the codes of the added rows are let go of before those of every row are made
-            stored = MergeRows::F32(Vec::new());
+            drop(stored);
             let means = self.piece_means(conn, &mut read, &rows, prec, 1)?;
             stored = self.scan_codes(conn, &mut read, &rows, prec, means)?;
         } else if let Some(base) = insert.as_ref().filter(|base| base.fresh) {

@@ -1,0 +1,24 @@
+# Timed A/B of `hardTailFactor` 2, 4, and 8 (#645)
+
+I ran the timed comparison on 2026-12-18 and `hardTailFactor` stays at 4. Neither 2 nor 8 met the rule I wrote before the run.
+
+Measured: 10,000 live rows of 768 dimensions (cosine), 100,000 replacing writes at 5,000 per second with 200 searches per second, 5 rounds on one shared host, commit `d343058`. Each figure is the ratio to 4 in the same round, median over the rounds, and for search p99 also the lowest and highest round. Below 1 means less than with 4.
+
+| | 2 | 8 |
+|---|---:|---:|
+| search p99 | 0.907 (0.034 to 13.691) | 5.336 (1.851 to 40.654) |
+| add p99 | 0.519 | 1.557 |
+| CPU per 1,000 writes | 0.840 | 0.980 |
+| peak tail rows | 0.539 | 1.068 |
+
+2 needed a search p99 ratio of at most 0.90 with every round below 1, and it did not get there. 8 needed to cut CPU to 0.80 or less, and it did not. Recall stayed within 0.005 of 4 in every round. The search p99 varied a lot between rounds, and the code has changed since this commit.
+
+## Files
+
+| File | What it is |
+|---|---|
+| `counting/` | One result line per arm and round |
+| `analysis.md` | Every figure per arm and round, and the decision, written by `analyze_hardtail.py` |
+| `rounds.tsv`, `ATTEMPT-COUNTS` | Load and heat per round, and which attempt counts |
+
+The kit and its rules are in [`research/645-hardtail-timed/`](../../research/645-hardtail-timed/README.md). The table above is printed by `uv run --no-project python -I research/645-hardtail-timed/table.py results/645/counting`. The record of the host that ran it is not published.

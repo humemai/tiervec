@@ -462,8 +462,10 @@ impl Segment {
         self.grown.as_ref().map_or(0, Rows::width)
     }
 
-    /// Gives every row that is not hidden and that no layer 0 list leads to a link from a near row: a pruned or a replaced list can have held
-    /// the last one. The near row gives up its farthest link whose target keeps another, when its list is full (`GraphBuilder::force_into`).
+    /// Gives every row that is not hidden and that no walk over layer 0 reaches from the entry row a link from a near row that one does: a
+    /// pruned or a replaced list can have held the last way to it, and rows that only lead to each other stay lost though lists name them. The
+    /// near row gives up, when its list is full, its farthest link that is not the way by which this walk first reached its target, so no
+    /// row that was reached is lost by it.
     fn link_orphans(
         &mut self,
         cache: &mut Decoded,
@@ -472,55 +474,81 @@ impl Segment {
         params: &SearchParams<'_>,
     ) {
         let n = self.info.n;
-        let mut indeg = vec![0u32; n];
-        for r in 0..n {
-            for &x in self.links0(r) {
-                indeg[x as usize] += 1;
-            }
-        }
-        let max = 2 * self.info.m as usize;
         let entry = self.info.entry_row;
+        // the row from which the walk first reached each row, `NONE` while it has not
+        const NONE: u32 = u32::MAX;
+        let mut from = vec![NONE; n];
+        let mut queue = Vec::with_capacity(n);
+        from[entry] = entry as u32;
+        queue.push(entry as u32);
+        let mut walked = 0;
+        self.walk(&mut from, &mut queue, &mut walked);
+        let max = 2 * self.info.m as usize;
         for row in 0..n {
             cache.trim();
-            if indeg[row] > 0 || row == entry || hidden[row >> 6] >> (row & 63) & 1 != 0 {
+            if from[row] != NONE || hidden[row >> 6] >> (row & 63) & 1 != 0 {
                 continue;
             }
-            let from = cache.get(self, row as u32);
-            let own = self.links0(row);
-            let near = if own.is_empty() {
+            let v = cache.get(self, row as u32);
+            let reached: Vec<u32> = (self.links0(row).iter().copied())
+                .filter(|&x| from[x as usize] != NONE)
+                .collect();
+            let mut near: Vec<u32> = ranked(self, cache, &v, &reached)
+                .into_iter()
+                .map(|(_, x)| x)
+                .collect();
+            if near.is_empty() {
                 let hits = graph::search(
                     self,
-                    &from,
+                    &v,
                     params,
                     params.k,
                     Some(graph::Hidden::Bits(hidden)),
                     scratch,
                 );
-                hits.iter()
-                    .filter_map(|h| self.row_of(h.id))
-                    .find(|&x| x != row)
-                    .map(|x| x as u32)
-            } else {
-                ranked(self, cache, &from, own).first().map(|&(_, x)| x)
-            };
-            let Some(x) = near else { continue };
-            let mut list = self.links0(x as usize).to_vec();
-            if list.len() < max {
-                list.push(row as u32);
-            } else {
-                let at = cache.get(self, x);
-                let farthest = ranked(self, cache, &at, &list)
-                    .into_iter()
-                    .rev()
-                    .find(|&(_, y)| indeg[y as usize] > 1);
-                let Some(j) = farthest.and_then(|(_, y)| list.iter().position(|&l| l == y)) else {
-                    continue;
-                };
-                indeg[list[j] as usize] -= 1;
-                list[j] = row as u32;
+                near.extend(
+                    (hits.iter().filter_map(|h| self.row_of(h.id)))
+                        .filter(|&x| from[x] != NONE)
+                        .map(|x| x as u32),
+                );
             }
+            // the rows that were reached, in the order of the walk, should every near one hold only links of the walk
+            let rest = (0..queue.len()).map(|i| queue[i]);
+            let taken = near.iter().copied().chain(rest).find_map(|x| {
+                let mut list = self.links0(x as usize).to_vec();
+                if list.len() < max {
+                    list.push(row as u32);
+                    return Some((x, list));
+                }
+                if list.iter().all(|&y| from[y as usize] == x) {
+                    return None;
+                }
+                let at = cache.get(self, x);
+                let (_, y) = (ranked(self, cache, &at, &list).into_iter().rev())
+                    .find(|&(_, y)| from[y as usize] != x)?;
+                let j = list.iter().position(|&l| l == y)?;
+                list[j] = row as u32;
+                Some((x, list))
+            });
+            let Some((x, list)) = taken else { continue };
             self.set_links0(x, &list);
-            indeg[row] += 1;
+            from[row] = x;
+            queue.push(row as u32);
+            self.walk(&mut from, &mut queue, &mut walked);
+        }
+    }
+
+    /// goes on with the walk over layer 0 from the rows of `queue` from `walked` on
+    fn walk(&self, from: &mut [u32], queue: &mut Vec<u32>, walked: &mut usize) {
+        while *walked < queue.len() {
+            let u = queue[*walked];
+            *walked += 1;
+            for &x in self.links0(u as usize) {
+                if from[x as usize] == u32::MAX {
+                    from[x as usize] = u;
+                    queue.push(x);
+                }
+            }
         }
     }
 
@@ -731,4 +759,56 @@ impl Segment {
             self.info.file_length + (end - n) as u64 * self.info.file_length / n.max(1) as u64;
         Ok((out, reused))
     }
+}
+
+/// (live rows, live rows that no layer 0 list leads to, live rows that no walk over layer 0 from the entry row reaches, the same when the
+/// walk may also start at every row of the upper layers that the entry row leads to)
+#[cfg(test)]
+pub(crate) fn unreached(seg: &Segment, hidden: &[u64]) -> [usize; 4] {
+    let n = seg.info.n;
+    let is_hidden = |r: usize| hidden.get(r >> 6).is_some_and(|w| w >> (r & 63) & 1 != 0);
+    let mut indeg = vec![0u32; n];
+    for r in 0..n {
+        for &x in seg.links0(r) {
+            indeg[x as usize] += 1;
+        }
+    }
+    let walk = |seeds: Vec<u32>| {
+        let mut seen = vec![false; n];
+        for &s in &seeds {
+            seen[s as usize] = true;
+        }
+        let mut queue = seeds;
+        while let Some(u) = queue.pop() {
+            for &v in seg.links0(u as usize) {
+                if !std::mem::replace(&mut seen[v as usize], true) {
+                    queue.push(v);
+                }
+            }
+        }
+        seen
+    };
+    let entry = seg.info.entry_row as u32;
+    let mut upper = vec![entry];
+    let mut held = std::collections::HashSet::from([entry]);
+    let mut at = 0;
+    while at < upper.len() {
+        let u = upper[at];
+        at += 1;
+        for l in 1..=usize::from(seg.level[u as usize]) {
+            for &v in seg.upper(u, l) {
+                if held.insert(v) {
+                    upper.push(v);
+                }
+            }
+        }
+    }
+    let (a, b) = (walk(vec![entry]), walk(upper));
+    let live = |f: &dyn Fn(usize) -> bool| (0..n).filter(|&r| !is_hidden(r) && f(r)).count();
+    [
+        live(&|_| true),
+        live(&|r| indeg[r] == 0 && r != entry as usize),
+        live(&|r| !a[r]),
+        live(&|r| !b[r]),
+    ]
 }

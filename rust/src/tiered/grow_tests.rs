@@ -603,3 +603,50 @@ fn a_delta_replays_its_growth_and_refuses_a_cut_or_changed_one() {
     assert!(apply(&grown, &delta).is_err());
     assert!(apply(base, &next).is_err());
 }
+
+/// Updates give their rows new vectors and so new lists, which can take away the only way to other rows, also to rows that still name each
+/// other. After every seal each live row is reached over layer 0 from the entry row.
+#[test]
+fn a_growth_leaves_no_row_that_a_walk_does_not_reach() {
+    let vector = |i: u64| -> Vec<f32> {
+        let mut x = i.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xD1B5_4A32_D192_ED03;
+        (0..24)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                ((x >> 40) as f32 / (1u64 << 24) as f32) - 0.5
+            })
+            .collect()
+    };
+    let mut cfg = config();
+    cfg.dead_fraction = Config::defaults().dead_fraction;
+    cfg.small_limit = Config::defaults().small_limit;
+    // seed 1 of this stream lost rows at its third growth when only rows that no list named were linked again
+    for seed in 0..4u64 {
+        let t =
+            TieredIndex::create_with(24, Metric::Cosine, cfg.clone(), SumOrder::Scalar).unwrap();
+        for id in 0..500 {
+            t.add(id, &vector(id as u64)).unwrap();
+        }
+        assert!(t.seal_now().unwrap());
+        let (mut i, mut r) = (0u64, seed.wrapping_mul(6364136223846793005) | 1);
+        while i < 6000 {
+            r ^= r << 13;
+            r ^= r >> 7;
+            r ^= r << 17;
+            for _ in 0..50 + r % 700 {
+                t.add((200 + i % 900) as i64, &vector(10_000 + i + seed * 100_000))
+                    .unwrap();
+                i += 1;
+            }
+            t.seal_now().unwrap();
+            while t.maintain_step().unwrap().is_some() {}
+            let w = lock(&t.write);
+            for part in w.segs.iter() {
+                let lost = crate::grow::unreached(&part.segment, &part.hidden_bits());
+                assert_eq!(lost[2], 0, "seed {seed}, {i} writes: {lost:?}");
+            }
+        }
+    }
+}

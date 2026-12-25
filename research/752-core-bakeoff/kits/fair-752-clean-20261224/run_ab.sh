@@ -13,7 +13,7 @@
 #   truth-<size>, truth-aging-<size>
 #                      the exact answers of the main streams on the new files (untimed)
 #   smoke              every name on a small write stream and a small aging stream of the development rows (untimed)
-#   order              prints what runs on this host (PLAN): the claims and the rounds of each block
+#   order              prints what runs on this host (PLAN): the claims and the rounds of each block; the names in dropped-100k.txt are left out at 1m
 #   rehearsal          the whole chain at small scale on development rows, in a work folder and results of its own (untimed)
 #   <name>-<size>-write-<c>-r1..r5, <name>-<size>-aging-<c>-r1..r5
 #                      a main run (timed). <name>: a version of versions.tsv or a library; <c>: core type of the claim, p or e
@@ -628,19 +628,33 @@ case "$KIND_OF_OUT" in
         base=(); extra=(); use=()
         for n in "${NAMES[@]}"; do if [[ "$n" == *b200 ]]; then extra+=("$n"); else base+=("$n"); fi; done
         for l in "${!CHOSEN[@]}"; do use+=("$l=${CHOSEN[$l]}"); done
+        # the clear losers of 100k, one name a line in dropped-100k.txt (from summary; not in SHA256SUMS): left out of the 1m blocks
+        dropped=" "
+        if [ -f dropped-100k.txt ]; then
+            while IFS= read -r n || [ -n "$n" ]; do
+                case "$n" in '' | '#'*) continue ;; esac
+                [[ " ${NAMES[*]} " == *" $n "* && "$n" != *b200 ]] || refuse "dropped-100k.txt: no name $n at 100k" 2
+                dropped+="$n "
+            done < dropped-100k.txt
+        fi
+        kept_extra=() # the b200 forms run at 1m only: none of a name that 100k dropped
+        for n in "${extra[@]}"; do [[ "$dropped" == *" ${n%b200} "* ]] || kept_extra+=("$n"); done
+        extra=("${kept_extra[@]}")
         for block in $PLAN; do
             IFS=: read -r host core lanes what <<< "$block"
             [ "$host" = "$HOST_LABEL" ] || continue
-            args=()
+            args=(); names=()
+            for n in "${base[@]}"; do [[ "$what" == 1m-* && "$dropped" == *" $n "* ]] || names+=("$n"); done
             [ "$what" != 1m-write ] || args+=(--first "$(IFS=,; echo "${extra[*]}")")
             [[ "$what" != 1m-* ]] || args+=(--use "$(IFS=,; echo "${use[*]}")")
             size="${what%-*}"; mix="${what#*-}"; e="ECPU_${size}_$mix"; m="MEM_${size}_$mix"; x="EXPECT_${size}_$mix"
             echo "claim of each run of $what: cpu $CLAIM_CPU, expect_cpu ${!e}, core_type $(type_word "$core"), memory_gb ${!m}, expect_gb ${!x}"
+            for n in "${names[@]}"; do o="${m}_$n"; [[ ! "$o" =~ ^[A-Za-z0-9_]+$ || -z "${!o:-}" ]] || echo "except $n: memory_gb ${!o}"; done
             tm="MEM_truth_$size"; tx="EXPECT_truth_$size"; [ "$mix" != aging ] || { tm="MEM_truth_aging_$size"; tx="EXPECT_truth_aging_$size"; }
             echo "claim of $([ "$mix" = aging ] && echo "truth-aging-$size" || echo "truth-$size"): cpu 4, memory_gb ${!tm}, expect_gb ${!tx}"
             v="AGING_LONG_OPS_$size"
             [ "$mix" != aging ] || [ -z "${!v:-}" ] || echo "only for a name that summary says needs the long run: truth-aginglong-$size (the claim of truth-aging-$size), then <name>-$size-aginglong-$core-r1 (the claim of a $what run)"
-            uv run --no-project python -I -B "$HERE/order.py" "${args[@]}" "$lanes" "$what" "$core" "${base[@]}" || fail order
+            uv run --no-project python -I -B "$HERE/order.py" "${args[@]}" "$lanes" "$what" "$core" "${names[@]}" || fail order
         done | tee "$R/order.txt"
         [ -s "$R/order.txt" ] || refuse "PLAN has no block for host $HOST_LABEL" 2
         [ "${#extra[@]}" = 0 ] || [ "${#CHOSEN[@]}" != 0 ] || echo "1m: ${extra[*]} run round 1 of the write test beside their base setting; then OUT=pick-1m, and OUT=order again. Until then no other 1m run of these libraries starts." | tee -a "$R/order.txt" ;;
@@ -683,6 +697,7 @@ case "$KIND_OF_OUT" in
         fi
         data_checked && [ -s "$t" ] && [ -s "$p" ] || refuse "no truth file: run OUT=truth-$size, OUT=truth-aging-$size, or OUT=truth-aginglong-$size"
         v="MEM_${size}_${mix%long}"; w="EXPECT_${size}_${mix%long}" # the long aging run claims what the aging run does
+        o="${v}_${s%b200}"; [[ ! "$o" =~ ^[A-Za-z0-9_]+$ || -z "${!o:-}" ]] || v="$o" # a library with a memory_gb of its own (config.env)
         claim "$CLAIM_CPU" "$core" "${!v}" "${!w}"
         timed "${LINE[$s]} $(sizes "$size" "$mix")" "$s" "${PARAMS[$s]}" "$THREADS" "$SEED" "${mix%long}" "$N" "$ops" "$p" "$QUERIES_SOURCE" "$t" ;;
 esac

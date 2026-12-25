@@ -63,6 +63,8 @@ def main():
     if not first:
         sets[0] = sets[1]
     apart = bool(first)
+    if test == "1m-aging":  # the runs of one round side by side: no group reaches into the next round
+        lanes = min(lanes, *map(len, sets))
     everyone = list(dict.fromkeys(n for s in sets for n in s))
     rounds = [[(n, r) for n in rnd.sample(s, len(s))] for r, s in enumerate(sets, 1)]
     best = cost(rounds, lanes, everyone, apart)

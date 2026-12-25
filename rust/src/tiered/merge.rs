@@ -516,6 +516,8 @@ impl TieredIndex {
                 self.build_segments(&rows, &cfg, how, rate, true, beside, None, &mean)?
             }
         };
+        let mut merged = merged;
+        self.cut_for_mode(&mut merged);
         // under the write lock: the swap
         let mut w = lock(&self.write);
         self.check_open()?;

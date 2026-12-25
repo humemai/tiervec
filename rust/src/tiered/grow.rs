@@ -11,6 +11,14 @@ impl TieredIndex {
         cfg.grows() && how.sq8
     }
 
+    /// Cuts the segments that a seal, a merge, or a rebuild made into the chunks of a growing graph, when the tier grows one
+    /// (`Segment::cut_to_grow`). Before the write lock.
+    pub(super) fn cut_for_mode<F>(&self, built: &mut [(Segment, F)]) {
+        if lock(&self.write).cfg.grows() {
+            built.iter_mut().for_each(|b| b.0.cut_to_grow());
+        }
+    }
+
     /// the segment that a seal of `rows` rows grows: the one with the most live rows of those that can be grown and have room
     fn grow_base(&self, w: &Writer, cfg: &Config, how: Layout, rows: usize) -> Option<usize> {
         if !Self::grows(cfg, how) {

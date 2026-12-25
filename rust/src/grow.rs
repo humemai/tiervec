@@ -18,7 +18,7 @@ use std::collections::{BinaryHeap, HashMap};
 use crate::build::level_of;
 use crate::error::Error;
 use crate::graph::{self, Scratch, SearchParams};
-use crate::rows::Rows;
+use crate::rows::{GROW_CHUNK_ROWS, Rows};
 use crate::segment::{Metric, Segment, Sq8};
 use crate::sq8mean::quantize_about;
 use crate::sync::{Arc, Cell};
@@ -349,6 +349,23 @@ impl Segment {
         let mut out = self.copy_to_grow()?;
         out.extend_to(end);
         Ok(out)
+    }
+
+    /// Cuts the codes, and the 1-bit records when there are any, into the small chunks of a growing graph. A tier that grows does this to
+    /// every segment as it takes it: chunk by chunk while the codes are of this segment alone, so that its first growth copies only what it
+    /// writes, as the estimate of a growth counts it.
+    pub(crate) fn cut_to_grow(&mut self) {
+        let metric = self.info.metric;
+        let Some(q) = self.sq8.as_mut() else { return };
+        q.codes.chunk_to_grow();
+        let held = self.one_bit.load();
+        if let Some(records) = held.as_ref()
+            && records.rows.chunk_rows() != GROW_CHUNK_ROWS
+            && let Some(records) = records.regrown(q, metric, &[])
+        {
+            drop(held);
+            self.one_bit = Cell::new(Arc::new(Some(Arc::new(records))));
+        }
     }
 
     /// The segment as one that can grow: a copy that shares the chunks of the codes and the slots with `self` until a row of one is written.

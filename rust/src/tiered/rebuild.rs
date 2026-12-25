@@ -260,6 +260,7 @@ impl TieredIndex {
             reserved = base + n as u64;
             drop(permit);
         }
+        self.cut_for_mode(&mut built);
         // the swap, under the write lock
         let mut w = lock(&self.write);
         self.check_open()?;

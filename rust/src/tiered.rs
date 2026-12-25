@@ -653,6 +653,9 @@ impl TieredIndex {
                 }
             }
         }
+        if cfg.grows() {
+            parts.iter_mut().for_each(|p| p.segment.cut_to_grow());
+        }
         let standard = crate::config::GraphParams::defaults();
         if (m.graph_m != cfg.graph.m && cfg.graph.m != standard.m)
             || (m.ef_construction != cfg.graph.ef_construction
@@ -1454,7 +1457,8 @@ impl TieredIndex {
 
     /// under the work lock: the swap of a seal. The segments go after the older ones, the writes that hid rows of the frozen tail meanwhile are
     /// applied to them, and the frozen tail is dropped.
-    fn publish_sealed(&self, parts: Vec<Built>) -> Result<(), Error> {
+    fn publish_sealed(&self, mut parts: Vec<Built>) -> Result<(), Error> {
+        self.cut_for_mode(&mut parts);
         let mut w = lock(&self.write);
         self.check_open()?;
         let mut segs: Vec<Arc<SealedPart>> = w.segs.iter().cloned().collect();

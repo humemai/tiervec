@@ -77,7 +77,16 @@ impl SqliteIndex {
             "SELECT instr(fingerprint, ';deltas=') > 0 FROM {} WHERE k = 1",
             self.t_manifest
         ))?;
-        Ok(st.query_row([], |r| r.get(0))?)
+        if let Some(marked) = st.query_row([], |r| r.get::<_, Option<bool>>(0))? {
+            return Ok(marked);
+        }
+        // an authorizer of the host reads the column as NULL: the table says it then, so that a search needs no fingerprint until a
+        // graph has grown
+        Ok(conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1 COLLATE NOCASE)",
+            [format!("{}_tv_base", self.name)],
+            |r| r.get(0),
+        )?)
     }
 
     fn base_of(&self, conn: &Connection, seg: i64) -> Result<Option<Base>> {

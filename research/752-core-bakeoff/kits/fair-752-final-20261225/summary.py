@@ -308,7 +308,7 @@ def neighbourhood(cells, names):
     for n in names:
         for v in cells.get(n, {}).get("env", {}).values():
             said = memory.search(v[0])
-            claims.setdefault("rabitq" if n == "rabitq" else "every other", set()).add(said.group(0).lstrip(", ") if said else "")
+            claims.setdefault("rabitq" if base_name(n) == "rabitq" else "every other", set()).add(said.group(0).lstrip(", ") if said else "")
             kinds.add(re.sub(r", threads \d+", "", memory.sub("", v[0])))
     threads = {n: sorted({m for v in cells[n]["env"].values() for m in re.findall(r", threads (\d+)", v[0])}) for n in names if n in cells}
     one = [n for n, t in threads.items() if t == ["1"]]
@@ -339,9 +339,11 @@ def why_it_failed(folder):
 def count_idle_polls_alike(r):
     """The CPU figure of a result line, counted the same way for every library. The driver asks the adapter for maintenance about 1,000 times a second.
     Of the CPU of the calls that find no work, the part inside the adapter is the library's and stays in; the part of the driver's own loop goes out.
-    The driver's figure took both out for five libraries and left both in for Qdrant. Both parts are in the result line."""
-    cpu, inside = r["cpu"], (r.get("maintain") or {}).get("idle_poll_cpu_s")
-    if inside is None or not r["ops_done"]:
+    The driver's figure took both out for five libraries and left both in for Qdrant. Both parts are in the result line. When a call was still running
+    as the wait after the stream ended, the driver's poll figure holds the CPU of that call too, which is real work: the figure then stays as it is."""
+    cpu, maintain = r["cpu"], r.get("maintain") or {}
+    inside = maintain.get("idle_poll_cpu_s")
+    if inside is None or not r["ops_done"] or (maintain.get("drain") or {}).get("wait_before_ended") is False:
         return r
     polls = cpu.get("idle_polls_s") or 0.0
     taken = polls if cpu.get("idle_polls_taken_out") else 0.0

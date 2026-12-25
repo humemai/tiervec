@@ -514,6 +514,22 @@ def test_idle_polls_count_alike():
         # nothing to share out: no maintenance thread
         r = {"ops_done": 1000, "cpu_s_per_1000_ops": 5.0, "cpu": {"idle_polls_s": 0.0, "idle_polls_taken_out": True}, "maintain": {"idle_poll_cpu_s": None}}
         assert count(r)["cpu_s_per_1000_ops"] == 5.0
+        # a call outlasted the wait after the stream: its CPU is in the poll figure, so nothing is taken out
+        r = {"ops_done": 1000, "cpu_s_per_1000_ops": 103.0, "cpu": {"idle_polls_s": 3.0, "idle_polls_taken_out": False},
+             "maintain": {"idle_poll_cpu_s": 1.0, "drain": {"wait_before_ended": False}}}
+        assert count(r)["cpu_s_per_1000_ops"] == 103.0
+
+
+def test_the_b200_form_of_rabitq_has_its_memory():
+    import contextlib
+    import io
+
+    said = "cpu 2, core type p, cpu.max 200000 100000, memory.max {m}, memory_gb {m}, expect_gb 5, threads 2"
+    cells = {n: {"env": {f"{n}-r1": (said.format(m=m), 0, 0.0, 0.0, 0.0)}} for n, m in (("faiss", 15), ("rabitq", 17), ("rabitqb200", 17))}
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        summary.neighbourhood(cells, list(cells))
+    assert "Equal resources: **yes**" in out.getvalue(), out.getvalue()
 
 
 def test_the_heat_rule():

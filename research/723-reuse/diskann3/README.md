@@ -421,26 +421,26 @@ Latency is from the scheduled start of each operation (a late operation counts t
 
 | metric | n | mix | arm | reps | stream done | ops/s | recall min | recall end | search p50 / p99 ms (from schedule) | search p50 / p99 ms (service) | slowest op ms (sched / service) | verdict |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| cos | 3000 | write | dk max | 1 | 2000/2000 | 102 | 0.961 | 0.963 | 1.6 / 10.8 | 1.6 / 10.8 | 423.5 / 423.5 | no fixed rate, latency not judged; meets the other limits |
-| cos | 3000 | write | dk2 max | 1 | 2000/2000 | 102 | 0.961 | 0.963 | 1.8 / 7.5 | 1.8 / 7.5 | 72.3 / 72.3 | no fixed rate, latency not judged; meets the other limits |
-| cos | 3000 | write | dkn max | 1 | 2000/2000 | 108 | 0.961 | 0.963 | 1.3 / 4.4 | 1.3 / 4.4 | 73.4 / 73.4 | no fixed rate, latency not judged; meets the other limits |
-| cos | 3000 | write | scan max | 1 | 2000/2000 | 3906 | 1.000 | 1.000 | 1.1 / 2.8 | 1.1 / 2.8 | 36.1 / 36.1 | no fixed rate, latency not judged; meets the other limits |
-| cos | 3000 | write | tv max | 1 | 2000/2000 | 2152 | 0.965 | 0.985 | 1.3 / 4.9 | 1.3 / 4.9 | 30.7 / 30.7 | no fixed rate, latency not judged; meets the other limits |
-| cos | 3000 | write | tvt max | 1 | 2000/2000 | 3371 | 0.962 | 0.988 | 1.1 / 4.7 | 1.1 / 4.7 | 41.4 / 41.4 | no fixed rate, latency not judged; meets the other limits |
-| cos | 3000 | write | vec1 max | 1 | 2000/2000 | 1658 | 0.991 | 0.991 | 1.6 / 11.2 | 1.6 / 11.2 | 50.2 / 50.2 | no fixed rate, latency not judged; meets the other limits |
-| cos | 3000 | write | vec1@32 max | 1 | 2000/2000 | 1879 | 0.991 | 0.991 | 1.7 / 4.7 | 1.7 / 4.7 | 32.5 / 32.5 | no fixed rate, latency not judged; meets the other limits |
-| cos | 3000 | write | vec1@64 max | 1 | 2000/2000 | 1637 | 1.000 | 1.000 | 2.3 / 5.7 | 2.3 / 5.7 | 31.8 / 31.8 | no fixed rate, latency not judged; meets the other limits |
-| cos | 3000 | write | vec1x max | 1 | 2000/2000 | 2566 | 1.000 | 1.000 | 1.6 / 4.7 | 1.6 / 4.7 | 44.0 / 44.0 | no fixed rate, latency not judged; meets the other limits |
-| l2 | 3000 | write | dk max | 1 | 2000/2000 | 139 | 1.000 | 1.000 | 1.3 / 6.4 | 1.3 / 6.4 | 61.4 / 61.4 | no fixed rate, latency not judged; meets the other limits |
-| l2 | 3000 | write | dk2 max | 1 | 2000/2000 | 142 | 1.000 | 1.000 | 1.3 / 6.6 | 1.3 / 6.6 | 52.7 / 52.7 | no fixed rate, latency not judged; meets the other limits |
-| l2 | 3000 | write | dkn max | 1 | 2000/2000 | 144 | 1.000 | 1.000 | 1.3 / 1.8 | 1.3 / 1.8 | 50.6 / 50.6 | no fixed rate, latency not judged; meets the other limits |
-| l2 | 3000 | write | scan max | 1 | 2000/2000 | 4192 | 1.000 | 1.000 | 1.0 / 1.4 | 1.0 / 1.4 | 42.5 / 42.5 | no fixed rate, latency not judged; meets the other limits |
-| l2 | 3000 | write | tv max | 1 | 2000/2000 | 2081 | 1.000 | 1.000 | 1.1 / 2.2 | 1.1 / 2.2 | 55.4 / 55.4 | no fixed rate, latency not judged; meets the other limits |
-| l2 | 3000 | write | tvt max | 1 | 2000/2000 | 3872 | 1.000 | 1.000 | 1.0 / 3.4 | 1.0 / 3.4 | 30.2 / 30.2 | no fixed rate, latency not judged; meets the other limits |
-| l2 | 3000 | write | vec1 max | 1 | 2000/2000 | 2150 | 1.000 | 1.000 | 1.2 / 4.2 | 1.2 / 4.2 | 29.5 / 29.5 | no fixed rate, latency not judged; meets the other limits |
-| l2 | 3000 | write | vec1@32 max | 1 | 2000/2000 | 1762 | 1.000 | 1.000 | 1.9 / 4.5 | 1.9 / 4.5 | 38.5 / 38.5 | no fixed rate, latency not judged; meets the other limits |
-| l2 | 3000 | write | vec1@64 max | 1 | 2000/2000 | 1654 | 1.000 | 1.000 | 2.2 / 2.8 | 2.2 / 2.8 | 40.1 / 40.1 | no fixed rate, latency not judged; meets the other limits |
-| l2 | 3000 | write | vec1x max | 1 | 2000/2000 | 2843 | 1.000 | 1.000 | 1.2 / 4.4 | 1.2 / 4.4 | 33.9 / 33.9 | no fixed rate, latency not judged; meets the other limits |
+| cos | 3000 | write | dk max | 1 | 2000/2000 | 102 | 0.961 | 0.963 | 1.6 / 10.8 | 1.6 / 10.8 | 423.5 / 423.5 | no fixed rate (no other limit missed) |
+| cos | 3000 | write | dk2 max | 1 | 2000/2000 | 102 | 0.961 | 0.963 | 1.8 / 7.5 | 1.8 / 7.5 | 72.3 / 72.3 | no fixed rate (no other limit missed) |
+| cos | 3000 | write | dkn max | 1 | 2000/2000 | 108 | 0.961 | 0.963 | 1.3 / 4.4 | 1.3 / 4.4 | 73.4 / 73.4 | no fixed rate (no other limit missed) |
+| cos | 3000 | write | scan max | 1 | 2000/2000 | 3906 | 1.000 | 1.000 | 1.1 / 2.8 | 1.1 / 2.8 | 36.1 / 36.1 | no fixed rate (no other limit missed) |
+| cos | 3000 | write | tv max | 1 | 2000/2000 | 2152 | 0.965 | 0.985 | 1.3 / 4.9 | 1.3 / 4.9 | 30.7 / 30.7 | no fixed rate (no other limit missed) |
+| cos | 3000 | write | tvt max | 1 | 2000/2000 | 3371 | 0.962 | 0.988 | 1.1 / 4.7 | 1.1 / 4.7 | 41.4 / 41.4 | no fixed rate (no other limit missed) |
+| cos | 3000 | write | vec1 max | 1 | 2000/2000 | 1658 | 0.991 | 0.991 | 1.6 / 11.2 | 1.6 / 11.2 | 50.2 / 50.2 | no fixed rate (no other limit missed) |
+| cos | 3000 | write | vec1@32 max | 1 | 2000/2000 | 1879 | 0.991 | 0.991 | 1.7 / 4.7 | 1.7 / 4.7 | 32.5 / 32.5 | no fixed rate (no other limit missed) |
+| cos | 3000 | write | vec1@64 max | 1 | 2000/2000 | 1637 | 1.000 | 1.000 | 2.3 / 5.7 | 2.3 / 5.7 | 31.8 / 31.8 | no fixed rate (no other limit missed) |
+| cos | 3000 | write | vec1x max | 1 | 2000/2000 | 2566 | 1.000 | 1.000 | 1.6 / 4.7 | 1.6 / 4.7 | 44.0 / 44.0 | no fixed rate (no other limit missed) |
+| l2 | 3000 | write | dk max | 1 | 2000/2000 | 139 | 1.000 | 1.000 | 1.3 / 6.4 | 1.3 / 6.4 | 61.4 / 61.4 | no fixed rate (no other limit missed) |
+| l2 | 3000 | write | dk2 max | 1 | 2000/2000 | 142 | 1.000 | 1.000 | 1.3 / 6.6 | 1.3 / 6.6 | 52.7 / 52.7 | no fixed rate (no other limit missed) |
+| l2 | 3000 | write | dkn max | 1 | 2000/2000 | 144 | 1.000 | 1.000 | 1.3 / 1.8 | 1.3 / 1.8 | 50.6 / 50.6 | no fixed rate (no other limit missed) |
+| l2 | 3000 | write | scan max | 1 | 2000/2000 | 4192 | 1.000 | 1.000 | 1.0 / 1.4 | 1.0 / 1.4 | 42.5 / 42.5 | no fixed rate (no other limit missed) |
+| l2 | 3000 | write | tv max | 1 | 2000/2000 | 2081 | 1.000 | 1.000 | 1.1 / 2.2 | 1.1 / 2.2 | 55.4 / 55.4 | no fixed rate (no other limit missed) |
+| l2 | 3000 | write | tvt max | 1 | 2000/2000 | 3872 | 1.000 | 1.000 | 1.0 / 3.4 | 1.0 / 3.4 | 30.2 / 30.2 | no fixed rate (no other limit missed) |
+| l2 | 3000 | write | vec1 max | 1 | 2000/2000 | 2150 | 1.000 | 1.000 | 1.2 / 4.2 | 1.2 / 4.2 | 29.5 / 29.5 | no fixed rate (no other limit missed) |
+| l2 | 3000 | write | vec1@32 max | 1 | 2000/2000 | 1762 | 1.000 | 1.000 | 1.9 / 4.5 | 1.9 / 4.5 | 38.5 / 38.5 | no fixed rate (no other limit missed) |
+| l2 | 3000 | write | vec1@64 max | 1 | 2000/2000 | 1654 | 1.000 | 1.000 | 2.2 / 2.8 | 2.2 / 2.8 | 40.1 / 40.1 | no fixed rate (no other limit missed) |
+| l2 | 3000 | write | vec1x max | 1 | 2000/2000 | 2843 | 1.000 | 1.000 | 1.2 / 4.4 | 1.2 / 4.4 | 33.9 / 33.9 | no fixed rate (no other limit missed) |
 
 #### Per operation (service time, ms), cost and size
 
@@ -665,24 +665,24 @@ Latency is from the scheduled start of each operation (a late operation counts t
 
 | metric | n | mix | arm | reps | stream done | ops/s | recall min | recall end | search p50 / p99 ms (from schedule) | search p50 / p99 ms (service) | slowest op ms (sched / service) | verdict |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| cos | 3000 | write | dk max | 1 | 2000/2000 | 102 | 0.961 | 0.963 | 1.3 / 2.7 | 1.3 / 2.7 | 78.4 / 78.4 | no fixed rate, latency not judged; meets the other limits |
-| cos | 3000 | write | dk2 max | 1 | 2000/2000 | 102 | 0.961 | 0.963 | 1.3 / 4.0 | 1.3 / 4.0 | 82.0 / 82.0 | no fixed rate, latency not judged; meets the other limits |
-| cos | 3000 | write | scan max | 1 | 2000/2000 | 4403 | 1.000 | 1.000 | 0.9 / 2.5 | 0.9 / 2.5 | 29.2 / 29.2 | no fixed rate, latency not judged; meets the other limits |
-| cos | 3000 | write | tv max | 1 | 2000/2000 | 2343 | 0.964 | 0.986 | 1.0 / 2.5 | 1.0 / 2.5 | 31.1 / 31.1 | no fixed rate, latency not judged; meets the other limits |
-| cos | 3000 | write | tvt max | 1 | 2000/2000 | 3848 | 0.964 | 0.986 | 1.0 / 3.2 | 1.0 / 3.2 | 30.2 / 30.2 | no fixed rate, latency not judged; meets the other limits |
-| cos | 3000 | write | vec1 max | 1 | 2000/2000 | 1908 | 0.991 | 0.991 | 1.3 / 3.9 | 1.3 / 3.9 | 29.4 / 29.4 | no fixed rate, latency not judged; meets the other limits |
-| cos | 3000 | write | vec1@32 max | 1 | 2000/2000 | 1946 | 0.991 | 0.991 | 1.3 / 3.6 | 1.3 / 3.6 | 28.2 / 28.2 | no fixed rate, latency not judged; meets the other limits |
-| cos | 3000 | write | vec1@64 max | 1 | 2000/2000 | 1763 | 1.000 | 1.000 | 1.9 / 5.2 | 1.9 / 5.2 | 28.6 / 28.6 | no fixed rate, latency not judged; meets the other limits |
-| cos | 3000 | write | vec1x max | 1 | 2000/2000 | 2831 | 1.000 | 1.000 | 1.4 / 3.2 | 1.4 / 3.2 | 29.6 / 29.6 | no fixed rate, latency not judged; meets the other limits |
-| l2 | 3000 | write | dk max | 1 | 2000/2000 | 138 | 1.000 | 1.000 | 1.1 / 2.7 | 1.1 / 2.7 | 75.4 / 75.4 | no fixed rate, latency not judged; meets the other limits |
-| l2 | 3000 | write | dk2 max | 1 | 2000/2000 | 136 | 1.000 | 1.000 | 1.2 / 2.9 | 1.2 / 2.9 | 70.6 / 70.6 | no fixed rate, latency not judged; meets the other limits |
-| l2 | 3000 | write | scan max | 1 | 2000/2000 | 4676 | 1.000 | 1.000 | 0.9 / 2.5 | 0.9 / 2.5 | 28.4 / 28.4 | no fixed rate, latency not judged; meets the other limits |
-| l2 | 3000 | write | tv max | 1 | 2000/2000 | 2474 | 1.000 | 1.000 | 0.8 / 2.2 | 0.8 / 2.2 | 30.2 / 30.2 | no fixed rate, latency not judged; meets the other limits |
-| l2 | 3000 | write | tvt max | 1 | 2000/2000 | 4116 | 1.000 | 1.000 | 0.8 / 3.9 | 0.8 / 3.9 | 29.5 / 29.5 | no fixed rate, latency not judged; meets the other limits |
-| l2 | 3000 | write | vec1 max | 1 | 2000/2000 | 2276 | 1.000 | 1.000 | 0.9 / 2.9 | 0.9 / 2.9 | 29.0 / 29.0 | no fixed rate, latency not judged; meets the other limits |
-| l2 | 3000 | write | vec1@32 max | 1 | 2000/2000 | 1911 | 1.000 | 1.000 | 1.4 / 4.2 | 1.4 / 4.2 | 28.6 / 28.6 | no fixed rate, latency not judged; meets the other limits |
-| l2 | 3000 | write | vec1@64 max | 1 | 2000/2000 | 1830 | 1.000 | 1.000 | 1.7 / 4.8 | 1.7 / 4.8 | 28.2 / 28.2 | no fixed rate, latency not judged; meets the other limits |
-| l2 | 3000 | write | vec1x max | 1 | 2000/2000 | 3172 | 1.000 | 1.000 | 1.1 / 2.8 | 1.1 / 2.8 | 29.4 / 29.4 | no fixed rate, latency not judged; meets the other limits |
+| cos | 3000 | write | dk max | 1 | 2000/2000 | 102 | 0.961 | 0.963 | 1.3 / 2.7 | 1.3 / 2.7 | 78.4 / 78.4 | no fixed rate (no other limit missed) |
+| cos | 3000 | write | dk2 max | 1 | 2000/2000 | 102 | 0.961 | 0.963 | 1.3 / 4.0 | 1.3 / 4.0 | 82.0 / 82.0 | no fixed rate (no other limit missed) |
+| cos | 3000 | write | scan max | 1 | 2000/2000 | 4403 | 1.000 | 1.000 | 0.9 / 2.5 | 0.9 / 2.5 | 29.2 / 29.2 | no fixed rate (no other limit missed) |
+| cos | 3000 | write | tv max | 1 | 2000/2000 | 2343 | 0.964 | 0.986 | 1.0 / 2.5 | 1.0 / 2.5 | 31.1 / 31.1 | no fixed rate (no other limit missed) |
+| cos | 3000 | write | tvt max | 1 | 2000/2000 | 3848 | 0.964 | 0.986 | 1.0 / 3.2 | 1.0 / 3.2 | 30.2 / 30.2 | no fixed rate (no other limit missed) |
+| cos | 3000 | write | vec1 max | 1 | 2000/2000 | 1908 | 0.991 | 0.991 | 1.3 / 3.9 | 1.3 / 3.9 | 29.4 / 29.4 | no fixed rate (no other limit missed) |
+| cos | 3000 | write | vec1@32 max | 1 | 2000/2000 | 1946 | 0.991 | 0.991 | 1.3 / 3.6 | 1.3 / 3.6 | 28.2 / 28.2 | no fixed rate (no other limit missed) |
+| cos | 3000 | write | vec1@64 max | 1 | 2000/2000 | 1763 | 1.000 | 1.000 | 1.9 / 5.2 | 1.9 / 5.2 | 28.6 / 28.6 | no fixed rate (no other limit missed) |
+| cos | 3000 | write | vec1x max | 1 | 2000/2000 | 2831 | 1.000 | 1.000 | 1.4 / 3.2 | 1.4 / 3.2 | 29.6 / 29.6 | no fixed rate (no other limit missed) |
+| l2 | 3000 | write | dk max | 1 | 2000/2000 | 138 | 1.000 | 1.000 | 1.1 / 2.7 | 1.1 / 2.7 | 75.4 / 75.4 | no fixed rate (no other limit missed) |
+| l2 | 3000 | write | dk2 max | 1 | 2000/2000 | 136 | 1.000 | 1.000 | 1.2 / 2.9 | 1.2 / 2.9 | 70.6 / 70.6 | no fixed rate (no other limit missed) |
+| l2 | 3000 | write | scan max | 1 | 2000/2000 | 4676 | 1.000 | 1.000 | 0.9 / 2.5 | 0.9 / 2.5 | 28.4 / 28.4 | no fixed rate (no other limit missed) |
+| l2 | 3000 | write | tv max | 1 | 2000/2000 | 2474 | 1.000 | 1.000 | 0.8 / 2.2 | 0.8 / 2.2 | 30.2 / 30.2 | no fixed rate (no other limit missed) |
+| l2 | 3000 | write | tvt max | 1 | 2000/2000 | 4116 | 1.000 | 1.000 | 0.8 / 3.9 | 0.8 / 3.9 | 29.5 / 29.5 | no fixed rate (no other limit missed) |
+| l2 | 3000 | write | vec1 max | 1 | 2000/2000 | 2276 | 1.000 | 1.000 | 0.9 / 2.9 | 0.9 / 2.9 | 29.0 / 29.0 | no fixed rate (no other limit missed) |
+| l2 | 3000 | write | vec1@32 max | 1 | 2000/2000 | 1911 | 1.000 | 1.000 | 1.4 / 4.2 | 1.4 / 4.2 | 28.6 / 28.6 | no fixed rate (no other limit missed) |
+| l2 | 3000 | write | vec1@64 max | 1 | 2000/2000 | 1830 | 1.000 | 1.000 | 1.7 / 4.8 | 1.7 / 4.8 | 28.2 / 28.2 | no fixed rate (no other limit missed) |
+| l2 | 3000 | write | vec1x max | 1 | 2000/2000 | 3172 | 1.000 | 1.000 | 1.1 / 2.8 | 1.1 / 2.8 | 29.4 / 29.4 | no fixed rate (no other limit missed) |
 
 #### Per operation (service time, ms), cost and size
 

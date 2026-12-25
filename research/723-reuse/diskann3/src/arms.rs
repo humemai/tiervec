@@ -264,7 +264,8 @@ pub fn make(kind: &str, db: &Path, n: usize) -> Res<Box<dyn Arm>> {
     Ok(match kind {
         "dk" | "dk2" | "dkn" => Box::new(DkArm {
             own: kind == "dk2",
-            sweep: kind != "dkn",
+            // `DK_SWEEP=0` turns the sweep off; read here, so that no part of the record says that there was one
+            sweep: kind != "dkn" && std::env::var("DK_SWEEP").as_deref() != Ok("0"),
             c,
             dk: None,
             l: 100,
@@ -447,8 +448,6 @@ pub fn run_sweeper(
 }
 impl DkArm {
     fn start_sweep(&mut self) -> Res<()> {
-        // `DK_SWEEP=0` turns the sweep off, and the record has to say so (`bg.kind`)
-        self.sweep &= std::env::var("DK_SWEEP").as_deref() != Ok("0");
         if !self.sweep {
             return Ok(());
         }
@@ -1139,6 +1138,14 @@ fn legacy_sweeper(dk: Dk, conn: Connection, stop: Arc<AtomicBool>, sw: Arc<Sweep
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
+/// On the sweep of kit b the main thread has SQLite's own back-off with a limit of 5 s: a write that gives up there waited too long too.
+fn write_failed(e: Box<dyn std::error::Error>, legacy: bool) -> Box<dyn std::error::Error> {
+    if legacy && e.to_string().contains("database is locked") {
+        Box::new(crate::tests::WaitedTooLong)
+    } else {
+        e
+    }
+}
 /// A sweep thread that panicked or stopped on an error did not sweep while the writes were timed, so the waits tell nothing.
 fn sweep_ended(joined: std::thread::Result<()>, sw: &Sweep) -> Res<()> {
     joined.map_err(|_| "the sweep thread panicked")?;
@@ -1194,17 +1201,18 @@ pub fn gate_test(db: &Path, bin: &Bin, legacy: bool, ops: usize, n: u32) -> Res<
             WAIT_GATE_US.load(Ordering::Relaxed),
             WAIT_LOCK_US.load(Ordering::Relaxed),
         );
-        match i % 3 {
+        let wrote = match i % 3 {
             0 => {
                 let id = n + 1 + k;
-                arm.add(id, &bin.row(crate::tests::pool_of(id)))?
+                arm.add(id, &bin.row(crate::tests::pool_of(id)))
             }
             1 => {
                 let id = 2 + k * 10;
-                arm.update(id, &bin.row(crate::tests::pool_of(id) + 1))?
+                arm.update(id, &bin.row(crate::tests::pool_of(id) + 1))
             }
-            _ => arm.delete(n / 2 + 1 + k * 10 % (n / 2))?,
-        }
+            _ => arm.delete(n / 2 + 1 + k * 10 % (n / 2)),
+        };
+        wrote.map_err(|e| write_failed(e, legacy))?;
         waits.push(
             WAIT_GATE_US.load(Ordering::Relaxed) - g0 + WAIT_LOCK_US.load(Ordering::Relaxed) - l0,
         );
@@ -1279,6 +1287,16 @@ mod unit {
         std::thread::spawn(move || {
             run_sweeper(dk, conn, gate, stop, Arc::new(AtomicU64::new(0)), true, sw)
         })
+    }
+
+    #[test]
+    fn a_write_that_gives_up_on_the_lock_waited_too_long_on_kit_b_only() {
+        let long = |m: &str, legacy| {
+            write_failed(m.to_string().into(), legacy).is::<crate::tests::WaitedTooLong>()
+        };
+        assert!(long("database is locked", true));
+        assert!(!long("database is locked", false));
+        assert!(!long("disk I/O error", true));
     }
 
     #[test]

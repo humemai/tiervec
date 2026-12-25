@@ -39,6 +39,8 @@ pub struct Config {
     pub adapter: Option<String>,
     /// common way: save the index after this many changed rows
     pub save_every: u64,
+    /// common way: the room an engine that sets its size in advance is told, percent above the rows it is built from
+    pub headroom: usize,
 }
 impl Config {
     pub fn from_args(a: &Args, dim: usize, n: usize) -> Res<Config> {
@@ -51,6 +53,15 @@ impl Config {
             params: a.get("params").unwrap_or_else(|| "{}".into()),
             adapter: a.get("adapter"),
             save_every: a.num("save-every", ((n / 10) as u64).max(1000))?,
+            // the write mix grows the table while a rebuild goes on; the aging stream deletes as many rows as it adds
+            headroom: a.num(
+                "headroom",
+                if a.get("mix").as_deref() == Some("aging") {
+                    15
+                } else {
+                    40
+                },
+            )?,
         })
     }
 }

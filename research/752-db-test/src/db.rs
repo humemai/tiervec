@@ -136,7 +136,6 @@ pub fn apply(c: &Connection, ch: &Change) -> Res<()> {
     Ok(())
 }
 
-/// Runs `changes` as one durable transaction.
 /// Runs `f` again while another writer holds the lock longer than the busy timeout.
 pub fn retry<T, E: std::borrow::Borrow<rusqlite::Error>>(
     mut f: impl FnMut() -> Result<T, E>,
@@ -155,6 +154,7 @@ fn begin(c: &Connection) -> Res<()> {
     Ok(())
 }
 
+/// Runs `changes` as one durable transaction.
 pub fn transaction(c: &Connection, changes: &[Change]) -> Res<()> {
     begin(c)?;
     for ch in changes {

@@ -123,6 +123,18 @@ impl IdFilter for Set {
     }
 }
 
+/// Runs `f` again while the other writer (the maintenance thread) holds the database longer than the busy timeout.
+fn locked<T, E: std::fmt::Display>(mut f: impl FnMut() -> Result<T, E>) -> Result<T, E> {
+    loop {
+        match f() {
+            Err(e) if e.to_string().contains("database is locked") => {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            done => return done,
+        }
+    }
+}
+
 fn tv_config(params: &str, threads: u32) -> Res<TvConfig> {
     let text = if params.trim() == "{}" {
         DEFAULT_PARAMS
@@ -172,7 +184,7 @@ impl Tiervec {
         // a kill during a rebuild leaves the unfinished index behind
         let other = if name == "ix" { "ix2" } else { "ix" };
         if e.exists(other)? {
-            SqliteIndex::drop_index(&e.w, other)?;
+            locked(|| SqliteIndex::drop_index(&e.w, other))?;
         }
         let ix = Arc::new(SqliteIndex::open(&e.w, &name, e.tv.clone())?);
         let maint = Maint::start(cfg, ix.clone())?;
@@ -332,15 +344,17 @@ impl Engine for Tiervec {
         } else {
             Metric::Cosine
         };
-        let ix = Arc::new(SqliteIndex::create_over(
-            &self.w,
-            name,
-            "items",
-            "v",
-            self.cfg.dim,
-            metric,
-            self.tv.clone(),
-        )?);
+        let ix = Arc::new(locked(|| {
+            SqliteIndex::create_over(
+                &self.w,
+                name,
+                "items",
+                "v",
+                self.cfg.dim,
+                metric,
+                self.tv.clone(),
+            )
+        })?);
         let maint = Maint::start(&self.cfg, ix.clone())?;
         self.next = Some(One {
             name: name.into(),
@@ -368,7 +382,7 @@ impl Engine for Tiervec {
         })?;
         if let Some(old) = self.cur.replace(next) {
             drop(old.maint);
-            SqliteIndex::drop_index(&self.w, &old.name)?;
+            locked(|| SqliteIndex::drop_index(&self.w, &old.name))?;
         }
         Ok(true)
     }
@@ -386,13 +400,16 @@ impl Engine for Tiervec {
         }
         if let Some(c) = &self.cur {
             // idle twice in a row, a moment apart: nothing left to seal, merge or settle
-            loop {
+            let mut idle = 0;
+            while idle < 2 {
                 c.maint.idle.store(false, Relaxed);
                 std::thread::sleep(Duration::from_millis(100));
                 c.maint.check()?;
-                if c.maint.idle.load(Relaxed) {
-                    break;
-                }
+                idle = if c.maint.idle.load(Relaxed) {
+                    idle + 1
+                } else {
+                    0
+                };
             }
         }
         Ok(())

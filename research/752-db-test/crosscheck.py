@@ -7,7 +7,6 @@ The run gets a control group of its own; this sampler and its interpreter stay o
 """
 
 import json
-import os
 import subprocess
 import sys
 import time
@@ -42,7 +41,7 @@ def main():
             cpu = max(cpu, field(read(group + "/cpu.stat"), "usage_usec ") / 1e6)
         time.sleep(0.02)
     if limit == "-":
-        cpu = 1e18  # the group's total holds other processes too: no CPU comparison
+        cpu = None  # the group's total holds other processes too: CPU is not compared
     with open(out) as f:
         line = json.loads(f.read().splitlines()[-1])
     names = ("first_build_under_writes", "build", "stream", "rebuild_under_load")
@@ -57,7 +56,8 @@ def main():
         if seen:
             a, b = max(seen), p["rss_peak_mb"]
             checks[f"peak RSS MB in {name} (outside sample, line)"] = (a, b, a <= b * 1.05 and (a >= b * 0.8 or p["seconds"] < 2))
-    checks["CPU s (whole run outside, phases in line)"] = (cpu, their_cpu, their_cpu <= cpu * 1.02)
+    if cpu is not None:
+        checks["CPU s (whole run outside, phases in line)"] = (cpu, their_cpu, their_cpu <= cpu * 1.02)
     checks["bytes written (whole run outside, phases in line)"] = (written, their_io, their_io <= written * 1.02)
     for name, (a, b, ok) in checks.items():
         print(f"{'ok ' if ok else 'BAD'} {name}: {a:.1f} {b:.1f}")

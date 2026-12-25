@@ -90,24 +90,31 @@ def merge(runs):
     return out
 
 
-def heat(paths):
-    """The heat throttling of every counted run of a kit (a file result.jsonl with throttle.txt beside it, which the kit requires)."""
+def counted(paths):
+    """The counted runs of a kit (a file result.jsonl): all on one host, under one set of limits, and none throttled by heat for more than 1%
+    of its time. Called before anything is printed; the lines of its table."""
     runs = [pathlib.Path(p) for p in paths if pathlib.Path(p).name == "result.jsonl"]
     if not runs:
-        return
+        return []
     hosts = {(p.parent / "HOST").read_text().strip() for p in runs}
     if len(hosts) != 1:
         sys.exit(f"refused: the counted runs are of several hosts: {sorted(hosts)}")
-    print("\n| counted run | measured s | package throttled by heat, s | runs not counted for heat |\n|---|---|---|---|")
+    limits = {(p.parent / "limits.txt").read_text().strip() for p in runs}
+    if len(limits) != 1:
+        sys.exit(f"refused: the counted runs had different CPU or memory limits: {sorted(limits)}")
+    lines = [f"limits of every run: {limits.pop()}", "", "| counted run | measured s | package throttled by heat, s | not counted for heat | failed attempts |", "|---|---|---|---|---|"]
     for p in runs:
         figures = dict(f.split("=") for f in (p.parent / "throttle.txt").read_text().split())
         ms, s = int(figures["package_throttle_ms"]), float(figures["measured_s"])
         if ms / 1000 > 0.01 * s:
             sys.exit(f"refused: {p} was throttled for more than 1% of its time")
-        print(f"| {p.parent.name} | {s:.0f} | {ms / 1000:.3f} | {len(list(p.parent.glob('result.throttled-*.jsonl')))} |")
+        throttled, failed = len(list(p.parent.glob("result.throttled-*.jsonl"))), len(list(p.parent.glob("FAILED-*")))
+        lines.append(f"| {p.parent.name} | {s:.0f} | {ms / 1000:.3f} | {throttled} | {failed} |")
+    return lines
 
 
 def main(paths):
+    heat = counted(paths)
     rows = [json.loads(x) for p in paths for x in open(p) if x.strip()]
     groups = {tuple(json.dumps(r.get(k)) for k in GROUP) for r in rows}
     if len(groups) != 1:
@@ -143,7 +150,7 @@ def main(paths):
     print("|---" * (len(runs) + 1) + "|")
     for k in table[0]:
         print(f"| {k} | " + " | ".join(str(t[k]) for t in table) + " |")
-    heat(paths)
+    print("\n" + "\n".join(heat)) if heat else None
 
 
 if __name__ == "__main__":

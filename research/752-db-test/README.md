@@ -71,7 +71,7 @@ Limits as in the clean kit: recall at least 0.95, search p99 at most 100 ms, no 
 
 - The `own` way exists for tiervec only, and was developed in this repository. It was built for this database, the common way is a small generic layer.
 - tiervec had more tuning than the libraries (see the clean kit). Each engine runs one setting here.
-- Common way: an engine that sets its size in advance is told 1.4 times the rows it is built from (a rebuild goes on while the old index takes adds), more than the library driver's 1.05 times the peak.
+- Common way: an engine that sets its size in advance is told the rows it is built from plus 40% for the write mix (the table grows while a rebuild goes on) and plus 15% for the aging stream (`--headroom`); the library driver tells it 1.05 times the peak.
 - Common way: a save blocks writes and searches (the interface allows nothing beside `bk_save`), so a library with a slow or large save pays in the slowest operation. One save interval for all.
 - Common way: a build first writes all vectors from the table to a file and reads that through a mapping, so its bytes written include the file and its peak includes the pages in use. The own way reads the table in parts.
 - Common way: the index is private to the writer's process, so a second connection sees the rows but cannot search them through it. The own way and `vec1` are checked from a second handle too.

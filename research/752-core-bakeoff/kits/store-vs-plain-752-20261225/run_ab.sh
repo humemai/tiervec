@@ -7,6 +7,7 @@
 #   <plain|store>-<write|aging>-<p|e>-r<1..3>   one timed run on performance (p) or efficiency (e) cores
 #   open-1m                             build 1,000,000 rows, save, drop the file from the page cache, open, first search, compare (timed)
 #   summary                             one table for each test and core type (untimed)
+# Order: build, then data, then the runs; smoke after build (it needs no data); open-1m needs build only.
 # Claims: cpu 2, one core type, no expect_cpu; memory_gb of config.env (5 for a run, 12 for open-1m).
 # Results: results/$OUT/{result.jsonl, console.txt, env.txt, RAN}. Exit: 0 ran, 2 usage or SHA256SUMS, 3 the program failed, 4 precondition, 5 claim.
 # A run that was stopped from outside writes no RAN: run the label again.
@@ -54,7 +55,8 @@ env_end() { { echo "after: $(cat /proc/loadavg)"; grep -E '^(nr_throttled|thrott
 gen() { # pool n ops mix out extra...
     local p="$1" n="$2" ops="$3" mix="$4" o="$5"; shift 5
     [ -s "$o" ] && return 0
-    "$D" gen --pool "$p" --queries "$QUERIES" --n "$n" ${ops:+--ops "$ops"} --mix "$mix" --metric cos --seed "$SEED" --out "$o.tmp" "${RANGES[@]}" "$@" >> "$R/console.txt" 2>&1 && mv "$o.tmp" "$o"
+    "$D" gen --pool "$p" --queries "$QUERIES" --n "$n" ${ops:+--ops "$ops"} --mix "$mix" --metric cos --seed "$SEED" --out "$o.tmp" "${RANGES[@]}" "$@" >> "$R/console.txt" 2>&1 || return 1
+    mv "$o.tmp.tune" "$o.tune" && mv "$o.tmp" "$o" # the tuning answers lie beside the truth file
 }
 aging_pool() { # n ops settle out
     [ -s "$4" ] && return 0

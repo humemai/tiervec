@@ -19,6 +19,10 @@ FIGURES = [
     ("delete p50, us", ["delete", "p50_us"]),
     ("CPU s per 1,000 operations", ["cpu_s_per_1000_ops"]),
     ("load s", ["load_s"]),
+    ("open s", ["open_s"]),
+    ("library memory, peak of the load, KiB", ["mem", "library_peak_load", "total_kib"]),
+    ("library memory, peak of the stream, KiB", ["mem", "library_peak_stream", "total_kib"]),
+    ("library memory, peak of the save, KiB", ["mem", "library_peak_save", "total_kib"]),
 ]
 
 

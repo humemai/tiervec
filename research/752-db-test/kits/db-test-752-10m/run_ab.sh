@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The database test (README.txt; config.env has the size). The Worker starts it as `bash ./run_ab.sh` with OUT=<label>.
+# The database test (README.txt; config.env has the size). Start it as `bash ./run_ab.sh` with OUT=<label>.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="${OUT:?OUT names the label}"
@@ -73,6 +73,20 @@ one() { # engine mix out [extra arguments of dbtest run]
 }
 
 case "$OUT" in
+order)
+    # the counted labels in the order to run them, a line for what runs side by side. r4 and r5 only for a cell whose first three spread
+    # more than 5%
+    list=()
+    for r in 1 2 3; do
+        for mix in $MIXES; do
+            for e in $RUN_ENGINES; do list+=("$e-$mix-${CORE:-p}-r$r"); done
+        done
+    done
+    {
+        echo "# $PLACE: at most $LANES runs at once, each line after the one before it has finished"
+        for ((i = 0; i < ${#list[@]}; i += LANES)); do echo "${list[@]:i:LANES}"; done
+    } | tee "$R/order.txt"
+    ;;
 build)
     [ -d "$WORK/src-$SHA/.git" ] || git clone -q "$REPO" "$WORK/src-$SHA"
     git -C "$WORK/src-$SHA" checkout -q "$SHA"
@@ -178,13 +192,14 @@ PY
     trap 'kill "$sampler" 2> /dev/null || true' EXIT
     read -r before < "$THROTTLE"
     start=$(date +%s.%N)
+    load_start=$(cut -d' ' -f1 /proc/loadavg)
     rc=0
     one "$engine" "$mix" "$R/result.jsonl" --kills "$kills" || rc=$?
     end=$(date +%s.%N)
     read -r after < "$THROTTLE"
     kill "$sampler" 2> /dev/null || true
     measured=$(awk -v a="$start" -v b="$end" 'BEGIN { printf "%.1f", b - a }')
-    echo "package_throttle_ms=$((after - before)) measured_s=$measured" > "$R/throttle.txt"
+    echo "package_throttle_ms=$((after - before)) measured_s=$measured load_start=$load_start load_end=$(cut -d' ' -f1 /proc/loadavg)" > "$R/throttle.txt"
     [ "$rc" = 0 ] || { echo "exit $rc" > "$R/FAILED-${end%.*}"; say "the program failed"; exit 3; }
     if awk -v ms="$((after - before))" -v s="$measured" 'BEGIN { exit !(ms / 1000 > 0.01 * s) }'; then
         mv "$R/result.jsonl" "$R/result.throttled-${end%.*}.jsonl"

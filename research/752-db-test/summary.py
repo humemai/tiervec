@@ -102,14 +102,14 @@ def counted(paths):
     limits = {(p.parent / "limits.txt").read_text().strip() for p in runs}
     if len(limits) != 1:
         sys.exit(f"refused: the counted runs had different CPU or memory limits: {sorted(limits)}")
-    lines = [f"limits of every run: {limits.pop()}", "", "| counted run | measured s | package throttled by heat, s | not counted for heat | failed attempts |", "|---|---|---|---|---|"]
+    lines = [f"limits of every run: {limits.pop()}", "", "| counted run | measured s | load at start, end | package throttled by heat, s | not counted for heat | failed attempts |", "|---|---|---|---|---|---|"]
     for p in runs:
         figures = dict(f.split("=") for f in (p.parent / "throttle.txt").read_text().split())
         ms, s = int(figures["package_throttle_ms"]), float(figures["measured_s"])
         if ms / 1000 > 0.01 * s:
             sys.exit(f"refused: {p} was throttled for more than 1% of its time")
         throttled, failed = len(list(p.parent.glob("result.throttled-*.jsonl"))), len(list(p.parent.glob("FAILED-*")))
-        lines.append(f"| {p.parent.name} | {s:.0f} | {ms / 1000:.3f} | {throttled} | {failed} |")
+        lines.append(f"| {p.parent.name} | {s:.0f} | {figures['load_start']}, {figures['load_end']} | {ms / 1000:.3f} | {throttled} | {failed} |")
     return lines
 
 

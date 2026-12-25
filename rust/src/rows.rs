@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 /// the rows of a full chunk, as a power of two so that a lookup is a shift and a mask; small in the tests of the crate, so that they cross
 /// chunks with few rows
-const SHIFT: u32 = if cfg!(test) { 6 } else { 11 };
+const SHIFT: u32 = if cfg!(test) { 6 } else { 13 };
 pub(crate) const CHUNK_ROWS: usize = 1 << SHIFT;
 
 /// `retain` copies shared chunks, the ones with the most removed rows first, until at most one row in this many of the rows that the shared

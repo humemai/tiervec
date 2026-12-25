@@ -64,8 +64,9 @@ unsafe extern "C" fn block_rows(ctx: *mut std::ffi::c_void, first: u64, count: u
     }
 }
 
-/// How long the maintenance thread waits for a writer that asked for the gate.
-const WANTED_FOR: Duration = Duration::from_millis(50);
+/// How long the maintenance thread waits, between two steps, for the write path to come back for the gate it asked for: longer than the gap
+/// between two writes of a stream, short beside a phase without writes.
+const WANTED_FOR: Duration = Duration::from_secs(1);
 
 struct Maint {
     stop: Arc<AtomicBool>,
@@ -73,13 +74,16 @@ struct Maint {
     gate: Arc<Mutex<()>>,
     /// raised while the writer waits for the gate: std's lock is not fair, and the thread would take it again and again
     wanted: Arc<AtomicBool>,
+    /// raised while the writer blocks in `hold`: unlike `wanted` it does not lapse
+    waiting: Arc<AtomicBool>,
     h: Option<JoinHandle<Result<(), String>>>,
 }
 impl Maint {
     /// The gate, ahead of the thread's next step.
     fn hold(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.wanted.store(true, Relaxed);
+        self.waiting.store(true, Relaxed);
         let guard = self.gate.lock().unwrap();
+        self.waiting.store(false, Relaxed);
         self.wanted.store(false, Relaxed);
         guard
     }
@@ -103,10 +107,15 @@ impl Maint {
     fn start(idx: Arc<Index>) -> Maint {
         let (stop, gate) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(())));
         let wanted = Arc::new(AtomicBool::new(false));
-        let (s, g, w) = (stop.clone(), gate.clone(), wanted.clone());
+        let waiting = Arc::new(AtomicBool::new(false));
+        let (s, g, w, b) = (stop.clone(), gate.clone(), wanted.clone(), waiting.clone());
         let h = std::thread::spawn(move || {
             let mut since = None;
             while !s.load(Relaxed) {
+                if b.load(Relaxed) {
+                    std::thread::sleep(Duration::from_micros(100));
+                    continue;
+                }
                 if w.load(Relaxed) {
                     // a request nobody comes back for is dropped: without writes, maintenance must go on
                     if since.get_or_insert_with(Instant::now).elapsed() < WANTED_FOR {
@@ -130,6 +139,7 @@ impl Maint {
             stop,
             gate,
             wanted,
+            waiting,
             h: Some(h),
         }
     }

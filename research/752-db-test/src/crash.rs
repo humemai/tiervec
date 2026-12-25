@@ -241,7 +241,7 @@ pub fn writer_cmd(a: &Args) -> Res<()> {
     writeln!(out, "ready")?;
     out.flush()?;
     if replace {
-        // two clean closes with no write between: the second puts a save where one of the same position is
+        // two clean closes with no write between: whether or not a save of this position exists already, one of them puts a save where one is
         e.close()?;
         e.close()?;
     }

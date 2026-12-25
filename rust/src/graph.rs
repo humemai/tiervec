@@ -1307,8 +1307,10 @@ fn replacement_entry(
 /// The walk of a search of `seg` for the row `left_out`, as if that row had never been added (the leave-one-out walk of `effort.rs`): the row
 /// is marked as visited before the walk starts, so its links are never followed and it is never returned, and when it is the entry point
 /// the descent starts at the nearest of its own neighbors on the top layer. Everything else is `search_with`: the same distances on codes, the
-/// same beam, the same rescore (from the segment's vectors, or from `vectors` for a segment that has none). Returns the ids, best first, or
-/// `None` where a real search would end in the exact scan (fewer than k hits, rows unseen), whose answer is the exact one.
+/// same beam, the same rescore (from the segment's vectors, or from `vectors` for a segment that has none). Returns the ids, best first.
+///
+/// A walk with fewer than `k` hits that has not seen every row is answered by the scan, as in a real search (`scan_leaving_out`). On codes
+/// that scan is not exact (it rescores a shortlist of `SCAN_RESCORE` rows), so the answer is its answer, not the exact one (issue #750).
 pub(crate) fn search_leaving_out(
     seg: &Segment,
     query: &[f32],
@@ -1317,27 +1319,30 @@ pub(crate) fn search_leaving_out(
     ef: usize,
     vectors: Option<&dyn VectorSource>,
     s: &mut Scratch,
-) -> Option<Vec<i64>> {
+) -> Vec<i64> {
     let n = seg.info.n;
     if k == 0 || n < 2 {
-        return Some(Vec::new());
+        return Vec::new();
     }
-    let (search, seen) = walk_leaving_out(seg, query, left_out, k, ef, vectors, None, s);
-    let hits = search.collect(s, k, search.q8);
+    let others = |id: i64| id != seg.ids[left_out];
+    let (mut search, seen) = walk_leaving_out(seg, query, left_out, k, ef, vectors, None, s);
+    let mut hits = search.collect(s, k, search.q8);
+    // the left-out row is never seen
+    if hits.len() < k && seen + 1 < n {
+        hits = match scan_leaving_out(&mut search, &others, s, k, false) {
+            Found::Hits(hits) => hits,
+            Found::Codes { .. } => unreachable!("a scan that is not deferred answers in fp32"),
+        };
+    }
     s.fp32 = search.fp32.get();
     s.work += search.fp32.get() + search.walked.get();
-    // as `search_with`: fewer than k hits from a walk that has not seen every row (the left-out row is never seen) is answered by the exact
-    // scan, so the search is right and the caller counts it as fully found
-    if hits.len() < k && seen + 1 < n {
-        return None;
-    }
-    Some(hits.into_iter().map(|h| h.id).collect())
+    hits.into_iter().map(|h| h.id).collect()
 }
 
 /// The rows that `search_leaving_out` rescores in fp32, which is every row of the beam (`collect` rescores all of `out`), without rescoring
 /// them (issue #747): a build on codes holds no full vectors to rescore from. A row of the exact top `k` that is among them ends in the
-/// answer of the rescore, so the recall of the walk is the share of the exact top `k` that is among them. `None` where `search_leaving_out`
-/// has `None`.
+/// answer of the rescore, so the recall of the walk is the share of the exact top `k` that is among them. A walk that ends short gives the
+/// rows that the scan of a real search would rescore.
 #[cfg_attr(not(feature = "sqlite"), allow(dead_code))] // used by the SQLite adapter (and the unit tests) only
 pub(crate) fn candidates_leaving_out(
     seg: &Segment,
@@ -1347,16 +1352,33 @@ pub(crate) fn candidates_leaving_out(
     ef: usize,
     hidden: Option<Hidden<'_>>,
     s: &mut Scratch,
-) -> Option<Vec<u32>> {
+) -> Vec<u32> {
     let n = seg.info.n;
     if k == 0 || n < 2 {
-        return Some(Vec::new());
+        return Vec::new();
     }
-    let (_, seen) = walk_leaving_out(seg, query, left_out, k, ef, None, hidden, s);
+    let others = |id: i64| id != seg.ids[left_out];
+    let (mut search, seen) = walk_leaving_out(seg, query, left_out, k, ef, None, hidden, s);
     if s.out.len() < k && seen + 1 < n {
-        return None;
+        // a walk on the codes (the only kind that is measured) hands its shortlist over
+        if let Found::Codes { rows, .. } = scan_leaving_out(&mut search, &others, s, k, true) {
+            return rows;
+        }
     }
-    Some(s.out.iter().map(|&(_, row)| row).collect())
+    s.out.iter().map(|&(_, row)| row).collect()
+}
+
+/// The scan of a real search (`Search::scan`) after a walk of `walk_leaving_out`: `others` allows every row but the left-out one, and the
+/// hidden rows of the search stay hidden.
+fn scan_leaving_out<'a>(
+    search: &mut Search<'a>,
+    others: &'a dyn IdFilter,
+    s: &mut Scratch,
+    k: usize,
+    defer: bool,
+) -> Found {
+    search.filter = Some(others);
+    search.scan(s, k, defer)
 }
 
 /// the records of a segment, of what its cell holds
@@ -1920,8 +1942,7 @@ mod tests {
         );
         // the search with it returns ten hits and not the left-out row
         let q = cut.row_vector(entry).into_owned();
-        let got = search_leaving_out(&cut, &q, entry, 10, 80, None, &mut Scratch::new())
-            .expect("a walk of ten hits");
+        let got = search_leaving_out(&cut, &q, entry, 10, 80, None, &mut Scratch::new());
         assert_eq!(got.len(), 10);
         assert!(!got.contains(&cut.ids[entry]));
         // and whatever the entry's neighbors, the replacement's level is never above its own
@@ -1929,9 +1950,9 @@ mod tests {
         assert!(seg.level[row] as usize >= start);
     }
 
-    /// a walk with fewer than k hits that has not seen every row is answered by the exact scan in a real search: the left-out walk says so
+    /// a walk with fewer than k hits that has not seen every row is answered by the scan in a real search: so is the left-out walk
     #[test]
-    fn a_walk_that_ends_short_is_the_exact_scan_in_the_left_out_walk_too() {
+    fn a_walk_that_ends_short_is_answered_by_the_scan_in_the_left_out_walk_too() {
         let seg = small_segment(Metric::L2);
         let mut cut = Segment::from_image_ref(
             &seg.to_image(),
@@ -1944,10 +1965,17 @@ mod tests {
         cut.edges0 = Vec::new();
         let q = cut.row_vector(5).into_owned();
         let mut s = Scratch::new();
-        assert_eq!(search_leaving_out(&cut, &q, 5, 10, 80, None, &mut s), None);
-        // a connected graph answers
+        let got = search_leaving_out(&cut, &q, 5, 10, 80, None, &mut s);
+        assert_eq!((got.len(), s.scans), (10, 1));
+        assert!(!got.contains(&cut.ids[5]));
+        // a connected graph answers by its walk
         let q = seg.row_vector(5).into_owned();
-        assert!(search_leaving_out(&seg, &q, 5, 10, 80, None, &mut s).is_some());
+        s.scans = 0;
+        assert_eq!(
+            search_leaving_out(&seg, &q, 5, 10, 80, None, &mut s).len(),
+            10
+        );
+        assert_eq!(s.scans, 0);
     }
 
     #[test]
@@ -1959,7 +1987,7 @@ mod tests {
             for &row in &rows {
                 let q = seg.row_vector(row).into_owned();
                 for ef in [10, 80, 400] {
-                    let got = search_leaving_out(&seg, &q, row, 10, ef, None, &mut s).unwrap();
+                    let got = search_leaving_out(&seg, &q, row, 10, ef, None, &mut s);
                     assert_eq!(got.len(), 10, "{metric:?} row {row} ef {ef}");
                     assert!(
                         !got.contains(&seg.ids[row]),
@@ -1971,7 +1999,7 @@ mod tests {
                 if row != seg.info.entry_row {
                     let cut = without_links_to(&seg, row);
                     let want = search(&cut, &q, &SearchParams::new(10, 80), 80, None, &mut s);
-                    let got = search_leaving_out(&seg, &q, row, 10, 80, None, &mut s).unwrap();
+                    let got = search_leaving_out(&seg, &q, row, 10, 80, None, &mut s);
                     assert_eq!(
                         got,
                         want.iter().map(|h| h.id).collect::<Vec<_>>(),

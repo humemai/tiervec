@@ -165,6 +165,10 @@ uint32_t bk_abi_version(void);
  *   "search_threads_own" bool  optional, default false: bk_search does its work on threads of the library's own, not only the calling one. Beside a
  *                              running bk_maintain `run` then takes the CPU of the process less the maintenance thread out of its untimed
  *                              searches, not its own thread's CPU. Only for a library whose bk_maintain does all its work on the calling thread.
+ *   "poll_is_maintenance" bool optional, default false: a bk_maintain call with nothing to do cannot be told from the library's own maintenance.
+ *                              `run` then leaves the CPU of such polls in the library's figure; else it takes it out.
+ *                              A related bk_stats key: "build_flush_ms", a flush of the adapter's own to disk inside bk_build, which `run`
+ *                              reports apart and takes out of the load time.
  *   "maintain"        bool     bk_maintain does anything
  *   "maintain_concurrent" bool bk_maintain may run on a second thread beside the other calls
  *   "persist"         bool     bk_save and bk_load work

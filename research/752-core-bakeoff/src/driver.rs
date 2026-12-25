@@ -917,7 +917,10 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             // no maintenance call starts while a checkpoint is scored: the time it takes is not part of the stream
             maint.hold(checkpoint.is_some());
             // and the call that is running ends first. Waited for before the CPU reading: its work is the stream's, not the driver's
+            // the driver's wakeups while it waits are its own CPU, not the library's
+            let w0 = driver_clock.s();
             let waited = checkpoint.map(|_| maint.wait_quiet(max_quiet));
+            untimed_cpu += (driver_clock.s() - w0).max(0.0);
             // the process's CPU is the driver's only when no maintenance call runs and the library has no threads of its own at work. A library
             // that searches on threads of its own keeps them in the figure beside a running call: the process less the maintenance thread
             let quiet = !caps.background_work && maint.quiet();
@@ -1012,7 +1015,9 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     untimed_cpu += (driver_clock.s() - c0).max(0.0);
     // no new call starts, and one that is running ends first: what it has used so far would else count as idle polling
     maint.hold(true);
+    let w0 = driver_clock.s();
     let (before_drain_s, before_drain_ended) = maint.wait_quiet(max_drain);
+    untimed_cpu += (driver_clock.s() - w0).max(0.0);
     // read right before the drain starts its own reading: maintenance that runs beside bk_stats is counted, the driver's own call is not
     let stream_cpu = cpu_s() - cpu0;
     let sampler_cpu = (sampler.cpu_s() - sampler0 - sampler_in_blocks).max(0.0);

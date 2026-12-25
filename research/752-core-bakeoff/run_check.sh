@@ -38,6 +38,7 @@ for m in $MIXES; do
   t="$(truth "$m")"
   if [ ! -s "$t" ]; then
     $WRAP "$DRIVER" gen --pool "$(pool_of "$m")" --queries "$QUERIES" --n "$n" --ops "$ops" --mix "$m" --metric "$METRIC" --seed 1 --min-dead-share 0 "${extra[@]}" --out "$t.tmp.$$"
+    mv "$t.tmp.$$.tune" "$t.tune"
     mv "$t.tmp.$$" "$t"
   fi
 done

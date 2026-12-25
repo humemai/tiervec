@@ -13,6 +13,10 @@ Measured: 10,000 live rows of 768 dimensions (cosine), 100,000 replacing writes 
 
 2 needed a search p99 ratio of at most 0.90 with every round below 1, and it did not get there. 8 needed to cut CPU to 0.80 or less, and it did not. Recall stayed within 0.005 of 4 in every round. The search p99 varied a lot between rounds, and the code has changed since this commit.
 
+## What this run does not show
+
+The run does not show how 8 behaves at its limit. With 8 the limit is 16,000 tail rows, more than the 10,000 live rows, and no run with 8 was forced by it: `forced_runs` is 0 and `lag_runs` is 1 in all five rounds (the peak tail was 8,969 to 9,094 rows). With 2 and with 4 the limit forced the one triggered run of every round.
+
 ## Files
 
 | File | What it is |
@@ -22,3 +26,5 @@ Measured: 10,000 live rows of 768 dimensions (cosine), 100,000 replacing writes 
 | `rounds.tsv`, `ATTEMPT-COUNTS` | Load and heat per round, and which attempt counts |
 
 The kit and its rules are in [`research/645-hardtail-timed/`](../../research/645-hardtail-timed/README.md). The table above is printed by `uv run --no-project python -I research/645-hardtail-timed/table.py results/645/counting`. The record of the host that ran it is not published.
+
+Commit `d343058` is reachable with `git fetch origin refs/pull/706/head`. The kit is published as it ran. Two faults in it did not affect these numbers and should be fixed before it is used again: an unreadable throttle sample counts as 0, and the analysis script gives a verdict even when rounds are missing.

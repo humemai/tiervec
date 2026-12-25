@@ -2,9 +2,8 @@
 //! their distance, and the 8-bit distance is computed only for a row whose lower bound can still beat the worst of the `k` results. The walk
 //! stops as `beam` does, on estimates. The results carry 8-bit distances alone.
 //!
-//! The candidate list is one sorted array when nothing is hidden or filtered, as the search buffer of RaBitQ-Library's HNSW is (Apache-2.0,
-//! `hnsw_search_impl.hpp` read; nothing copied). Otherwise, and for a very long list, it is the two heaps of `beam`, so that only rows that pass count
-//! toward the beam.
+//! The candidate list is one sorted array, as the search buffer of RaBitQ-Library's HNSW is (Apache-2.0, `hnsw_search_impl.hpp` read; nothing
+//! copied). Under a filter, and for a very long list, it is the two heaps of `beam`.
 
 use super::*;
 use crate::rabitq::records::OneBit;
@@ -16,42 +15,67 @@ const WIDER: usize = 4;
 /// A longer candidate list is kept as heaps also when every row passes: an insert into the sorted array moves what lies behind it.
 pub(super) const SORTED_MOST: usize = 1_024;
 
+/// The marks of a candidate, beside the number of its row: a segment has fewer than 2^30 rows (`TieredIndex::most_rows`).
 const DONE: u32 = 1 << 31;
+const HIDDEN: u32 = 1 << 30;
+const ROW: u32 = HIDDEN - 1;
 
-/// the `cap` best estimates seen, nearest first, each with a mark for "expanded"
+/// The candidates of a walk, nearest first, each with a mark for "expanded" and one for "hidden": all that were seen, up to the `cap`-th row
+/// that is not hidden. A hidden row leads the walk on and does not count toward `cap`. The walk expands the rows that the two heaps of `beam`
+/// expand, in their order, but for rows at exactly the same distance: a row behind the `cap`-th one that is not hidden would never be
+/// expanded there, since that one only moves nearer.
 #[derive(Default)]
 pub(super) struct Sorted {
     items: Vec<(f32, u32)>,
     cap: usize,
+    /// the rows of `items` that are not hidden; when they are `cap`, the last item is one of them
+    shown: usize,
     cursor: usize,
 }
 
 impl Sorted {
     pub(super) fn clear(&mut self, cap: usize) {
         self.items.clear();
-        (self.cap, self.cursor) = (cap, 0);
+        (self.cap, self.shown, self.cursor) = (cap.max(1), 0, 0);
     }
 
+    /// whether a row at `key` is a candidate: a caller asks before `insert`, and asks whether the row is hidden only when it is one
     #[inline]
-    pub(super) fn insert(&mut self, key: f32, row: u32) {
+    pub(super) fn takes(&self, key: f32) -> bool {
+        self.shown < self.cap || self.items.last().is_some_and(|l| key < l.0)
+    }
+
+    /// adds a row that `takes` takes
+    #[inline]
+    pub(super) fn insert(&mut self, key: f32, row: u32, hidden: bool) {
+        debug_assert!(self.takes(key) && row <= ROW);
         // a NaN distance (a NaN in the row or in the query) compares with nothing: it ranks last, and the walk can still go through its row
         let key = if key.is_nan() { f32::INFINITY } else { key };
-        if self.items.len() >= self.cap && self.items.last().is_some_and(|l| key >= l.0) {
+        let at = self.items.partition_point(|x| x.0 <= key);
+        self.cursor = self.cursor.min(at);
+        if hidden {
+            self.items.insert(at, (key, row | HIDDEN));
             return;
         }
-        let at = self.items.partition_point(|x| x.0 <= key);
-        if self.items.len() >= self.cap {
+        if self.shown == self.cap {
             self.items.pop();
+        } else {
+            self.shown += 1;
         }
         self.items.insert(at, (key, row));
-        self.cursor = self.cursor.min(at);
+        if self.shown == self.cap {
+            // hidden rows behind the new `cap`-th row
+            while self.items.last().is_some_and(|x| x.1 & HIDDEN != 0) {
+                self.items.pop();
+            }
+        }
     }
 
     /// the nearest row that is not expanded
-    fn peek(&mut self) -> Option<u32> {
+    pub(super) fn peek(&mut self) -> Option<u32> {
         while let Some(x) = self.items.get(self.cursor) {
             if x.1 & DONE == 0 {
-                return Some(x.1);
+                return Some(x.1 & ROW);
             }
             self.cursor += 1;
         }
@@ -70,14 +94,15 @@ impl Sorted {
         let next = self.peek();
         let after = next.and_then(|_| {
             let mut rest = self.items[self.cursor + 1..].iter();
-            rest.find(|x| x.1 & DONE == 0).map(|x| x.1)
+            rest.find(|x| x.1 & DONE == 0).map(|x| x.1 & ROW)
         });
         (next, after)
     }
 
-    /// the rows of the array with their keys, smallest key first
+    /// the rows of the array that are not hidden with their keys, smallest key first
     pub(super) fn rows(&self) -> impl Iterator<Item = (f32, u32)> + '_ {
-        self.items.iter().map(|x| (x.0, x.1 & !DONE))
+        let shown = self.items.iter().filter(|x| x.1 & HIDDEN == 0);
+        shown.map(|x| (x.0, x.1 & ROW))
     }
 }
 
@@ -115,8 +140,7 @@ impl Search<'_> {
         } else {
             0
         };
-        // only rows that pass count toward the beam, which one sorted array cannot say
-        let open = self.hidden.is_some() || self.filter.is_some() || cap > SORTED_MOST;
+        let open = !self.sorts(cap);
         let ask = self.ahead != Ahead::No;
         let mut lists = std::mem::take(&mut s.one_bit);
         let Lists {
@@ -145,7 +169,7 @@ impl Search<'_> {
                 pool.push(-first, entry as u32);
             }
         } else {
-            sorted.insert(first, entry as u32);
+            sorted.insert(first, entry as u32, !passes);
         }
         let mut stopped = self.stop(s, 1);
         if passes && !stopped {
@@ -153,34 +177,41 @@ impl Search<'_> {
         }
         let mut over = false;
         while !stopped {
-            let c = if open {
-                let Some((estimate, c)) = s.candidates.top() else {
-                    break;
-                };
-                if pool.len() >= cap && pool.top().is_some_and(|(key, _)| estimate > -key) {
-                    break;
-                }
-                if budget > 0 && visited > budget {
+            let nearest = if open {
+                let worst = pool.top().filter(|_| pool.len() >= cap);
+                (s.candidates.top())
+                    .filter(|&(estimate, _)| worst.is_none_or(|(key, _)| estimate <= -key))
+                    .map(|(_, row)| row)
+            } else {
+                sorted.peek()
+            };
+            let Some(c) = nearest else { break };
+            if budget > 0 && visited > budget {
+                over = true;
+                break;
+            }
+            if calls > 0 && asked > calls {
+                if self.stop(s, SAMPLE) || scan_first(below, self.seg.info.n, |r| self.passes(r)) {
                     over = true;
                     break;
                 }
-                if calls > 0 && asked > calls {
-                    if self.stop(s, SAMPLE)
-                        || scan_first(below, self.seg.info.n, |r| self.passes(r))
-                    {
-                        over = true;
-                        break;
-                    }
-                    calls = 0;
-                    continue;
-                }
+                calls = 0;
+            }
+            if open {
                 s.candidates.pop();
-                c
             } else {
-                let Some(c) = sorted.pop() else { break };
-                c
-            } as usize;
+                sorted.pop();
+            }
+            let c = c as usize;
             s.expands(c);
+            // the row that is next as things stand, so that its list is on its way while the rows of this one are scored: a neighbor of this
+            // one can still come before it, and is then asked for below
+            let next = if open {
+                s.candidates.top().map(|(_, row)| row)
+            } else {
+                sorted.peek()
+            };
+            self.ask_links(next, None);
             let list = self.seg.links0(c);
             stopped = self.gather(s, list, pick);
             visited += pick.len();
@@ -205,28 +236,29 @@ impl Search<'_> {
                     || s.results
                         .top()
                         .is_some_and(|(key, _)| estimate - bound < -key);
-                if !open {
-                    if possible {
-                        need.push(x);
-                    }
-                    sorted.insert(estimate, x);
-                    continue;
-                }
-                let candidate =
-                    pool.len() < cap || pool.top().is_some_and(|(key, _)| estimate < -key);
+                let candidate = if open {
+                    pool.len() < cap || pool.top().is_some_and(|(key, _)| estimate < -key)
+                } else {
+                    sorted.takes(estimate)
+                };
                 // the filter is asked only about a row that it can make a difference for
                 let passes = (candidate || possible) && self.passes(x as usize);
                 if passes && possible {
                     need.push(x);
                 }
-                if candidate {
-                    s.candidates.push(estimate, x);
-                    asked += 1;
-                    if passes {
-                        pool.push(-estimate, x);
-                        if pool.len() > cap {
-                            pool.pop();
-                        }
+                if !candidate {
+                    continue;
+                }
+                asked += 1;
+                if !open {
+                    sorted.insert(estimate, x, !passes);
+                    continue;
+                }
+                s.candidates.push(estimate, x);
+                if passes {
+                    pool.push(-estimate, x);
+                    if pool.len() > cap {
+                        pool.pop();
                     }
                 }
             }
@@ -264,7 +296,7 @@ impl Search<'_> {
 }
 
 #[cfg(test)]
-mod nan_tests {
+mod tests {
     use super::Sorted;
     use crate::{Config, IdVector, Metric, Scratch, TieredIndex};
 
@@ -272,11 +304,11 @@ mod nan_tests {
     fn a_nan_key_ranks_last_and_is_still_expanded() {
         let mut sorted = Sorted::default();
         sorted.clear(2);
-        sorted.insert(f32::NAN, 7);
+        sorted.insert(f32::NAN, 7, false);
         assert_eq!(sorted.pop(), Some(7));
-        sorted.insert(1.0, 1);
-        sorted.insert(2.0, 2);
-        sorted.insert(f32::NAN, 3);
+        sorted.insert(1.0, 1, false);
+        sorted.insert(2.0, 2, false);
+        assert!(!sorted.takes(f32::NAN));
         assert_eq!(
             (sorted.pop(), sorted.pop(), sorted.pop()),
             (Some(1), Some(2), None)
@@ -302,5 +334,77 @@ mod nan_tests {
             .unwrap();
         assert_eq!(hits.len(), 10);
         assert!(s.distance_work() < n as u64 / 2, "{}", s.distance_work());
+    }
+
+    #[test]
+    fn the_list_ends_at_the_last_row_that_counts_and_hidden_rows_do_not() {
+        let mut sorted = Sorted::default();
+        sorted.clear(2);
+        for (key, row, hidden) in [(5.0, 5, true), (3.0, 3, false), (9.0, 9, false)] {
+            assert!(sorted.takes(key));
+            sorted.insert(key, row, hidden);
+        }
+        // two rows count: nothing behind the second of them is a candidate
+        assert!(!sorted.takes(9.5));
+        sorted.insert(1.0, 1, true);
+        // 9 falls out, and 5 behind the new second row with it
+        sorted.insert(2.0, 2, false);
+        let popped: Vec<u32> = std::iter::from_fn(|| sorted.pop()).collect();
+        assert_eq!(popped, [1, 2, 3]);
+        assert_eq!(sorted.rows().collect::<Vec<_>>(), [(2.0, 2), (3.0, 3)]);
+    }
+
+    fn row(id: i64, dim: usize) -> Vec<f32> {
+        let mut x = (id as u64 + 3).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        (0..dim)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 40) as f32 / (1u64 << 24) as f32 - 0.5
+            })
+            .collect()
+    }
+
+    /// a filter that lets every row pass: under it the walk keeps the two heaps
+    struct All;
+
+    impl crate::IdFilter for All {
+        fn allows(&self, _: i64) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "builds graphs")]
+    fn the_list_and_the_heaps_walk_the_same_way_past_deleted_rows() {
+        // 512 dimensions: the walk on the records; 24: the walk on the 8-bit codes
+        for (dim, n) in [(512, 2_500), (24, 3_000)] {
+            let mut cfg = Config::defaults();
+            cfg.graph.sq8 = true;
+            cfg.graph.sq8_only = true;
+            cfg.merge_mode = crate::MergeMode::Grow;
+            cfg.dead_fraction = 0.5;
+            let t = TieredIndex::create(dim, Metric::Cosine, cfg).unwrap();
+            t.rebuild_from((0..n).map(|id| IdVector {
+                id,
+                v: row(id, dim),
+            }))
+            .unwrap();
+            for id in (0..n).step_by(9) {
+                t.delete(id).unwrap();
+            }
+            let (mut a, mut b) = (Scratch::new(), Scratch::new());
+            for q in 0..40 {
+                let q = row(1_000_000 + q, dim);
+                let params = || t.default_params(10).compact_ef(60);
+                let list = t.search(&q, &params(), &mut a).unwrap();
+                let heaps = t.search(&q, &params().filter(&All), &mut b).unwrap();
+                assert_eq!(list, heaps, "dim {dim}");
+                assert_eq!((list.len(), a.distance_work()), (10, b.distance_work()));
+                assert!(list.iter().all(|h| h.id % 9 != 0), "a deleted row");
+            }
+            assert!(a.distance_work() < 40 * n as u64 / 2, "it scanned");
+        }
     }
 }

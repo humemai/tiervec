@@ -845,8 +845,8 @@ impl Search<'_> {
         ef: usize,
         budget: usize,
     ) -> (usize, bool) {
-        if self.hidden.is_none() && self.filter.is_none() && ef <= onebit::SORTED_MOST {
-            return self.beam_sorted(s, entry, entry_distance, ef, budget);
+        if self.sorts(ef) {
+            return self.beam_sorted(s, entry, entry_distance, ef, budget, 0.0);
         }
         s.candidates.clear();
         s.results.clear();
@@ -927,9 +927,15 @@ impl Search<'_> {
         }
     }
 
-    /// The walk of `beam` for a search that hides and filters nothing: the candidates and the results are one sorted array of `ef`, as in
-    /// the walk on 1-bit records. Without ties it expands the same rows and returns the same ones; rows at exactly the same distance can
-    /// be ordered and cut differently, so which of the tied rows are returned can differ.
+    /// Whether a walk of `ef` keeps its candidates in one sorted array (`onebit::Sorted`). Under a filter it keeps the two heaps: a filter
+    /// can refuse most rows, and all of them would lie in the array.
+    fn sorts(&self, ef: usize) -> bool {
+        self.filter.is_none() && ef <= onebit::SORTED_MOST
+    }
+
+    /// The walk of `beam` and of `walk_first` (`below`; 0.0: no sample) with the candidates and the results in one sorted array, as in the
+    /// walk on 1-bit records. Without ties it expands the same rows and returns the same ones; rows at exactly the same distance can be
+    /// ordered and cut differently, so which of the tied rows are returned can differ. True: the budget or the sample ended the walk.
     fn beam_sorted(
         &self,
         s: &mut Scratch,
@@ -937,6 +943,7 @@ impl Search<'_> {
         entry_distance: f32,
         ef: usize,
         budget: usize,
+        below: f64,
     ) -> (usize, bool) {
         let mut lists = std::mem::take(&mut s.one_bit);
         let sorted = &mut lists.sorted;
@@ -944,9 +951,14 @@ impl Search<'_> {
         s.candidates.clear();
         s.results.clear();
         let mut exhausted = false;
-        let mut visited = 0usize;
+        let mut calls = if below > 0.0 {
+            ef.saturating_mul(WALK_FIRST)
+        } else {
+            0
+        };
+        let (mut visited, mut asked) = (0usize, 1usize);
         s.stamp[entry] = s.walk;
-        sorted.insert(entry_distance, entry as u32);
+        sorted.insert(entry_distance, entry as u32, !self.passes(entry));
         if self.stop(s, 1) {
             s.one_bit = lists;
             s.out.clear();
@@ -957,8 +969,20 @@ impl Search<'_> {
                 exhausted = true;
                 break;
             }
+            if calls > 0 && asked > calls {
+                if self.stop(s, SAMPLE)
+                    || scan_first(below, self.seg.info.n, |row| self.passes(row))
+                {
+                    exhausted = true;
+                    break;
+                }
+                calls = 0;
+            }
             let c = c as usize;
             s.expands(c);
+            // the row that is next as things stand, so that its list is on its way while the rows of this one are scored: a neighbor of this
+            // one can still come before it, and is then asked for below
+            self.ask_links(sorted.peek(), None);
             let list = self.seg.links0(c);
             let (mut pick, mut dist) = (std::mem::take(&mut s.pick), std::mem::take(&mut s.dist));
             let stopped = self.gather(s, list, &mut pick);
@@ -967,7 +991,10 @@ impl Search<'_> {
             count_walk(2, pick.len());
             self.score_rows(&s.query, &pick, &mut dist);
             for (&x, &d) in pick.iter().zip(&dist) {
-                sorted.insert(d, x);
+                if sorted.takes(d) {
+                    sorted.insert(d, x, !self.passes(x as usize));
+                    asked += 1;
+                }
             }
             (s.pick, s.dist) = (pick, dist);
             if stopped {
@@ -995,6 +1022,10 @@ impl Search<'_> {
         budget: usize,
         below: f64,
     ) -> Option<usize> {
+        if self.sorts(ef) {
+            let (seen, over) = self.beam_sorted(s, entry, entry_distance, ef, budget, below);
+            return (!over).then_some(seen); // a context that said stop is seen in the scratch
+        }
         s.candidates.clear();
         s.results.clear();
         let mut calls = ef.saturating_mul(WALK_FIRST);

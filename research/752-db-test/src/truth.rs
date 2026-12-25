@@ -41,6 +41,22 @@ pub fn aging_stream(spec: AgingSpec, pool: &str) -> Res<Aging> {
     if base < takes.ordered || held < base + takes.updates {
         return Err(format!("{pool}: {held} rows are not the pool of this aging stream").into());
     }
+    // the file's last updated vector is the one this stream makes: a pool of another --reuse-after has other vectors under the same rows
+    let mut w = Aging::new(spec, base);
+    for _ in 0..spec.ops {
+        w.next_op();
+    }
+    if let Some(b) = w.blends.last() {
+        let new: Vec<f32> = bin
+            .row(b.old)
+            .iter()
+            .zip(&bin.row(b.fresh))
+            .map(|(o, f)| (1.0 - b.t) * o + b.t * f)
+            .collect();
+        if new != bin.row(b.index) {
+            return Err(format!("{pool}: made for another stream: give `aging-pool` the same --n, --ops, --seed, and --reuse-after").into());
+        }
+    }
     Ok(Aging::new(spec, base))
 }
 
@@ -70,6 +86,11 @@ pub fn gen_cmd(a: &Args) -> Res<()> {
     std::fs::create_dir_all(&dir)?;
     let (n, ops, seed): (usize, usize, u64) = (a.num("n", 0)?, a.num("ops", 0)?, a.num("seed", 1)?);
     let (scored, tune_n) = ranges(a)?;
+    if mix != "aging" && a.num("reuse-after", 0usize)? > 0 {
+        return Err("--reuse-after is of the aging mix only".into());
+    }
+    // key.json is written last: a folder of a stopped gen has none, and `run` refuses it
+    let _ = std::fs::remove_file(Path::new(&dir).join("key.json"));
     // 0: the live rows are copied into memory, as ever; more: they are read from the file, the queries divided over that many threads
     let threads: usize = a.num("exact-threads", 0)?;
     let bin = Bin::open(&pool)?;
@@ -89,7 +110,10 @@ pub fn gen_cmd(a: &Args) -> Res<()> {
         let mut w = aging_stream(spec, &pool)?;
         initial = w.initial().into_iter().collect();
         let mut out = Answers::new(&bin, &all[..scored], l2, settle).threads(threads);
-        out.keep_parts(&path("parts"), &key(a)?)?;
+        // parts of another build of this harness are not taken up
+        let mut kept = key(a)?;
+        kept["harness"] = json!(env!("DBTEST_VERSION"));
+        out.keep_parts(&path("parts"), &kept)?;
         out.add(&w.map)?;
         let checkpoints = spec.checkpoints();
         let mut next = 0;
@@ -128,13 +152,13 @@ pub fn gen_cmd(a: &Args) -> Res<()> {
         }
         out.write(&path("truth.bin"))?;
     }
-    std::fs::write(path("key.json"), key(a)?.to_string())?;
     let unfiltered = match threads {
         0 => exact(&bin, tune, &initial, l2),
         t => exact_streamed(&bin, tune, &initial, l2, t),
     };
     let j = json!({"unfiltered": unfiltered, "filtered": filtered_tune});
     std::fs::write(path("tune.json"), j.to_string())?;
+    std::fs::write(path("key.json"), key(a)?.to_string())?;
     let _ = std::fs::remove_dir_all(path("parts"));
     Ok(())
 }

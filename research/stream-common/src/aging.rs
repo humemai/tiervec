@@ -455,26 +455,36 @@ struct Pacer {
     synced: u64,
 }
 impl Pacer {
-    fn new() -> Pacer {
-        let rate = std::env::var("AGING_WRITE_MB_S")
-            .ok()
-            .and_then(|v| v.parse::<f64>().ok())
-            .map_or(0.0, |mb| mb * 1e6);
-        Pacer {
+    fn new() -> Res<Pacer> {
+        let rate = match std::env::var("AGING_WRITE_MB_S") {
+            Ok(v) => match v.parse::<f64>() {
+                Ok(mb) if mb > 0.0 => mb * 1e6,
+                _ => return Err(format!("AGING_WRITE_MB_S={v}: not a positive number").into()),
+            },
+            Err(_) => 0.0,
+        };
+        Ok(Pacer {
             rate,
             t0: std::time::Instant::now(),
             done: 0,
             synced: 0,
-        }
+        })
+    }
+    /// Time that passed without writing is not saved up for a burst.
+    fn restart(&mut self) {
+        (self.t0, self.done, self.synced) = (std::time::Instant::now(), 0, 0);
     }
     /// `true` when the bytes so far should be flushed and handed to [`Pacer::sync`].
     fn wrote(&mut self, n: usize) -> bool {
         self.done += n as u64;
         self.rate > 0.0 && self.done - self.synced >= 64 << 20
     }
-    fn sync(&mut self, f: &File) -> Res<()> {
+    /// `drop`: also from the page cache; not while the file's own rows are still read back.
+    fn sync(&mut self, f: &File, drop: bool) -> Res<()> {
         f.sync_data()?;
-        drop_cached(f);
+        if drop {
+            drop_cached(f);
+        }
         self.synced = self.done;
         let due = self.done as f64 / self.rate - self.t0.elapsed().as_secs_f64();
         std::thread::sleep(std::time::Duration::from_secs_f64(due.max(0.0)));
@@ -515,7 +525,7 @@ pub fn build_pool(
     let order = drift_order(&src, layout.ordered, rows_per_cluster);
     let tmp = format!("{out_path}.tmp");
     let out = File::create(&tmp)?;
-    let mut pace = Pacer::new();
+    let mut pace = Pacer::new()?;
     {
         let mut w = std::io::BufWriter::with_capacity(1 << 22, &out);
         w.write_all(&(layout.total() as u32).to_le_bytes())?;
@@ -524,7 +534,7 @@ pub fn build_pool(
             w.write_all(&src.bytes(i as usize))?;
             if pace.wrote(d * 4) {
                 w.flush()?;
-                pace.sync(&out)?;
+                pace.sync(&out, true)?;
             }
         }
         w.flush()?;
@@ -536,6 +546,7 @@ pub fn build_pool(
     }
     let at = |i: usize| 8 + (i * d * 4) as u64;
     let (mut cos_sum, mut cos_min) = (0f64, 1f64);
+    pace.restart();
     for b in &st.blends {
         let (old, fresh) = (dst.row(b.old), dst.row(b.fresh));
         let new: Vec<f32> = old
@@ -549,7 +560,7 @@ pub fn build_pool(
         let bytes: Vec<u8> = new.iter().flat_map(|x| x.to_le_bytes()).collect();
         out.write_all_at(&bytes, at(b.index))?;
         if pace.wrote(bytes.len()) {
-            pace.sync(&out)?;
+            pace.sync(&out, false)?;
         }
     }
     out.sync_all()?;

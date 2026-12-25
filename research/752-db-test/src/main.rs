@@ -17,6 +17,7 @@ mod engine;
 mod own;
 mod pair;
 mod prefetch;
+mod qdrant_own;
 mod run;
 mod sqlite_ext;
 mod truth;

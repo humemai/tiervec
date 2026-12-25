@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds the tiervec adapter of the bake-off and this harness, then fmt, clippy, and the tests (the kill tests included).
-# Optional: BK_FAISS and BK_DISKANN3, paths of built adapters, add those engines to the kill test.
+# Optional: BK_FAISS and BK_DISKANN3, paths of built adapters, add those engines to the kill test. BK_QDRANT, the built Qdrant adapter, runs
+# qdrant-own's kill test, which otherwise returns at once and counts as passed.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$here/target}"

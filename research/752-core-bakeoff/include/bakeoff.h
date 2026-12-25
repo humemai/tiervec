@@ -223,6 +223,17 @@ int bk_build_tagged_from(bk_index* h, uint64_t n, const uint64_t* ids, const uin
  * added, and the only call that is guaranteed to work is bk_close. */
 int bk_add_batch(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors, const uint32_t* tags);
 
+/* Optional, all four or none: an index that lives in a folder of the caller's and is not saved as a copy (used by the database test, not by
+ * the library driver).
+ * bk_open_dir: like bk_open, but the index is the one in `dir`, made there when the folder holds none. bk_close leaves the folder.
+ * bk_flush: everything changed before the call is on disk when it returns. It may run beside every other call except bk_close and bk_save.
+ * bk_ids: the live ids as the library itself lists them: writes at most `cap` of them and sets *n to their number. No call beside it.
+ * bk_vector: the vector the library holds for `id`, decoded from what it stores; `dim` floats. No call beside it. */
+int bk_open_dir(const char* dir, uint32_t dim, int metric, const char* params, uint32_t threads, bk_index** out);
+int bk_flush(bk_index* h);
+int bk_ids(bk_index* h, uint64_t* ids, uint64_t cap, uint64_t* n);
+int bk_vector(bk_index* h, uint64_t id, float* out);
+
 /* See "Threads" above. */
 int bk_maintain(bk_index* h, uint64_t budget_us, uint32_t* did_work);
 

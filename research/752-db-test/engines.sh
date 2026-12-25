@@ -27,7 +27,7 @@ engine_args() {
     tiervec-own-grow | tiervec-own-segtwo | tiervec-own-vamana) ARGS=(--mode own) ;;
     tiervec-common-grow | tiervec-common-segtwo | tiervec-common-vamana) so="$rust/libbk_tiervec.so" ;;
     faiss) so="$adapters/faiss/build/libbk_faiss.so" ;;
-    qdrant) so="$rust/libbk_qdrant.so" ;;
+    qdrant | qdrant-own) so="$rust/libbk_qdrant.so" ;;
     diskann3) so="$rust/libbk_diskann3.so" ;;
     # its redo log is off unless the params say otherwise: saves go through the common way
     diskann3-store) so="$rust/libbk_diskann3_store.so" ;;
@@ -39,6 +39,7 @@ engine_args() {
   esac
   case $1 in
     none | tiervec-own-grow | tiervec-own-segtwo | tiervec-own-vamana | vec1) ;;
+    qdrant-own) ARGS=(--mode qdrant-own --adapter "$so") ;;
     *) ARGS=(--mode common --adapter "$so") ;;
   esac
   ARGS+=(--params "$params" --threads "$threads")

@@ -44,6 +44,7 @@ PICKS = {
     "tiervec-common-grow": ("versions.tsv", "onegraph", 2),
     "faiss": ("settings.tsv", "faiss-s12", 2),
     "qdrant": ("settings.tsv", "qdrant-s8", 1),
+    "qdrant-own": ("settings.tsv", "qdrant-s8", 1),
     "diskann3": ("settings.tsv", "diskann3-s12", 2),
     "diskann3-store": ("settings.tsv", "diskann3-s12", 2),
     "faiss-list": ("settings.tsv", "faiss-s12", 2),
@@ -55,6 +56,8 @@ ORDER = ["none", "tiervec-own-grow", "tiervec-common-grow", "tiervec-own-segtwo"
 # the Vamana form (VAMANA_SHA of a kit), not of the library test: engines.tsv says "@vamana", the row of picks/vamana.tsv that VAMANA_SETTING
 # (config.env) names
 VAMANA = ("tiervec-own-vamana", "tiervec-common-vamana")
+# a form of its own test (kits/qdrant-own-752): a line of the engines.tsv beside this file, and of no kit
+OPTIONAL = ["qdrant-own"]
 # rows of the exact list in front of the -list engines
 LIST_LIMIT = 500
 HEADER = "# name\tparams\tthreads (the library test's picks: written and checked by picks.py, never typed)\n"
@@ -81,7 +84,8 @@ def expected(engine):
 
 def write(path):
     lines = [HEADER]
-    for engine in ORDER:
+    main_file = pathlib.Path(path).resolve().parent == HERE.parent
+    for engine in ORDER + (OPTIONAL if main_file else []):
         params, threads = expected(engine)
         if engine.endswith("-list"):
             params = f'{params.rstrip()[:-1]},"list_limit":{LIST_LIMIT}}}'
@@ -99,7 +103,7 @@ def differences(path):
             continue
         engine, params, threads = line.split("\t")
         seen.append(engine)
-        if engine not in ORDER:
+        if engine not in ORDER + OPTIONAL:
             bad.append(f"{engine}: no pick for this name")
             continue
         want, want_threads = expected(engine)
@@ -115,6 +119,7 @@ def differences(path):
         if int(threads) != want_threads:
             bad.append(f"{engine}: {threads} threads, the pick has {want_threads}")
     bad += [f"{engine}: not there once" for engine in ORDER if seen.count(engine) != 1]
+    bad += [f"{engine}: there more than once" for engine in OPTIONAL if seen.count(engine) > 1]
     return bad
 
 

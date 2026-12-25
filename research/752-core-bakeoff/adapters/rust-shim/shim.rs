@@ -50,7 +50,7 @@ pub fn flag(o: &Params, k: &str, default: bool) -> R<bool> {
 
 /// A new directory of this process under `TMPDIR` (or under `params.dir`), for a library that works in files. Removed when dropped, so that a failed
 /// open or load leaves nothing behind.
-pub struct WorkDir(std::path::PathBuf);
+pub struct WorkDir(std::path::PathBuf, bool);
 
 impl WorkDir {
     pub fn new(o: &Params, prefix: &str) -> R<Self> {
@@ -68,11 +68,16 @@ impl WorkDir {
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
             let dir = base.join(format!("{prefix}-{}-{n}", std::process::id()));
             match std::fs::create_dir(&dir) {
-                Ok(()) => return Ok(WorkDir(dir)),
+                Ok(()) => return Ok(WorkDir(dir, false)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(io(&dir, e)),
             }
         }
+    }
+    /// The caller's own folder: it stays.
+    #[allow(dead_code)]
+    pub fn kept(dir: &Path) -> Self {
+        WorkDir(dir.to_path_buf(), true)
     }
     pub fn path(&self) -> &Path {
         &self.0
@@ -81,7 +86,9 @@ impl WorkDir {
 
 impl Drop for WorkDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        if !self.1 {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 }
 
@@ -164,6 +171,85 @@ pub trait BySource: Backend {
 #[allow(dead_code)]
 pub trait FilteredBySource: Filtered {
     fn build_tagged_from(&self, ids: &[u64], tags: &[u32], rows: &mut Source) -> R<()>;
+}
+
+/// The optional folder form of include/bakeoff.h: `bk_open_dir`, `bk_flush`, `bk_ids`, `bk_vector`.
+#[allow(dead_code)]
+pub trait InDir: Backend {
+    /// Returns the index of the folder (a new one when it holds none) and its live ids.
+    fn open_dir(
+        dir: &Path,
+        dim: usize,
+        cosine: bool,
+        params: &Params,
+        threads: usize,
+    ) -> R<(Self, Vec<u64>)>;
+    fn flush_now(&self) -> R<()>;
+    fn ids(&self) -> R<Vec<u64>>;
+    fn vector(&self, id: u64) -> R<Vec<f32>>;
+}
+
+#[allow(dead_code)]
+pub unsafe fn open_dir<B: InDir>(
+    path: *const c_char,
+    dim: u32,
+    metric: c_int,
+    params: *const c_char,
+    threads: u32,
+    out: *mut *mut Handle<B>,
+) -> c_int {
+    // SAFETY: the pointers follow the header
+    unsafe {
+        put::<B>(out, || {
+            let o = open_args(dim, metric, params, threads)?;
+            let p = path_of(path)?;
+            let (ix, ids) = B::open_dir(&p, o.dim, o.cosine, &o.params, o.threads)?;
+            Ok((ix, o.dim, o.cosine, ids))
+        })
+    }
+}
+
+#[allow(dead_code)]
+pub unsafe fn flush<B: InDir>(h: *mut Handle<B>) -> c_int {
+    // SAFETY: the pointers follow the header
+    unsafe { with(h, |h| h.ix.flush_now()) }
+}
+
+#[allow(dead_code)]
+pub unsafe fn ids<B: InDir>(h: *mut Handle<B>, out: *mut u64, cap: u64, n: *mut u64) -> c_int {
+    // SAFETY: the pointers follow the header
+    unsafe {
+        with(h, |h| {
+            if n.is_null() || (out.is_null() && cap > 0) {
+                return arg("ids or n is NULL");
+            }
+            let all = h.ix.ids()?;
+            *n = all.len() as u64;
+            let m = all.len().min(cap as usize);
+            if m > 0 {
+                std::ptr::copy_nonoverlapping(all.as_ptr(), out, m);
+            }
+            Ok(())
+        })
+    }
+}
+
+#[allow(dead_code)]
+pub unsafe fn vector<B: InDir>(h: *mut Handle<B>, id: u64, out: *mut f32) -> c_int {
+    // SAFETY: the pointers follow the header
+    unsafe {
+        with(h, |h| {
+            if out.is_null() {
+                return arg("out is NULL");
+            }
+            let v = h.ix.vector(id)?;
+            if v.len() != h.dim {
+                return Err((E_INTERNAL, "a stored vector of another length".into()));
+            }
+            std::ptr::copy_nonoverlapping(v.as_ptr(), out, v.len());
+            Ok(())
+        })
+    }
 }
 
 /// The optional `bk_add_batch` of include/bakeoff.h: the rows are checked, their ids are not live and are all different.
@@ -883,5 +969,16 @@ macro_rules! export_filtered_by_source {
 macro_rules! export_by_batch {
     () => {
         $crate::export_fn!(bk_add_batch, add_batch, (h: *mut bk_index, n: u64, ids: *const u64, vectors: *const f32, tags: *const u32));
+    };
+}
+
+/// Defines the four functions of the folder form, for one [`InDir`] adapter (after `export!`).
+#[macro_export]
+macro_rules! export_in_dir {
+    () => {
+        $crate::export_fn!(bk_open_dir, open_dir, (path: *const std::ffi::c_char, dim: u32, metric: std::ffi::c_int, params: *const std::ffi::c_char, threads: u32, out: *mut *mut bk_index));
+        $crate::export_fn!(bk_flush, flush, (h: *mut bk_index));
+        $crate::export_fn!(bk_ids, ids, (h: *mut bk_index, out: *mut u64, cap: u64, n: *mut u64));
+        $crate::export_fn!(bk_vector, vector, (h: *mut bk_index, id: u64, out: *mut f32));
     };
 }

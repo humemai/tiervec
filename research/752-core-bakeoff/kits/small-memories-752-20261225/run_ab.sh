@@ -134,7 +134,7 @@ case "$OUT" in
         [ "${#bad[@]}" = 0 ] || fail "smoke: ${bad[*]}"
         uv run --no-project python -I -B "$HERE/summary.py" --smoke "$R/result.jsonl" $SMOKE_NAMES | tee -a "$R/console.txt" || fail "smoke: rows were not scored" ;;
     summary)
-        uv run --no-project python -I -B "$HERE/summary.py" "$HERE/results" > "$R/table.md" || fail summary
+        uv run --no-project python -I -B "$HERE/summary.py" "$HERE/results" > "$R/table.md" 2>> "$R/console.txt" || { tail -n 3 "$R/console.txt"; fail summary; }
         cat "$R/table.md" ;;
     *)
         [[ "$OUT" =~ ^(.+)-(one1k|one10k|n100|n1000)-([pe])-r[1-3]$ ]] || fail "unknown label $OUT" 2

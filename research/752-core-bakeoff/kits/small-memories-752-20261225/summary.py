@@ -70,8 +70,8 @@ MANY = [
 def missed(r, path):
     """Whether the search behind a search time ended the effort grid below the recall target."""
     if path == "reopen.first_search.p50_ms":
-        return at(r, "built.search.target_met") is False
-    if path.startswith("open.after_search"):  # memory after searches that were refused is not a searched footprint
+        return at(r, "built.search.target_met") is not True  # also after a refused search
+    if path.startswith(("open.after_search", "open.after_adds")):  # after refused searches, not a searched footprint
         return at(r, "open.searching") is not None
     if path.startswith("open.search"):
         return at(r, "open.target_met") is False
@@ -143,7 +143,11 @@ def table(results):
             failed.append(d.name)
             continue
         lines = rows_of(d / "result.jsonl")
+        words = (d / "env.txt").read_text().split()
+        driver = words[words.index("sha") + 1]
         pin = (lines[0]["commit"], json.dumps(lines[0]["params"], sort_keys=True))
+        if pins.setdefault("driver", driver) != driver:
+            sys.exit(f"{d.name}: another driver commit than an earlier run")
         if pins.setdefault(name, pin) != pin:
             sys.exit(f"{d.name}: the commit or the params of {name} differ from an earlier run: a changed line needs a new name")
         r = merged(lines)

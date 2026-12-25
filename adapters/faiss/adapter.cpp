@@ -76,6 +76,7 @@
 #include <faiss/IndexFlat.h>
 #include <faiss/IndexHNSW.h>
 #include <faiss/IndexIVFFlat.h>
+#include <faiss/IndexScalarQuantizer.h>
 #include <faiss/IndexIVFPQ.h>
 #include <faiss/IndexIVFPQFastScan.h>
 #include <faiss/IndexIVFRaBitQ.h>
@@ -103,7 +104,7 @@ thread_local std::string tls_error;
 using faiss::idx_t;
 constexpr uint32_t NOSLOT = 0xFFFFFFFFu;
 
-enum class Kind { IVFFlat, IVFPQ, IVFPQFS, IVFRaBitQ, IVFRaBitQFS, HNSWFlat, HNSWSQ, HNSWRaBitQ };
+enum class Kind { IVFFlat, IVFPQ, IVFPQFS, IVFRaBitQ, IVFRaBitQFS, HNSWFlat, HNSWSQ, HNSWRaBitQ, IVFSQ };
 
 struct Params {
   Kind kind = Kind::IVFFlat;
@@ -209,7 +210,7 @@ struct Json {
         } else {
           static const std::pair<const char*, Kind> kinds[] = {{"ivfflat", Kind::IVFFlat}, {"ivfpq", Kind::IVFPQ}, {"ivfpqfs", Kind::IVFPQFS},
               {"ivfrabitq", Kind::IVFRaBitQ}, {"ivfrabitqfs", Kind::IVFRaBitQFS}, {"hnswflat", Kind::HNSWFlat}, {"hnswsq", Kind::HNSWSQ},
-              {"hnswrabitq", Kind::HNSWRaBitQ}};
+              {"hnswrabitq", Kind::HNSWRaBitQ}, {"ivfsq", Kind::IVFSQ}};
           bool ok = false;
           for (auto& k : kinds) if (v == k.first) { out->kind = k.second; out->kind_name = v; ok = true; }
           if (!ok) { *why = "unknown index kind " + v; return false; }
@@ -492,6 +493,8 @@ void make_index(bk_index* h, size_t n) {
     case Kind::IVFRaBitQFS:
       ivf = new faiss::IndexIVFRaBitQFastScan(quantizer(nlist), d, nlist, faiss::METRIC_L2, 32, true, (uint8_t)p.rabitq_bits);
       break;
+    // 8-bit codes in IVF lists; with nlist 1 this is an exact scan of the codes with real removal (the reference line "faiss-flat")
+    case Kind::IVFSQ: ivf = new faiss::IndexIVFScalarQuantizer(quantizer(nlist), d, nlist, faiss::ScalarQuantizer::QT_8bit, faiss::METRIC_L2, false); break;
     case Kind::HNSWFlat: h->hnsw = new faiss::IndexHNSWFlat(d, (int)p.M, faiss::METRIC_L2); break;
     case Kind::HNSWSQ: h->hnsw = new faiss::IndexHNSWSQ(d, faiss::ScalarQuantizer::QT_8bit, (int)p.M, faiss::METRIC_L2); break;
     case Kind::HNSWRaBitQ: {
@@ -504,7 +507,7 @@ void make_index(bk_index* h, size_t n) {
     ivf->own_fields = true;
     h->ivf = ivf;
     h->index.reset(ivf);
-    if (p.kind == Kind::IVFFlat || p.kind == Kind::IVFPQ || p.kind == Kind::IVFRaBitQ) ivf->set_direct_map_type(faiss::DirectMap::Hashtable);
+    if (p.kind == Kind::IVFFlat || p.kind == Kind::IVFPQ || p.kind == Kind::IVFRaBitQ || p.kind == Kind::IVFSQ) ivf->set_direct_map_type(faiss::DirectMap::Hashtable);
   } else {
     h->hnsw->hnsw.efConstruction = (int)p.ef_construction;
     h->hnsw->keep_max_size_level0 = p.keep_max_size_level0;
@@ -651,7 +654,7 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors)
   train_n = std::min<size_t>(train_n, n);
   auto train_row = [&](size_t i) { return (size_t)((double)i * (double)n / (double)train_n); };
   // a tiny sample is padded to 256 rows by repeating rows, on both paths below
-  const bool minmax = h->prm.kind == Kind::HNSWSQ, mean = h->prm.kind == Kind::HNSWRaBitQ;
+  const bool minmax = h->prm.kind == Kind::HNSWSQ || h->prm.kind == Kind::IVFSQ, mean = h->prm.kind == Kind::HNSWRaBitQ;
   if (!h->index->is_trained && (minmax || mean)) {
     // SQ8 keeps only the range of each dimension (RS_minmax) and RaBitQ only the centre, so the same rows are read one at a time and given to
     // train() as two rows (minimum, maximum) or one (mean, summed in float as IndexRaBitQ::train does): no copy of the whole sample

@@ -161,8 +161,8 @@ pub fn choose_effort(recalls: &[(f64, f64)], target: f64) -> Option<(f64, bool)>
 
 /// The efforts tried, one list for every library: the library test's runs take it as `--effort-grid`, the database test walks it itself.
 pub const EFFORT_GRID: [f64; 22] = [
-    10.0, 16.0, 20.0, 24.0, 32.0, 40.0, 48.0, 64.0, 80.0, 96.0, 120.0, 160.0, 192.0, 240.0, 320.0, 384.0, 480.0, 640.0, 800.0, 1000.0,
-    1500.0, 2000.0,
+    10.0, 16.0, 20.0, 24.0, 32.0, 40.0, 48.0, 64.0, 80.0, 96.0, 120.0, 160.0, 192.0, 240.0, 320.0,
+    384.0, 480.0, 640.0, 800.0, 1000.0, 1500.0, 2000.0,
 ];
 
 /// The bisection between two grid values stops when they are this close, as a share of the upper one (or 1 apart).

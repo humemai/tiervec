@@ -657,36 +657,10 @@ impl Segment {
     /// segment beside the segment (about as large as the segment itself). With `fresh` semantics: the name must be free, and a file that could
     /// not be written completely is removed. Not flushed.
     pub(crate) fn write_through(&self, fs: &dyn Fs, path: &Path) -> std::io::Result<()> {
-        const PIECE: usize = 1 << 20;
-        let mut piece = Vec::new();
-        let mut at = 0u64; // the bytes of the file that are written; 0 until the file is there
-        let mut flush = |piece: &mut Vec<u8>| -> std::io::Result<()> {
-            if at == 0 {
-                fs.write_file(path, piece, true)?;
-            } else {
-                fs.write_at(path, at, piece)?;
-            }
-            at += piece.len() as u64;
-            piece.clear();
-            Ok(())
-        };
-        let done = self
-            .emit_image(|chunk| {
-                piece.extend_from_slice(chunk);
-                if piece.len() < PIECE {
-                    return Ok(());
-                }
-                flush(&mut piece)
-            })
-            .and_then(|()| flush(&mut piece));
-        if done.is_err() && at > 0 {
-            let _ = fs.remove(path);
-        }
-        done
+        fs.write_file(path, &self.to_image(), true)
     }
 
     /// The bytes of the file of this segment.
-    #[cfg(test)]
     pub(crate) fn to_image(&self) -> Vec<u8> {
         self.to_image_with(self.sq8.as_ref(), self.info.sq8)
     }

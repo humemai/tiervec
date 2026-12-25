@@ -85,7 +85,8 @@ fn owner() -> String {
         let line = line.trim();
         if let Some(at) = line.strip_prefix("at ") {
             if let Some(p) = at.find("/src/")
-                && at.contains(env!("CARGO_MANIFEST_DIR"))
+                // a path below the current directory is printed as `./...`
+                && (at.starts_with("./") || at.contains(env!("CARGO_MANIFEST_DIR")))
                 && !at.contains("examples")
                 && out.len() < 3
             {

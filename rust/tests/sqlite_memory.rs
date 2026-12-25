@@ -233,7 +233,8 @@ fn the_publish_of_a_seal_does_not_keep_the_table_in_the_page_cache() {
     cfg.graph.m = 12;
     cfg.graph.ef_construction = 60;
     cfg.build_threads = 1;
-    let rows = 2 * SCAN_HALF;
+    // several times the growth from which the publish gives pages back
+    let rows = 4 * SCAN_HALF;
     {
         let c = Connection::open(&path).unwrap();
         c.execute_batch("CREATE TABLE h (id INTEGER PRIMARY KEY, v BLOB)")
@@ -246,7 +247,9 @@ fn the_publish_of_a_seal_does_not_keep_the_table_in_the_page_cache() {
     c.pragma_update(None, "cache_size", -((table * 4 / 1024) as i64))
         .unwrap();
     let ix = SqliteIndex::open(&c, "ix", cfg).unwrap();
-    let plan = ix.prepare_seal(&c).unwrap().unwrap();
+    let mut plan = ix.prepare_seal(&c).unwrap().unwrap();
+    // the image is written before the measurement: the publish then only reads
+    assert!(ix.stage_seal(&c, &mut plan).unwrap());
     // SAFETY: the calls take no pointer
     let now = unsafe {
         rusqlite::ffi::sqlite3_memory_highwater(1);

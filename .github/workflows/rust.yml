@@ -195,7 +195,8 @@ jobs:
 
   # The SQLite adapter (#499) on the systems that the job "test" does not cover: a host ships it there. The tests of the adapter only, because
   # the other tests of the crate do not depend on the feature. "musl" is a static Linux build. It also compiles the adapter with the oldest
-  # rusqlite that rust/Cargo.toml allows.
+  # rusqlite that rust/Cargo.toml allows. Windows runs the test files one after another for about 13 minutes, so it has two jobs: "slow files" runs
+  # the files of SLOW_FILES and "other files" runs every other sqlite*.rs, so a new file is tested without an edit here.
   sqlite:
     name: SQLite adapter (${{ matrix.system }})
     needs: changes
@@ -207,9 +208,14 @@ jobs:
           - system: macOS
             os: macos-latest
             target: aarch64-apple-darwin
-          - system: Windows
+          - system: Windows, slow files
             os: windows-latest
             target: x86_64-pc-windows-msvc
+            part: slow
+          - system: Windows, other files
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            part: rest
           - system: musl
             os: ubuntu-latest
             target: x86_64-unknown-linux-musl
@@ -234,10 +240,18 @@ jobs:
         if: matrix.system == 'musl'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - name: Tests of the adapter
+        env:
+          PART: ${{ matrix.part }}
+          SLOW_FILES: sqlite_seal_publish sqlite_stop sqlite_marks sqlite_default_effort
         run: |
           set -euo pipefail
           tests=()
-          for file in tests/sqlite*.rs; do tests+=(--test "$(basename "$file" .rs)"); done
+          for file in tests/sqlite*.rs; do
+            name="$(basename "$file" .rs)"
+            case " $SLOW_FILES " in *" $name "*) part=slow ;; *) part=rest ;; esac
+            # macOS and musl have no part: they run every file
+            if [ -z "$PART" ] || [ "$PART" = "$part" ]; then tests+=(--test "$name"); fi
+          done
           cargo test --release --locked -p tiervec --features sqlite-bundled,kill-points "${tests[@]}"
       - name: The oldest rusqlite
         if: matrix.system == 'musl'

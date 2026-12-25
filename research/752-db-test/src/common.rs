@@ -1,0 +1,661 @@
+//! The common way, the same code for every library behind the bake-off's C interface (include/bakeoff.h):
+//! the index is in memory; the rows changed since the last save are named in the table `ix_log`, written by triggers in the row's own
+//! transaction; a save goes to a temporary directory, is synced, and is renamed to a name that carries the last log entry it holds; open
+//! loads the newest save and replays the log after it; no usable save, or a library without one, means a build from the table.
+use crate::db::{self, Change};
+use crate::engine::{Config, Engine, Filter, Opened};
+use crate::ffi::{Adapter, Index};
+use crate::memstat;
+use bakeoff_stream::Res;
+use rusqlite::{Connection, OptionalExtension};
+use serde_json::{Value, json};
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// log entries replayed per step while a new index catches up beside the writes
+const CATCH_UP: u64 = 256;
+
+/// One index of the library with what belongs to it.
+struct Live {
+    idx: Arc<Index>,
+    /// vectors an adapter keeps pointers to ("borrows_vectors"): they must live as long as the index
+    held: Vec<Vec<f32>>,
+    /// the index knows the owner of each row (a loaded one does not: the interface does not save tags)
+    tags: bool,
+}
+
+struct Maint {
+    stop: Arc<AtomicBool>,
+    /// held while a save runs, so that no `bk_maintain` runs beside it
+    gate: Arc<Mutex<()>>,
+    h: Option<JoinHandle<Result<(), String>>>,
+}
+impl Maint {
+    fn start(idx: Arc<Index>) -> Maint {
+        let (stop, gate) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(())));
+        let (s, g) = (stop.clone(), gate.clone());
+        let h = std::thread::spawn(move || {
+            while !s.load(Relaxed) {
+                let did = {
+                    let _g = g.lock().unwrap();
+                    idx.maintain(20_000).map_err(|e| e.to_string())?
+                };
+                if !did {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+            Ok(())
+        });
+        Maint {
+            stop,
+            gate,
+            h: Some(h),
+        }
+    }
+}
+impl Drop for Maint {
+    fn drop(&mut self) {
+        self.stop.store(true, Relaxed);
+        if let Some(h) = self.h.take()
+            && let Ok(Err(e)) = h.join()
+        {
+            eprintln!("bk_maintain failed: {e}");
+        }
+    }
+}
+
+struct Built {
+    live: Live,
+    /// the last log entry the rows it was built from include
+    upto: i64,
+}
+
+pub struct Common {
+    cfg: Config,
+    adapter: Arc<Adapter>,
+    w: Connection,
+    r: Connection,
+    live: Option<Live>,
+    maint: Option<Maint>,
+    building: Option<JoinHandle<Result<Built, String>>>,
+    /// a built index that replays the log until it is current
+    catching: Option<Built>,
+    since_save: u64,
+    /// the last log entry when the build in flight started
+    build_from: i64,
+    saves: Vec<(f64, u64)>,
+}
+
+fn metric(m: &str) -> Res<i32> {
+    match m {
+        "cos" => Ok(1),
+        "l2" => Ok(0),
+        _ => Err("--metric is cos or l2".into()),
+    }
+}
+
+fn new_index(a: &Arc<Adapter>, cfg: &Config, rows: usize) -> Res<Index> {
+    let mut p: Value = serde_json::from_str(&cfg.params)?;
+    p["capacity_hint"] = json!(rows * 2 + 10_000);
+    Ok(a.open(
+        cfg.dim as u32,
+        metric(&cfg.metric)?,
+        &p.to_string(),
+        cfg.threads,
+    )?)
+}
+
+/// Reads the whole table in one snapshot, then builds. The snapshot is closed before the build, so the WAL can be checkpointed while it runs.
+fn build(adapter: Arc<Adapter>, cfg: Config) -> Res<Built> {
+    let c = db::open(&db::file(&cfg.dir), cfg.sync, false)?;
+    c.execute_batch("BEGIN")?;
+    let upto: i64 = c.query_row("SELECT coalesce(max(seq), 0) FROM ix_log", [], |r| r.get(0))?;
+    let n: i64 = c.query_row("SELECT count(*) FROM items", [], |r| r.get(0))?;
+    let (mut ids, mut tags) = (
+        Vec::with_capacity(n as usize),
+        Vec::with_capacity(n as usize),
+    );
+    let mut flat: Vec<f32> = Vec::with_capacity(n as usize * cfg.dim);
+    {
+        let mut s = c.prepare("SELECT id, owner, v FROM items ORDER BY id")?;
+        let mut rows = s.query([])?;
+        while let Some(r) = rows.next()? {
+            ids.push(r.get::<_, i64>(0)? as u64);
+            tags.push(r.get::<_, u32>(1)?);
+            let b = r.get_ref(2)?.as_blob()?;
+            flat.extend(b.as_chunks::<4>().0.iter().map(|x| f32::from_le_bytes(*x)));
+        }
+    }
+    c.execute_batch("COMMIT")?;
+    drop(c);
+    let idx = new_index(&adapter, &cfg, ids.len())?;
+    let tagged = adapter.tagged.is_some();
+    if tagged {
+        idx.build_tagged(&ids, &flat, &tags)?;
+    } else {
+        idx.build(&ids, &flat)?;
+    }
+    let held = if adapter.caps.borrows_vectors {
+        vec![flat]
+    } else {
+        Vec::new()
+    };
+    Ok(Built {
+        live: Live {
+            idx: Arc::new(idx),
+            held,
+            tags: tagged,
+        },
+        upto,
+    })
+}
+
+fn keep(live: &mut Live, v: Vec<f32>, borrows: bool) -> &[f32] {
+    if !borrows {
+        live.held.clear();
+    }
+    live.held.push(v);
+    live.held.last().unwrap()
+}
+
+/// An id the index does not have is not an error here: a replay goes over changes the index may already hold.
+fn remove_if_there(idx: &Index, id: u64) -> Res<bool> {
+    match idx.remove(id) {
+        Ok(()) => Ok(true),
+        Err(e) if e.code == crate::ffi::E_NOT_FOUND => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Puts the index in the state of the row `id` as the table has it now.
+fn sync_row(live: &mut Live, a: &Adapter, c: &Connection, id: u64) -> Res<()> {
+    let borrows = a.caps.borrows_vectors;
+    let Some((owner, v)) = db::row(c, id)? else {
+        remove_if_there(&live.idx, id)?;
+        return Ok(());
+    };
+    let (idx, tags) = (live.idx.clone(), live.tags);
+    let v = keep(live, v, borrows);
+    if a.caps.native_update {
+        match idx.update(id, v) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.code == crate::ffi::E_NOT_FOUND => {}
+            Err(e) => return Err(e.into()),
+        }
+    } else {
+        remove_if_there(&idx, id)?;
+    }
+    if tags {
+        idx.add_tagged(id, v, owner)?;
+    } else {
+        idx.add(id, v)?;
+    }
+    Ok(())
+}
+
+/// Replays at most `limit` log entries after `from`: returns how many there were and the new position.
+fn replay(live: &mut Live, a: &Adapter, c: &Connection, from: i64, limit: u64) -> Res<(u64, i64)> {
+    let entries: Vec<(i64, i64)> = c
+        .prepare_cached("SELECT seq, id FROM ix_log WHERE seq > ?1 ORDER BY seq LIMIT ?2")?
+        .query_map((from, limit.min(i64::MAX as u64) as i64), |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut seen = std::collections::HashSet::new();
+    for (_, id) in &entries {
+        if seen.insert(*id) {
+            sync_row(live, a, c, *id as u64)?;
+        }
+    }
+    Ok((entries.len() as u64, entries.last().map_or(from, |e| e.0)))
+}
+
+/// Every file under `p`, in a fixed order, as (path relative to `p`, path).
+fn files(p: &Path) -> Res<Vec<(PathBuf, PathBuf)>> {
+    fn walk(root: &Path, p: &Path, out: &mut Vec<(PathBuf, PathBuf)>) -> Res<()> {
+        if p.is_dir() {
+            for e in fs::read_dir(p)? {
+                walk(root, &e?.path(), out)?;
+            }
+        } else {
+            out.push((p.strip_prefix(root)?.to_path_buf(), p.to_path_buf()));
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(p, p, &mut out)?;
+    out.sort();
+    Ok(out)
+}
+
+/// Length and a 64-bit mix of every byte: it finds a torn or damaged file, it is no protection against forgery.
+fn checksum(p: &Path) -> Res<(u64, u64)> {
+    let mut f = fs::File::open(p)?;
+    let mut buf = vec![0u8; 1 << 20];
+    let (mut len, mut h) = (0u64, 0xCBF2_9CE4_8422_2325u64);
+    loop {
+        let mut n = 0;
+        while n < buf.len() {
+            let got = f.read(&mut buf[n..])?;
+            if got == 0 {
+                break;
+            }
+            n += got;
+        }
+        if n == 0 {
+            return Ok((len, h));
+        }
+        len += n as u64;
+        for w in buf[..n].chunks(8) {
+            let mut x = [0u8; 8];
+            x[..w.len()].copy_from_slice(w);
+            h = (h ^ u64::from_le_bytes(x))
+                .wrapping_mul(0x0000_0100_0000_01B3)
+                .rotate_left(29);
+        }
+    }
+}
+
+fn saves_dir(cfg: &Config) -> PathBuf {
+    cfg.dir.join("index")
+}
+
+/// The newest save and its log position.
+pub fn newest_save(dir: &Path) -> Option<(i64, PathBuf)> {
+    fs::read_dir(dir.join("index"))
+        .ok()?
+        .flatten()
+        .filter_map(|e| {
+            Some((
+                e.file_name()
+                    .to_str()?
+                    .strip_prefix("save-")?
+                    .parse()
+                    .ok()?,
+                e.path(),
+            ))
+        })
+        .max()
+}
+
+/// Checks a save and returns a private copy of it to load from: a library may keep writing into the files it was loaded from.
+fn checked_copy(cfg: &Config, save: &Path) -> Res<PathBuf> {
+    let sums = fs::read_to_string(save.join("sum"))?;
+    let work = saves_dir(cfg).join("work");
+    let _ = fs::remove_dir_all(&work);
+    let data = save.join("data");
+    for line in sums.lines() {
+        let mut it = line.splitn(3, ' ');
+        let (Some(len), Some(h), Some(name)) = (it.next(), it.next(), it.next()) else {
+            return Err("the checksum file is damaged".into());
+        };
+        let from = if name.is_empty() {
+            data.clone()
+        } else {
+            data.join(name)
+        };
+        let got = checksum(&from)?;
+        if got != (len.parse()?, h.parse()?) {
+            return Err(format!("{} does not match its checksum", from.display()).into());
+        }
+        let to = if name.is_empty() {
+            work.clone()
+        } else {
+            work.join(name)
+        };
+        fs::create_dir_all(to.parent().ok_or("no parent")?)?;
+        fs::copy(&from, &to)?;
+    }
+    Ok(work)
+}
+
+fn sync_path(p: &Path) -> Res<()> {
+    fs::File::open(p)?.sync_all()?;
+    Ok(())
+}
+
+impl Common {
+    pub fn open(cfg: &Config, fresh: bool) -> Res<(Common, Opened)> {
+        let adapter = Adapter::load(
+            cfg.adapter
+                .as_deref()
+                .ok_or("--adapter is required for --mode common")?,
+        )?;
+        let w = db::open(&db::file(&cfg.dir), cfg.sync, true)?;
+        w.execute_batch(
+            "CREATE TABLE IF NOT EXISTS ix_log(seq INTEGER PRIMARY KEY, id INTEGER NOT NULL);
+             CREATE TRIGGER IF NOT EXISTS ix_ai AFTER INSERT ON items BEGIN INSERT INTO ix_log(id) VALUES (new.id); END;
+             CREATE TRIGGER IF NOT EXISTS ix_au AFTER UPDATE OF v, owner ON items BEGIN INSERT INTO ix_log(id) VALUES (new.id); END;
+             CREATE TRIGGER IF NOT EXISTS ix_ad AFTER DELETE ON items BEGIN INSERT INTO ix_log(id) VALUES (old.id); END;",
+        )?;
+        fs::create_dir_all(saves_dir(cfg))?;
+        let r = db::open(&db::file(&cfg.dir), cfg.sync, false)?;
+        let mut e = Common {
+            cfg: cfg.clone(),
+            adapter,
+            w,
+            r,
+            live: None,
+            maint: None,
+            building: None,
+            catching: None,
+            since_save: 0,
+            build_from: 0,
+            saves: Vec::new(),
+        };
+        if fresh {
+            return Ok((e, Opened::default()));
+        }
+        let why = match newest_save(&cfg.dir) {
+            _ if !e.adapter.caps.persist => "the library has no save".to_string(),
+            None => "no save".to_string(),
+            Some((upto, save)) => match e.load(&save) {
+                Ok(mut live) => {
+                    let (n, _) = replay(&mut live, &e.adapter, &e.r, upto, u64::MAX)?;
+                    e.install(live);
+                    e.since_save = n;
+                    return Ok((
+                        e,
+                        Opened {
+                            source: "save+replay".into(),
+                            replayed: n,
+                        },
+                    ));
+                }
+                Err(x) => format!("no usable save: {x}"),
+            },
+        };
+        let mut b = build(e.adapter.clone(), e.cfg.clone())?;
+        let (n, _) = replay(&mut b.live, &e.adapter, &e.r, b.upto, u64::MAX)?;
+        e.install(b.live);
+        Ok((
+            e,
+            Opened {
+                source: format!("rebuild ({why})"),
+                replayed: n,
+            },
+        ))
+    }
+
+    fn load(&self, save: &Path) -> Res<Live> {
+        let work = checked_copy(&self.cfg, save)?;
+        let p = work.to_str().ok_or("path")?;
+        let n: i64 = self
+            .r
+            .query_row("SELECT count(*) FROM items", [], |r| r.get(0))?;
+        let mut pj: Value = serde_json::from_str(&self.cfg.params)?;
+        pj["capacity_hint"] = json!(n * 2 + 10_000);
+        let idx = self.adapter.load_index(
+            p,
+            self.cfg.dim as u32,
+            metric(&self.cfg.metric)?,
+            &pj.to_string(),
+            self.cfg.threads,
+        )?;
+        Ok(Live {
+            idx: Arc::new(idx),
+            held: Vec::new(),
+            tags: false,
+        })
+    }
+
+    fn install(&mut self, live: Live) {
+        self.maint = None;
+        if self.adapter.caps.maintain && self.adapter.caps.maintain_concurrent {
+            self.maint = Some(Maint::start(live.idx.clone()));
+        }
+        self.live = Some(live);
+    }
+
+    fn max_seq(&self) -> Res<i64> {
+        Ok(self
+            .w
+            .query_row("SELECT coalesce(max(seq), 0) FROM ix_log", [], |r| r.get(0))?)
+    }
+
+    /// Drops the log entries before `upto`; the last one stays, so that `seq` never starts again.
+    fn trim(&self, upto: i64) -> Res<()> {
+        self.w
+            .prepare_cached("DELETE FROM ix_log WHERE seq < ?1")?
+            .execute([upto])?;
+        Ok(())
+    }
+
+    fn save(&mut self) -> Res<()> {
+        let t = Instant::now();
+        let upto = self.max_seq()?;
+        self.since_save = 0;
+        let Some(live) = &self.live else {
+            return Ok(());
+        };
+        if !self.adapter.caps.persist {
+            return self.trim(upto);
+        }
+        let dir = saves_dir(&self.cfg);
+        let done = dir.join(format!("save-{upto}"));
+        if !done.exists() {
+            let tmp = dir.join("tmp");
+            let _ = fs::remove_dir_all(&tmp);
+            fs::create_dir_all(&tmp)?;
+            let data = tmp.join("data");
+            {
+                let _g = self.maint.as_ref().map(|m| m.gate.lock().unwrap());
+                live.idx.save(data.to_str().ok_or("path")?)?;
+            }
+            let mut sums = String::new();
+            for (rel, p) in files(&data)? {
+                sync_path(&p)?;
+                sync_path(p.parent().ok_or("no parent")?)?;
+                let (len, h) = checksum(&p)?;
+                sums += &format!("{len} {h} {}\n", rel.to_str().ok_or("path")?);
+            }
+            fs::write(tmp.join("sum"), sums)?;
+            sync_path(&tmp.join("sum"))?;
+            sync_path(&tmp)?;
+            fs::rename(&tmp, &done)?;
+            sync_path(&dir)?;
+        }
+        for e in fs::read_dir(&dir)?.flatten() {
+            if e.path() != done
+                && e.file_name()
+                    .to_str()
+                    .is_some_and(|n| n.starts_with("save-"))
+            {
+                fs::remove_dir_all(e.path())?;
+            }
+        }
+        self.trim(upto)?;
+        self.saves
+            .push((t.elapsed().as_secs_f64(), memstat::size_under(&done)));
+        Ok(())
+    }
+}
+
+impl Engine for Common {
+    fn write_rolled_back(&mut self, changes: &[Change]) -> Res<()> {
+        // the index in memory is only touched after a commit: there is nothing to undo
+        db::rolled_back(&self.w, changes, || Ok(()))
+    }
+
+    fn write(&mut self, changes: &[Change]) -> Res<()> {
+        db::transaction(&self.w, changes)?;
+        let a = self.adapter.clone();
+        let borrows = a.caps.borrows_vectors;
+        // the index shows a transaction only after its commit, so a rolled back one never reaches it
+        if let Some(live) = &mut self.live {
+            for ch in changes {
+                match ch {
+                    Change::Add { id, owner, v } => {
+                        let (idx, tags) = (live.idx.clone(), live.tags);
+                        let v = keep(live, v.clone(), borrows);
+                        if tags {
+                            idx.add_tagged(*id, v, *owner)?;
+                        } else {
+                            idx.add(*id, v)?;
+                        }
+                    }
+                    Change::Update { id, v } => sync_update(live, &a, &self.r, *id, v)?,
+                    Change::Delete { id } => live.idx.remove(*id)?,
+                    Change::Doc { .. } => {}
+                }
+            }
+            if a.caps.maintain && !a.caps.maintain_concurrent {
+                while live.idx.maintain(20_000)? {}
+            }
+        }
+        self.since_save += changes
+            .iter()
+            .filter(|c| !matches!(c, Change::Doc { .. }))
+            .count() as u64;
+        // a build in flight needs the log: no save and no trim until it is current
+        if self.since_save >= self.cfg.save_every
+            && self.building.is_none()
+            && self.catching.is_none()
+        {
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    fn search(&mut self, q: &[f32], k: usize, effort: f64) -> Res<Vec<u64>> {
+        let live = self.live.as_ref().ok_or("no index")?;
+        Ok(live.idx.search(q, k, effort)?.0)
+    }
+
+    fn search_filtered(
+        &mut self,
+        q: &[f32],
+        k: usize,
+        effort: f64,
+        owner: u32,
+        share: f64,
+        how: Filter,
+    ) -> Res<Vec<u64>> {
+        let live = self.live.as_ref().ok_or("no index")?;
+        match how {
+            Filter::Tag if live.tags => Ok(live.idx.search_filtered(q, k, effort, owner)?),
+            Filter::Post => {
+                // twice as many rows as hold k of the owner's on average (the rule of the bake-off's post filter)
+                let wide = ((2.0 * k as f64 / share).ceil() as usize).max(k);
+                let ids = live.idx.search(q, wide, effort.max(wide as f64))?.0;
+                db::keep_allowed(&self.r, &ids, owner, k)
+            }
+            _ => Err(format!("the {} filter does not work on this handle", how.name()).into()),
+        }
+    }
+
+    fn filters(&self) -> Vec<Filter> {
+        match &self.live {
+            Some(l) if l.tags => vec![Filter::Post, Filter::Tag],
+            _ => vec![Filter::Post],
+        }
+    }
+
+    fn effort_grid(&self) -> Vec<f64> {
+        self.adapter.caps.effort_grid.clone()
+    }
+
+    fn start_build(&mut self) -> Res<()> {
+        let (a, cfg) = (self.adapter.clone(), self.cfg.clone());
+        self.build_from = self.max_seq()?;
+        self.building = Some(std::thread::spawn(move || {
+            build(a, cfg).map_err(|e| e.to_string())
+        }));
+        Ok(())
+    }
+
+    fn build_step(&mut self) -> Res<bool> {
+        if self.building.as_ref().is_some_and(|h| h.is_finished()) {
+            let h = self.building.take().ok_or("no build")?;
+            self.catching = Some(h.join().map_err(|_| "the build thread panicked")??);
+        }
+        let Some(b) = &mut self.catching else {
+            return Ok(self.building.is_none());
+        };
+        let (n, upto) = replay(&mut b.live, &self.adapter, &self.r, b.upto, CATCH_UP)?;
+        b.upto = upto;
+        if n == CATCH_UP {
+            return Ok(false);
+        }
+        let b = self.catching.take().ok_or("no build")?;
+        self.install(b.live);
+        Ok(true)
+    }
+
+    fn pending(&mut self) -> Res<u64> {
+        let from = match &self.catching {
+            Some(b) => b.upto,
+            None if self.building.is_some() => self.build_from,
+            None => return Ok(0),
+        };
+        Ok(self
+            .r
+            .query_row("SELECT count(*) FROM ix_log WHERE seq > ?1", [from], |r| {
+                r.get::<_, i64>(0)
+            })? as u64)
+    }
+
+    fn settle(&mut self) -> Res<()> {
+        while !self.build_step()? {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if let Some(live) = &self.live
+            && self.adapter.caps.maintain
+        {
+            let _g = self.maint.as_ref().map(|m| m.gate.lock().unwrap());
+            while live.idx.maintain(20_000)? {}
+        }
+        Ok(())
+    }
+
+    fn close(&mut self) -> Res<Value> {
+        self.settle()?;
+        self.save()?;
+        self.maint = None;
+        Ok(
+            json!({"saves": self.saves.iter().map(|s| json!({"s": s.0, "bytes": s.1})).collect::<Vec<_>>()}),
+        )
+    }
+
+    fn stats(&mut self) -> Res<Value> {
+        let logged: Option<i64> = self
+            .r
+            .query_row("SELECT count(*) FROM ix_log", [], |r| r.get(0))
+            .optional()?;
+        let adapter = match &self.live {
+            Some(l) => serde_json::from_str(&l.idx.stats()?).unwrap_or(Value::Null),
+            None => Value::Null,
+        };
+        let max = self.saves.iter().map(|s| s.0).fold(0.0, f64::max);
+        Ok(
+            json!({"held_vector_bytes": self.live.as_ref().map_or(0, |l| l.held.iter().map(|v| v.capacity() as u64 * 4).sum::<u64>()), "adapter": self.adapter.caps.raw, "adapter_stats": adapter, "log_rows": logged, "saves": self.saves.len(),
+                  "save_max_s": max, "save_total_s": self.saves.iter().map(|s| s.0).sum::<f64>()}),
+        )
+    }
+
+    fn files_bytes(&self) -> u64 {
+        newest_save(&self.cfg.dir).map_or(0, |(_, p)| memstat::size_under(&p))
+    }
+}
+
+/// The write path's update: the library's own when it has one, else remove and add.
+fn sync_update(live: &mut Live, a: &Adapter, c: &Connection, id: u64, v: &[f32]) -> Res<()> {
+    let (idx, tags, borrows) = (live.idx.clone(), live.tags, a.caps.borrows_vectors);
+    let v = keep(live, v.to_vec(), borrows);
+    if a.caps.native_update {
+        return Ok(idx.update(id, v)?);
+    }
+    idx.remove(id)?;
+    if tags {
+        let (owner, _) = db::row(c, id)?.ok_or("an updated row is gone")?;
+        idx.add_tagged(id, v, owner)?;
+    } else {
+        idx.add(id, v)?;
+    }
+    Ok(())
+}

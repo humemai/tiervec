@@ -17,6 +17,12 @@ rusqlite = { version = "0.44", features = ["bundled", "limits"] }
 tiervec = { path = "../../rust", features = ["sqlite-bundled"] }
 libsqlite3-sys = { version = "0.41", features = ["bundled"] }
 serde_json = "1.0.149"
+# DiskANN3 in the database (src/dann): the commit and features of adapters/diskann3-store
+diskann = { git = "https://github.com/microsoft/DiskANN", rev = "b5030451cabbba0bd66cc3f7155a0d99051317ce" }
+diskann-quantization = { git = "https://github.com/microsoft/DiskANN", rev = "b5030451cabbba0bd66cc3f7155a0d99051317ce", default-features = false }
+diskann-utils = { git = "https://github.com/microsoft/DiskANN", rev = "b5030451cabbba0bd66cc3f7155a0d99051317ce", default-features = false }
+diskann-vector = { git = "https://github.com/microsoft/DiskANN", rev = "b5030451cabbba0bd66cc3f7155a0d99051317ce" }
+parking_lot = "0.12"
 
 [build-dependencies]
 cc = "1"

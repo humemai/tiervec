@@ -46,6 +46,7 @@ PICKS = {
     "qdrant": ("settings.tsv", "qdrant-s8", 1),
     "qdrant-own": ("settings.tsv", "qdrant-s8", 1),
     "diskann3": ("settings.tsv", "diskann3-s12", 2),
+    "diskann3-own": ("settings.tsv", "diskann3-s12", 2),
     "diskann3-store": ("settings.tsv", "diskann3-s12", 2),
     "faiss-list": ("settings.tsv", "faiss-s12", 2),
     "diskann3-list": ("settings.tsv", "diskann3-s12", 2),
@@ -56,8 +57,8 @@ ORDER = ["none", "tiervec-own-grow", "tiervec-common-grow", "tiervec-own-segtwo"
 # the Vamana form (VAMANA_SHA of a kit), not of the library test: engines.tsv says "@vamana", the row of picks/vamana.tsv that VAMANA_SETTING
 # (config.env) names
 VAMANA = ("tiervec-own-vamana", "tiervec-common-vamana")
-# a form of its own test (kits/qdrant-own-752): a line of the engines.tsv beside this file, and of no kit
-OPTIONAL = ["qdrant-own"]
+# the libraries' own ways of saving (qdrant-own, diskann3-own): a line of the engines.tsv beside this file and of the kit that compares them
+OPTIONAL = ["qdrant-own", "diskann3-own"]
 # rows of the exact list in front of the -list engines
 LIST_LIMIT = 500
 HEADER = "# name\tparams\tthreads (the library test's picks: written and checked by picks.py, never typed)\n"
@@ -84,7 +85,8 @@ def expected(engine):
 
 def write(path):
     lines = [HEADER]
-    main_file = pathlib.Path(path).resolve().parent == HERE.parent
+    folder = pathlib.Path(path).resolve().parent
+    main_file = folder == HERE.parent or folder.name.endswith("-native")
     for engine in ORDER + (OPTIONAL if main_file else []):
         params, threads = expected(engine)
         if engine.endswith("-list"):

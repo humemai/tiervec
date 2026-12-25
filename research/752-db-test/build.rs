@@ -24,11 +24,7 @@ fn hash(mut todo: Vec<std::path::PathBuf>, mut files: Vec<std::path::PathBuf>) -
 fn main() {
     // one version for every engine of a table: a hash of the harness's sources, carried by each result line
     println!("cargo:rerun-if-changed=src");
-    let mut files: Vec<_> = std::fs::read_dir("src")
-        .expect("src")
-        .map(|e| e.expect("src").path())
-        .collect();
-    files.extend(["build.rs", "Cargo.lock"].map(Into::into));
+    let files: Vec<std::path::PathBuf> = ["build.rs", "Cargo.lock"].map(Into::into).into();
     // tiervec is named beside it (a kit may build the same harness on two tiervec commits): the commit the kit says, and a hash of the
     // sources compiled in
     println!("cargo:rerun-if-env-changed=TIERVEC_COMMIT");
@@ -41,19 +37,21 @@ fn main() {
         Vec::new(),
     );
     println!("cargo:rustc-env=DBTEST_TIERVEC_SOURCE={tiervec:016x}");
-    // and everything compiled in from outside src/: the stream and scorer, the loader and /proc readings, vec1
-    let outside = [
+    // the harness's sources and everything compiled in from outside them: the stream and scorer, the loader and /proc readings, vec1
+    let walked = [
         "Cargo.toml",
+        // with its folders
+        "src",
         "../stream-common/src",
         "../752-core-bakeoff/src/ffi.rs",
         "../752-core-bakeoff/src/memstat.rs",
         "../752-core-bakeoff/include/bakeoff.h",
         "vendor",
     ];
-    for p in outside.iter().chain(&["Cargo.lock"]) {
+    for p in walked.iter().skip(1).chain(&["Cargo.lock"]) {
         println!("cargo:rerun-if-changed={p}");
     }
-    let hash = hash(outside.map(Into::into).to_vec(), files);
+    let hash = hash(walked.map(Into::into).to_vec(), files);
     println!("cargo:rustc-env=DBTEST_VERSION={hash:016x}");
     println!("cargo:rerun-if-changed=vendor");
     let include =

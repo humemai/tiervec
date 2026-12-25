@@ -34,11 +34,13 @@ engine_args() {
     # an exact list of the newest rows in front of the adapter (newest-list); kit.sh build makes these copies, each naming the one inside
     faiss-list) so="$rust/list/libbk_faiss_list.so" ;;
     diskann3-list) so="$rust/list/libbk_diskann3_list.so" ;;
+    # DiskANN3's native way (src/dann): codes and links in tables of the database
+    diskann3-own) ARGS=(--mode own-diskann3) ;;
     vec1) ARGS=(--mode vec1) ;;
     *) echo "unknown engine $1" >&2; return 2 ;;
   esac
   case $1 in
-    none | tiervec-own-grow | tiervec-own-segtwo | tiervec-own-vamana | vec1) ;;
+    none | tiervec-own-grow | tiervec-own-segtwo | tiervec-own-vamana | diskann3-own | vec1) ;;
     qdrant-own) ARGS=(--mode qdrant-own --adapter "$so") ;;
     *) ARGS=(--mode common --adapter "$so") ;;
   esac

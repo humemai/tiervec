@@ -14,3 +14,4 @@ faiss-list	{"index":"hnswsq","M":16,"rerank_k":0,"ef_construction":60,"rebuild_d
 diskann3-list	{"repr":"scalar","bits":8,"rerank":"none","R":28,"max_degree":32,"L_build":40,"alpha":1.2,"scalar_std":3.0,"list_limit":500}	2
 vec1	{"index":"flat"}	2
 qdrant-own	{"m":16,"quantization":"tq8only","rescore":false,"indexing_threshold_kb":2500}	1
+diskann3-own	{"repr":"scalar","bits":8,"rerank":"none","R":28,"max_degree":32,"L_build":40,"alpha":1.2,"scalar_std":3.0}	2

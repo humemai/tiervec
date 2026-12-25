@@ -24,7 +24,16 @@ SOURCES = [f"adapters/{x}" for x in ("common", "faiss", "qdrant", "diskann3", "d
 # built or written by a build, and documents
 NOT_SOURCE = {"build", "target", "__pycache__"}
 # path under BAKEOFF: why it may differ from the library test's
-EXCEPT: dict[str, str] = {}
+EXCEPT: dict[str, str] = {
+    "adapters/diskann3/src/lib.rs": "builds from blocks of rows (bk_build_from, bk_build_tagged_from), no copy of all vectors at once",
+    "adapters/diskann3-store/src/lib.rs": "builds from blocks of rows and takes the replay of an open in batches (bk_build_from, bk_add_batch)",
+    "adapters/faiss/adapter.cpp": "builds from blocks of rows and adds in batches (bk_build_from, bk_build_tagged_from, bk_add_batch)",
+    "adapters/qdrant/src/lib.rs": "loads from blocks of rows and adds in batches",
+    "adapters/tiervec/src/lib.rs": "builds from blocks of rows (bk_build_from, bk_build_tagged_from)",
+    "adapters/rust-shim/shim.rs": "exports bk_build_from, bk_build_tagged_from, and bk_add_batch for the Rust adapters",
+    "include/bakeoff.h": "declares the three optional functions",
+    "src/ffi.rs": "loads the three optional functions",
+}
 # engine: (file of the library test, row, threads)
 PICKS = {
     "tiervec-own-grow": ("versions.tsv", "onegraph", 2),

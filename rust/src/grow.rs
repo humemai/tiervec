@@ -73,6 +73,16 @@ struct Decoded {
     most: usize,
 }
 
+/// (n, of): a row is well named when `n` of the `of` nearest rows that it links to link back to it. A growth looks for the others that it
+/// touched by their own vector.
+const WELL_NAMED: (usize, usize) = (3, 6);
+/// the same for a row whose link another one takes (`adopt`)
+const NAMED: (usize, usize) = (1, 3);
+/// the beam with which a growth looks for the rows that it touched
+const FIND_BEAM: usize = 16;
+/// how many of the rows nearest to a row are asked for room before one has to give up a link for it (`adopt`)
+const ADOPTERS: usize = 10;
+
 impl Decoded {
     /// between two rows of a growth
     fn trim(&mut self) {
@@ -569,19 +579,124 @@ impl Segment {
         cache.trim();
     }
 
-    /// Gives every row that is not hidden and that no walk over layer 0 reaches from the entry row a link from a near row that one does: a
-    /// pruned or a replaced list can have held the last way to it, and rows that only lead to each other stay lost though lists name them. The
-    /// near row gives up, when its list is full, its farthest link that is not the way by which this walk first reached its target, so no
-    /// row that was reached is lost by it.
+    /// Whether `n` of the `of` nearest rows that `row` links to link back to it, `but` not counted. A search for the vector of a row ends
+    /// among the rows nearest to it, and finds it by their lists: the list of a row far away does not help.
+    fn named_near(&self, cache: &mut Decoded, row: u32, but: u32, (n, of): (usize, usize)) -> bool {
+        let v = cache.get(self, row);
+        ranked(self, cache, &v, self.links0(row as usize))
+            .iter()
+            .take(of)
+            .filter(|&&(_, x)| x != but && self.links0(x as usize).contains(&row))
+            .count()
+            >= n
+    }
+
+    /// The rows that a growth from `base` can have made hard to find: the new ones, and those that a list named before and names no more.
+    fn touched(&self, base: &Segment, at: &[u32]) -> Vec<u32> {
+        let mut rows = at.to_vec();
+        let shared = base.grown.as_ref().zip(self.grown.as_ref());
+        for r in 0..base.info.n {
+            if shared.is_some_and(|(a, b)| a.shares_row(b, r)) {
+                continue;
+            }
+            let now = self.links0(r);
+            rows.extend(base.links0(r).iter().filter(|x| !now.contains(x)));
+        }
+        rows.sort_unstable();
+        rows.dedup();
+        rows
+    }
+
+    /// Links `row` from one of the rows nearest to it that `may` allows: from the nearest one with room in its list, else from the nearest one
+    /// that has a link to give up, its farthest whose target keeps a near row that names it and that `spare(from, target)` allows. Gives the
+    /// row that took it.
+    #[allow(clippy::too_many_arguments)]
+    fn adopt(
+        &mut self,
+        cache: &mut Decoded,
+        row: u32,
+        hidden: &[u64],
+        scratch: &mut Scratch,
+        params: &SearchParams<'_>,
+        may: &dyn Fn(u32) -> bool,
+        spare: &dyn Fn(u32, u32) -> bool,
+    ) -> Option<u32> {
+        let max = 2 * self.info.m as usize;
+        let v = cache.get(self, row);
+        let hits = graph::search(
+            self,
+            &v,
+            params,
+            params.k,
+            Some(graph::Hidden::Bits(hidden)),
+            scratch,
+        );
+        let mut near: Vec<u32> = hits
+            .iter()
+            .filter_map(|h| self.row_of(h.id))
+            .map(|x| x as u32)
+            .chain(self.links0(row as usize).iter().copied())
+            .filter(|&x| x != row && hidden[x as usize >> 6] >> (x & 63) & 1 == 0 && may(x))
+            .collect();
+        near.sort_unstable();
+        near.dedup();
+        let near = ranked(self, cache, &v, &near);
+        let roomy = near
+            .iter()
+            .take(ADOPTERS)
+            .find(|&&(_, x)| self.links0(x as usize).len() < max);
+        let (x, list) = if let Some(&(_, x)) = roomy {
+            let mut list = self.links0(x as usize).to_vec();
+            list.push(row);
+            (x, list)
+        } else {
+            near.iter().find_map(|&(_, x)| {
+                let mut list = self.links0(x as usize).to_vec();
+                let at = cache.get(self, x);
+                let (_, y) = (ranked(self, cache, &at, &list).into_iter().rev())
+                    .find(|&(_, y)| spare(x, y) && self.named_near(cache, y, x, NAMED))?;
+                let j = list.iter().position(|&l| l == y)?;
+                list[j] = row;
+                Some((x, list))
+            })?
+        };
+        self.set_links0(x, &list);
+        let mut own = self.links0(row as usize).to_vec();
+        if own.len() < max && !own.contains(&x) {
+            own.push(x);
+            self.set_links0(row, &own);
+        }
+        Some(x)
+    }
+
+    /// Makes the rows that are not hidden ones that a search finds. First each of `touched` that few near rows name and that a search with a
+    /// small beam does not find by its own vector gets a link from a near row: a pruned or a replaced list can have held it. Then each that
+    /// no walk over layer 0 reaches from the entry row gets a link from a near row that one does, which gives up only links that are not the
+    /// way by which this walk first reached their targets, so no row that was reached is lost by it.
     fn link_orphans(
         &mut self,
         cache: &mut Decoded,
         hidden: &[u64],
         scratch: &mut Scratch,
         params: &SearchParams<'_>,
+        touched: &[u32],
     ) {
         let n = self.info.n;
         let entry = self.info.entry_row;
+        let is_hidden = |r: usize| hidden[r >> 6] >> (r & 63) & 1 != 0;
+        let small = SearchParams::new(FIND_BEAM, FIND_BEAM).compact_ef(FIND_BEAM);
+        for &row in touched.iter().filter(|&&r| !is_hidden(r as usize)) {
+            cache.trim();
+            if self.named_near(cache, row, u32::MAX, WELL_NAMED) {
+                continue;
+            }
+            let v = cache.get(self, row);
+            let marks = Some(graph::Hidden::Bits(hidden));
+            let hits = graph::search(self, &v, &small, FIND_BEAM, marks, scratch);
+            if hits.iter().all(|h| h.id != self.ids[row as usize]) {
+                self.adopt(cache, row, hidden, scratch, params, &|_| true, &|_, _| true);
+            }
+        }
         // the row from which the walk first reached each row, `NONE` while it has not
         const NONE: u32 = u32::MAX;
         let mut from = vec![NONE; n];
@@ -593,52 +708,34 @@ impl Segment {
         let max = 2 * self.info.m as usize;
         for row in 0..n {
             cache.trim();
-            if from[row] != NONE || hidden[row >> 6] >> (row & 63) & 1 != 0 {
+            if from[row] != NONE || is_hidden(row) {
                 continue;
             }
-            let v = cache.get(self, row as u32);
-            let reached: Vec<u32> = (self.links0(row).iter().copied())
-                .filter(|&x| from[x as usize] != NONE)
-                .collect();
-            let mut near: Vec<u32> = ranked(self, cache, &v, &reached)
-                .into_iter()
-                .map(|(_, x)| x)
-                .collect();
-            if near.is_empty() {
-                let hits = graph::search(
-                    self,
-                    &v,
-                    params,
-                    params.k,
-                    Some(graph::Hidden::Bits(hidden)),
-                    scratch,
-                );
-                near.extend(
-                    (hits.iter().filter_map(|h| self.row_of(h.id)))
-                        .filter(|&x| from[x] != NONE)
-                        .map(|x| x as u32),
-                );
-            }
-            // the rows that were reached, in the order of the walk, should every near one hold only links of the walk
-            let rest = (0..queue.len()).map(|i| queue[i]);
-            let taken = near.iter().copied().chain(rest).find_map(|x| {
-                let mut list = self.links0(x as usize).to_vec();
-                if list.len() < max {
-                    list.push(row as u32);
-                    return Some((x, list));
-                }
-                if list.iter().all(|&y| from[y as usize] == x) {
-                    return None;
-                }
-                let at = cache.get(self, x);
-                let (_, y) = (ranked(self, cache, &at, &list).into_iter().rev())
-                    .find(|&(_, y)| from[y as usize] != x)?;
-                let j = list.iter().position(|&l| l == y)?;
-                list[j] = row as u32;
-                Some((x, list))
+            let near = self.adopt(
+                cache,
+                row as u32,
+                hidden,
+                scratch,
+                params,
+                &|x| from[x as usize] != NONE,
+                &|x, y| from[y as usize] != x,
+            );
+            // should every near one hold only links of the walk: the rows that were reached, in the order of the walk
+            let taken = near.or_else(|| {
+                let (x, list) = queue.iter().find_map(|&x| {
+                    let mut list = self.links0(x as usize).to_vec();
+                    if list.len() < max {
+                        list.push(row as u32);
+                    } else {
+                        let j = list.iter().position(|&y| from[y as usize] != x)?;
+                        list[j] = row as u32;
+                    }
+                    Some((x, list))
+                })?;
+                self.set_links0(x, &list);
+                Some(x)
             });
-            let Some((x, list)) = taken else { continue };
-            self.set_links0(x, &list);
+            let Some(x) = taken else { continue };
             from[row] = x;
             queue.push(row as u32);
             self.walk(&mut from, &mut queue, &mut walked);
@@ -907,7 +1004,8 @@ impl Segment {
         if out.info.flat {
             out.pick_entry(&mut cache, &hidden);
         }
-        out.link_orphans(&mut cache, &hidden, &mut scratch, &params);
+        let touched = out.touched(self, &at);
+        out.link_orphans(&mut cache, &hidden, &mut scratch, &params, &touched);
         tick(added.len() as u64)?;
         // the length of the file, which sizes a permit: nothing reads it as the length of a file that exists
         out.info.file_length =

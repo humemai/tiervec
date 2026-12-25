@@ -1098,6 +1098,7 @@ impl Shared {
                     Ok(true) => {}
                     Ok(false) => std::thread::sleep(Duration::from_millis(20)),
                     Err(x) => {
+                        crate::engine::maint_failed(&x.to_string());
                         *e.lock() = Some(x.to_string());
                         return;
                     }
@@ -1127,8 +1128,10 @@ impl Shared {
 impl Drop for Shared {
     fn drop(&mut self) {
         self.stop.store(true, Relaxed);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
+        if let Some(t) = self.thread.take()
+            && t.join().is_err()
+        {
+            crate::engine::maint_failed("the maintenance thread panicked");
         }
     }
 }

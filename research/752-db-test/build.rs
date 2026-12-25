@@ -40,6 +40,10 @@ fn main() {
     // the harness's sources and everything compiled in from outside them: the stream and scorer, the loader and /proc readings, vec1
     let walked = [
         "Cargo.toml",
+        // the compiler and its settings
+        ".cargo/config.toml",
+        "rust-toolchain.toml",
+        "../stream-common/Cargo.toml",
         // with its folders
         "src",
         "../stream-common/src",

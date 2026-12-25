@@ -12,6 +12,8 @@ use bakeoff_stream::aging::{Aging, AgingSpec, slope};
 use bakeoff_stream::data::{Bin, K, Op, Workload, exact_streamed, read_queries};
 use bakeoff_stream::pace::Pacer;
 use bakeoff_stream::proc::{cpu_s, status};
+pub use bakeoff_stream::score::EFFORT_STEP;
+use bakeoff_stream::score::search_effort;
 use bakeoff_stream::score::{
     Lat, NEAR_BEST, RECALL_LIMIT, choose_effort, meets_limits, pct, recall,
 };
@@ -492,54 +494,6 @@ fn parse_grid(s: &str) -> Result<Vec<f64>, String> {
 /// Whether the chosen effort is the highest of the grid: a library that stops there may have missed the target only because the grid ends.
 fn at_grid_top(effort: f64, grid: &[f64]) -> bool {
     grid.last().is_some_and(|top| effort >= *top)
-}
-
-/// The bisection between two grid values stops when they are this close, as a share of the upper one (or 1 apart).
-pub const EFFORT_STEP: f64 = 0.02;
-
-/// The search effort, one rule for every adapter. The grid is tried in ascending order up to the first value whose recall@10 on the tuning
-/// queries reaches `target`; when none does, the least recall that `choose_effort` accepts takes the target's place. Then the integers between
-/// that value and the grid value before it are bisected, down to a step of `EFFORT_STEP`, and the least effort that was tried and reaches it
-/// is taken. `measure(effort, bisecting)` returns the recall. Returns the effort, its recall, and whether the target is met.
-pub(crate) fn search_effort(
-    grid: &[f64],
-    target: f64,
-    mut measure: impl FnMut(f64, bool) -> Res<f64>,
-) -> Res<(f64, f64, bool)> {
-    let mut recalls = Vec::new();
-    for &e in grid {
-        let r = measure(e, false)?;
-        recalls.push((e, r));
-        if r >= target {
-            break; // grid values are ascending
-        }
-    }
-    let (at, met) = choose_effort(&recalls, target).ok_or("empty effort grid")?;
-    let best = recalls.iter().map(|x| x.1).fold(f64::MIN, f64::max);
-    let need = if met {
-        target
-    } else if best >= RECALL_LIMIT {
-        (best - NEAR_BEST).max(RECALL_LIMIT) - 1e-9
-    } else {
-        best - NEAR_BEST - 1e-9
-    };
-    let i = recalls.iter().position(|x| x.0 == at).unwrap_or(0);
-    let (mut hi, mut hi_recall) = recalls[i];
-    if i > 0 {
-        let mut lo = recalls[i - 1].0;
-        if lo.fract() == 0.0 && hi.fract() == 0.0 {
-            while hi - lo > (hi * EFFORT_STEP).floor().max(1.0) {
-                let mid = ((lo + hi) / 2.0).floor();
-                let r = measure(mid, true)?;
-                if r >= need {
-                    (hi, hi_recall) = (mid, r);
-                } else {
-                    lo = mid;
-                }
-            }
-        }
-    }
-    Ok((hi, hi_recall, met))
 }
 
 /// `search_effort` on the index, or `fixed`. Returns the effort, whether the target is met, and the sweep for the result line (in the order

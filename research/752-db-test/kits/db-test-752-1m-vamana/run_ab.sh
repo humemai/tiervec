@@ -50,6 +50,7 @@ picks() {
 # the same harness and adapters on another commit's rust/
 beside() { # commit tree target
     [ -d "$2/.git" ] || git clone -q "$REPO" "$2"
+    git -C "$2" fetch -q origin
     git -C "$2" checkout -qf "$SHA"
     rm -rf "$2/rust" "$2/research/338-vector-manifest"
     git -C "$2" checkout -q "$1" -- rust research/338-vector-manifest
@@ -142,8 +143,11 @@ build)
     jobs="${HUMEM_HOST_CPU:-2}" jobs="${jobs%.*}" # one compiler for each core of the claim; one for each core of the host needs more memory than the claim
     export CARGO_BUILD_JOBS="$jobs" CMAKE_BUILD_PARALLEL_LEVEL="$jobs" JOBS="$jobs"
     [ -d "$WORK/src-$SHA/.git" ] || git clone -q "$REPO" "$WORK/src-$SHA"
-    git -C "$WORK/src-$SHA" checkout -q "$SHA"
-    git -C "$WORK/src-$SHA" diff --quiet "$ONEGRAPH_SHA" "$SHA" -- rust research/338-vector-manifest || { say "rust/ of SHA is not that of ONEGRAPH_SHA"; exit 4; }
+    # SHA's harness over ONEGRAPH_SHA's tiervec: changing that one line of config.env before the first run is enough
+    git -C "$WORK/src-$SHA" fetch -q origin
+    git -C "$WORK/src-$SHA" checkout -qf "$SHA"
+    rm -rf "$WORK/src-$SHA/rust" "$WORK/src-$SHA/research/338-vector-manifest"
+    git -C "$WORK/src-$SHA" checkout -q "$ONEGRAPH_SHA" -- rust research/338-vector-manifest
     TIERVEC_COMMIT="$ONEGRAPH_SHA" FAISS_ROOT="$WORK/faiss" bash "$SRC/kit.sh" build >> "$R/console.txt" 2>&1
     [ -z "$SEGTWO_SHA" ] || beside "$SEGTWO_SHA" "$SRC2" "$SEGTWO_TARGET_DIR"
     [ -z "$VAMANA_SHA" ] || beside "$VAMANA_SHA" "$SRC3" "$VAMANA_TARGET_DIR"
@@ -156,8 +160,14 @@ data)
         { (cd "$DATA" && sha256sum --strict -c pool.sha256) && (cd "$DATA/aging" && sha256sum --strict -c truth.sha256); } >> "$R/console.txt" 2>&1 ||
             { say "the files under $DATA_IN are missing or changed"; exit 4; }
         touch "$WORK/data-checked-$SHA"
+    elif [ -f "$DATA/done" ]; then
+        # made before from the same inputs (the folder's name is their key); checked by its sums where its maker wrote them
+        [ ! -f "$DATA/data.sha256" ] || (cd "$DATA" && sha256sum --quiet --strict -c data.sha256) >> "$R/console.txt" 2>&1 ||
+            { say "the data under $DATA changed: remove that folder and run data again"; exit 4; }
+        say "data reused: made before under $DATA"
     else
         generate >> "$R/console.txt" 2>&1
+        (cd "$DATA" && find . -type f ! -path './smoke/*' ! -name done ! -name data.sha256 -print0 | sort -z | xargs -0 sha256sum > data.sha256)
         touch "$DATA/done"
     fi
     ;;

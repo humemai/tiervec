@@ -139,7 +139,10 @@ impl Maint {
                 since = None;
                 let did = {
                     let _g = g.lock().unwrap();
-                    idx.maintain(20_000).map_err(|e| e.to_string())?
+                    idx.maintain(20_000).map_err(|e| {
+                        crate::engine::maint_failed(&e.to_string());
+                        e.to_string()
+                    })?
                 };
                 if !did {
                     std::thread::sleep(Duration::from_millis(1));
@@ -178,10 +181,11 @@ impl Maint {
 impl Drop for Maint {
     fn drop(&mut self) {
         self.stop.store(true, Relaxed);
+        // a failure of bk_maintain is noted by the thread itself; a panic only shows here
         if let Some(h) = self.h.take()
-            && let Ok(Err(e)) = h.join()
+            && h.join().is_err()
         {
-            eprintln!("bk_maintain failed: {e}");
+            crate::engine::maint_failed("bk_maintain panicked");
         }
     }
 }
@@ -973,10 +977,6 @@ impl Engine for Common {
             Some(l) if l.tags => vec![Filter::Post, Filter::Tag],
             _ => vec![Filter::Post],
         }
-    }
-
-    fn effort_grid(&self) -> Vec<f64> {
-        self.adapter.caps.effort_grid.clone()
     }
 
     fn start_build(&mut self) -> Res<()> {

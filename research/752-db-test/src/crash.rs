@@ -199,6 +199,8 @@ pub fn open_cmd(a: &Args) -> Res<()> {
     }
     let recall = hits as f64 / (qs.len() * K) as f64;
     let index_check = e.check_index()?;
+    drop(e);
+    engine::check_maint()?;
     println!(
         "{}",
         json!({"index_check": index_check, "source": opened.source, "replayed": opened.replayed, "open_s": open_s, "first_search_s": first_s, "phase": phase,

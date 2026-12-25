@@ -210,13 +210,6 @@ impl Engine for DiskAnn {
         vec![Filter::Post, Filter::Tag, Filter::Set]
     }
 
-    fn effort_grid(&self) -> Vec<f64> {
-        // the grid of the bake-off's DiskANN3 adapter with save and load
-        [10, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768]
-            .map(f64::from)
-            .to_vec()
-    }
-
     fn start_build(&mut self) -> Res<()> {
         let name = match &self.cur {
             Some(c) if c.ix.name == "dann" => "dann2",

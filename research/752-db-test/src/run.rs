@@ -12,7 +12,7 @@ use bakeoff_stream::aging::Aging;
 use bakeoff_stream::data::{Bin, K, NCK, Op, Workload, read_queries};
 use bakeoff_stream::filter::{Answers, read_truth_filter, user_of};
 use bakeoff_stream::pace::Pacer;
-use bakeoff_stream::score::{Lat, choose_effort, meets_limits, pct, recall};
+use bakeoff_stream::score::{EFFORT_STEP, Lat, meets_limits, pct, recall, search_effort};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
@@ -304,31 +304,29 @@ fn measure(
     Ok((r, lat, returned))
 }
 
-/// The least effort of the grid that reaches the target on the tuning queries (the rule of the bake-off).
+/// The search effort by the library driver's own rule (`search_effort`: up the grid to the target, then bisected to a step of 2%), or `fixed`.
+/// Returns the effort, its recall on the tuning queries, whether that reaches the target, and every effort tried.
 fn tune(
     grid: &[f64],
     fixed: Option<f64>,
     target: f64,
     truth: &[Vec<u32>],
     mut search: impl FnMut(usize, f64) -> Res<Vec<u64>>,
-) -> Res<(f64, f64)> {
-    if let Some(e) = fixed {
+) -> Res<(f64, f64, bool, Vec<Value>)> {
+    let mut sweep = Vec::new();
+    let mut at = |e: f64, bisect: bool| -> Res<f64> {
         let (r, _, _) = measure(truth.len(), truth, |q| search(q, e))?;
-        return Ok((e, r));
-    }
-    let mut seen = Vec::new();
-    for &e in grid {
-        let (r, _, _) = measure(truth.len(), truth, |q| search(q, e))?;
-        seen.push((e, r));
-        if r >= target {
-            break;
+        sweep.push(json!({"effort": e, "recall": r, "bisect": bisect}));
+        Ok(r)
+    };
+    let (effort, recall, met) = match fixed {
+        Some(e) => {
+            let r = at(e, false)?;
+            (e, r, r >= target)
         }
-    }
-    let (effort, _) = choose_effort(&seen, target).ok_or("empty effort grid")?;
-    Ok((
-        effort,
-        seen.iter().find(|s| s.0 == effort).map_or(0.0, |s| s.1),
-    ))
+        None => search_effort(grid, target, &mut at)?,
+    };
+    Ok((effort, recall, met, sweep))
 }
 
 struct Filtered {
@@ -597,11 +595,14 @@ pub fn run_cmd(a: &Args) -> Res<()> {
 
     // ---- efforts
     let grid = e.effort_grid();
-    let (effort, tune_recall) = tune(&grid, fixed, target, &tune_truth, |q, ef| {
+    let (effort, tune_recall, met, sweep) = tune(&grid, fixed, target, &tune_truth, |q, ef| {
         e.search(&tune_qs[q], K, ef)
     })?;
     line["effort"] = json!(effort);
     line["tune_recall"] = json!(tune_recall);
+    line["tune_target_met"] = json!(met);
+    line["effort_sweep"] = json!(sweep);
+    line["effort_bisect_step"] = json!(EFFORT_STEP);
     let mut filtered = Filtered {
         qs: qs[..NCK].to_vec(),
         arms: Vec::new(),
@@ -610,7 +611,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         let by_size: Vec<Vec<Vec<u32>>> = serde_json::from_value(tune_json["filtered"].clone())?;
         for (at, z) in FILTER_SIZES.iter().enumerate() {
             for how in e.filters() {
-                let (ef, r) = tune(&grid, fixed, target, &by_size[at], |q, ef| {
+                let (ef, r, _, _) = tune(&grid, fixed, target, &by_size[at], |q, ef| {
                     e.search_filtered(&tune_qs[q], K, ef, user_of(*z, q), share(*z), how)
                 })?;
                 filtered.arms.push((*z, how, ef, r));
@@ -880,6 +881,8 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     if kills > 0 {
         line["kill"] = crate::crash::killtest(&child, kills)?;
     }
+    // a maintenance thread stopped at a close or an index swap may have failed with nobody left to ask
+    engine::check_maint()?;
     writeln!(
         std::fs::OpenOptions::new()
             .create(true)
@@ -896,4 +899,32 @@ pub fn run_cmd(a: &Args) -> Res<()> {
 
 fn engine_json(s: &str) -> Value {
     serde_json::from_str(s).unwrap_or(Value::Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bakeoff_stream::score::EFFORT_GRID;
+
+    /// An engine whose recall rises smoothly with the effort gets the least effort that reaches the target, within 2 percent.
+    #[test]
+    fn the_effort_is_the_least_that_reaches_the_target_within_two_percent() {
+        let truth: Vec<Vec<u32>> = (0..100).map(|q| (q * 10..q * 10 + 10).collect()).collect();
+        for scale in [9.0, 50.0, 230.0] {
+            // of 1,000 results so many are right: 1 - exp(-effort / scale)
+            let right = |e: f64| (1000.0 * (1.0 - (-e / scale).exp())) as usize;
+            let search = |q: usize, e: f64| {
+                let hits = right(e) / 100 + usize::from(q < right(e) % 100);
+                Ok(truth[q][..hits].iter().map(|x| u64::from(*x)).collect())
+            };
+            let least = (10..2000).find(|e| right(f64::from(*e)) >= 970).unwrap();
+            let (e, r, met, sweep) = tune(&EFFORT_GRID, None, 0.97, &truth, search).unwrap();
+            assert!(met && r >= 0.97, "{scale}");
+            assert!(
+                e >= f64::from(least) && e <= f64::from(least) + (e * EFFORT_STEP).max(1.0),
+                "{scale}: {e} for {least}"
+            );
+            assert!(sweep.iter().any(|s| s["bisect"] == true), "{scale}");
+        }
+    }
 }

@@ -47,7 +47,7 @@ Against tiervec's native adapter it still lacks: an exact scan of a small allowe
 |---|---|
 | First build of the index while the write mix goes on | time, longest and p99 write wait, memory, changes that wait |
 | Build with nothing else going on | time, memory |
-| Effort | the least of the engine's grid with recall 0.97 on tuning queries (the bake-off's rule) |
+| Effort | the library driver's own rule and code (`search_effort`): one list for every library (10 to 2000), up to the first effort with recall 0.97 on tuning queries, then bisected to a step of 2%; when none reaches it, the least within 0.002 of the best. The filtered arms choose theirs by the same rule; the rebuild under load keeps the effort of the stream. `vec1`, whose effort is a number of probes, walks its own list |
 | Paced stream (`write` or `aging`) with ten checkpoints, then the work still owed, a save, and a WAL checkpoint | search, add, update, and delete p50, p99, and slowest from the time the operation was due, lowest recall, deleted rows returned, memory, CPU, bytes written |
 | At rest after the stream | resident memory after the allocator gives back what it can |
 | Filtered search at the first and last checkpoint | top 10 among the rows of one owner (about 1%, 10%, and 50% of rows), recall against the exact answer over the allowed live rows, p50 and p99 |

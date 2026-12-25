@@ -66,6 +66,28 @@ impl Config {
     }
 }
 
+/// The first failure of a maintenance thread of this process. A thread that is stopped at a close or an index swap may have failed with nobody
+/// left to ask it: the run asks here before it writes its result line.
+static FAILED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub fn maint_failed(what: &str) {
+    eprintln!("maintenance failed: {what}");
+    FAILED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_or_insert_with(|| what.to_string());
+}
+
+pub fn check_maint() -> Res<()> {
+    match &*FAILED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    {
+        Some(e) => Err(format!("maintenance failed: {e}").into()),
+        None => Ok(()),
+    }
+}
+
 /// How an index came to be open.
 #[derive(Clone, Debug, Default)]
 pub struct Opened {
@@ -91,7 +113,10 @@ pub trait Engine {
     ) -> Res<Vec<u64>>;
     /// The ways of filtering that work on this handle now.
     fn filters(&self) -> Vec<Filter>;
-    fn effort_grid(&self) -> Vec<f64>;
+    /// The efforts to try. One list for every library (the library test's); only vec1, whose effort is a number of probes, and `none` have their own.
+    fn effort_grid(&self) -> Vec<f64> {
+        bakeoff_stream::score::EFFORT_GRID.to_vec()
+    }
     /// Starts to build a new index from the rows of the table, beside the writes (and beside searches of the current index, if there is one).
     fn start_build(&mut self) -> Res<()>;
     /// True once the new index is the current one and holds every committed row. Does a bounded step of catch-up work.

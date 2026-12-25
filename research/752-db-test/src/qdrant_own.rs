@@ -345,7 +345,7 @@ impl Drop for QdrantOwn {
         if let Some(h) = self.flushing.as_mut().and_then(|f| f.h.take())
             && let Ok(Err(e)) = h.join()
         {
-            eprintln!("bk_flush failed: {e}");
+            crate::engine::maint_failed(&format!("bk_flush: {e}"));
         }
     }
 }
@@ -505,10 +505,6 @@ impl Engine for QdrantOwn {
             Some(l) if l.tags => vec![Filter::Post, Filter::Tag],
             _ => vec![Filter::Post],
         }
-    }
-
-    fn effort_grid(&self) -> Vec<f64> {
-        self.adapter.caps.effort_grid.clone()
     }
 
     fn start_build(&mut self) -> Res<()> {

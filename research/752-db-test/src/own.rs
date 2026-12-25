@@ -46,6 +46,7 @@ impl Maint {
                         std::thread::sleep(Duration::from_millis(5));
                     }
                     Err(x) => {
+                        crate::engine::maint_failed(&x.to_string());
                         *e.lock().unwrap() = Some(x.to_string());
                         return;
                     }
@@ -75,8 +76,10 @@ impl Maint {
 impl Drop for Maint {
     fn drop(&mut self) {
         self.stop.store(true, Relaxed);
-        if let Some(h) = self.h.take() {
-            let _ = h.join();
+        if let Some(h) = self.h.take()
+            && h.join().is_err()
+        {
+            crate::engine::maint_failed("the maintenance thread panicked");
         }
     }
 }
@@ -346,13 +349,6 @@ impl Engine for Tiervec {
         vec![Filter::Post, Filter::Tag, Filter::Set]
     }
 
-    fn effort_grid(&self) -> Vec<f64> {
-        // the grid of the bake-off's tiervec adapter
-        [20, 40, 80, 120, 160, 240, 320, 480, 640]
-            .map(f64::from)
-            .to_vec()
-    }
-
     fn start_build(&mut self) -> Res<()> {
         let name = match &self.cur {
             Some(c) if c.name == "ix" => "ix2",
@@ -422,7 +418,7 @@ impl Engine for Tiervec {
             let mut idle = 0;
             while idle < 2 {
                 c.maint.idle.store(false, Relaxed);
-                std::thread::sleep(Duration::from_millis(100));
+                std::thread::sleep(Duration::from_millis(25));
                 c.maint.check()?;
                 idle = if c.maint.idle.load(Relaxed) {
                     idle + 1

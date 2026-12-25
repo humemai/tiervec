@@ -10,6 +10,7 @@
 # (N * 3072 bytes, 29 GiB): a lock in WORK lets one run at a time do that, so a second run waits before it starts its driver.
 # Each run has 4 performance cores of its own and may share the host: nothing is refused for other programs, load.tsv keeps what ran beside it.
 # A label that has a counted run (RAN) is never run again.
+#   aging-*, <name>-aging-r<N>: the aging test, see aging.sh
 # Results: results/$OUT/{result.jsonl, console.txt, env.txt, load.tsv, RAN}. Exit: 0 ran (the row says whether the limits are met), 2 usage or
 # SHA256SUMS, 3 the program failed, 4 precondition (run it again), 5 cpus.
 set -euo pipefail
@@ -57,6 +58,14 @@ watch_load() { # one line a minute, and one for the rest at the end when it is 2
     trap 'kill "${nap:-}" 2> /dev/null || true; b="$(snap)"; [ $((${b%%.*} - ${a%%.*})) -lt 20 ] || window; exit 0' TERM
     while :; do sleep 60 & nap=$!; wait "$nap"; window; done
 }
+
+# the aging test has its own driver and candidates (aging.sh): nothing below is its concern
+case "$OUT" in
+    aging-* | *-aging-r[1-3])
+        # shellcheck source=aging.sh
+        . ./aging.sh
+        echo "FINAL PASS $OUT" | tee -a "$R/console.txt"; exit 0 ;;
+esac
 
 [ "$(cat "$BUILD_WORK/BUILT" 2> /dev/null)" = "$TIERVEC_SHA" ] || refuse "$BUILD_WORK is not built at $TIERVEC_SHA"
 cmp -s picked.tsv "$FINAL_KIT/results/pick/picked.tsv" || refuse "picked.tsv differs from $FINAL_KIT/results/pick/picked.tsv"
@@ -144,7 +153,7 @@ case "$OUT" in
         programs > "$WORK/programs.sha256" ;;
     summary)
         shopt -s nullglob; good=()
-        for f in "$HERE"/results/*-r[1-5]/result.jsonl; do [ "$(cat "${f%/result.jsonl}/RAN" 2> /dev/null)" != result ] || good+=("$f"); done
+        for f in "$HERE"/results/*-r[1-5]/result.jsonl; do [[ "$f" != *-aging-r* ]] || continue; [ "$(cat "${f%/result.jsonl}/RAN" 2> /dev/null)" != result ] || good+=("$f"); done
         [ "${#good[@]}" -gt 0 ] || refuse "no counted run to summarize"
         uv run --no-project python -I "$B/summarize.py" "${good[@]}" > "$R/runs.md" || fail summary
         {   cat "$R/runs.md"; printf '\n| run | cores used by other programs, largest minute |\n|---|---|\n'

@@ -20,6 +20,9 @@ struct Shared {
     /// a call is running on the maintenance thread
     active: AtomicBool,
     calls: AtomicU64,
+    /// polls that had nothing to do, and the CPU of the calling thread in them
+    idle_polls: AtomicU64,
+    idle_ns: AtomicU64,
     busy_us: AtomicU64,
     cpu_us: AtomicU64,
     max_us: AtomicU64,
@@ -32,7 +35,8 @@ impl Shared {
     /// it, so that worker threads of a rebuild count; so do any other threads at work during the call, which makes the figure an upper bound.
     fn call(&self, idx: &Index, other: Option<&ThreadClock>) -> Option<bool> {
         let t = Instant::now();
-        let (p0, o0) = (cpu_s(), other.map_or(0.0, ThreadClock::s));
+        let own = ThreadClock::of_this_thread();
+        let (p0, o0, c0) = (cpu_s(), other.map_or(0.0, ThreadClock::s), own.s());
         match idx.maintain(20_000) {
             Ok(true) => {
                 let cpu = (cpu_s() - p0) - (other.map_or(0.0, ThreadClock::s) - o0);
@@ -43,7 +47,12 @@ impl Shared {
                 self.max_us.fetch_max(us, SeqCst);
                 Some(true)
             }
-            Ok(false) => Some(false),
+            Ok(false) => {
+                self.idle_polls.fetch_add(1, SeqCst);
+                self.idle_ns
+                    .fetch_add(((own.s() - c0).max(0.0) * 1e9) as u64, SeqCst);
+                Some(false)
+            }
             Err(e) => {
                 *self.error.lock().unwrap_or_else(|p| p.into_inner()) = Some(e.to_string());
                 None
@@ -131,6 +140,40 @@ impl Maint {
     /// True when no maintenance can be running now or start before `hold(false)`: the CPU of the process is then the driver's own work.
     pub fn quiet(&self) -> bool {
         !self.concurrent || (self.s.hold.load(SeqCst) && !self.s.active.load(SeqCst))
+    }
+    /// The wait for an adapter's own threads alone, before there is a maintenance thread. Seconds waited, and whether they came to rest.
+    pub fn wait_idle(idx: &Index, max: Duration) -> (f64, bool) {
+        let t = Instant::now();
+        while idx.caps().background_work {
+            let p = cpu_s();
+            std::thread::sleep(IDLE_WINDOW);
+            if cpu_s() - p < IDLE_CPU_S {
+                break;
+            }
+            if t.elapsed() >= max {
+                return (t.elapsed().as_secs_f64(), false);
+            }
+        }
+        (t.elapsed().as_secs_f64(), true)
+    }
+    /// After `hold(true)`: waits, at most `max`, until no maintenance runs: the call that was running has ended, and an adapter with threads
+    /// of its own (`background_work`) leaves the process idle. Returns the seconds waited and whether it ended.
+    pub fn wait_quiet(&self, max: Duration) -> (f64, bool) {
+        let t = Instant::now();
+        while self.concurrent && self.s.active.load(SeqCst) {
+            if t.elapsed() >= max {
+                return (t.elapsed().as_secs_f64(), false);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let ended = Maint::wait_idle(&self.idx, max.saturating_sub(t.elapsed())).1;
+        (t.elapsed().as_secs_f64(), ended)
+    }
+    pub fn idle_polls(&self) -> u64 {
+        self.s.idle_polls.load(SeqCst)
+    }
+    pub fn idle_cpu_s(&self) -> f64 {
+        self.s.idle_ns.load(SeqCst) as f64 / 1e9
     }
     /// CPU seconds of the maintenance thread so far (0 without one); readable while the thread lives, so before `drain`.
     pub fn thread_cpu_s(&self) -> f64 {

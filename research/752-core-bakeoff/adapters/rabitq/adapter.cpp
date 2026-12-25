@@ -24,9 +24,10 @@
 // built from no rows gets no room. bk_stats counts a "capacity_doublings" when an add found no room all the same, and reports "full_cleanups"
 // (the rebuilds), "full_cleanup_ms", and "full_cleanup_cpu_ms", cumulative since bk_open.
 //
-// A build and a rebuild train the centroids on a sample and add the rows a batch at a time (params "build_batch", default 100000, and
-// "rebuild_batch", default 10000), as the library advises: one add of all rows makes a normalized copy of all of them, about 2.9 GiB at
-// 1,000,000 rows of 768 dimensions. The sample is a tenth of the rows, at least 10,000 and 256 for each centroid, evenly over them. The price:
+// A build and a rebuild train the centroids on a sample and add the rows a batch at a time (params "build_batch" and "rebuild_batch", both
+// 10,000 by default, the batch every library of the comparison is given), as the library advises: one add of all rows makes a normalized copy
+// of all of them, about 2.9 GiB at 1,000,000 rows of 768 dimensions. The sample is 25,000 rows, at least 256 for each centroid, evenly over
+// them. The price:
 // only the first batch is linked by exact distances, the others through their codes, and it takes longer (a rebuild of 100,000 rows in ten
 // batches about twice as long). 0 takes one block, and so does an index of no more rows than a batch. The old and the new graph are both held
 // until the swap. After bk_build and after each rebuild the adapter calls malloc_trim(0), outside the lock, so that freed memory is returned.
@@ -75,7 +76,7 @@ thread_local std::string tls_error;
 struct Params {
   size_t nbits = 8, M = 16, ef_construction = 200, num_clusters = 16, seed = 100;
   double rebuild_dead_frac = 0.1;
-  size_t build_batch = 100000;   // rows bk_build adds at a time; 0: all in one block
+  size_t build_batch = 10000;    // rows bk_build adds at a time; 0: all in one block
   size_t rebuild_batch = 10000;  // rows a rebuild copies and adds at a time; 0: all in one block
   double reserve_factor = 0;     // slots reserved for each row of a build; 0: what rebuild_dead_frac needs (room_for)
 };
@@ -314,7 +315,8 @@ void graph_fill(const bk_index* h, Graph& g, size_t n, At at, const float* conti
       // The library zero-fills what it reserves.
       make_room();
     } else {
-      const size_t sample = std::min(n, std::max({n / 10, size_t{10000}, 256 * h->prm.num_clusters}));
+      // 25,000 rows, as diskann3 trains on, and at least 256 for each centroid
+      const size_t sample = std::min(n, std::max(size_t{25000}, 256 * h->prm.num_clusters));
       copy(sample, [&](size_t i) { return i * n / sample; });  // evenly over the whole list, the latest rows too
       g.ix->train(block.data(), sample, threads);
       std::vector<float>().swap(block);

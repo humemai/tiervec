@@ -27,6 +27,8 @@ struct bk_index {
     unsigned char live[CAP];
     long born[CAP], writes;
     long search_us, maint_us, need_effort, fade_writes, pending, cleanups, pool_search;
+    long maint_sleep_us, busy_search_us, flush_us;
+    int maintaining; /* a maintenance call is running */
     char err[64];
 };
 
@@ -39,6 +41,10 @@ static void burn(long us) {
     double until = thread_s() + 1e-6 * (double)us;
     while (thread_s() < until) {
     }
+}
+static void nap(long us) {
+    struct timespec t = {us / 1000000, (us % 1000000) * 1000};
+    nanosleep(&t, NULL);
 }
 static void* burn_on_a_thread(void* us) {
     burn(*(long*)us);
@@ -77,6 +83,9 @@ int bk_open(uint32_t dim, int metric, const char* json, uint32_t threads, bk_ind
     h->maint_us = param(json, "maint_us");
     h->need_effort = param(json, "need_effort");
     h->fade_writes = param(json, "fade_writes");
+    h->maint_sleep_us = param(json, "maint_sleep_us");
+    h->busy_search_us = param(json, "busy_search_us");
+    h->flush_us = param(json, "flush_us");
     long mib = param(json, "map_mib");
     const char* p = json ? strstr(json, "\"map_path\":\"") : NULL;
     if (p && mib > 0) {
@@ -106,6 +115,7 @@ static int put(bk_index* h, uint64_t id, const float* v, long born) {
 int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* v) {
     for (uint64_t i = 0; i < n; i++)
         if (put(h, ids[i], v + i * DIM, -1) != BK_OK) return BK_E_FULL;
+    nap(h->flush_us); /* a flush to disk after the rows are searchable */
     return BK_OK;
 }
 int bk_add(bk_index* h, uint64_t id, const float* v) {
@@ -137,6 +147,8 @@ int bk_search(bk_index* h, const float* q, uint32_t k, double effort, uint64_t* 
     } else {
         burn(h->search_us);
     }
+    /* a search beside a maintenance call is slower: the call is taking the machine */
+    if (__atomic_load_n(&h->maintaining, __ATOMIC_SEQ_CST)) nap(h->busy_search_us);
     double best[16];
     uint32_t have = 0;
     if (k > 16) return BK_E_ARG;
@@ -165,7 +177,10 @@ int bk_maintain(bk_index* h, uint64_t budget_us, uint32_t* did_work) {
     int owes = h->pending > 0;
     pthread_mutex_unlock(&h->mu);
     if (owes) {
+        __atomic_store_n(&h->maintaining, 1, __ATOMIC_SEQ_CST);
+        nap(h->maint_sleep_us);
         burn(h->maint_us);
+        __atomic_store_n(&h->maintaining, 0, __ATOMIC_SEQ_CST);
         pthread_mutex_lock(&h->mu);
         if (--h->pending == 0) h->cleanups++;
         pthread_mutex_unlock(&h->mu);
@@ -174,9 +189,11 @@ int bk_maintain(bk_index* h, uint64_t budget_us, uint32_t* did_work) {
     return BK_OK;
 }
 int bk_stats(bk_index* h, char* buf, size_t cap, size_t* needed) {
-    char s[128];
+    char s[192];
     pthread_mutex_lock(&h->mu);
-    int len = snprintf(s, sizeof s, "{\"pending\":%ld,\"full_cleanups\":%ld,\"dead_rows\":%ld}", h->pending, h->cleanups, h->pending);
+    int len = snprintf(s, sizeof s, "{\"pending\":%ld,\"full_cleanups\":%ld,\"dead_rows\":%ld", h->pending, h->cleanups, h->pending);
+    if (h->flush_us) len += snprintf(s + len, sizeof s - (size_t)len, ",\"build_flush_ms\":%ld", h->flush_us / 1000);
+    len += snprintf(s + len, sizeof s - (size_t)len, "}");
     pthread_mutex_unlock(&h->mu);
     *needed = (size_t)len + 1;
     if (cap < *needed) return BK_E_ARG;

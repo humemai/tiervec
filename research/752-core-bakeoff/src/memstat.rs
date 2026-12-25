@@ -1,7 +1,9 @@
 //! What the process holds, read from /proc: resident memory split into anonymous (the heap of the adapter and the driver) and file-backed
 //! (the mapped pool and mapped index files), the peak of each in two phases (load, stream), and the share of the shared pool mapping.
 //! Nothing is subtracted: the driver reports its own share beside the totals.
+use serde_json::{Value, json};
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::thread::JoinHandle;
@@ -11,6 +13,7 @@ use std::time::Duration;
 pub struct Now {
     pub anon_kib: u64,
     pub file_kib: u64,
+    pub shmem_kib: u64,
     pub total_kib: u64,
 }
 pub fn now() -> Now {
@@ -24,6 +27,7 @@ pub fn now() -> Now {
     Now {
         anon_kib: get("RssAnon:"),
         file_kib: get("RssFile:"),
+        shmem_kib: get("RssShmem:"),
         total_kib: get("VmRSS:"),
     }
 }
@@ -208,14 +212,68 @@ impl DiskIo {
     }
 }
 
-/// Bytes of a file, or of everything under a directory.
-pub fn size_under(p: &std::path::Path) -> u64 {
+/// Major page faults of the process (all its threads) so far.
+pub fn major_faults() -> Option<u64> {
+    let s = fs::read_to_string("/proc/self/stat").ok()?;
+    // the fields after the command name, which may hold spaces: the state is field 3, majflt field 12
+    s.rsplit_once(')')?.1.split_whitespace().nth(9)?.parse().ok()
+}
+
+/// The process's control group (version 2) as the kernel counts it, or null. It holds every process of the group, not only this one.
+pub fn cgroup() -> Value {
+    let Some(rel) = fs::read_to_string("/proc/self/cgroup")
+        .ok()
+        .and_then(|s| s.lines().find_map(|l| l.strip_prefix("0::").map(str::to_string)))
+    else {
+        return Value::Null;
+    };
+    let dir = format!("/sys/fs/cgroup{}", rel.trim_end_matches('/'));
+    let read = |f: &str| fs::read_to_string(format!("{dir}/{f}")).ok();
+    let fields = |f: &str, keys: Option<&[&str]>| {
+        read(f).map_or(Value::Null, |s| {
+            Value::Object(
+                s.lines()
+                    .filter_map(|l| l.split_once(' '))
+                    .filter(|(k, _)| keys.is_none_or(|w| w.contains(k)))
+                    .filter_map(|(k, v)| Some((k.to_string(), json!(v.trim().parse::<u64>().ok()?))))
+                    .collect(),
+            )
+        })
+    };
+    json!({
+        "path": rel,
+        "memory_stat_bytes": fields("memory.stat", Some(&["anon", "file", "file_mapped", "shmem", "kernel"])),
+        "memory_peak_bytes": read("memory.peak").and_then(|s| s.trim().parse::<u64>().ok()),
+        "cpu_stat": fields("cpu.stat", None),
+    })
+}
+
+/// The size of a file, or of everything under a directory.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Size {
+    /// the blocks the files take on the file system (`st_blocks * 512`): what the disk holds
+    pub allocated: u64,
+    /// the files' lengths, holes and unused preallocation included
+    pub apparent: u64,
+}
+
+pub fn size_under(p: &std::path::Path) -> Size {
     match fs::symlink_metadata(p) {
         Ok(m) if m.is_dir() => fs::read_dir(p)
-            .map(|d| d.flatten().map(|e| size_under(&e.path())).sum())
-            .unwrap_or(0),
-        Ok(m) => m.len(),
-        Err(_) => 0,
+            .map(|d| {
+                d.flatten()
+                    .map(|e| size_under(&e.path()))
+                    .fold(Size::default(), |a, b| Size {
+                        allocated: a.allocated + b.allocated,
+                        apparent: a.apparent + b.apparent,
+                    })
+            })
+            .unwrap_or_default(),
+        Ok(m) => Size {
+            allocated: m.blocks() * 512,
+            apparent: m.len(),
+        },
+        Err(_) => Size::default(),
     }
 }
 
@@ -295,6 +353,18 @@ mod tests {
         );
         assert_eq!(a.plus(a).write_bytes, 200);
         assert_eq!(DiskIo::parse("rchar: 9\n"), None);
+    }
+    #[test]
+    fn size_counts_blocks_and_keeps_the_length() {
+        let d = std::env::temp_dir().join(format!("bk-size-{}", std::process::id()));
+        fs::create_dir_all(d.join("sub")).unwrap();
+        // a sparse file: 64 MiB long, nothing written
+        fs::File::create(d.join("sparse")).unwrap().set_len(64 << 20).unwrap();
+        fs::write(d.join("sub/dense"), vec![1u8; 1 << 20]).unwrap();
+        let s = size_under(&d);
+        fs::remove_dir_all(&d).unwrap();
+        assert_eq!(s.apparent, (64 << 20) + (1 << 20));
+        assert!(s.allocated >= 1 << 20 && s.allocated < 2 << 20, "{s:?}");
     }
     #[test]
     fn cpu_list_parses_and_rejects() {

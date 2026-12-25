@@ -293,3 +293,55 @@ fn memory_the_late_probe_and_the_borrowed_vectors() {
         f(&r["live_end"]) * (DIM * 4) as f64
     );
 }
+
+/// A checkpoint's searches are timed after the maintenance call that was running has ended, and not beside it.
+#[test]
+fn a_checkpoint_waits_for_the_running_maintenance_call() {
+    let d = dir("measures-quiet");
+    let so = compile(&d, &[]);
+    // unpaced: maintenance is owed all the time, so a call is running when a checkpoint comes
+    let r = run(
+        &d,
+        &so,
+        r#"{"search_us":100,"maint_sleep_us":30000,"busy_search_us":20000}"#,
+    );
+    let ck = r["checkpoints"].as_array().unwrap();
+    assert_eq!(ck.len(), 11);
+    for c in ck {
+        assert_eq!(c["quiet_wait_ended"], true, "{c}");
+        assert!(f(&c["idle_p99_us"]) < 10_000.0, "{c}");
+    }
+    assert!(ck.iter().any(|c| f(&c["quiet_wait_s"]) > 0.001), "{ck:?}");
+    assert!(f(&r["maintain"]["idle_polls"]) >= 0.0);
+}
+
+/// The flush inside a build is apart from the load time, and the search time at equal recall is taken at the end.
+#[test]
+fn the_flush_is_not_load_time_and_equal_recall_is_measured_at_the_end() {
+    let d = dir("measures-flush");
+    let so = compile(&d, &[]);
+    let r = run(
+        &d,
+        &so,
+        r#"{"search_us":100,"flush_us":1500000,"need_effort":57}"#,
+    );
+    assert_eq!(r["result_version"], 3);
+    assert_eq!(r["truth"]["version"], 2);
+    assert!((f(&r["load_flush_s"]) - 1.5).abs() < 1e-9);
+    assert!(f(&r["load_wall_s"]) >= 1.5);
+    assert!(f(&r["load_s"]) < 1.0, "{}", r["load_s"]);
+    let e = &r["equal_recall_end"];
+    assert_eq!(e["effort"], 57.0, "{e}");
+    assert_eq!(e["used"]["effort"], 57.0);
+    assert!(f(&e["lo"]["effort"]) < 57.0 && f(&e["lo"]["recall"]) < 0.97, "{e}");
+    let (lo, hi, at) = (&e["lo"], &e["hi"], f(&e["p50_us_at_target"]));
+    let (a, b) = (f(&lo["p50_us"]), f(&hi["p50_us"]));
+    assert!(at >= a.min(b) - 1.0 && at <= a.max(b) + 1.0, "{e}");
+    for k in ["library_end", "library_end_trimmed"] {
+        assert!(r["mem"][k]["total_kib"].as_u64().is_some(), "{}", r["mem"]);
+    }
+    assert!(r["checkpoints"][10]["library"]["anon_kib"].as_u64().is_some());
+    assert!(r["pool_pages"]["major_faults_run"].as_u64().is_some());
+    assert!(r["maintain"]["idle_polls"].as_u64().unwrap() > 0);
+    assert!(r["disk_io"]["tune"]["write_bytes"].as_u64().is_some());
+}

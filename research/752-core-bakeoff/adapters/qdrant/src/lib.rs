@@ -65,7 +65,7 @@ use shim::{Backend, E_IO, Filtered, Params, R, arg, internal};
 const OWNER: &str = "owner";
 
 const VECTOR: &str = qdrant_edge::DEFAULT_VECTOR_NAME;
-const BUILD_BATCH: usize = 1000;
+const BUILD_BATCH: usize = 10_000;
 /// The server's `flush_interval_sec`.
 const FLUSH_EVERY: Duration = Duration::from_secs(5);
 

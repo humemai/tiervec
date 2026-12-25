@@ -766,7 +766,9 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         }
         if ck_ops.get(next) == Some(&i) {
             next += 1;
-            let (v, r) = ck(&mut *e, next)?;
+            let (mut v, r) = ck(&mut *e, next)?;
+            // whether a reused vector is in the table by now (the summary's recall limit)
+            v["reused"] = json!(matches!(&stream, Stream::Age(w) if w.returned > 0));
             recall_min = recall_min.min(r);
             checkpoints.push(v);
         }

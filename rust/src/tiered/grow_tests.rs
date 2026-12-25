@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::config::MergeMode;
+use crate::grow::Settings;
+use crate::rows::GROW_CHUNK_ROWS;
 
 const DIM: usize = 48;
 
@@ -573,7 +575,16 @@ fn a_delta_replays_its_growth_and_refuses_a_cut_or_changed_one() {
         .collect();
     let added: Vec<crate::grow::Added<'_>> =
         rows.iter().map(|(id, v)| (*id, 9, v.as_slice())).collect();
-    let (grown, taken) = base.grow(&added, &dead, 64, None, 0, &|_| Ok(())).unwrap();
+    let (grown, taken) = base
+        .grow(
+            &added,
+            &dead,
+            64,
+            None,
+            Settings::of(&config()),
+            &|_| Ok(()),
+        )
+        .unwrap();
     let delta = encode(base, &grown, &taken).unwrap();
     let again = apply(base, &delta).unwrap();
     assert!(
@@ -588,7 +599,9 @@ fn a_delta_replays_its_growth_and_refuses_a_cut_or_changed_one() {
         .iter()
         .map(|(id, v)| (*id, 10, v.as_slice()))
         .collect();
-    let (second, taken) = grown.grow(&added, &[], 64, None, 0, &|_| Ok(())).unwrap();
+    let (second, taken) = grown
+        .grow(&added, &[], 64, None, Settings::of(&config()), &|_| Ok(()))
+        .unwrap();
     let next = encode(&grown, &second, &taken).unwrap();
     assert!(image(&apply(&again, &next).unwrap()) == image(&second));
     // cut, changed, and of another segment
@@ -739,4 +752,41 @@ fn a_growth_leaves_no_row_that_a_walk_does_not_reach() {
             }
         }
     }
+}
+
+/// The sizes of `Config::grow_*` change what a growth holds beside the graph and not what it makes: the same stream under other chunks and a
+/// small cache of decoded rows gives the same links and answers.
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn the_sizes_of_a_growth_do_not_change_its_graph() {
+    let run = |(link, code, decoded): (u32, u32, u32)| {
+        let mut cfg = config();
+        cfg.graph.flat = true;
+        cfg.graph.alpha = 1.2;
+        cfg.graph.pruned_degree = cfg.graph.m * 3 / 2;
+        cfg.grow_link_chunk_rows = link;
+        cfg.grow_code_chunk_rows = code;
+        cfg.grow_decoded_rows = decoded;
+        let mut s = Stream::new(cfg, 3000);
+        let mut seen = Vec::new();
+        for round in 0..20 {
+            s.round(round);
+            s.t.merge_if_due().unwrap();
+            let w = lock(&s.t.write);
+            let segment = &w.segs[0].segment;
+            let codes = segment.sq8.as_ref().unwrap().codes.chunk_rows();
+            assert_eq!(codes, GROW_CHUNK_ROWS.min(code as usize));
+            if let Some(links) = &segment.grown {
+                assert_eq!(links.chunk_rows(), GROW_CHUNK_ROWS.min(link as usize));
+            }
+            let lists: Vec<Vec<u32>> = (0..segment.info().n)
+                .map(|r| segment.links0(r).to_vec())
+                .collect();
+            seen.push((lists, segment.info().entry_row));
+        }
+        (seen, recall(&s.t, &s.live, 96))
+    };
+    // the chunks of a test build are 16 rows at most
+    let large = run((256, 256, 8192));
+    assert!(large == run((8, 8, 64)));
 }

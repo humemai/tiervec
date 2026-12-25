@@ -228,6 +228,17 @@ pub struct Config {
     /// `false` never does. It changes no file format and is not part of the fingerprint; the effort that a segment file keeps is measured on the
     /// walk that the segment has, so that number can differ
     pub one_bit_walk: bool,
+    /// Under `mergeMode` `GROW`, the rows of one chunk of the layer 0 lists of the graph that grows (`growLinkChunkRows`), a power of two from
+    /// 8 to 256. A seal copies every chunk that it writes a list in, so with small chunks it holds less beside the graph that searches read;
+    /// each chunk takes a few words of its own. Like the two settings below it changes neither the graph nor a file, and is not part of the
+    /// fingerprint.
+    pub grow_link_chunk_rows: u32,
+    /// The same for the codes and the 1-bit records of the in-memory tier (`growCodeChunkRows`). The SQLite adapter keeps its codes in chunks
+    /// of 256 rows, which are those of its table.
+    pub grow_code_chunk_rows: u32,
+    /// The most rows that a growth keeps decoded as fp32 from one new row to the next (`growDecodedRows`), at least 64. Fewer rows hold less
+    /// memory and decode more often.
+    pub grow_decoded_rows: u32,
 }
 
 /// the beam of a segment that walks on SQ8 codes when a search names none
@@ -238,6 +249,9 @@ const SQ8_CENTERED: &str = "graph.sq8Centered";
 const SPLIT_BEAM: &str = "splitBeam";
 const COMPACT_EF: &str = "compactEfSearch";
 const ONE_BIT_WALK: &str = "oneBitWalk";
+const GROW_LINK_CHUNK_ROWS: &str = "growLinkChunkRows";
+const GROW_CODE_CHUNK_ROWS: &str = "growCodeChunkRows";
+const GROW_DECODED_ROWS: &str = "growDecodedRows";
 
 impl Default for Config {
     fn default() -> Config {
@@ -268,6 +282,9 @@ impl Config {
             max_segment_rows: 0,
             compact_ef_search: DEFAULT_COMPACT_EF_SEARCH,
             one_bit_walk: true,
+            grow_link_chunk_rows: 8,
+            grow_code_chunk_rows: 32,
+            grow_decoded_rows: 8192,
         }
     }
 
@@ -279,6 +296,22 @@ impl Config {
             return Err(Error::Argument(format!(
                 "outsideDraws is {draws}, it must be from 0 to {}",
                 GraphParams::MAX_OUTSIDE_DRAWS
+            )));
+        }
+        for (key, rows) in [
+            (GROW_LINK_CHUNK_ROWS, self.grow_link_chunk_rows),
+            (GROW_CODE_CHUNK_ROWS, self.grow_code_chunk_rows),
+        ] {
+            if !(rows.is_power_of_two() && (8..=256).contains(&rows)) {
+                return Err(Error::Argument(format!(
+                    "{key} is {rows}, it must be a power of two from 8 to 256"
+                )));
+            }
+        }
+        if self.grow_decoded_rows < 64 {
+            return Err(Error::Argument(format!(
+                "{GROW_DECODED_ROWS} is {}, it must be at least 64",
+                self.grow_decoded_rows
             )));
         }
         let (pruned, m) = (self.graph.pruned_degree, self.graph.m);
@@ -342,7 +375,7 @@ impl Config {
     /// The text form (`Config.toMap`): the Java keys and values. `from_map` of the result equals this configuration.
     pub fn to_map(&self) -> Vec<(&'static str, String)> {
         let g = &self.graph;
-        let mut m = Vec::with_capacity(23);
+        let mut m = Vec::with_capacity(33);
         let mut put = |k: &'static str, v: String| m.push((k, v));
         put("tailLimit", self.tail_limit.to_string());
         put("tailAgeMs", self.tail_age_ms.to_string());
@@ -412,6 +445,9 @@ impl Config {
             ONE_BIT_WALK,
             if self.one_bit_walk { "AUTO" } else { "false" }.into(),
         );
+        put(GROW_LINK_CHUNK_ROWS, self.grow_link_chunk_rows.to_string());
+        put(GROW_CODE_CHUNK_ROWS, self.grow_code_chunk_rows.to_string());
+        put(GROW_DECODED_ROWS, self.grow_decoded_rows.to_string());
         m
     }
 
@@ -636,6 +672,9 @@ fn read<K: AsRef<str>, V: AsRef<str>>(
         },
         max_segment_rows: whole(&m, "maxSegmentRows", 0, int)? as u32,
         compact_ef_search: whole(&m, COMPACT_EF, 0, int)? as u32,
+        grow_link_chunk_rows: whole(&m, GROW_LINK_CHUNK_ROWS, 8, 256)? as u32,
+        grow_code_chunk_rows: whole(&m, GROW_CODE_CHUNK_ROWS, 8, 256)? as u32,
+        grow_decoded_rows: whole(&m, GROW_DECODED_ROWS, 64, int)? as u32,
     };
     config.validate()?;
     Ok(config)
@@ -867,7 +906,7 @@ mod tests {
             "the order of Java, not a sorted one"
         );
         let m: BTreeMap<&str, String> = ordered.into_iter().collect();
-        assert_eq!(m.len(), 30, "the 18 components, the graph as 13 keys");
+        assert_eq!(m.len(), 33, "the 21 components, the graph as 13 keys");
         assert_eq!(m["graph.M"], "16");
         assert_eq!(m["deadFraction"], "0.3");
         assert_eq!(m["graph.alpha"], "1.0");
@@ -880,6 +919,30 @@ mod tests {
             c,
             "an empty map gives the defaults"
         );
+    }
+
+    #[test]
+    fn the_sizes_of_a_growth_are_read_and_checked() {
+        let sizes = |c: &Config| {
+            (
+                c.grow_link_chunk_rows,
+                c.grow_code_chunk_rows,
+                c.grow_decoded_rows,
+            )
+        };
+        assert_eq!(sizes(&Config::defaults()), (8, 32, 8192));
+        let old = [("growLinkChunkRows", "256"), ("growCodeChunkRows", "256")];
+        let c = Config::from_map(old).unwrap();
+        assert_eq!(sizes(&c), (256, 256, 8192));
+        assert_eq!(Config::from_map(c.to_map()).unwrap(), c);
+        for (key, value) in [
+            ("growLinkChunkRows", "12"),
+            ("growCodeChunkRows", "512"),
+            ("growDecodedRows", "0"),
+        ] {
+            let e = Config::from_map([(key, value)]).unwrap_err().to_string();
+            assert!(e.contains(key), "{e}");
+        }
     }
 
     #[test]

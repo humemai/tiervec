@@ -119,7 +119,9 @@ impl OneBit {
                 rows
             }
             // the records follow the codes into the small chunks of a growing graph
-            None if q.codes.chunk_rows() == GROW_CHUNK_ROWS => Rows::from_vec_to_grow(width, fresh),
+            None if q.codes.chunk_rows() <= GROW_CHUNK_ROWS => {
+                Rows::from_vec_to_grow(width, fresh, q.codes.chunk_rows())
+            }
             None => Rows::from_vec(width, fresh),
         };
         let wide = rq.form.name.starts_with("avx");
@@ -132,7 +134,7 @@ impl OneBit {
         let dim = self.rq.centroid.len();
         let rq = Rabitq::new(dim, 1, metric, Some(&self.rq.centroid), RABITQ_SEED).ok()?;
         let mut rows = self.rows.clone();
-        rows.chunk_to_grow();
+        rows.chunk_to_grow(q.codes.chunk_rows());
         rows.own_last();
         let (mut row, mut code) = (vec![0.0f32; dim], Vec::new());
         let mut changed = changed.to_vec();

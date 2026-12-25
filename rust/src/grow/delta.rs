@@ -175,7 +175,7 @@ pub(crate) fn encode(base: &Segment, new: &Segment, taken: &[u32]) -> Result<Vec
 /// segment, is refused.
 #[cfg(test)]
 pub(crate) fn apply(base: &Segment, bytes: &[u8]) -> Result<Segment, Error> {
-    let mut replay = Replay::new(base)?;
+    let mut replay = Replay::new(base, crate::rows::GROW_CHUNK_ROWS)?;
     replay.apply(bytes)?;
     Ok(replay.finish())
 }
@@ -189,13 +189,14 @@ pub(crate) struct Replay {
 }
 
 impl Replay {
-    pub(crate) fn new(base: &Segment) -> Result<Replay, Error> {
+    /// `link_rows`: the rows of a chunk of layer 0 (`Settings::link_rows`), as in the growths that follow
+    pub(crate) fn new(base: &Segment, link_rows: usize) -> Result<Replay, Error> {
         if !super::takes(base) {
             return Err(bad("a delta of a segment that does not grow"));
         }
         base.check_upper()?;
         Ok(Replay {
-            out: base.copy_to_grow()?,
+            out: base.copy_to_grow(link_rows)?,
             from: base.info.n,
         })
     }

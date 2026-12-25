@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::effort::grown_effort;
+use crate::grow::Settings;
 use crate::rows::GROW_CHUNK_ROWS;
 
 impl TieredIndex {
@@ -14,8 +15,12 @@ impl TieredIndex {
     /// Cuts the segments that a seal, a merge, or a rebuild made into the chunks of a growing graph, when the tier grows one
     /// (`Segment::cut_to_grow`). Before the write lock.
     pub(super) fn cut_for_mode<F>(&self, built: &mut [(Segment, F)]) {
-        if lock(&self.write).cfg.grows() {
-            built.iter_mut().for_each(|b| b.0.cut_to_grow());
+        let rows = {
+            let cfg = &lock(&self.write).cfg;
+            cfg.grows().then_some(cfg.grow_code_chunk_rows as usize)
+        };
+        if let Some(rows) = rows {
+            built.iter_mut().for_each(|b| b.0.cut_to_grow(rows));
         }
     }
 
@@ -52,7 +57,9 @@ impl TieredIndex {
             // in: one a row that it takes back, and the last one
             let part = &w.segs[i];
             let all = part.rows() + rows;
-            let touched = all.min((rows + 1).saturating_mul(GROW_CHUNK_ROWS));
+            let codes = part.segment.sq8.as_ref();
+            let chunk = codes.map_or(GROW_CHUNK_ROWS, |q| q.codes.chunk_rows());
+            let touched = all.min((rows + 1).saturating_mul(chunk));
             let records = if with_records && part.segment.one_bit_bytes() > 0 {
                 crate::rabitq::records::record_bytes(self.dim)
             } else {
@@ -103,7 +110,7 @@ impl TieredIndex {
             &hidden,
             ef,
             held.as_deref(),
-            cfg.graph.pruned() as usize,
+            Settings::of(cfg),
             &|linked| self.batch_done(started, linked, rate),
         )?;
         grown_effort(

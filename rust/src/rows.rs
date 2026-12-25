@@ -8,7 +8,9 @@
 //!
 //! The rows of a full chunk are a property of the array, and of the image that a host keeps of it: `CHUNK_ROWS`, or `GROW_CHUNK_ROWS` for the
 //! arrays of a graph that grows (`grow.rs`), where the rows that come back lie all over the array and a write to a shared chunk copies it, so
-//! that with chunks of 16,384 rows one growth of 500 rows copied most of the codes of a million rows.
+//! that with chunks of 16,384 rows one growth of 500 rows copied most of the codes of a million rows. An array that is in memory only is cut
+//! smaller still, as the configuration says (`growLinkChunkRows`, `growCodeChunkRows`), so that a growth holds less beside the graph that
+//! searches read.
 
 use std::sync::{Arc, Mutex};
 
@@ -20,6 +22,11 @@ pub(crate) const CHUNK_ROWS: usize = 1 << SHIFT;
 /// the rows of a full chunk of an array of a graph that grows
 const GROW_SHIFT: u32 = if cfg!(test) { 4 } else { 8 };
 pub(crate) const GROW_CHUNK_ROWS: usize = 1 << GROW_SHIFT;
+
+/// the shift of chunks of `rows` rows, a power of two, in an array of a graph that grows
+fn grow_shift(rows: usize) -> u32 {
+    rows.trailing_zeros().min(GROW_SHIFT)
+}
 
 /// `retain` copies shared chunks, the ones with the most removed rows first, until at most one row in this many of the rows that the shared
 /// chunks stored (the copied ones counted without their removed rows) is a removed one, whatever that costs. So an array stores at most 4/3
@@ -137,9 +144,9 @@ impl<T: Copy + Default> Rows<T> {
         Rows::cut(width, all, SHIFT)
     }
 
-    /// `from_vec` for an array of a graph that grows
-    pub(crate) fn from_vec_to_grow(width: usize, all: Vec<T>) -> Rows<T> {
-        Rows::cut(width, all, GROW_SHIFT)
+    /// `from_vec` for an array of a graph that grows, in chunks of `rows` rows (`chunk_to_grow`)
+    pub(crate) fn from_vec_to_grow(width: usize, all: Vec<T>, rows: usize) -> Rows<T> {
+        Rows::cut(width, all, grow_shift(rows))
     }
 
     fn cut(width: usize, mut all: Vec<T>, shift: u32) -> Rows<T> {
@@ -297,14 +304,16 @@ impl<T: Copy + Default> Rows<T> {
         1 << self.shift
     }
 
-    /// Cuts the rows into the chunks of an array of a graph that grows, in their order, without the removed ones. A chunk that this array
+    /// Cuts the rows into the chunks of an array of a graph that grows, `rows` rows each (a power of two) and never more than
+    /// `GROW_CHUNK_ROWS`, in their order, without the removed ones. An array with chunks that small stays as it is. A chunk that this array
     /// alone holds is let go as soon as its rows are copied.
-    pub(crate) fn chunk_to_grow(&mut self) {
-        if self.shift == GROW_SHIFT {
+    pub(crate) fn chunk_to_grow(&mut self, rows: usize) {
+        let shift = grow_shift(rows);
+        if self.shift <= shift {
             return;
         }
         let mut out = Rows::new(self.width);
-        out.shift = GROW_SHIFT;
+        out.shift = shift;
         if self.slot.is_empty() {
             let mut left = self.len;
             for chunk in std::mem::take(&mut self.chunks) {
@@ -694,13 +703,13 @@ mod tests {
         let n = 2 * CHUNK_ROWS + 9;
         let mut dense = of(n);
         let old = dense.clone();
-        dense.chunk_to_grow();
+        dense.chunk_to_grow(GROW_CHUNK_ROWS);
         assert_eq!(dense.chunk_rows(), GROW_CHUNK_ROWS);
         holds(&dense, &(0..n).collect::<Vec<_>>());
         holds(&old, &(0..n).collect::<Vec<_>>());
         let mut sparse = old.clone();
         sparse.retain(|r| r % 20 != 0);
-        sparse.chunk_to_grow();
+        sparse.chunk_to_grow(GROW_CHUNK_ROWS);
         holds(&sparse, &(0..n).filter(|r| r % 20 != 0).collect::<Vec<_>>());
         // one write copies one small chunk
         let mut written = dense.clone();
@@ -708,6 +717,16 @@ mod tests {
         assert_eq!(written.shared_with(&dense), n.div_ceil(GROW_CHUNK_ROWS) - 1);
         assert!(!written.shares_row(&dense, 3));
         assert!(written.shares_row(&dense, GROW_CHUNK_ROWS));
+        // smaller chunks, and none larger again
+        let mut small = dense.clone();
+        small.chunk_to_grow(8);
+        small.chunk_to_grow(GROW_CHUNK_ROWS);
+        assert_eq!(small.chunk_rows(), 8);
+        holds(&small, &(0..n).collect::<Vec<_>>());
+        let all = (0..n).flat_map(row).collect();
+        let cut = Rows::from_vec_to_grow(W, all, 8);
+        assert_eq!((cut.chunk_rows(), cut.chunks.len()), (8, n.div_ceil(8)));
+        holds(&cut, &(0..n).collect::<Vec<_>>());
     }
 
     #[cfg(feature = "sqlite")]

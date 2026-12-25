@@ -1603,7 +1603,7 @@ impl SqliteIndex {
         if self.cfg.grows()
             && let Some(q) = &mut segment.sq8
         {
-            q.codes.chunk_to_grow();
+            q.codes.chunk_to_grow(crate::rows::GROW_CHUNK_ROWS);
         }
         segment
     }

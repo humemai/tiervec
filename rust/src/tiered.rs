@@ -665,7 +665,8 @@ impl TieredIndex {
             )));
         }
         if cfg.grows() {
-            parts.iter_mut().for_each(|p| p.segment.cut_to_grow());
+            let rows = cfg.grow_code_chunk_rows as usize;
+            parts.iter_mut().for_each(|p| p.segment.cut_to_grow(rows));
         }
         let standard = crate::config::GraphParams::defaults();
         if (m.graph_m != cfg.graph.m && cfg.graph.m != standard.m)

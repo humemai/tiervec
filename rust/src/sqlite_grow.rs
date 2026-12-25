@@ -22,7 +22,7 @@ use std::sync::Weak;
 
 use super::*;
 use crate::effort::grown_effort;
-use crate::grow::{Added, delta};
+use crate::grow::{Added, Settings, delta};
 
 /// why a connection that works on a grown graph reads the manifest fingerprint
 const DELTAS_NEED: &str = "the fingerprint says whether the index holds deltas of a grown graph";
@@ -291,7 +291,8 @@ impl SqliteIndex {
                 let named =
                     |e: Error| Error::corrupt("DELTA", format!("segment {id}, delta {n}: {e}"));
                 if replay.is_none() {
-                    replay = Some(delta::Replay::new(&segment).map_err(named)?);
+                    let link_rows = Settings::of(&self.cfg).link_rows;
+                    replay = Some(delta::Replay::new(&segment, link_rows).map_err(named)?);
                 }
                 replay
                     .as_mut()
@@ -376,17 +377,10 @@ impl SqliteIndex {
         }
         let ef = self.cfg.graph.ef_construction as usize;
         let (mut grown, taken) = segment
-            .grow(
-                &added,
-                &hidden,
-                ef,
-                None,
-                self.cfg.graph.pruned() as usize,
-                &|_| {
-                    during_build();
-                    self.build_tick()
-                },
-            )
+            .grow(&added, &hidden, ef, None, Settings::of(&self.cfg), &|_| {
+                during_build();
+                self.build_tick()
+            })
             .map_err(|e| match e {
                 crate::error::Error::Closed => SqliteError::Stopped,
                 e => e.into(),

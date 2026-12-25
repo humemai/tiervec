@@ -16,6 +16,7 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 
 use crate::build::{counted, level_of};
+use crate::config::Config;
 use crate::error::Error;
 use crate::graph::{self, Scratch, SearchParams};
 use crate::rows::{GROW_CHUNK_ROWS, Rows};
@@ -45,23 +46,44 @@ const ENTRY_SAMPLE: usize = 2048;
 /// cannot be made from a `Vec`.
 type Row = std::sync::Arc<[f32]>;
 
-/// the rows of a segment as construction reads them, decoded once per step
-struct Decoded(HashMap<u32, Row>);
+/// what a growth takes from the configuration
+#[derive(Clone, Copy)]
+pub(crate) struct Settings {
+    /// `graph.prunedDegree`
+    pruned: usize,
+    /// `growLinkChunkRows` and `growDecodedRows`, which change what a growth holds and not what it makes
+    pub(crate) link_rows: usize,
+    decoded_rows: usize,
+}
 
-/// the most rows that the cache of a growth holds; a growth that filled it would else hold much of the graph as fp32
-const DECODED_ROWS: usize = 8192;
+impl Settings {
+    pub(crate) fn of(cfg: &Config) -> Settings {
+        Settings {
+            pruned: cfg.graph.pruned() as usize,
+            link_rows: cfg.grow_link_chunk_rows as usize,
+            decoded_rows: cfg.grow_decoded_rows as usize,
+        }
+    }
+}
+
+/// the rows of a segment as construction reads them, decoded once per step
+struct Decoded {
+    held: HashMap<u32, Row>,
+    /// the most rows held; a growth that kept every row would hold much of the graph as fp32
+    most: usize,
+}
 
 impl Decoded {
     /// between two rows of a growth
     fn trim(&mut self) {
-        if self.0.len() > DECODED_ROWS {
-            self.0.clear();
+        if self.held.len() > self.most {
+            self.held.clear();
         }
     }
 
     fn get(&mut self, seg: &Segment, row: u32) -> Row {
         Row::clone(
-            self.0
+            self.held
                 .entry(row)
                 .or_insert_with(|| seg.row_vector(row as usize).into_owned().into()),
         )
@@ -250,10 +272,12 @@ impl Segment {
         }
     }
 
-    /// layer 0 in slots, from the arrays of a built segment or as the grown one holds it
-    fn slots(&self) -> Rows<u32> {
+    /// layer 0 in slots, `rows` of them a chunk, from the arrays of a built segment or as the grown one holds it
+    fn slots(&self, rows: usize) -> Rows<u32> {
         if let Some(g) = &self.grown {
-            return g.clone();
+            let mut g = g.clone();
+            g.chunk_to_grow(rows);
+            return g;
         }
         let n = self.info.n;
         // a build can leave a list longer than 2m (`force_into` of the orphan repair)
@@ -265,7 +289,7 @@ impl Segment {
             slot[0] = l.len() as u32;
             slot[1..=l.len()].copy_from_slice(l);
         }
-        Rows::from_vec_to_grow(width, flat)
+        Rows::from_vec_to_grow(width, flat, rows)
     }
 
     /// The nearest `ef` rows of `q` at layer `l` of 1 and up, from `from`, nearest first.
@@ -360,22 +384,22 @@ impl Segment {
     /// This segment with room for `end` rows, as a growth and the replay of one (`delta.rs`) start: layer 0 in slots, the codes and the slots
     /// in chunks that are shared until they are written, the new rows zero but for their levels, and `by_id` of the old rows only
     /// (`index_new_rows` follows, once the new rows have their ids).
-    fn extended(&self, end: usize) -> Result<Segment, Error> {
-        let mut out = self.copy_to_grow()?;
+    fn extended(&self, end: usize, link_rows: usize) -> Result<Segment, Error> {
+        let mut out = self.copy_to_grow(link_rows)?;
         out.extend_to(end);
         Ok(out)
     }
 
-    /// Cuts the codes, and the 1-bit records when there are any, into the small chunks of a growing graph. A tier that grows does this to
-    /// every segment as it takes it: chunk by chunk while the codes are of this segment alone, so that its first growth copies only what it
-    /// writes, as the estimate of a growth counts it.
-    pub(crate) fn cut_to_grow(&mut self) {
+    /// Cuts the codes, and the 1-bit records when there are any, into the small chunks of a growing graph, of `rows` rows. A tier that grows
+    /// does this to every segment as it takes it: chunk by chunk while the codes are of this segment alone, so that its first growth copies
+    /// only what it writes, as the estimate of a growth counts it.
+    pub(crate) fn cut_to_grow(&mut self, rows: usize) {
         let metric = self.info.metric;
         let Some(q) = self.sq8.as_mut() else { return };
-        q.codes.chunk_to_grow();
+        q.codes.chunk_to_grow(rows);
         let held = self.one_bit.load();
         if let Some(records) = held.as_ref()
-            && records.rows.chunk_rows() != GROW_CHUNK_ROWS
+            && records.rows.chunk_rows() > q.codes.chunk_rows()
             && let Some(records) = records.regrown(q, metric, &[])
         {
             drop(held);
@@ -384,15 +408,15 @@ impl Segment {
     }
 
     /// The segment as one that can grow: a copy that shares the chunks of the codes and the slots with `self` until a row of one is written.
-    fn copy_to_grow(&self) -> Result<Segment, Error> {
+    fn copy_to_grow(&self, link_rows: usize) -> Result<Segment, Error> {
         let Some(q) = self.sq8.as_ref() else {
             return Err(Error::Argument(
                 "a segment without codes cannot grow".into(),
             ));
         };
-        let mut links = self.slots();
+        let mut links = self.slots(link_rows);
         let mut codes = q.codes.clone();
-        codes.chunk_to_grow();
+        codes.chunk_to_grow(GROW_CHUNK_ROWS);
         codes.own_last();
         links.own_last();
         Ok(Segment {
@@ -647,7 +671,7 @@ impl Segment {
         dead: &[u64],
         ef: usize,
         records: Option<&crate::rabitq::records::OneBit>,
-        pruned: usize,
+        settings: Settings,
         tick: &dyn Fn(u64) -> Result<(), Error>,
     ) -> Result<(Segment, Vec<u32>), Error> {
         let Some(q) = self.sq8.as_ref().filter(|_| takes(self)) else {
@@ -656,6 +680,7 @@ impl Segment {
             ));
         };
         let (n, m, ef) = (self.info.n, self.info.m as usize, ef.max(1));
+        let pruned = settings.pruned;
         self.check_upper()?;
         let is_dead = |r: usize| dead.get(r >> 6).is_some_and(|w| w >> (r & 63) & 1 != 0);
         // where each new row goes
@@ -687,7 +712,7 @@ impl Segment {
                 }
             }
         }
-        let mut out = self.extended(end)?;
+        let mut out = self.extended(end, settings.link_rows)?;
         let q_out = out.sq8.as_mut().expect("takes");
         for (&(id, ver, v), &r) in added.iter().zip(&at) {
             let r = r as usize;
@@ -736,7 +761,10 @@ impl Segment {
                     .unwrap_or(at[0] as usize);
             }
         }
-        let mut cache = Decoded(HashMap::new());
+        let mut cache = Decoded {
+            held: HashMap::new(),
+            most: settings.decoded_rows,
+        };
         let mut scratch = Scratch::new();
         scratch.reserve(end);
         let params = SearchParams::new(ef, ef).compact_ef(ef);

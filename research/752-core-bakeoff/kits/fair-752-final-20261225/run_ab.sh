@@ -674,8 +674,8 @@ case "$KIND_OF_OUT" in
         size="${OUT#warm-}"; size_vars "$size"
         [ "$(host_of "$size")" = "$HOST_LABEL" ] || refuse "$size runs on $(host_of "$size") (config.env HOST_$size)" 2
         spans=()
-        [ ! -s "$TRUTH" ] || spans+=("$POOL_SOURCE:$NEW_START:$(truth_rows "$TRUTH")")
-        [ ! -s "$AGING_POOL" ] || spans+=("$AGING_POOL:0:all")
+        if [ -s "$TRUTH" ]; then spans+=("$POOL_SOURCE:$NEW_START:$(truth_rows "$TRUTH")"); else echo "not warmed: no truth-$size yet" | tee -a "$R/console.txt"; fi
+        if [ -s "$AGING_POOL" ]; then spans+=("$AGING_POOL:0:all"); else echo "not warmed: no truth-aging-$size yet" | tee -a "$R/console.txt"; fi
         if [ -n "$LONG_OPS" ]; then long_stream "$size"; [ ! -s "$AGING_POOL" ] || spans+=("$AGING_POOL:0:all"); fi
         [ "${#spans[@]}" -gt 0 ] || refuse "no truth file of $size here: run the truth steps first"
         need="$(warmth need "${spans[@]}")" || fail warm
@@ -837,7 +837,6 @@ case "$KIND_OF_OUT" in
         for block in $PLAN; do
             IFS=: read -r host core lanes what <<< "$block"
             [ "$host" = "$HOST_LABEL" ] || continue
-            [ -z "$later" ] || [[ "$what" != 1m-* ]] || { echo "$what: no rounds yet. Write dropped-100k.txt after the summary of 100k, then OUT=order again"; continue; }
             args=(); names=()
             for n in "${base[@]}"; do [[ "$what" == 1m-* && "$dropped" == *" $n "* ]] || names+=("$n"); done
             [ "$what" != 1m-write ] || args+=(--first "$(IFS=,; echo "${extra[*]}")")
@@ -851,6 +850,7 @@ case "$KIND_OF_OUT" in
             [ "$mix" != write ] || echo "claim of warm-$size on $host, after its truth files and before its main runs: cpu 1, memory_gb ${!wm}, expect_gb ${!wx}"
             v="AGING_LONG_OPS_$size"
             [ "$mix" != aging ] || [ -z "${!v:-}" ] || echo "only for a name that summary says needs the long run: truth-aginglong-$size (the claim of truth-aging-$size), then <name>-$size-aginglong-$core-r1 (the claim of a $what run)"
+            [ -z "$later" ] || [[ "$what" != 1m-* ]] || { echo "$what: no rounds yet. Write dropped-100k.txt after the summary of 100k, then OUT=order again"; continue; }
             uv run --no-project python -I -B "$HERE/order.py" "${args[@]}" "$lanes" "$what" "$core" "${names[@]}" || fail order
         done
         } | tee "$R/order.txt"

@@ -7,6 +7,8 @@
 
 mod graph;
 mod idmap;
+#[cfg(loom)]
+pub mod models;
 mod store;
 #[cfg(test)]
 mod tests;

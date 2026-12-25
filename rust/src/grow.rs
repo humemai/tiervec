@@ -42,7 +42,7 @@ pub(crate) fn takes(seg: &Segment) -> bool {
 const ENTRY_SAMPLE: usize = 2048;
 
 /// the rows of a segment as construction reads them, decoded once per step
-struct Decoded(HashMap<u32, Arc<[f32]>>);
+struct Decoded(HashMap<u32, std::sync::Arc<[f32]>>);
 
 /// the most rows that the cache of a growth holds; a growth that filled it would else hold much of the graph as fp32
 const DECODED_ROWS: usize = 8192;
@@ -55,8 +55,8 @@ impl Decoded {
         }
     }
 
-    fn get(&mut self, seg: &Segment, row: u32) -> Arc<[f32]> {
-        Arc::clone(
+    fn get(&mut self, seg: &Segment, row: u32) -> std::sync::Arc<[f32]> {
+        std::sync::Arc::clone(
             self.0
                 .entry(row)
                 .or_insert_with(|| seg.row_vector(row as usize).into_owned().into()),
@@ -96,7 +96,7 @@ fn select(
     let alpha = seg.info.alpha;
     let two = alpha > 1.0;
     let scaled = |d: f32| if d >= 0.0 { d * alpha } else { d };
-    let mut taken: Vec<(u32, Arc<[f32]>)> = Vec::with_capacity(max);
+    let mut taken: Vec<(u32, std::sync::Arc<[f32]>)> = Vec::with_capacity(max);
     let mut later: Vec<(f32, u32)> = Vec::new();
     for &(d, row) in near {
         if taken.len() >= max {

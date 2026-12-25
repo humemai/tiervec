@@ -485,6 +485,7 @@ impl Graph {
 }
 
 impl Counts {
+    #[cfg_attr(any(loom, shuttle), allow(dead_code))] // `load`
     pub(crate) fn add(&mut self, o: &Counts) {
         self.expanded += o.expanded;
         self.walk += o.walk;

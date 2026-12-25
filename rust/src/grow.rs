@@ -584,6 +584,19 @@ impl Segment {
                 }
                 up.extend(chosen.into_iter().map(|x| (x, l)));
             }
+            // the links that rows of this growth made to a taken row stay
+            let back = out.links0(row as usize).to_vec();
+            // a taken row has no layer 0 list while the upper lists of others still lead to it: the walk would end on it, find it alone, and
+            // scan every row. So its links of layer 1 lead on from it until its own list is chosen
+            if (row as usize) < n && lv >= 1 {
+                let mut seed = back.clone();
+                for &x in out.upper(row, 1) {
+                    if seed.len() < 2 * m && !seed.contains(&x) {
+                        seed.push(x);
+                    }
+                }
+                out.set_links0(row, &seed);
+            }
             // layer 0: the walk of a search, which sees the rows that are linked
             out.info.n = linked;
             let hits = graph::search(
@@ -605,8 +618,6 @@ impl Segment {
             let from = cache.get(&out, row);
             let near = ranked(&out, &mut cache, &from, &found);
             let chosen = select(&out, &mut cache, &near, m, false);
-            // the links that rows of this growth made to a taken row stay
-            let back = out.links0(row as usize).to_vec();
             out.set_links0(row, &chosen);
             for y in back {
                 out.add_link(&mut cache, row, 0, y);

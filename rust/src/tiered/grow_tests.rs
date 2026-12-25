@@ -264,3 +264,15 @@ fn a_growth_carries_the_one_bit_records() {
     assert!(records(&t) > before);
     assert_eq!(lock(&t.write).segs[0].rows(), 2600);
 }
+
+/// a grown segment that no row was taken out of: a search with no filter walks it as it walks a built one
+#[test]
+#[cfg_attr(miri, ignore = "builds graphs")]
+fn a_growth_of_new_rows_is_searched() {
+    let mut s = Stream::new(config(), 3000);
+    s.adds(500);
+    assert!(s.t.seal_now().unwrap());
+    assert_eq!(lock(&s.t.write).segs[0].dead(), 0);
+    let r = recall(&s.t, &s.live, 96);
+    assert!(r > 0.95, "recall {r}");
+}

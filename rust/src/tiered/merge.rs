@@ -350,7 +350,7 @@ impl TieredIndex {
                 };
                 // under `Grow` the graph is copied also for one segment, whatever its hidden share: that is its compaction
                 if w.cfg.grows() {
-                    !force && reuse.churn(1.0, f64::INFINITY).is_some()
+                    (!force || idx.len() > 1) && reuse.churn(1.0, f64::INFINITY).is_some()
                 } else {
                     w.cfg.merge_mode != MergeMode::Rebuild
                         && idx.len() > 1

@@ -718,7 +718,6 @@ impl Segment {
             q.delta.push(d);
             q.norm.push(nn);
         }
-        q.codes.shrink_to_fit(); // the last chunk has room to spare, which `held_bytes` would not count
         q
     }
 

@@ -104,7 +104,8 @@ fn gen_cmd(a: &Args) -> Res<()> {
             &out,
             &truth::header(&s, &s.shape(), &r, &pool, &queries, name)?,
         )?;
-        return truth::write_tune_of(s.n, &r, &pool, &queries, name, &out);
+        let threads = a.num("exact-threads", Some(0));
+        return truth::write_tune_of(s.n, &r, &pool, &queries, name, &out, threads);
     }
     truth::write(
         &truth::Stream::from_args(a, &mix)?,

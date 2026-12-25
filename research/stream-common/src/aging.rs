@@ -191,7 +191,8 @@ impl Aging {
     }
     /// The pool rows the stream of `spec` needs: found by running it once.
     pub fn layout(spec: AgingSpec) -> Layout {
-        let mut w = Aging::new(spec, 0);
+        // blended vectors numbered above every raw row, so that neither is taken for the other
+        let mut w = Aging::new(spec, usize::MAX / 2);
         for _ in 0..spec.ops {
             w.next_op();
         }

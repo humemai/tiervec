@@ -523,6 +523,7 @@ pub fn write_tune_of(
     queries: &str,
     metric: &str,
     truth: &str,
+    exact_threads: usize,
 ) -> Res<()> {
     let t = std::time::Instant::now();
     let (_, tune) = r.queries(&read_queries(queries, QUERY_ROWS)?);
@@ -531,7 +532,11 @@ pub fn write_tune_of(
     if r.first_row + n > pool_rows_in_file(pool, bin.d)? {
         return Err(format!("{pool}: fewer than {n} rows from row {}", r.first_row).into());
     }
-    let answers = exact_blocks(&bin, &tune, &live, metric == "l2");
+    let l2 = metric == "l2";
+    let answers = match exact_threads {
+        0 => exact_blocks(&bin, &tune, &live, l2),
+        t => exact_streamed(&bin, &tune, &live, l2, t),
+    };
     let key = tune_key(pool, queries, r, n, metric)?;
     write_tune(&tune_path(truth), &key, &answers)?;
     eprintln!("tuning queries: exact in {:.1}s", t.elapsed().as_secs_f64());
@@ -602,7 +607,7 @@ pub fn write(
     out.flush()?;
     drop(out);
     // before the truth file is in place: a finished truth file has its tuning answers beside it
-    write_tune_of(s.n, r, pool, queries, metric, out_path)?;
+    write_tune_of(s.n, r, pool, queries, metric, out_path, exact_threads)?;
     std::fs::rename(&tmp, out_path)?;
     Ok(())
 }

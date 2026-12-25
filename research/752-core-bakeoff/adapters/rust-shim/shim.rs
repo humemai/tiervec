@@ -143,7 +143,7 @@ impl Source {
         let v = unsafe {
             let p = (self.rows)(self.ctx, first as u64, count as u64);
             if p.is_null() {
-                return arg("bk_build_from: the rows cannot be read");
+                return Err((E_INTERNAL, "bk_build_from: the rows cannot be read".into()));
             }
             std::slice::from_raw_parts(p, count * self.dim)
         };

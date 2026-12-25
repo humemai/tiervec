@@ -474,6 +474,7 @@ fn the_load_reads_a_block_at_a_time() {
     let r: Value = serde_json::from_str(std::fs::read_to_string(out).unwrap().trim()).unwrap();
     assert_eq!(r["recall_min"], 1.0);
     assert_eq!(r["mem"]["load_block_rows"], 600);
+    assert!(r["load_driver_read_bytes"].as_u64().unwrap() > 0, "{r}");
     assert_eq!(
         r["mem"]["driver_load_block_kib"],
         (600 * DIM * 4).div_ceil(4096) * 4

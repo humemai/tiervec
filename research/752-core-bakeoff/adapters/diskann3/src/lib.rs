@@ -580,7 +580,6 @@ fn ensure_capacity(ix: &bk_index, rows: usize) -> usize {
     c
 }
 
-/// `tags` is NULL or one tag per row (all 0).
 /// Where the rows of a build come from: all of them at one address (bk_build), or read a block at a time (bk_build_from).
 #[derive(Clone, Copy)]
 enum Src {
@@ -618,6 +617,7 @@ impl Src {
     }
 }
 
+/// `tags` is NULL or one tag per row (all 0).
 unsafe fn build_rows(
     h: *mut bk_index,
     n: u64,

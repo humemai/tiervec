@@ -143,6 +143,8 @@ struct Load {
     pool: *mut Rows,
     n: usize,
     cap: usize,
+    /// what the driver's own reads took inside the build: wall and CPU seconds, and bytes
+    read: std::cell::Cell<(f64, f64, u64)>,
 }
 unsafe extern "C" fn load_rows(ctx: *mut std::ffi::c_void, first: u64, count: u64) -> *const f32 {
     // SAFETY: `ctx` is the `Load` of the call that runs, and only its thread calls this (bakeoff.h)
@@ -151,10 +153,15 @@ unsafe extern "C" fn load_rows(ctx: *mut std::ffi::c_void, first: u64, count: u6
         return std::ptr::null();
     }
     // SAFETY: the pool lives across the build and nothing else reads it then
-    match unsafe { (*load.pool).fill(first, count) } {
-        Ok(p) => p,
-        Err(_) => std::ptr::null(),
-    }
+    let cpu = memstat::ThreadClock::of_this_thread();
+    let (t, c0) = (Instant::now(), cpu.s());
+    let pool = unsafe { &mut *load.pool };
+    let got = pool.fill(first, count);
+    let (s, c, b) = load.read.get();
+    let bytes = (count * pool.d * 4) as u64;
+    load.read
+        .set((s + t.elapsed().as_secs_f64(), c + cpu.s() - c0, b + bytes));
+    got.unwrap_or(std::ptr::null())
 }
 
 /// The pool rows as `run` holds them: not mapped, so that no page of the pool is ever in the process's figures or leaves them. A block of
@@ -832,11 +839,13 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let (load_cpu0, load_sampler0) = (cpu_s(), sampler.cpu_s());
     let open_s = t_open.elapsed().as_secs_f64();
     let t0 = Instant::now();
+    let mut load_read = (0.0, 0.0, 0u64);
     if by_block {
         let load = Load {
             pool: &mut pool,
             n,
             cap: load_block,
+            read: Default::default(),
         };
         // SAFETY: `load_rows` returns rows of the block, which stays until its next call, and `load` and the pool live across the call
         unsafe {
@@ -847,6 +856,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
                 load_block as u64,
             )?;
         }
+        load_read = load.read.get();
     } else {
         idx.build(&ids0, &pool.block()[..n * dim])?;
     }
@@ -855,7 +865,9 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     // an adapter with threads of its own may still be at the build: its writes are the load's, and the sweep and the first checkpoint are
     // timed without it
     let (wait0_s, wait0_ended) = Maint::wait_idle(&idx, max_quiet);
-    let load_cpu_s = (cpu_s() - load_cpu0 - (sampler.cpu_s() - load_sampler0)).max(0.0);
+    // the driver's reads of the pool inside a build by blocks are no library's work
+    let load_cpu_s =
+        (cpu_s() - load_cpu0 - (sampler.cpu_s() - load_sampler0) - load_read.1).max(0.0);
     // read after the wait: what those threads hold at the end of the build is the load's peak too
     let borrows = caps.borrows_vectors;
     let peak_load = sampler.close(0, || {
@@ -866,7 +878,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let io_load = io_since(io0);
     // load_s ends when every row is searchable: an adapter's flush of its own to disk inside bk_build (`build_flush_ms`) is apart
     let load_flush_s = stats_load["build_flush_ms"].as_f64().map(|ms| ms / 1e3);
-    let load_s = (load_wall_s - load_flush_s.unwrap_or(0.0)).max(0.0);
+    let load_s = (load_wall_s - load_flush_s.unwrap_or(0.0) - load_read.0).max(0.0);
     let io1 = DiskIo::read();
     let mut size_after_load = memstat::Size::default();
     let mut full_after_load = Value::Null;
@@ -1315,7 +1327,8 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         "target_met": target_met, "target": target, "tune_queries": ranges.tune, "tune_truth_from_file": tune_truth_from_file,
         "effort_grid": grid, "effort_at_grid_top": at_grid_top(effort, &grid), "effort_tune_recall": tune_recall, "effort_bisect_step": EFFORT_STEP,
         "open_s": open_s, "load_cpu_s": load_cpu_s, "live_files": live_files,
-        "load_s": load_s, "load_wall_s": load_wall_s, "load_flush_s": load_flush_s, "live_end": w.len(),
+        "load_s": load_s, "load_wall_s": load_wall_s, "load_flush_s": load_flush_s,
+        "load_driver_read_s": load_read.0, "load_driver_read_cpu_s": load_read.1, "load_driver_read_bytes": load_read.2, "live_end": w.len(),
         "size_after_load": size_after_load.allocated, "size_end": size_end.allocated,
         "size_after_load_apparent": size_after_load.apparent, "size_end_apparent": size_end.apparent,
         "size_after_load_full_vector_bytes": full_after_load, "size_end_full_vector_bytes": full_end,
@@ -1402,7 +1415,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             Stream::Std(_) => (0, None),
         };
         line["aging"] = json!({
-            "new_rows_source": if stream.reuse_after == 0 { "fresh" } else { "reused" },
+            "new_rows_source": if returned == 0 { "fresh" } else { "reused" },
             "reuse_after_ops": stream.reuse_after, "rows_returned": returned, "shortest_delete_to_return_ops": shortest,
             "renewals": dels as f64 / n as f64,
             "recall_start": recall_of("load"), "recall_end": recall_of("tenth"),

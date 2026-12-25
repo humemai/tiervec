@@ -851,6 +851,10 @@ impl BySource for Qdrant {
     fn build_from(&self, ids: &[u64], rows: &mut shim::Source) -> R<()> {
         // the same upserts as `load_rows`: BUILD_BATCH rows each (fewer when the caller's block is smaller)
         let step = BUILD_BATCH.min(rows.block);
+        // every row is checked before the first one is written: a refused build leaves the shard empty
+        for (i, chunk) in ids.chunks(step).enumerate() {
+            rows.rows(i * step, chunk.len())?;
+        }
         for (i, chunk) in ids.chunks(step).enumerate() {
             let dim = rows.dim;
             let vs = rows.rows(i * step, chunk.len())?;

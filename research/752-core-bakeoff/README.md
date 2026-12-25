@@ -266,7 +266,7 @@ The new rows of a reused stream are old ones, so they do not drift away from the
 Both are off by default.
 
 - `--exact-threads N` (`gen` and `run`): the exact answers are computed from the pool file in blocks, on `N` threads, without a copy of all rows in memory. The answers are the same as without it. Runs on one host share the file through the page cache.
-- `--live-rows-dir DIR` (`run`): the fresh index at the end of an aging run is built from one mapped file of the live rows in `DIR`, instead of a copy in memory. Runs of the same stream share the file. The kit removes it.
+- `--live-rows-dir DIR` (`run`): the fresh index at the end of an aging run is built from one mapped file of the live rows in `DIR`, instead of a copy in memory. Runs of the same stream share the file. The driver does not remove it: delete it after the last run that uses it. A failure to write it is recorded in the result line (`fresh_control.error`) and the run is still written.
 - **Timing of an insert.** No library is charged for a cold page of the pool file, and no extra warming is needed: the driver reads the pool rows into memory before the library opens (`--populate`), and it reads or copies the vector of each call before it starts the timer. A library that keeps pointers into the file reads rows later inside its own calls; those pages are the vectors it asks its caller to keep, and major page faults during calls are counted in the result line.
 
 ### Is the pool file clustered?

@@ -133,6 +133,7 @@ pub struct Aging {
     /// with `reuse_after`: (operation of the delete, pool row) of the deleted rows that have not returned, oldest first
     gone: VecDeque<(usize, usize)>,
     last_returned: Option<usize>,
+    returned_before: Option<usize>,
     /// deleted rows that have returned, and the fewest operations between a delete and the return
     pub returned: usize,
     pub shortest_return: Option<usize>,
@@ -159,11 +160,17 @@ impl Aging {
             // resident from the start: the driver's memory must not grow by it during a measured stream
             gone: {
                 let mut q = VecDeque::new();
-                q.resize(spec.reuse_after, (0, 0));
+                let most = if spec.reuse_after == 0 {
+                    0
+                } else {
+                    spec.reuse_after + spec.n / 10
+                };
+                q.resize(most, (0, 0));
                 q.clear();
                 q
             },
             last_returned: None,
+            returned_before: None,
             returned: 0,
             shortest_return: None,
         };
@@ -223,6 +230,7 @@ impl Aging {
         self.gone.pop_front();
         self.returned += 1;
         self.shortest_return = Some(self.shortest_return.map_or(age, |s| s.min(age)));
+        self.returned_before = self.last_returned;
         self.last_returned = Some(pi);
         Some(pi)
     }
@@ -256,7 +264,12 @@ impl Aging {
             let j = (self.rnd() % self.live.len() as u64) as usize;
             let id = self.live[j];
             // the vector the update moves towards: the next fresh row, or, once rows return, the one that returned last
-            let fresh = self.last_returned.unwrap_or_else(|| {
+            let back = match self.last_returned {
+                // a row is not moved towards itself
+                Some(pi) if pi == self.map[&id] => self.returned_before.or(Some(pi)),
+                other => other,
+            };
+            let fresh = back.unwrap_or_else(|| {
                 self.cursor += 1;
                 self.cursor - 1
             });
@@ -402,7 +415,8 @@ pub struct PoolReport {
     /// mean cosine between an updated vector and the vector it replaces
     pub update_cos_mean: f64,
     pub update_cos_min: f64,
-    /// cosine between the mean vector of the first `n` rows (the load) and of the last `n` rows that the stream adds
+    /// cosine between the mean vector of the first `n` rows (the load) and of the last `n` rows that the stream adds; with reuse, of the last
+    /// `n` new rows it takes from the file, which is not what the collection holds at its end
     pub start_end_centroid_cos: f64,
 }
 

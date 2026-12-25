@@ -267,7 +267,14 @@ fn fresh_control(
                 .flat_map(|r| pool.row(r.1).iter().copied())
                 .collect();
         }
-        Some(f) => mapped = Some(live_rows_file(f, pool, &rows)?),
+        // the stream is measured by now: a failure of the file (a full disk) is recorded and the result line is still written
+        Some(f) => match live_rows_file(f, pool, &rows) {
+            Ok(m) => mapped = Some(m),
+            Err(e) => {
+                eprintln!("fresh control not made: {e}");
+                return Ok(json!({ "error": e.to_string() }));
+            }
+        },
     }
     let flat: &[f32] = match &mapped {
         // SAFETY: the file is written in full before it is named, and nothing changes it; it is a whole number of f32 (little endian)
@@ -318,9 +325,10 @@ fn fresh_control(
 fn live_rows_file(path: &Path, pool: &Pool, rows: &[(u32, usize)]) -> Res<Mmap> {
     let bytes = (rows.len() * pool.d * 4) as u64;
     if fs::metadata(path).map_or(true, |m| m.len() != bytes) {
-        let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+        let nanos = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos());
+        let tmp = path.with_extension(format!("tmp{}-{nanos}", std::process::id()));
         let written = (|| -> std::io::Result<()> {
-            let mut out = std::io::BufWriter::with_capacity(1 << 22, fs::File::create(&tmp)?);
+            let mut out = std::io::BufWriter::with_capacity(1 << 22, fs::File::create_new(&tmp)?);
             for r in rows {
                 for x in pool.row(r.1) {
                     out.write_all(&x.to_le_bytes())?;
@@ -1088,7 +1096,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     if aging && aborted == 0 && done == ops {
         // the control for the difficulty of the data: one fresh index over exactly the live rows, searched at the same effort with the same
         // queries, outside every limit (its memory is not in peak_stream, which was read above)
-        let control = fresh_control(
+        let ctl = fresh_control(
             &adapter,
             &pj.to_string(),
             (dim as u32, metric, threads),
@@ -1107,15 +1115,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
                     })
                     .as_deref(),
             ),
-        );
-        // the stream is measured by now: with the file, a failure here (a full disk) is recorded and the result line is still written
-        let ctl = match control {
-            Err(e) if a.get("live-rows-dir").is_some() => {
-                eprintln!("fresh control failed: {e}");
-                json!({ "error": e.to_string() })
-            }
-            other => other?,
-        };
+        )?;
         line["aging"]["fresh_recall"] = ctl["fresh_recall"].clone();
         line["aging"]["aged_minus_fresh"] = ctl["aged_minus_fresh"].clone();
         line["aging"]["fresh_control"] = ctl;

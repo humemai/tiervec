@@ -5,6 +5,10 @@
 //! A row keeps its place in its chunk when the rows of a segment are numbered again without the removed ones, so a table (`slot`) says where
 //! each row lies. A segment that was built from all its rows has no table: row `r` lies in slot `r`. A slot is the number of the chunk times
 //! `CHUNK_ROWS`, plus the place in the chunk; a chunk can hold fewer rows than that.
+//!
+//! A walk reads rows at random places, so a lookup has to be short: beside the chunks an array keeps the address and length of the data of
+//! each (`View`), 16 bytes a chunk. A lookup then reads one entry of that table and not the `Arc` and the `Vec` header behind it, which are
+//! one read after another at places of their own for every chunk (issue #752).
 
 use std::sync::Arc;
 
@@ -27,11 +31,33 @@ const SPARE_DEAD_SHARE: usize = 16;
 /// copies no chunk for the spare rule.
 const COPY_SHARE: usize = 32;
 
+/// The data of one chunk: its address and its length in elements, as `view_of` read them from the chunk after it last changed.
+#[derive(Clone, Copy, Debug)]
+struct View<T> {
+    data: *const T,
+    len: usize,
+}
+
+// SAFETY: a view is a shared borrow of the elements of a chunk that the same `Rows` keeps alive (`Rows::at`), and is only read through, as
+// a `&[T]` would be
+unsafe impl<T: Sync> Send for View<T> {}
+// SAFETY: as above
+unsafe impl<T: Sync> Sync for View<T> {}
+
+fn view_of<T>(chunk: &[T]) -> View<T> {
+    View {
+        data: chunk.as_ptr(),
+        len: chunk.len(),
+    }
+}
+
 /// `len` rows of `width` elements each
 #[derive(Clone, Debug)]
 pub(crate) struct Rows<T> {
     width: usize,
     chunks: Vec<Arc<Vec<T>>>,
+    /// `view_of` each chunk, in the same order. Every change of `chunks`, or of the elements of one, ends by setting its view again
+    at: Vec<View<T>>,
     /// the slot of each row; empty when row `r` is in slot `r`
     slot: Vec<u32>,
     len: usize,
@@ -44,6 +70,7 @@ impl<T: Copy + Default> Rows<T> {
         Rows {
             width: width.max(1),
             chunks: Vec::new(),
+            at: Vec::new(),
             slot: Vec::new(),
             len: 0,
             elements: 0,
@@ -68,9 +95,11 @@ impl<T: Copy + Default> Rows<T> {
             chunks.push(Arc::new(all));
         }
         chunks.reverse();
+        let views = chunks.iter().map(|c| view_of(c)).collect();
         Rows {
             width,
             chunks,
+            at: views,
             slot: Vec::new(),
             len,
             elements: len * width,
@@ -95,7 +124,11 @@ impl<T: Copy + Default> Rows<T> {
     pub(crate) fn row(&self, row: usize) -> &[T] {
         let s = self.slot_of(row);
         let at = (s & (CHUNK_ROWS - 1)) * self.width;
-        &self.chunks[s >> SHIFT][at..at + self.width]
+        let chunk = self.at[s >> SHIFT];
+        assert!(at + self.width <= chunk.len, "a row of its chunk");
+        // SAFETY: `chunk` is the view of a chunk that `self` holds, set after the last change of it (`at`), so `data` points at its `len`
+        // elements, which live and are not written while `self` is borrowed; the range is checked above
+        unsafe { std::slice::from_raw_parts(chunk.data.add(at), self.width) }
     }
 
     /// the rows in their order
@@ -123,6 +156,7 @@ impl<T: Copy + Default> Rows<T> {
             .is_some_and(|c| c.len() < full);
         if !room {
             self.chunks.push(Arc::new(Vec::new()));
+            self.at.push(view_of(&[]));
         }
         let at = self.chunks.len() - 1;
         let chunk = Arc::get_mut(&mut self.chunks[at]).expect("a chunk of this array alone");
@@ -141,7 +175,14 @@ impl<T: Copy + Default> Rows<T> {
             self.slot.push(slot as u32);
         }
         self.len += 1;
-        &mut chunk[from..]
+        // the view and the row that is returned come from one pointer, so that filling the row leaves the view good
+        let data = chunk.as_mut_ptr();
+        self.at[at] = View {
+            data,
+            len: chunk.len(),
+        };
+        // SAFETY: the chunk holds `from + width` elements, is this array's alone, and is borrowed mutably through `self`
+        unsafe { std::slice::from_raw_parts_mut(data.add(from), self.width) }
     }
 
     pub(crate) fn push(&mut self, row: &[T]) {
@@ -238,6 +279,7 @@ impl<T: Copy + Default> Rows<T> {
             }
             self.chunks.push(chunk);
         }
+        self.at = self.chunks.iter().map(|c| view_of(c)).collect();
         // the rows of the chunks that are copied, appended
         self.len = 0;
         self.slot = Vec::new();
@@ -265,6 +307,8 @@ impl<T: Copy + Default> Rows<T> {
         for c in self.chunks.iter_mut().filter_map(Arc::get_mut) {
             c.shrink_to_fit();
         }
+        // a chunk that gave room back may have moved
+        self.at = self.chunks.iter().map(|c| view_of(c)).collect();
         self.slot.shrink_to_fit();
     }
 

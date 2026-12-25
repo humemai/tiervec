@@ -57,7 +57,7 @@
 //! log, and must not keep a settle due).
 //!
 //! A host must not write past the triggers: a vector written with `sqlite3_blob_write` is seen when the row is next written or a seal finds
-//! the other bytes, and a row inserted with the triggers turned off can be missing from the answers. A database made before the change log
+//! the other bytes (a merge that shares codes does not make its codes again), and a row inserted with the triggers turned off can be missing from the answers. A database made before the change log
 //! is refused by `open`: make the database again, or drop the index (its triggers on a host table first, by hand) and create it again.
 //!
 //! # Columns that a connection must read
@@ -5256,7 +5256,7 @@ fn mean_moved(seg: &Segment, hidden: &[u64], added: &HalfRows, dim: usize) -> f6
 /// was last built from all rows (`ver`). No row of the table with a `seg` below 0 hides anything.
 const CHURN: i64 = -3;
 
-/// the segment whose graph an insert merge copies
+/// the segment that a merge starts from: an insert merge copies its graph, a build from all rows that shares codes (`fresh`) takes its codes
 struct InsertBase {
     segment: Arc<Segment>,
     /// the rows of it that a mark hid when the plan read it
@@ -5628,7 +5628,7 @@ impl SqliteIndex {
         }))
     }
 
-    /// The output of an insert merge: the graph of `base` without its hidden rows, with the rows of `base.added` (which `stored` holds)
+    /// The output of a merge that starts from `base`: its graph, or with `base.fresh` a new graph over its codes, without its hidden rows, with the rows of `base.added` (which `stored` holds)
     /// inserted. `rows` are the live `(id, ver)` of all inputs, by id. Over codes no fp32 row of the copied graph is read. A kept effort
     /// (`Carried`) needs no second read; only a merge of a segment with external vectors that measures reads every row from the host,
     /// one at a time, as after a build from all rows.
@@ -5953,8 +5953,9 @@ impl SqliteIndex {
         }))
     }
 
-    /// The segment whose graph the merge of the inputs `idx` copies, `None` when it builds from all rows. The base is the input with the most
-    /// live rows. It is copied when the mode asks for it, `Reuse` allows it (with the churn limit of the handle), and its rows are stored in a
+    /// The segment that the merge of the inputs `idx` starts from, `None` when it builds from all rows and makes every code. The base is the
+    /// input with the most live rows. When its graph is not copied but the result is one segment over a host column, its codes are shared
+    /// (`InsertBase::fresh`). Its graph is copied when the mode asks for it, `Reuse` allows it (with the churn limit of the handle), and its rows are stored in a
     /// form that a graph can be grown from.
     fn plan_insert(
         &self,

@@ -1457,14 +1457,13 @@ impl GraphBuilder {
                 seg.ids[r]
             })
             .collect();
-        codes
-            .chunks_exact(d.max(1))
-            .for_each(|c| self.codes.push(c));
+        // the array of the added rows becomes chunks as it goes, not a second array beside it
+        self.codes.append_vec(codes);
         self.qbase.extend_from_slice(&base);
         self.qdelta.extend_from_slice(&delta);
         self.qnorm.extend_from_slice(&norm);
         // the builder has the added rows now: the arrays that brought them are not held through the inserts
-        drop((codes, base, delta, norm));
+        drop((base, delta, norm));
         self.qsum = self.codes.iter().map(code_sum).collect();
         let n = ids.len() + k;
         self.ids.reserve_exact(n);

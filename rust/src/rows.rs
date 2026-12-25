@@ -313,6 +313,23 @@ impl<T: Copy + Default> Rows<T> {
         self.push_zeroed().copy_from_slice(row);
     }
 
+    /// Appends the rows of one array, cut into chunks of their own as `from_vec` cuts it, so that beside the array at most one chunk of it
+    /// is held twice. A chunk of this array that is not full stays so.
+    pub(crate) fn append_vec(&mut self, all: Vec<T>) {
+        let other = Rows::from_vec(self.width, all);
+        let first = self.chunks.len() * CHUNK_ROWS;
+        for slot in first..first + other.len {
+            if !self.slot.is_empty() || slot != self.len {
+                if self.slot.is_empty() {
+                    self.slot = (0..self.len as u32).collect();
+                }
+                self.slot.push(slot as u32);
+            }
+            self.len += 1;
+        }
+        self.chunks.extend(other.chunks);
+    }
+
     /// Keeps the rows that `keep` names, in their order; they are numbered again from 0. A chunk that this array alone holds is compacted in
     /// place. A shared chunk stays as it is, its removed rows included, unless too many rows of the shared chunks are removed ones
     /// (`DEAD_SHARE`, `SPARE_DEAD_SHARE`) or it is less than half full: then its live rows are copied to a chunk of this array, and it is
@@ -479,6 +496,26 @@ mod tests {
 
     fn of(n: usize) -> Rows<u16> {
         Rows::from_vec(W, (0..n).flat_map(row).collect())
+    }
+
+    #[test]
+    fn an_appended_array_follows_the_rows_and_leaves_the_shared_chunks() {
+        for n in [0, 5, CHUNK_ROWS, 2 * CHUNK_ROWS + 5] {
+            for k in [0, 1, CHUNK_ROWS, CHUNK_ROWS + 3] {
+                let old = of(n);
+                let mut new = old.clone();
+                new.append_vec((n..n + k).flat_map(row).collect());
+                new.push(&row(n + k));
+                holds(&new, &(0..=n + k).collect::<Vec<_>>());
+                holds(&old, &(0..n).collect::<Vec<_>>());
+                assert_eq!(new.shared_with(&old), n.div_ceil(CHUNK_ROWS));
+                new.retain(|r| r % 3 != 0);
+                holds(
+                    &new,
+                    &(0..=n + k).filter(|r| r % 3 != 0).collect::<Vec<_>>(),
+                );
+            }
+        }
     }
 
     #[test]

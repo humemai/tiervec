@@ -676,7 +676,7 @@ case "$KIND_OF_OUT" in
         spans=()
         if [ -s "$TRUTH" ]; then spans+=("$POOL_SOURCE:$NEW_START:$(truth_rows "$TRUTH")"); else echo "not warmed: no truth-$size yet" | tee -a "$R/console.txt"; fi
         if [ -s "$AGING_POOL" ]; then spans+=("$AGING_POOL:0:all"); else echo "not warmed: no truth-aging-$size yet" | tee -a "$R/console.txt"; fi
-        if [ -n "$LONG_OPS" ]; then long_stream "$size"; [ ! -s "$AGING_POOL" ] || spans+=("$AGING_POOL:0:all"); fi
+        if [ -n "$LONG_OPS" ]; then long_stream "$size"; if [ -s "$AGING_POOL" ]; then spans+=("$AGING_POOL:0:all"); else echo "not warmed: no truth-aginglong-$size (only a long run needs it)" | tee -a "$R/console.txt"; fi; fi
         [ "${#spans[@]}" -gt 0 ] || refuse "no truth file of $size here: run the truth steps first"
         need="$(warmth need "${spans[@]}")" || fail warm
         max="$(cat "$cg/memory.max" 2> /dev/null || echo max)"
@@ -849,7 +849,7 @@ case "$KIND_OF_OUT" in
             wm="MEM_warm_$size"; wx="EXPECT_warm_$size"
             [ "$mix" != write ] || echo "claim of warm-$size on $host, after its truth files and before its main runs: cpu 1, memory_gb ${!wm}, expect_gb ${!wx}"
             v="AGING_LONG_OPS_$size"
-            [ "$mix" != aging ] || [ -z "${!v:-}" ] || echo "only for a name that summary says needs the long run: truth-aginglong-$size (the claim of truth-aging-$size), then <name>-$size-aginglong-$core-r1 (the claim of a $what run)"
+            [ "$mix" != aging ] || [ -z "${!v:-}" ] || echo "only for a name that summary says needs the long run: truth-aginglong-$size (the claim of truth-aging-$size), warm-$size, then <name>-$size-aginglong-$core-r1 (the claim of a $what run)"
             [ -z "$later" ] || [[ "$what" != 1m-* ]] || { echo "$what: no rounds yet. Write dropped-100k.txt after the summary of 100k, then OUT=order again"; continue; }
             uv run --no-project python -I -B "$HERE/order.py" "${args[@]}" "$lanes" "$what" "$core" "${names[@]}" || fail order
         done

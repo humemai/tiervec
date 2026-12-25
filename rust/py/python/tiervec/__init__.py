@@ -1,6 +1,6 @@
 """Tiered vector index in Rust: a flat index, an IVF index, and the tiered index (tail, graph segments, seal, merge, checkpoint).
 
-The directories and files are those of the Java build of tiervec: a directory that one writes, the other opens.
+The directory format is that of the removed Java build of tiervec (branch `java-final`), and a directory that it wrote opens here.
 """
 
 from importlib.metadata import version

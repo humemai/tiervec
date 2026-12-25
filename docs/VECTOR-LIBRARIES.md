@@ -407,10 +407,10 @@ No code from these libraries is copied into the tiervec library. States are as o
 | Subtract a mean before 8-bit coding | same idea as LVQ and RaBitQ's centroid | idea only | [#779](https://github.com/humemai/tiervec/issues/779), [#783](https://github.com/humemai/tiervec/pull/783), [#820](https://github.com/humemai/tiervec/pull/820) | merged, on by default for a new cosine index that keeps the codes alone |
 | Repair damaged rows with a search at a merge | Lance, Lucene | Apache-2.0 | [#773](https://github.com/humemai/tiervec/issues/773) | planned (to measure) |
 | PiPNN for rebuilds | Qdrant | Apache-2.0 | [#752](https://github.com/humemai/tiervec/issues/752#issuecomment-7937603870) | planned (to measure) |
-| 8-bit query in the 8-bit walk | vsag, NumKong, ScaNN | Apache-2.0 | [#607](https://github.com/humemai/tiervec/issues/607) (screen S39) | planned, not run |
-| Rescore fewer rows than the beam | FAISS, ScaNN, JVector | MIT, Apache-2.0 | [#607](https://github.com/humemai/tiervec/issues/607) (screen S37) | planned, not run |
+| 8-bit query in the 8-bit walk | vsag, NumKong, ScaNN | Apache-2.0 | [#607](https://github.com/humemai/tiervec/issues/607) (screen S39) | not run, no open issue |
+| Rescore fewer rows than the beam | FAISS, ScaNN, JVector | MIT, Apache-2.0 | [#722](https://github.com/humemai/tiervec/issues/722) (screen S37) | planned, not run |
 | Walk on 1-bit codes, 8-bit distance only when the lower bound allows it | RaBitQ-Library | Apache-2.0 | [#826](https://github.com/humemai/tiervec/pull/826) | done in memory, not yet in the SQLite adapter ([#803](https://github.com/humemai/tiervec/issues/803)) |
-| Links and codes in one record | vsag, RaBitQ-Library | Apache-2.0 | [#607](https://github.com/humemai/tiervec/issues/607) | open, not started |
+| Links and codes in one record | vsag, RaBitQ-Library | Apache-2.0 | [#607](https://github.com/humemai/tiervec/issues/607) | not started, no open issue |
 | Spare room after pruning | FAISS | MIT | [#760](https://github.com/humemai/tiervec/pull/760) (named as not done) | not tried |
 | Graph without upper layers | DiskANN | MIT | [#781](https://github.com/humemai/tiervec/issues/781#issuecomment-7986272038) | planned (first test described) |
 | Filtered walks (ACORN, NaviX) | Lucene and papers | Apache-2.0 | [SCREEN-IDEAS.md](SCREEN-IDEAS.md) S7, S8, S16 | tried and dropped |

@@ -4,7 +4,7 @@
 picks/settings.tsv and picks/versions.tsv are copies of the files of the kit fair-752-final-20261225 (research/clean-kit-freeze-752, 44704967).
 
     picks.py write <engines.tsv>...    writes the files from the picks
-    picks.py check <engines.tsv>...    exit 4 when a file differs from the picks in a name, the params (list_limit aside), or the threads
+    picks.py check <engines.tsv>...    exit 4 when a file differs from the picks in a name, the params (a -list engine has list_limit 500 more), or the threads
 """
 
 import json
@@ -71,8 +71,8 @@ def differences(path):
             bad.append(f"{engine}: no pick for this name")
             continue
         got, (want, want_threads) = json.loads(params), expected(engine)
-        if engine.endswith("-list"):
-            got.pop("list_limit", None)
+        if engine.endswith("-list") and got.pop("list_limit", None) != LIST_LIMIT:
+            bad.append(f"{engine}: list_limit is not {LIST_LIMIT}")
         if got != json.loads(want):
             bad.append(f"{engine}: params {params}, the pick is {want}")
         if int(threads) != want_threads:

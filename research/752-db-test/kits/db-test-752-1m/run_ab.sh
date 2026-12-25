@@ -34,7 +34,12 @@ THROTTLE="${KIT_THROTTLE_FILE:-/sys/devices/system/cpu/cpu0/thermal_throttle/pac
 need_throttle() { [ -r "$THROTTLE" ] || { say "MISSING $THROTTLE: heat throttling cannot be read on this host, so nothing here can be counted"; exit 4; }; }
 
 # engines.tsv holds the library test's picks: a difference stops the label
-picks() { uv run --no-project python -I "$SRC/picks.py" check "$ENGINES_FILE" 2>&1 | tee -a "$R/console.txt" || { say "engines.tsv is not the library test's picks"; exit 4; }; }
+picks() {
+    local rc=0
+    uv run --no-project python -I "$SRC/picks.py" check "$ENGINES_FILE" 2>&1 | tee -a "$R/console.txt" || rc=$?
+    [ "$rc" != 4 ] || say "engines.tsv is not the library test's picks"
+    [ "$rc" = 0 ] || { say "picks.py check: exit $rc"; exit 4; }
+}
 
 common() { # mix
     if [ "$1" = write ]; then

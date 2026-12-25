@@ -332,7 +332,9 @@ timed() { # line name params threads seed mix n ops pool queries truth : a count
     heat() { local v; v="$(cat "$heat_file" 2> /dev/null)" && [[ "$v" =~ ^[0-9]+$ ]] && printf '%s\t%s\n' "$(date +%s.%N)" "$v"; }
     heat > /dev/null || refuse "cannot read the heat counter $heat_file" 4
     { exec 3> "$DMA"; } 2> /dev/null || refuse "cannot open $DMA to hold the cores in light sleep" 4
-    printf '\x0a\x00\x00\x00' >&3 || refuse "cannot write the light-sleep limit to $DMA" 4
+    # the kernel takes a binary value only as one write of 4 bytes; printf splits at the newline byte (10 is 0x0a), so dd writes it from a file
+    printf '\x0a\x00\x00\x00' > "$R/limit-10"
+    dd if="$R/limit-10" bs=4 count=1 status=none >&3 || refuse "cannot write the light-sleep limit to $DMA" 4
     local held_at_start; held_at_start="$(limit_us)"
     light "$held_at_start" || refuse "the light-sleep limit is $held_at_start us, not 10 or less" 4
     if [ -f "$R/RAN" ]; then # made with other pins or another line: kept, beside the results that are read
@@ -886,8 +888,7 @@ for line in open(sys.argv[1]):
             done
         done > "$R/names.tsv"
         : > "$R/chosen.tsv" # no pair of build efforts among these names
-        uv run --no-project python -I -B "$MAIN_KIT/summary.py" "$HERE" "$R/names.tsv" "$DRIVER_SHA" "$ADAPTERS_SHA" "$R/chosen.tsv" > "$R/table.md.tmp" &&
-            mv "$R/table.md.tmp" "$R/table.md" || fail summary
+        uv run --no-project python -I -B "$MAIN_KIT/summary.py" "$HERE" "$R/names.tsv" "$DRIVER_SHA" "$ADAPTERS_SHA" "$R/chosen.tsv" > "$R/rules.md.tmp" || fail summary
         { printf '**This kit'\''s runs only** (tiervec-vamana: tiervec commit `%s`), all with the cores held in light sleep. The main kit'\''s runs had no hold: never compare a figure here with one there. The rules below are applied among these names alone.\n\n' "$VAMANA_SHA"
           printf '## Wake-up delay of each counted run\n\nAdd p50 from the schedule less add p50 of the work itself. A run far above its neighbours was not in light sleep.\n\n'
           uv run --no-project python -I -B -c '
@@ -897,8 +898,11 @@ import sys
 from pathlib import Path
 
 print("| run | wake-up delay (us) | limit at start (us) | highest reading (us) |\n|---|---|---|---|")
+lines = {x.split("\t")[2] for x in Path(sys.argv[2]).read_text().splitlines()}
 for d in sorted(Path(sys.argv[1]).glob("*-r[1-5]")):
     if not (d / "RAN").is_file() or (d / "RAN").read_text().strip() != "result":
+        continue
+    if (d / "LINE").read_text().strip() not in lines:  # an older commit or other pins: summary.py leaves it out too
         continue
     add = json.loads((d / "result.jsonl").read_text())["add"]
     env = (d / "env.txt").read_text()
@@ -906,9 +910,10 @@ for d in sorted(Path(sys.argv[1]).glob("*-r[1-5]")):
     high = re.search(r"readings (\d+) us", env)
     wake = add["sched_p50_us"] - add["work_p50_us"]
     print(f"| {d.name} | {wake} | {start[1] if start else None} | {high[1] if high else None} |")
-' "$HERE/results" || exit 1
-          printf '\n'; cat "$R/table.md"; } > "$R/table.md.tmp" && mv "$R/table.md.tmp" "$R/table.md"
-        { printf '\nBuilt for, and chosen at run time (this host):\n\n```\n'; sed "s|$WORK/||g" "$HERE/results/build/cpu.txt"; printf '```\n'; } >> "$R/table.md"
+' "$HERE/results" "$R/names.tsv" || exit 1
+          printf '\n'; cat "$R/rules.md.tmp"
+          printf '\nBuilt for, and chosen at run time (this host):\n\n```\n'; sed "s|$WORK/||g" "$HERE/results/build/cpu.txt"; printf '```\n'
+        } > "$R/table.md.tmp" && mv "$R/table.md.tmp" "$R/table.md" && rm -f "${R:?}/rules.md.tmp" || fail summary
         cat "$R/table.md" ;;
     *)
         [[ "$OUT" =~ ^([a-z0-9]+(-[a-z0-9]+)?)-([0-9]+[km])-(write|aging|aginglong)-([pe])-r[1-5]$ ]] || refuse "unknown label $OUT" 2

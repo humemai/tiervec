@@ -129,3 +129,8 @@ required-features = ["sqlite-bundled"]
 [[example]]
 name = "vamana_count"
 required-features = ["dist-count", "walk-count"]
+
+# research only (issue #752): where the memory of one tier goes (examples/mem_account.rs)
+[[example]]
+name = "mem_account"
+required-features = ["dist-count"]

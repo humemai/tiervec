@@ -373,10 +373,12 @@ impl Segment {
     /// Cuts the codes, and the 1-bit records when there are any, into the small chunks of a growing graph. A tier that grows does this to
     /// every segment as it takes it: chunk by chunk while the codes are of this segment alone, so that its first growth copies only what it
     /// writes, as the estimate of a growth counts it.
-    pub(crate) fn cut_to_grow(&mut self) {
+    pub(crate) fn cut_to_grow(&mut self, code_rows: usize) {
         let metric = self.info.metric;
         let Some(q) = self.sq8.as_mut() else { return };
         q.codes.chunk_to_grow();
+        // cut here, while the codes are of this segment alone: a growth that cut them would hold them twice
+        q.codes.chunk_to(code_rows);
         let held = self.one_bit.load();
         if let Some(records) = held.as_ref()
             && records.rows.chunk_rows() > GROW_CHUNK_ROWS

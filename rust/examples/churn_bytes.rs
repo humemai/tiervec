@@ -2,6 +2,8 @@
 //!
 //! `churn_bytes load pool.bin db` builds the index over `ROWS` rows (default 100,000) and then changes `CHANGES` rows (default `ROWS`) in
 //! batches of `BATCH` (5,000): 60% updates, 20% adds, 20% deletes, with `maintain` after each batch. `GRAPHS=1` keeps one segment.
+//! `GROW=1` takes the flat graph that grows (tiervec#752) with `REPAIR=1` for `repairDeletes`; `MIX=same` makes every change an update,
+//! `MIX=new` a delete and then an add.
 //! `churn_bytes open db` opens the database in a new process and runs one search: time, memory, and the hits of 100 queries.
 //! Linux only (`/proc`). The pool file is `u32 n, u32 d`, then `n * d` little-endian f32.
 
@@ -25,6 +27,18 @@ fn config() -> Config {
     if std::env::var("GRAPHS").as_deref() == Ok("1") {
         c.max_segments = 1;
         c.tail_limit = 5000;
+    }
+    if std::env::var("GROW").as_deref() == Ok("1") {
+        c.graph.sq8_centered = None;
+        c.graph.flat = true;
+        c.graph.ef_construction = 64;
+        c.graph.pruned_degree = 28;
+        c.graph.alpha = 1.1;
+        c.merge_mode = MergeMode::Grow;
+        c.tail_limit = 500;
+        c.dead_fraction = 0.1;
+        c.build_threads = 1;
+        c.repair_deletes = std::env::var("REPAIR").as_deref() == Ok("1");
     }
     c
 }
@@ -104,11 +118,18 @@ fn load(pool: &str, db: &str) {
         random ^= random << 17;
         (random % len as u64) as usize
     };
+    let mix = std::env::var("MIX").unwrap_or_default();
     while changed < changes {
         let start = written();
         c.execute_batch("BEGIN").unwrap();
         for k in 0..batch {
-            match k % 5 {
+            let what = match mix.as_str() {
+                "same" => 0,
+                // a delete, then an add
+                "new" => 4 - (k % 2),
+                _ => k % 5,
+            };
+            match what {
                 0..=2 => {
                     let id = live[pick(live.len())];
                     c.prepare_cached("UPDATE base SET v = ?2 WHERE id = ?1")

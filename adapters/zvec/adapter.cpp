@@ -48,7 +48,7 @@ struct bk_index {
   std::string dir;  // temporary directory; the collection is dir/c
   std::unordered_set<uint64_t> live;
   // bk_maintain runs on a second thread: what it shares with the driver thread is atomic
-  std::atomic<uint64_t> dead{0}, optimizes{0}, nlive{0};
+  std::atomic<uint64_t> changed{0}, optimizes{0}, nlive{0};
   std::mutex err_mtx;
   bool touched = false;
   std::string err;
@@ -174,10 +174,10 @@ int make(uint32_t dim, int metric, const char* params, uint32_t threads, bk_inde
     uint32_t sdim = 0;
     int smetric = -1;
     uint64_t n = 0;
-    uint64_t saved_dead = 0;
-    if (!(meta >> tag >> sdim >> smetric >> saved_dead >> n) || tag != "bk-zvec-1") return fail(nullptr, BK_E_IO, "no saved zvec index at this path");
+    uint64_t saved_changed = 0;
+    if (!(meta >> tag >> sdim >> smetric >> saved_changed >> n) || tag != "bk-zvec-1") return fail(nullptr, BK_E_IO, "no saved zvec index at this path");
     if (sdim != dim || smetric != metric) return fail(nullptr, BK_E_ARG, "the saved index has another dimension or metric");
-    h->dead = saved_dead;
+    h->changed = saved_changed;
     for (uint64_t i = 0, id; i < n; ++i) {
       if (!(meta >> id)) return fail(nullptr, BK_E_IO, "meta.txt is cut short");
       h->live.insert(id);
@@ -230,11 +230,11 @@ int write_rows(bk_index* h, const uint64_t* ids, const float* vectors, size_t n,
 }
 
 // zvec lets writes and reads go on during optimize() (src/db/collection.cc, CollectionImpl::optimize, "Phase 2: lock-free optimize. Readers and
-// writers proceed freely."), so bk_maintain calls it on the second thread. Rows that die while it runs count towards the next one.
+// writers proceed freely."), so bk_maintain calls it on the second thread. Rows that change while it runs count towards the next one.
 int optimize(bk_index* h) {
-  const uint64_t seen = h->dead.load();
+  const uint64_t seen = h->changed.load();
   if (zvec_collection_optimize(h->col) != ZVEC_OK) return zfail(h, "optimize");
-  h->dead -= seen;
+  h->changed -= seen;
   ++h->optimizes;
   return BK_OK;
 }
@@ -300,7 +300,7 @@ int bk_add(bk_index* h, uint64_t id, const float* vector) {
   if (int rc = write_rows(h, &id, vector, 1, false); rc != BK_OK) return rc;
   h->live.insert(id);
   ++h->nlive;
-  ++h->dead;
+  ++h->changed;
   return BK_OK;
   GUARD_END(h)
 }
@@ -311,7 +311,7 @@ int bk_update(bk_index* h, uint64_t id, const float* vector) {
   if (!vector || bad_id(id) || !valid_vec(h, vector)) return fail(h, BK_E_ARG, "bad id or vector");
   if (!h->live.count(id)) return fail(h, BK_E_NOT_FOUND, "id is not live");
   if (int rc = write_rows(h, &id, vector, 1, true); rc != BK_OK) return rc;
-  ++h->dead;
+  ++h->changed;
   return BK_OK;
   GUARD_END(h)
 }
@@ -326,7 +326,7 @@ int bk_remove(bk_index* h, uint64_t id) {
   if (zvec_collection_delete(h->col, &p, 1, &ok, &bad) != ZVEC_OK || ok != 1) return zfail(h, "delete");
   h->live.erase(id);
   --h->nlive;
-  ++h->dead;
+  ++h->changed;
   return BK_OK;
   GUARD_END(h)
 }
@@ -374,8 +374,8 @@ int bk_maintain(bk_index* h, uint64_t, uint32_t* did_work) {
   if (!did_work) return fail(h, BK_E_ARG, "did_work is NULL");
   GUARD_BEGIN
   *did_work = 0;
-  const uint64_t dead = h->dead.load();
-  if (dead == 0 || dead * 10 < h->nlive.load() + dead) return BK_OK;
+  const uint64_t changed = h->changed.load();
+  if (changed == 0 || changed * 10 < h->nlive.load()) return BK_OK;
   if (int rc = optimize(h); rc != BK_OK) return rc;
   *did_work = 1;
   return BK_OK;
@@ -387,7 +387,7 @@ int bk_stats(bk_index* h, char* buf, size_t cap, size_t* needed) {
   GUARD_BEGIN
   std::string s = std::string("{\"code_bits\":") + (h->int8 ? "8" : h->fp16 ? "16" : "32") + ",\"M\":" + std::to_string(h->m) +
                   ",\"ef_construction\":" + std::to_string(h->ef_construction) + ",\"live\":" + std::to_string(h->live.size()) +
-                  ",\"dead_since_optimize\":" + std::to_string(h->dead.load()) + ",\"optimizes\":" + std::to_string(h->optimizes.load()) +
+                  ",\"changed_since_optimize\":" + std::to_string(h->changed.load()) + ",\"optimizes\":" + std::to_string(h->optimizes.load()) +
                   ",\"threads\":" + std::to_string(h->threads) + "}";
   if (needed) *needed = s.size() + 1;
   if (!buf || cap < s.size() + 1) return fail(h, BK_E_ARG, "stats buffer too small");
@@ -411,7 +411,7 @@ int bk_save(bk_index* h, const char* path) {
   if (zvec_collection_open((h->dir + "/c").c_str(), nullptr, &h->col) != ZVEC_OK) return zfail(h, "reopen");
   if (ec) return fail(h, BK_E_IO, "cannot copy the collection: " + ec.message());
   std::ofstream meta(std::string(path) + "/meta.txt");
-  meta << "bk-zvec-1 " << h->dim << " " << h->metric << " " << h->dead.load() << " " << h->live.size() << "\n";
+  meta << "bk-zvec-1 " << h->dim << " " << h->metric << " " << h->changed.load() << " " << h->live.size() << "\n";
   for (uint64_t id : h->live) meta << id << "\n";
   meta.close();
   return meta ? BK_OK : fail(h, BK_E_IO, "cannot write meta.txt");

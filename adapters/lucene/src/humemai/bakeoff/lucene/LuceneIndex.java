@@ -157,7 +157,8 @@ final class LuceneIndex {
         c.setRAMBufferSizeMB(ram);
         // "Merge on refresh": by default getReader (our refresh) waits up to 500 ms (IndexWriterConfig.DEFAULT_MAX_FULL_FLUSH_MERGE_WAIT_MILLIS) for merges
         // that the merge policy picks at the full flush. Measured at 100,000 rows: every slow refresh stack was in MergeSpecification.await, so the
-        // write latency had a 500 ms ceiling and the stream fell behind. 0 means a refresh never waits for a merge (the merge still runs, beside).
+        // write latency had a 500 ms ceiling and the stream fell behind; that was with a refresh after every write. 0 means a refresh never waits for a merge
+        // (the merge still runs, beside).
         c.setMaxFullFlushMergeWaitMillis((long) num(params, "full_flush_merge_wait_ms", 0));
         c.setOpenMode(loadFrom != null ? IndexWriterConfig.OpenMode.APPEND : IndexWriterConfig.OpenMode.CREATE);
         cms = new CountingScheduler();

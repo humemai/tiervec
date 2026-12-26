@@ -14,10 +14,10 @@ The version pins are in each adapter's `PIN` file or `Cargo.toml`. Settings and 
 | Qdrant Edge | 0.10.0 | TurboQuant 8-bit | Appendable segment | New version of the point | Marked | Library's optimizer |
 | RaBitQ-Library | 0.10.1 | 8-bit RaBitQ codes | Library's add | Mark dead and add | Marked | Adapter rebuilds at a tenth dead, from the original vectors |
 | ScaNN | commit `b58316b` | bfloat16 reorder over 4-bit hashing | Library's upsert | Library's upsert | Library's delete | None |
-| SVS | 0.5.1 | 16-bit floats (the library's concurrent index) | Library's add | Remove and add | Marked | Library's consolidate |
+| SVS | 0.6.0 | 16-bit floats (the library's concurrent index) | Library's add | Remove and add | Marked | Library's consolidate |
 | USearch | 2.26.6 | 16-bit floats | Library's add | Remove and add | Library's remove | None |
-| VSAG | 1.1.0 | 8-bit scalar codes | Library's add | Remove and add: the library's `UpdateVector` does not repair the graph around the changed row | Marked, then force-removed in batches | The force remove |
-| zvec | 0.9.0 | 16-bit floats | Library's upsert | Library's upsert | Delete by id | `optimize()` at a tenth dead, beside searches and writes |
+| VSAG | 1.1.0 | 8-bit scalar codes | Library's add | Library's `UpdateVector`; remove and add when it refuses because the new vector is too far from the old one | Marked, then force-removed in batches | The force remove |
+| zvec | 0.9.0 | 16-bit floats | Library's upsert | Library's upsert | Delete by id | `optimize()` when a tenth of the rows were added or changed, beside searches and writes |
 | FAISS exact scan (reference) | 1.16.1 | 8-bit scalar | Library's add | Remove and add | Library's remove | None |
 
 DiskANN3's in-memory index has no save and load, so its disk cell in the tables says "none": there is nothing to measure.

@@ -33,7 +33,8 @@
 // remove. So its deletes are never followed by a batch, whatever remove_batch says: the marked rows stay in memory until a rebuild (there is none), a re-added id
 // takes a new label, and bk_save writes the marks to marks.txt, which bk_load applies again.
 // Updates: UpdateVector without force, as vsag's documentation (index_lifecycle.md) says: it rewrites the vector in place when no neighbour is nearer to the
-// new vector than the old one is, and refuses otherwise; then the adapter removes and adds.
+// new vector than the old one is, and refuses otherwise; then the adapter removes and adds, two calls
+// with nothing between them in the order of the caller. HGraph declares SUPPORT_UPDATE_VECTOR_CONCURRENT; the stream sends one operation at a time, so no search reads the row then.
 // Threads: searches run beside adds and removes ("search_beside_write"). The library says so itself: HGraph declares SUPPORT_SEARCH_CONCURRENT,
 // SUPPORT_ADD_SEARCH_CONCURRENT and SUPPORT_ADD_SEARCH_DELETE_CONCURRENT (src/algorithm/hgraph/hgraph_build.cpp at the commit in PIN), and a
 // force remove takes its exclusive lock against searches. The adapter guards what it adds: the label maps and the error text.

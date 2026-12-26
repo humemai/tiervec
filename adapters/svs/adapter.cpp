@@ -416,7 +416,7 @@ uint32_t bk_abi_version(void) { return BK_ABI_VERSION; }
 
 const char* bk_capabilities(void) {
 #if SVS_ADAPTER_PLAIN
-  return "{\"name\":\"svs-plain\",\"version\":\"0.5.1\",\"commit\":\"" SVS_COMMIT "\",\"license\":\"Apache-2.0\",\"language\":\"c++\","
+  return "{\"name\":\"svs-plain\",\"version\":\"0.6.0\",\"commit\":\"" SVS_COMMIT "\",\"license\":\"Apache-2.0\",\"language\":\"c++\","
          "\"metrics\":[\"l2\",\"cosine\"],\"code_widths\":[32,16,8],"
          "\"code_note\":\"repr full: float32; f16: float16; sq8: int8 scalar quantization with one scale and bias for all rows (fixed from the first rows).\","
          "\"rerank\":\"none: the graph walk and the result use the stored vectors (float32, float16 or int8 codes)\",\"vectors\":\"ram\",\"borrows_vectors\":false,"
@@ -425,7 +425,7 @@ const char* bk_capabilities(void) {
          "\"filters\":true,\"maintain\":true,\"maintain_concurrent\":false,\"persist\":true,"
          "\"effort_name\":\"search_window_size\",\"effort_grid\":[10,12,15,20,25,30,40,50,60,80,100,120,150,200,250,300,400,500,800],\"effort_auto\":false,\"abi\":1," BK_CPU_FEATURES_JSON "}";
 #else
-  return "{\"name\":\"svs\",\"version\":\"0.5.1\",\"commit\":\"" SVS_COMMIT "\",\"license\":\"Apache-2.0\",\"language\":\"c++\","
+  return "{\"name\":\"svs\",\"version\":\"0.6.0\",\"commit\":\"" SVS_COMMIT "\",\"license\":\"Apache-2.0\",\"language\":\"c++\","
          "\"metrics\":[\"l2\",\"cosine\"],\"code_widths\":[32,16],"
          "\"code_note\":\"repr full: float32; f16: float16. The concurrent index has no scalar quantizer\","
          "\"rerank\":\"none: the graph walk and the result use the stored vectors\",\"vectors\":\"ram\",\"borrows_vectors\":false,"

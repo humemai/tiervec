@@ -8,6 +8,7 @@ which runs are still due (3 runs each, 5 when a limit is missed in some of them 
 """
 
 import json
+import math
 import re
 import sys
 from collections import Counter
@@ -34,7 +35,7 @@ def peak(*phases):
 
 
 def slowest(r):
-    return max(r[k]["sched_max_us"] for k in ("search", "add", "update", "delete") if r[k]["n"]) / 1000
+    return max((r[k]["sched_max_us"] for k in ("search", "add", "update", "delete") if r[k]["n"]), default=0) / 1000
 
 
 STREAM_P99 = ms("search", "p99")
@@ -47,14 +48,14 @@ COLUMNS = [
     ("search p50 (ms)", idle("p50"), 3, "search p50 (ms)"),
     ("search p99 (ms)", idle("p99"), 3, "search p99 (ms)"),
     ("search p99 in the stream, waits included (ms)", STREAM_P99, 1, "search p99 with waits (ms)"),
-    ("add p50 (ms)", ms("add", "p50"), 3, "add p50 (ms)"),
-    ("update p50 (ms)", ms("update", "p50"), 3, "update p50 (ms)"),
     ("slowest operation (ms)", slowest, 1, "slowest operation (ms)"),
-    ("CPU s per 1,000 operations", lambda r: r["cpu_s_per_1000_ops"], 3, "CPU s per 1,000 operations"),
     ("load time (s)", lambda r: r["load_s"], 1, "load time (s)"),
     ("peak memory in use (MiB)", peak(*PHASES), 0, "peak memory (MiB)"),
     ("peak of the first load (MiB)", peak("load"), 0, None),
     ("peak during the stream, any rebuild included (MiB)", peak("stream", "end"), 0, None),
+    ("add p50 (ms)", ms("add", "p50"), 3, "add p50 (ms)"),
+    ("update p50 (ms)", ms("update", "p50"), 3, "update p50 (ms)"),
+    ("CPU s per 1,000 operations", lambda r: r["cpu_s_per_1000_ops"], 3, "CPU s per 1,000 operations"),
     ("disk (MB)", lambda r: r["size_end"] / 1e6 if r["size_end"] else None, 1, "disk (MB)"),
     ("new rows not found", lambda r: r["probe_not_found"], 0, None),
     ("deleted rows returned", lambda r: r["violations_deleted_returned"], 0, None),
@@ -131,6 +132,8 @@ def heat(runs, lib, size, test):
 
 
 def lines_of(head, body):
+    """A Markdown table. Spaces inside a cell do not break the line, except after a comma: a narrow page keeps "0.95 (0.94 to 0.96)" whole."""
+    body = [[re.sub(r"(?<!,) ", "\u00a0", c) for c in x] for x in body]
     return "\n".join("| " + " | ".join(x) + " |" for x in [head, ["---"] * len(head), *body])
 
 
@@ -145,11 +148,12 @@ def table(runs, libs, size, test, reference=()):
             rows, bad = [], ["not comparable: the runs differ in settings or build"]
         name = f"{lib} (reference)" if lib in reference else lib
         misses = ", ".join(bad) or ("none" if rows else "not run")
-        rank = (lib in reference, not rows, bool(bad), median(map(STREAM_P99, rows)) if rows else 0, lib)
+        p99 = [x for x in map(STREAM_P99, rows) if x is not None]  # none: the stream ended before its first search
+        rank = (lib in reference, not rows, bool(bad), median(p99) if p99 else math.inf, lib)
         cells = [cell(map(get, rows), digits) if rows else "no result" for _, get, digits, _ in COLUMNS]
         full.append((rank, [name, str(len(done)), heat(runs, lib, size, test), misses, *cells]))
         cells = [cell(map(get, rows), digits, False) if rows else "no result" for _, get, digits, s in COLUMNS if s]
-        short.append((rank, [name, misses, *cells]))
+        short.append((rank, [name, str(len(done)), misses, *cells]))
         want = MORE_RUNS if len(set(verdicts[:RUNS])) > 1 else RUNS
         todo = [f"{lib}-{size}-{test}-r{i}" for i in range(1, want + 1) if i not in done]
         if len(ran_with) > 1:
@@ -160,7 +164,7 @@ def table(runs, libs, size, test, reference=()):
             )
         elif todo:
             due.append(" ".join(todo))
-    head = ["library", "limits missed"]
+    head = ["library", "runs", "limits missed"]
     return (
         lines_of([*head, *[s for *_, s in COLUMNS if s]], [x for _, x in sorted(short)]),
         lines_of(
@@ -192,14 +196,16 @@ def main(argv):
         out[f"table:{size}-{test}"], out[f"full:{size}-{test}"], more = table(runs, libs, size, test, reference)
         due += more
     for page in into:
-        text, put = page.read_text(), 0
+        text = page.read_text()
+        kind = "full" if "<!-- full:" in text else "table"
         for name, body in out.items():
+            if not name.startswith(kind):
+                continue
             text, n = re.subn(
                 rf"(<!-- {name} -->\n).*?(<!-- /table -->)", lambda m, b=body: f"{m[1]}{b}\n{m[2]}", text, flags=re.S
             )
-            put += n
-        if put != len(TESTS):
-            sys.exit(f"{page}: needs one place for each of the {len(TESTS)} tables, has {put}")
+            if n != 1:
+                sys.exit(f"{page}: needs one place for {name}, has {n}")
         page.write_text(text)
     for name, body in out.items():
         print(f"## {name}\n\n{body}\n")

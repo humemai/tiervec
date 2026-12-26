@@ -4,6 +4,8 @@
 
 Both tests load the collection, replay a seeded stream of operations at 300 operations per second, and score ten or more checkpoints against exact answers computed beforehand. Every library gets the same stream: the same operations on the same rows in the same order. Latency is counted from the moment an operation was due, so a library that falls behind pays for it.
 
+One thread sends the operations in order, one at a time. The second thread is for the library's clean-up, when the library allows it beside other calls. So a write that waits for a clean-up also holds up the searches that are due after it, even in a library whose searches can run beside its clean-up. JVector is the clearest case: only its writes have to wait for `cleanup()`, and its long search waits in the stream come from the writes before them.
+
 | Test | The stream | Collection |
 | --- | --- | --- |
 | Write | Mostly adds, updates, and deletes, with 1 search for every 8 writes. It ends when a quarter of the stored rows are dead. | Grows and shrinks |
@@ -44,7 +46,7 @@ Three runs of every library and test. If a library misses a limit in some of the
 
 ## When a run does not count
 
-A run is repeated, not counted, when it was stopped from outside, the disk failed, rows of the data left memory during the run, more runs went at the same time than the cores of their kind allow, or the processor was slowed by heat for more than 5% of the measured time (the tables show the share when it is above 1%). A crash of the library, a kill by the memory limit, and a returned deleted row are the library's results and are counted.
+A run is repeated, not counted, when it was stopped from outside, the disk failed, rows of the data left memory during the run, more runs went at the same time than the cores of their kind allow, or the processor was slowed by heat for more than 5% of the measured time (the [full tables](results.md) show the share when it is above 1%). The kit measures the heat and checks that the rows stay in memory; the number of runs side by side is not checked by the kit and is up to whoever starts them. A crash of the library, a kill by the memory limit, and a returned deleted row are the library's results and are counted.
 
 ## Running it
 

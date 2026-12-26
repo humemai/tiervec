@@ -1,6 +1,6 @@
 # Related work
 
-Others have measured vector indexes under change, and this page says what they did and what is different here. It was written from a web search on 2026-12-25. "Read" means that the relevant parts of the paper, the README, or the code were read; "abstract" means only the abstract.
+Others have measured vector indexes under change, and this page says what they did and what is different here. It was written from web searches on 2026-12-25 and 2026-12-26. "Read" means that the relevant parts of the paper, the README, or the code were read; "abstract" means only the abstract.
 
 ## In short
 
@@ -16,6 +16,7 @@ Others have measured vector indexes under change, and this page says what they d
 | [ann-benchmarks](https://github.com/erikbern/ann-benchmarks) | Nothing | Many sets | Many libraries | The vectors change | Read |
 | [VectorDBBench, streaming case](https://github.com/zilliztech/VectorDBBench) | Adds | Many sets | Mostly databases and services | Deletes and updates, libraries only | Read |
 | [CANDY](https://arxiv.org/abs/2406.19651) | Adds | 60K to 5M, 100 to 4,208 | Algorithms in one framework | Deletes and updates | Read |
+| [CANDOR-Bench](https://github.com/CGCL-codes/CANDOR-Bench) (SIGMOD 2026, [doi](https://doi.org/10.1145/3786630)) | Adds, deletes | 79K to 100M, 100 to 768 | 19 algorithms, most of them research code, at 10,000 adds a second on one thread | Published libraries with their default build, updates of a stored row, peak memory, waits behind slow operations, one recall target for all | Read |
 | [sweet-ANN comparison](https://arxiv.org/abs/2612.14076) | Nothing | Up to 1M, 768 | Several of the same libraries at equal recall | The vectors change | Abstract and some passages |
 | [quiver](https://github.com/meryambn/quiver) | Adds, deletes | 100K, 25 and 128 | Four ways to delete, in its own HNSW | Many libraries, 768 dimensions, 1M | README |
 | [VectorProof](https://github.com/gaurangp22/VectorProof) | Adds, deletes | 200K, 128 | USearch and FAISS | More libraries, 768 dimensions, 1M, memory | README |

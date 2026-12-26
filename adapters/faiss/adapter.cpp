@@ -493,8 +493,9 @@ void make_index(bk_index* h, size_t n) {
     case Kind::IVFRaBitQFS:
       ivf = new faiss::IndexIVFRaBitQFastScan(quantizer(nlist), d, nlist, faiss::METRIC_L2, 32, true, (uint8_t)p.rabitq_bits);
       break;
-    // 8-bit codes in IVF lists; with nlist 1 this is an exact scan of the codes with real removal (the reference line "faiss-flat")
-    case Kind::IVFSQ: ivf = new faiss::IndexIVFScalarQuantizer(quantizer(nlist), d, nlist, faiss::ScalarQuantizer::QT_8bit, faiss::METRIC_L2, false); break;
+    // 8-bit codes in IVF lists, of the difference to the list's centroid (FAISS's default); with nlist 1 the codes are of the rows themselves and
+    // this is an exact scan of them with real removal (the reference line "faiss-flat")
+    case Kind::IVFSQ: ivf = new faiss::IndexIVFScalarQuantizer(quantizer(nlist), d, nlist, faiss::ScalarQuantizer::QT_8bit, faiss::METRIC_L2, nlist > 1); break;
     case Kind::HNSWFlat: h->hnsw = new faiss::IndexHNSWFlat(d, (int)p.M, faiss::METRIC_L2); break;
     case Kind::HNSWSQ: h->hnsw = new faiss::IndexHNSWSQ(d, faiss::ScalarQuantizer::QT_8bit, (int)p.M, faiss::METRIC_L2); break;
     case Kind::HNSWRaBitQ: {
@@ -654,7 +655,8 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors)
   train_n = std::min<size_t>(train_n, n);
   auto train_row = [&](size_t i) { return (size_t)((double)i * (double)n / (double)train_n); };
   // a tiny sample is padded to 256 rows by repeating rows, on both paths below
-  const bool minmax = h->prm.kind == Kind::HNSWSQ || h->prm.kind == Kind::IVFSQ, mean = h->prm.kind == Kind::HNSWRaBitQ;
+  // (IVF with more than one list needs the rows themselves, for its k-means)
+  const bool minmax = h->prm.kind == Kind::HNSWSQ || (h->prm.kind == Kind::IVFSQ && h->nlist_used == 1), mean = h->prm.kind == Kind::HNSWRaBitQ;
   if (!h->index->is_trained && (minmax || mean)) {
     // SQ8 keeps only the range of each dimension (RS_minmax) and RaBitQ only the centre, so the same rows are read one at a time and given to
     // train() as two rows (minimum, maximum) or one (mean, summed in float as IndexRaBitQ::train does): no copy of the whole sample

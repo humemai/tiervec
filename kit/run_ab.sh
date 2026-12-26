@@ -208,8 +208,9 @@ case "$OUT" in
         for l in "${LIBS[@]}"; do
             built+=("lib=$l:${ADAPTER[$l]}")
             a="${ADAPTER[$l]}"; dir="$SRC/adapters/$a"; so="$(so_of "$a")"
-            # the conformance check runs with the adapter's defaults, or with adapters/<adapter>/conformance.json
-            params='{}'; [ ! -f "$dir/conformance.json" ] || params="$(cat "$dir/conformance.json")"
+            # the conformance check runs with the adapter's defaults, or with adapters/<adapter>/conformance.json; a second line of the same adapter has
+            # its own file, conformance-<line>.json, because it runs another index or another way to delete
+            params='{}'; for f in "$dir/conformance.json" "$dir/conformance-$l.json"; do [ ! -f "$f" ] || params="$(cat "$f")"; done
             echo "== $l ($a)" >> "$R/build.log"
             if [ "$a" = fake ]; then
                 cc -O2 -fPIC -shared "$SRC/driver/tests/fake_adapter.c" -o "$so" -lm >> "$R/build.log" 2>&1

@@ -36,8 +36,8 @@ No results yet.
 ## How to read the tables
 
 - A cell is the median of the runs that column "runs" counts: three, or five when a library missed a limit in only some of the first three. The [full tables](docs/results.md) add the lowest and the highest run and more measures.
-- Libraries that met every limit come first, then the order is by "search p99 with waits": the slowest 1% of searches during the stream, including the wait behind a write or a clean-up. One thread sends all operations in order, so a search also waits when the write before it does; an application that searches from its own threads can see shorter waits. "Search p99" is the same with nothing else going on.
-- Every library is shown. One that missed a limit, crashed, or ran out of memory is shown with what happened: recall@10 of at least 0.95 at every checkpoint, search p99 in the stream of at most 100 ms, no operation above 1 s, and no deleted row returned.
+- Libraries that met every limit come first, then the order is by "search p99 with waits": the slowest 1% of searches during the stream, including the wait behind a write or a clean-up. One thread sends all operations in order, so a search also waits when the write before it does; an application that searches from its own threads can see shorter waits. "Search p50" and "search p99" are the search call alone during the stream, without that wait.
+- Every library is shown. One that missed a limit, crashed, or ran out of memory is shown with what happened: recall@10 of at least 0.95 at every checkpoint, search p99 with waits of at most 100 ms, no operation above 1 s, and no deleted row returned.
 - Read recall first: the times of a library that lost recall are not comparable.
 - "Peak memory" is the library's own memory without what the test program holds. CPU is the processor time of 1,000 operations.
 - A line marked "reference" is there to compare against and is not a competitor.

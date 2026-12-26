@@ -18,7 +18,7 @@ HEAVY = "lucene jvector svs scann".split()
 
 def row(**over):
     mem = {f"library_peak_{p}": {"total_kib": 1024 * 100} for p in summary.PHASES}
-    op = {"n": 10, "sched_p50_us": 1000, "sched_p99_us": 2000, "sched_max_us": 3000}
+    op = {"n": 10, "p50_us": 700, "p99_us": 1500, "sched_p50_us": 1000, "sched_p99_us": 2000, "sched_max_us": 3000}
     r = {
         "checkpoints": [{"recall": 0.98, "idle_p50_us": 500, "idle_p99_us": 900}],
         "search": op, "add": op, "update": op, "delete": op, "mem": mem, "cpu_s_per_1000_ops": 1.0, "load_s": 5.0,

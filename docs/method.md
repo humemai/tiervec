@@ -4,7 +4,7 @@
 
 Both tests load the collection, replay a seeded stream of operations at 300 operations per second, and score ten or more checkpoints against exact answers computed beforehand. Every library gets the same stream: the same operations on the same rows in the same order. Latency is counted from the moment an operation was due, so a library that falls behind pays for it.
 
-One thread sends the operations in order, one at a time. The second thread is for the library's clean-up, when the library allows it beside other calls. So a write that waits for a clean-up also holds up the searches that are due after it, even in a library whose searches can run beside its clean-up. JVector is the clearest case: only its writes have to wait for `cleanup()`, and its long search waits in the stream come from the writes before them.
+One thread sends the operations in order, one at a time. The second thread is for the library's clean-up, when the library allows it beside other calls. So a write that waits for a clean-up also holds up the searches that are due after it, even in a library whose searches can run beside its clean-up. JVector is the clearest case: only its writes have to wait for `cleanup()`, and its long search waits in the stream come from the writes before them. The tables show the search call alone beside the figure with waits, so the two can be told apart.
 
 | Test | The stream | Collection |
 | --- | --- | --- |
@@ -26,7 +26,8 @@ After the load, the driver tries the values of one effort grid on queries that a
 
 - Recall@10 at every checkpoint, against exact search over the rows that are live at that moment.
 - Search p50 and p99 back to back at the checkpoints, when nothing else runs in the library.
-- Search p99 in the stream, counted from the moment the search was due: it includes the wait behind a slow write or a clean-up. The limit of 100 ms is on this figure.
+- Search p50 and p99 in the stream: the search call alone, while the library also handles writes and its clean-up.
+- Search p99 in the stream with waits, counted from the moment the search was due: it includes the wait behind a slow write or a clean-up. The limit of 100 ms is on this figure.
 - Add and update latency in the stream, counted the same way, and the slowest single operation.
 - CPU seconds per 1,000 operations, and the load time.
 - Memory of the library: the process's memory without what the driver held before the library was opened. The kernel's high-water mark is read for the load and for the stream.
@@ -38,7 +39,7 @@ The vector form of a library follows one rule. A library starts with its 8-bit f
 
 ## Limits a library has to meet
 
-Recall@10 of at least 0.95 at every checkpoint, search p99 in the stream of at most 100 ms, no operation above 1 s, the stream finished, and no deleted row returned. A library that misses one is still shown.
+Recall@10 of at least 0.95 at every checkpoint, search p99 with waits of at most 100 ms, no operation above 1 s, the stream finished, and no deleted row returned. A library that misses one is still shown.
 
 ## Repeats
 

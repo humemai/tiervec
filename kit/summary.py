@@ -2,7 +2,7 @@
 
 One table for each size and test, twice: a short one with medians, and a full one where a cell is the median of the counted runs with the lowest and highest.
 Every library is shown: one that missed a limit, crashed, or ran out of memory is shown with what happened. Libraries that met every limit come first, then by
-the search p99 in the stream; a reference line is last. With --into, the text between <!-- table:<size>-<test> --> (short) or <!-- full:<size>-<test> -->
+the search p99 with waits; a reference line is last. With --into, the text between <!-- table:<size>-<test> --> (short) or <!-- full:<size>-<test> -->
 (full) and <!-- /table --> of that file is replaced. Several folders are read as one; a label with a counted run in two of them is an error. Below the tables:
 which runs are still due (3 runs each, 5 when a limit is missed in some of them and met in others).
 """
@@ -22,6 +22,11 @@ PHASES = ("load", "save", "stream", "end")  # not the effort sweep, which is the
 
 def ms(kind, q):
     return lambda r: r[kind][f"sched_{q}_us"] / 1000 if r[kind]["n"] else None
+
+
+def call(kind, q):
+    """The call alone, without the wait behind the operation before it."""
+    return lambda r: r[kind][f"{q}_us"] / 1000 if r[kind]["n"] else None
 
 
 def idle(q):
@@ -45,8 +50,10 @@ COLUMNS = [
     ("recall@10, mean", lambda r: mean(c["recall"] for c in r["checkpoints"]), 4, None),
     ("recall@10, lowest", lambda r: min(c["recall"] for c in r["checkpoints"]), 4, "lowest recall@10"),
     ("recall@10, last", lambda r: r["checkpoints"][-1]["recall"], 4, None),
-    ("search p50 (ms)", idle("p50"), 3, "search p50 (ms)"),
-    ("search p99 (ms)", idle("p99"), 3, "search p99 (ms)"),
+    ("search p50 back to back (ms)", idle("p50"), 3, None),
+    ("search p99 back to back (ms)", idle("p99"), 3, None),
+    ("search p50 in the stream (ms)", call("search", "p50"), 3, "search p50 (ms)"),
+    ("search p99 in the stream (ms)", call("search", "p99"), 3, "search p99 (ms)"),
     ("search p99 in the stream, waits included (ms)", STREAM_P99, 1, "search p99 with waits (ms)"),
     ("slowest operation (ms)", slowest, 1, "slowest operation (ms)"),
     ("load time (s)", lambda r: r["load_s"], 1, "load time (s)"),
@@ -67,7 +74,7 @@ def missed(r):
     if r["recall_min"] < 0.95:
         out.append("recall below 0.95")
     if r["search"]["n"] and r["search"]["sched_p99_us"] > 100_000:
-        out.append("search p99 above 100 ms")
+        out.append("search p99 with waits above 100 ms")
     if slowest(r) > 1000:
         out.append("an operation above 1 s")
     if r["aborted_at_op"] or r["ops_done"] < r["ops"]:

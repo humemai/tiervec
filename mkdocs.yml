@@ -6,6 +6,8 @@ docs_dir: _site_src
 site_dir: _site
 theme:
   name: mkdocs
+extra_css:
+  - docs/extra.css
 nav:
   - Overview: index.md
   - Full tables: docs/results.md

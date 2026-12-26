@@ -1,0 +1,12 @@
+/* The site: a wide table scrolls in its own box, numbers line up, and the theme's blue is replaced. */
+table { display: block; overflow-x: auto; font-size: .85rem; font-variant-numeric: tabular-nums; }
+table th, table td { padding: .35rem .6rem !important; }
+table th { vertical-align: bottom; min-width: 4.5rem; }
+table td:first-child { max-width: 11rem; }
+table td { white-space: nowrap; }
+table td:nth-child(2), table td:nth-child(4) { white-space: normal; min-width: 9rem; }
+body { background-image: none; font-family: "Schibsted Grotesk", system-ui, sans-serif; }
+.navbar.bg-primary { background: #892122 !important; background-image: none !important; }
+a, .bs-sidebar a, .bs-sidebar .nav-link, .bs-sidebar .nav-link.active { color: #892122; }
+.bs-sidebar .nav-link.active, .bs-sidebar .nav-link:hover { border-color: #892122 !important; }
+@media (min-width: 87.5rem) { body > .container { max-width: 84rem; } }

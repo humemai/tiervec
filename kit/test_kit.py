@@ -58,6 +58,13 @@ def test_missed_limits_and_events_are_shown(tmp_path):
     assert due[0] == "a-100k-write-r2 a-100k-write-r3"
 
 
+def test_vectors_left_with_the_test_program_are_counted():
+    marks = [{"recall": 1.0}, *({"recall": 1.0, "adapter_stats": {"borrowed_bytes": x << 20}} for x in (30, 50, 40))]
+    r = row(checkpoints=marks)
+    assert summary.peak("load")(r) == 130 and summary.peak(*summary.PHASES)(r) == 150
+    assert summary.peak("load")(row()) == 100
+
+
 def test_only_a_limit_missed_in_some_runs_asks_for_five(tmp_path):
     for i, (load, recall) in enumerate(((5.0, 0.98), (5.0, 0.98), (6.0, 0.94)), 1):
         run(tmp_path, f"a-1m-aging-r{i}", row(load_s=load))

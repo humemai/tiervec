@@ -12,7 +12,7 @@ The version pins are in each adapter's `PIN` file or `Cargo.toml`. Settings and 
 | Lucene | 10.6.1 | 8-bit scalar | New documents, visible after a refresh | Library's update by id | Marked | Segment merges |
 | NGT | 2.9.3 | 16-bit floats | Library's insert | Remove and add | Library's remove with repair | None needed |
 | Qdrant Edge | 0.10.0 | TurboQuant 8-bit | Appendable segment | New version of the point | Marked | Library's optimizer |
-| RaBitQ-Library | 0.10.1 | 8-bit RaBitQ codes | Library's add | Mark dead and add | Marked | Adapter rebuilds at a tenth dead |
+| RaBitQ-Library | 0.10.1 | 8-bit RaBitQ codes | Library's add | Mark dead and add | Marked | Adapter rebuilds at a tenth dead, from the original vectors |
 | ScaNN | commit `b58316b` | bfloat16 reorder over 4-bit hashing | Library's upsert | Library's upsert | Library's delete | None |
 | SVS | 0.5.1 | 16-bit floats (the library's concurrent index) | Library's add | Remove and add | Marked | Library's consolidate |
 | USearch | 2.26.6 | 16-bit floats | Library's add | Remove and add | Library's remove | None |
@@ -35,6 +35,14 @@ These libraries did not reach .97 in their 8-bit form, at any search effort:
 | SVS | .947 | 16-bit floats |
 | NGT | .922 | 16-bit floats |
 | USearch | .861 | 16-bit floats |
+
+## Reading the memory figures
+
+"Peak memory" is what the process needed at its highest point, which is what an application has to have free. The full tables also give the memory at the end, after the C allocator has returned what was already freed. Three cases need a word:
+
+- **SVS** takes memory in large blocks by default. At 100,000 vectors the blocks are mostly empty, so look at 1,000,000 vectors for its cost per vector.
+- **RaBitQ-Library** stores its codes only, and the rebuild reads the original vectors from the test program. They are added to its figure.
+- **Lucene and JVector** show the heap they were given more than what they hold.
 
 ## Not in the test, and why
 

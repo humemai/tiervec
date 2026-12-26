@@ -35,8 +35,22 @@ def idle(q):
 
 
 def peak(*phases):
-    """MiB of the library's own memory at its peak in these phases."""
-    return lambda r: max(r["mem"][f"library_peak_{p}"]["total_kib"] for p in phases) / 1024
+    """MiB of the library's own memory at its peak in these phases, with the vectors it leaves with the test program and still needs ("borrowed_bytes")."""
+
+    def mib(r):
+        kept = [(c.get("adapter_stats") or {}).get("borrowed_bytes") or 0 for c in r["checkpoints"]]
+        first = next((x for x in kept if x), 0)  # after the load; the stream has its own peak
+        held = {p: first if p == "load" else max(kept) for p in phases}
+        return max(r["mem"][f"library_peak_{p}"]["total_kib"] / 1024 + held[p] / 1048576 for p in phases)
+
+    return mib
+
+
+def at_end(r):
+    """MiB at the end of the stream after malloc_trim: what the library holds, without freed memory that the C allocator had kept."""
+    held = (r["checkpoints"][-1].get("adapter_stats") or {}).get("borrowed_bytes") or 0
+    end = r["mem"].get("library_end_trimmed")
+    return end["total_kib"] / 1024 + held / 1048576 if end else None
 
 
 def slowest(r):
@@ -60,6 +74,7 @@ COLUMNS = [
     ("peak memory in use (MiB)", peak(*PHASES), 0, "peak memory (MiB)"),
     ("peak of the first load (MiB)", peak("load"), 0, None),
     ("peak during the stream, any rebuild included (MiB)", peak("stream", "end"), 0, None),
+    ("memory at the end, freed memory returned (MiB)", at_end, 0, None),
     ("add p50 (ms)", ms("add", "p50"), 3, "add p50 (ms)"),
     ("update p50 (ms)", ms("update", "p50"), 3, "update p50 (ms)"),
     ("CPU s per 1,000 operations", lambda r: r["cpu_s_per_1000_ops"], 3, "CPU s per 1,000 operations"),

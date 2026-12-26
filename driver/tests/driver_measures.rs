@@ -281,8 +281,8 @@ fn memory_the_late_probe_and_the_borrowed_vectors() {
     );
     let r = run(&d, &so, &params);
     let lib = &r["mem"]["library_peak_stream"];
-    assert!(f(&lib["file_kib"]) >= 64.0 * 1024.0, "{lib}");
-    assert!(f(&lib["total_kib"]) >= 64.0 * 1024.0, "{lib}");
+    assert!(f(&lib["file_kib"]) >= 63.0 * 1024.0, "{lib}");
+    assert!(f(&lib["total_kib"]) >= 63.0 * 1024.0, "{lib}");
     assert!(
         f(&r["mem"]["library_peak_load"]["total_kib"]) < 100.0 * 1024.0,
         "{}",
@@ -376,7 +376,8 @@ fn short_peaks_idle_polls_and_no_files() {
         r#"{"search_us":300,"spike_mib":50,"idle_poll_us":200}"#,
     );
     let load = &r["mem"]["library_peak_load"];
-    assert!(f(&load["total_kib"]) >= 50.0 * 1024.0, "{load}");
+    // 1 MiB of room: the kernel keeps the resident size in counters of each CPU and sums them late, so it is off by up to a few hundred KiB
+    assert!(f(&load["total_kib"]) >= 49.0 * 1024.0, "{load}");
     for (phase, over) in r["mem"]["sampled_over_hwm_kib"].as_object().unwrap() {
         assert!(f(over) <= 8192.0, "{phase}: {}", r["mem"]);
     }

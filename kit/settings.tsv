@@ -15,8 +15,10 @@ ngt	ngt	{"object":"f16","edges":10,"epsilon_build":0.1}	grid=1.0:1.02:1.05:1.08:
 # https://github.com/google-research/google-research/blob/b58316bfe718ba898b4a6f332624186b17140061/scann/docs/algorithms.md (partition, score, reorder) 8-bit: best recall@10 after the load .959, so 16 bit.
 scann	scann	{"reorder":"bfloat16"}	grid=1:2:4:8:12:16:24:32:48:64:96:128:192:256:384:512:768:1024:2048:5000
 # https://github.com/apache/lucene/blob/releases/lucene/10.6.1/lucene/core/src/java/org/apache/lucene/codecs/lucene99/Lucene99HnswVectorsFormat.java (DEFAULT_MAX_CONN, DEFAULT_BEAM_WIDTH)
-# "refresh":"search": the reader is refreshed before the first search after a write, not after every write; a search sees the same rows. The last three are IndexWriterConfig's defaults.
-lucene	lucene	{"format":"sq","encoding":"UNSIGNED_BYTE","M":16,"beam_width":100,"rescore":false,"heap_mb":HEAP_MB,"refresh":"search","full_flush_merge_wait_ms":500,"merge_threads":1,"ram_buffer_mb":16}	heap=1024:4096
+# Lucene shows a write only after a refresh, and its documentation advises a timer, which cannot show a write to the next search. So there are two lines. "lucene" refreshes after every write, never
+# lets a refresh wait for a merge, and has 2 merge threads and a buffer of 256 MB. "lucene-defaults" refreshes before the first search after a write and keeps the defaults of IndexWriterConfig.
+lucene	lucene	{"format":"sq","encoding":"UNSIGNED_BYTE","M":16,"beam_width":100,"rescore":false,"heap_mb":HEAP_MB}	heap=1024:4096
+lucene-defaults	lucene	{"format":"sq","encoding":"UNSIGNED_BYTE","M":16,"beam_width":100,"rescore":false,"heap_mb":HEAP_MB,"refresh":"search","full_flush_merge_wait_ms":500,"merge_threads":1,"ram_buffer_mb":16}	heap=1024:4096
 # https://github.com/facebookresearch/faiss/blob/44f29b1cbd60a48af764a37d2eacf3fbe3bd004f/faiss/impl/HNSW.h (M 32, efConstruction 40)
 faiss	faiss	{"index":"hnswsq","M":32,"ef_construction":40,"rerank_k":0,"rebuild_dead_frac":0.1}
 # https://github.com/facebookresearch/faiss/wiki/Guidelines-to-choose-an-index (IVF with 4 to 16 times sqrt(n) lists; the library has no default: the power of two nearest to 4 times sqrt(n)). FAISS's HNSW cannot delete, its IVF can, so both are here.

@@ -65,6 +65,7 @@ def slowest(r):
 
 
 STREAM_P99 = ms("search", "p99")
+FROM_DISK = 0.001  # a tenth of what decides a p99
 
 # (title, figure of one run, digits, title in the short table or None)
 COLUMNS = [
@@ -134,13 +135,29 @@ def cell(values, digits, ends=True):
     return mid if lo == hi or not ends else f"{mid} ({lo} to {hi})"
 
 
+def read_from_disk(folder):
+    """The share of the searches that took over 2 ms and had to read a page of a mapped file from the disk. The kernel throws such pages out when the
+    machine is short of memory; no run comes near its own memory limit, so it is the neighbors' doing and not the library's."""
+    f = folder / "result.jsonl"
+    lines = f.read_text().splitlines() if f.is_file() else []
+    s = json.loads(lines[-1])["search"] if lines else {}
+    return s.get("over_2ms_with_major_fault", 0) / s["n"] if s.get("n") else 0
+
+
 def counted(folders):
-    """{label: folder of its counted run} over several results folders. A run with a KIT_ANY_ override (a trial outside the limits) is not counted."""
+    """{label: folder of its counted run} over several results folders. Not counted: a run with a KIT_ANY_ override (a trial outside the limits), and one
+    in which more than FROM_DISK of the searches waited for the disk (it is due again)."""
     runs = {}
     for folder in folders:
         for ran in sorted(folder.glob("*/RAN")):
             d = ran.parent
             if (d / "env.txt").is_file() and "KIT_ANY_" in (d / "env.txt").read_text():
+                continue
+            if (share := read_from_disk(d)) > FROM_DISK:
+                print(
+                    f"{d.name}: {share:.2%} of its searches waited for the disk: not counted, move its folder away and run it again",
+                    file=sys.stderr,
+                )
                 continue
             if d.name in runs:
                 sys.exit(f"{d.name} has a counted run in two folders: {runs[d.name]} and {d}")

@@ -161,6 +161,17 @@ def test_runs_of_different_lines_are_not_mixed_and_trials_are_left_out(tmp_path)
     assert "not comparable" not in text and due == ["a-100k-write-r2 a-100k-write-r3"]
 
 
+def test_a_run_whose_searches_waited_for_the_disk_is_due_again(tmp_path):
+    for i, waited in ((1, 1), (2, 2), (3, 0)):
+        run(
+            tmp_path,
+            f"a-100k-write-r{i}",
+            row(search=row()["search"] | {"n": 1000, "over_2ms_with_major_fault": waited}),
+        )
+    _, _, due = summary.table(summary.counted([tmp_path]), ["a"], "100k", "write")
+    assert due == ["a-100k-write-r2"]
+
+
 def test_a_library_passes_only_with_the_very_file_that_was_checked(tmp_path):
     text = (HERE / "run_ab.sh").read_text()
     start = text.index("passed() {")

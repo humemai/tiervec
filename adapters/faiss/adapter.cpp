@@ -28,7 +28,7 @@
 // Threads: bk_build and the graph rebuild in bk_maintain use `threads` OpenMP threads; every other call uses one (OMP_NUM_THREADS of the process is not read).
 // No "search_beside_write": the FAISS wiki ("Threads and asynchronous calls") says "Faiss CPU indices are thread-safe for concurrent searches,
 // and other operations that do not change the index. A multithreaded use of functions that change the index needs to implement mutual
-// exclusion", so `churn-bench beside` holds its lock around the calls.
+// exclusion", so `streaming-bench beside` holds its lock around the calls.
 // BLAS: FAISS needs a BLAS and LAPACK for k-means; build-deps.sh builds OpenBLAS (pinned, OpenMP, no Fortran) next to it and links it dynamically.
 //
 // Settings worth running at 1,000,000 x 768 (params; all other keys default; sources: faiss/IndexIVF*.h, the FAISS wiki "Guidelines to choose an index"

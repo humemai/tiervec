@@ -1,5 +1,5 @@
 [package]
-name = "churn-bench"
+name = "streaming-bench"
 version = "0.0.0"
 edition = "2024"
 rust-version = "1.98"
@@ -11,7 +11,7 @@ description = "The common test driver of the benchmark: one stream, one scorer, 
 [workspace]
 
 [dependencies]
-churn-stream = { path = "stream-common" }
+vector-stream = { path = "stream-common" }
 memmap2 = "0.9.12"
 serde_json = "1.0.149"
 

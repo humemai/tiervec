@@ -31,7 +31,7 @@ cg="/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)"
 [ -z "${KIT_SRC:-}" ] || COMMIT=local # a local tree has its own build and truth folders
 [[ "$COMMIT" == local || "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || refuse "config.env: COMMIT is not set (or set KIT_SRC)" 2
 BUILD="$WORK/build-$COMMIT"; SRC="${KIT_SRC:-$BUILD/src}"
-D="$BUILD/target/churn-bench/release/churn-bench"
+D="$BUILD/target/streaming-bench/release/streaming-bench"
 # the exact answers are named after the sources that decide their bytes (written by build), so a new commit that changes only adapters keeps them
 TRUTHS="$WORK/truth-$(cat "$BUILD/truth-key" 2> /dev/null || echo unbuilt)"
 
@@ -203,7 +203,7 @@ case "$OUT" in
         (cd "$SRC/driver" && cat src/truth.rs stream-common/src/{aging,data,filter,lib}.rs) | sha256sum | cut -c1-16 > "$BUILD/truth-key"
         # only its own libraries: another copy of the kit may have built others here
         for l in "${LIBS[@]}"; do rm -f "${BUILD:?}/passed/$l"; done
-        (cd "$SRC/driver" && CARGO_TARGET_DIR="$BUILD/target/churn-bench" cargo build --release --locked) >> "$R/build.log" 2>&1 || { tail -n 30 "$R/build.log"; fail "build of the driver"; }
+        (cd "$SRC/driver" && CARGO_TARGET_DIR="$BUILD/target/streaming-bench" cargo build --release --locked) >> "$R/build.log" 2>&1 || { tail -n 30 "$R/build.log"; fail "build of the driver"; }
         bad=(); built=(); : > "$R/cpu.txt"
         for l in "${LIBS[@]}"; do
             built+=("lib=$l:${ADAPTER[$l]}")

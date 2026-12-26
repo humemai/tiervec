@@ -233,7 +233,12 @@ impl Lance {
         let params = if s.flat {
             VectorIndexParams::ivf_hnsw(self.metric(), ivf, hnsw)
         } else {
-            VectorIndexParams::with_ivf_hnsw_sq_params(self.metric(), ivf, hnsw, SQBuildParams::default())
+            VectorIndexParams::with_ivf_hnsw_sq_params(
+                self.metric(),
+                ivf,
+                hnsw,
+                SQBuildParams::default(),
+            )
         };
         self.rt.block_on(async {
             ds.create_index(

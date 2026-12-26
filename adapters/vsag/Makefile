@@ -1,6 +1,6 @@
 # vsag adapter for the benchmark. Run fetch.sh and build-deps.sh first (they put vsag and its build under VSAG_ROOT, no root needed); `make`
 # then builds build/libbk_vsag.so. The directory of libvsag.so goes into the rpath, so the adapter loads without LD_LIBRARY_PATH.
-VSAG_ROOT ?= $(HOME)/build-scratch/churn-bench-third/vsag-adapter
+VSAG_ROOT ?= $(HOME)/build-scratch/streaming-bench-third/vsag-adapter
 include PIN
 CXX ?= g++
 # the same level for every candidate; ARM keeps the default

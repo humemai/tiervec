@@ -2,16 +2,16 @@
 
 ## The two tests
 
-Both tests load the collection, replay a seeded stream of operations at 300 operations per second, and score ten or more checkpoints against exact answers computed beforehand. Every library gets the same stream: the same operations on the same rows in the same order. Latency is counted from the moment an operation was due, so a library that falls behind pays for it.
+The two tests are separate runs, each from a fresh load, because they ask different things: whether a library keeps up while its collection grows under many writes, and whether it stays good when its rows have been replaced many times. Both load the collection, replay a seeded stream of operations at 300 operations per second, and score ten or more checkpoints against exact answers computed beforehand. Every library gets the same stream: the same operations on the same rows in the same order. Latency is counted from the moment an operation was due, so a library that falls behind pays for it.
 
 One thread sends the operations in order, one at a time. The second thread is for the library's clean-up, when the library allows it beside other calls. So a write that waits for a clean-up also holds up the searches that are due after it, even in a library whose searches can run beside its clean-up. JVector is the clearest case: only its writes have to wait for `cleanup()`, and its long search waits in the stream come from the writes before them. The tables show the search call alone beside the figure with waits, so the two can be told apart.
 
 | Test | The stream | Collection |
 | --- | --- | --- |
-| Write | Mostly adds, updates, and deletes, with 1 search for every 8 writes. It ends when a quarter of the stored rows are dead. | Grows and shrinks |
-| Aging | About 20% searches. Every add is followed by the delete of the oldest row, 10% of the writes are updates of a random row, and halfway the oldest tenth is deleted back to back. New rows arrive in clusters that drift. | Constant size |
+| Write-heavy (`write` in the files) | Mostly adds, updates, and deletes, with 1 search for every 8 writes. It ends when a quarter of the stored rows are dead. | Grows and shrinks |
+| Sliding window (`aging` in the files) | About 20% searches. Every add is followed by the delete of the oldest row, 10% of the writes are updates of a random row, and halfway the oldest tenth is deleted back to back. New rows arrive in clusters that drift. | Constant size |
 
-| Aging test | Operations | Adds | Updates | Rows added, as a share of the collection |
+| Sliding window | Operations | Adds | Updates | Rows added, as a share of the collection |
 | --- | --- | --- | --- | --- |
 | 100,000 vectors | 810,000 | 306,774 | 34,059 | 3.07 |
 | 1,000,000 vectors | 1,500,000 | 568,287 | 63,323 | 0.57 |
@@ -71,4 +71,4 @@ systemd-run --user --scope -p CPUQuota=200% -p MemoryMax=8G -p MemorySwapMax=0 e
 OUT=summary bash run_ab.sh
 ```
 
-A timed run refuses to start unless its control group limits it to 2 CPUs and to the memory of its size and test, with no swap (`memory.swap.max` of 0 on a machine that has swap). On a processor with performance and efficiency cores, write runs go on the first kind and aging runs on the second (`AllowedCPUs=` of systemd, or empty `CORE_write` and `CORE_aging` in the config to switch the check off).
+A timed run refuses to start unless its control group limits it to 2 CPUs and to the memory of its size and test, with no swap (`memory.swap.max` of 0 on a machine that has swap). On a processor with performance and efficiency cores, write-heavy runs go on the first kind and sliding-window runs on the second (`AllowedCPUs=` of systemd, or empty `CORE_write` and `CORE_aging` in the config to switch the check off).

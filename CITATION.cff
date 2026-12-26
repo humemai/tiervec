@@ -1,5 +1,5 @@
 cff-version: 1.2.0
-title: "vector-churn-bench: embeddable vector search libraries while their vectors change"
+title: "streaming-vector-bench: embeddable vector search libraries while their vectors change"
 message: If you use this benchmark, please cite it using this file and name the commit that you used.
 type: software
 authors:

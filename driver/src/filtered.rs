@@ -1,5 +1,5 @@
 //! `filtered`: search with a filter. The stream of `run`, with every row owned by one user and every search asking
-//! for the ten nearest rows of one user (`churn_stream::filter`: who owns what, and the exact answers, from `gen --layout`). The sizes of
+//! for the ten nearest rows of one user (`vector_stream::filter`: who owns what, and the exact answers, from `gen --layout`). The sizes of
 //! user (0.1, 1, 10 and 50 percent of the rows) take turns, and each gets its own search effort, chosen by the rule of `run`.
 //!
 //! An adapter with `bk_search_filtered` uses its library's own filter. Without it, or with `--filter post`, the driver asks `bk_search` for
@@ -10,20 +10,20 @@ use crate::callstats;
 use crate::driver::{MaintThread, Pool, as_json, metric_code, scored_ids};
 use crate::ffi::{Adapter, Index};
 use crate::memstat::{self, Sampler};
-use churn_stream::Res;
-use churn_stream::data::{Bin, K, NCK, Op, Workload, check_ops, read_queries};
-use churn_stream::filter::{
-    Answers, FilterSpec, SIZES, Spread, exact_filtered, read_truth_filter, size_of_tag, user_of,
-    users_of,
-};
-use churn_stream::pace::Pacer;
-use churn_stream::score::{Lat, choose_effort, meets_limits, pct};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
+use vector_stream::Res;
+use vector_stream::data::{Bin, K, NCK, Op, Workload, check_ops, read_queries};
+use vector_stream::filter::{
+    Answers, FilterSpec, SIZES, Spread, exact_filtered, read_truth_filter, size_of_tag, user_of,
+    users_of,
+};
+use vector_stream::pace::Pacer;
+use vector_stream::score::{Lat, choose_effort, meets_limits, pct};
 
 /// Efforts tried after an adapter's own grid, the same for every library: a selective filter can need a much wider search than an
 /// unfiltered one, and what that costs shows as latency. The steps are as fine as those of the adapters' grids, which end between 640 and 2048,

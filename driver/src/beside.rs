@@ -21,16 +21,16 @@ use crate::driver::{self, MaintThread, Pool, as_json, scored_ids};
 use crate::ffi::{Adapter, Caps, Index};
 use crate::memstat::{self, Sampler};
 use crate::truth;
-use churn_stream::Res;
-use churn_stream::data::{Bin, K, Op, Workload, exact, read_queries};
-use churn_stream::pace::Pacer;
-use churn_stream::score::{Lat, meets_limits, pct};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
+use vector_stream::Res;
+use vector_stream::data::{Bin, K, Op, Workload, exact, read_queries};
+use vector_stream::pace::Pacer;
+use vector_stream::score::{Lat, meets_limits, pct};
 
 /// What the driver holds around the calls of one handle when the adapter may not be called from two threads at once: a reader-writer
 /// lock, searches as readers and writes as writers, as a database would do it. An adapter that claims "search_beside_write" gets no lock,

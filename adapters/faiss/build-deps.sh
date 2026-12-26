@@ -4,7 +4,7 @@
 # Run fetch.sh first. JOBS (default 4) bounds the build jobs.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-ROOT="${FAISS_ROOT:-$HOME/build-scratch/churn-bench-third/faiss-adapter}"
+ROOT="${FAISS_ROOT:-$HOME/build-scratch/streaming-bench-third/faiss-adapter}"
 JOBS="${JOBS:-4}"
 source "$HERE/PIN"
 for n in faiss:"$FAISS_COMMIT" openblas:"$OPENBLAS_COMMIT"; do

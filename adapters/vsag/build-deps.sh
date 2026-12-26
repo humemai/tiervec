@@ -4,7 +4,7 @@
 # Intel MKL and libaio are off (neither is needed for the in-memory index). Run fetch.sh first. JOBS (default 4) bounds the build jobs.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-ROOT="${VSAG_ROOT:-$HOME/build-scratch/churn-bench-third/vsag-adapter}"
+ROOT="${VSAG_ROOT:-$HOME/build-scratch/streaming-bench-third/vsag-adapter}"
 JOBS="${JOBS:-4}"
 source "$HERE/PIN"
 test "$(git -C "$ROOT/vsag" rev-parse HEAD)" = "$VSAG_COMMIT" || { echo "vsag is not at its pinned commit: run fetch.sh" >&2; exit 1; }

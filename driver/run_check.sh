@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # The smallest end-to-end check of the driver: the write stream at 100,000 vectors for a short run (20,000 operations, 100 s), for each adapter
 # and both mixes. The numbers prove that the program works, not that a candidate is fast: run it where nothing else runs before you read them.
-#   POOL=<wikipedia_base_prefix1M.bin> QUERIES=<wikipedia_query.bin> WORK=<scratch dir> OUT=<results.jsonl> DRIVER=<churn-bench binary> \
+#   POOL=<wikipedia_base_prefix1M.bin> QUERIES=<wikipedia_query.bin> WORK=<scratch dir> OUT=<results.jsonl> DRIVER=<streaming-bench binary> \
 #   ADAPTERS="path/libbk_a.so path/libbk_b.so" [N=100000 OPS=20000 MIXES="write read" METRIC=cos THREADS=3 CPUS=0-3 WRAP="nice -n 10"] bash run_check.sh
 # The aging workload is its own, smaller check (10,000 rows, 40,000 operations at 300 per second, a 6,000-operation wait after the burst):
 #   MIXES=aging [AGING_N=10000 AGING_OPS=40000 AGING_SETTLE_OPS=6000] ... bash run_check.sh
-# It first makes the derived pool file of that stream (`churn-bench aging-pool`), then `gen` and `run` as for the other mixes. The full workload
+# It first makes the derived pool file of that stream (`streaming-bench aging-pool`), then `gen` and `run` as for the other mixes. The full workload
 # (100,000 rows, 810,000 operations, an 18,000-operation wait) is the same command with AGING_N, AGING_OPS and AGING_SETTLE_OPS set.
 set -euo pipefail
 : "${POOL:?}" "${QUERIES:?}" "${WORK:?}" "${OUT:?}" "${DRIVER:?}" "${ADAPTERS:?}"

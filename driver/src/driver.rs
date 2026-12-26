@@ -7,12 +7,6 @@ use crate::ffi::{Adapter, Index};
 use crate::maint::Maint;
 use crate::memstat::{self, DiskIo, Now, Sampler, ThreadClock};
 use crate::truth::{self, Ranges};
-use churn_stream::Res;
-use churn_stream::aging::{Aging, AgingSpec, slope};
-use churn_stream::data::{Bin, K, Op, Workload, read_queries};
-use churn_stream::pace::Pacer;
-use churn_stream::proc::{cpu_s, status};
-use churn_stream::score::{Lat, NEAR_BEST, RECALL_LIMIT, choose_effort, meets_limits, pct, recall};
 use memmap2::Mmap;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
@@ -22,6 +16,14 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
+use vector_stream::Res;
+use vector_stream::aging::{Aging, AgingSpec, slope};
+use vector_stream::data::{Bin, K, Op, Workload, read_queries};
+use vector_stream::pace::Pacer;
+use vector_stream::proc::{cpu_s, status};
+use vector_stream::score::{
+    Lat, NEAR_BEST, RECALL_LIMIT, choose_effort, meets_limits, pct, recall,
+};
 
 pub const PIN: &str = env!("CARGO_PKG_VERSION");
 

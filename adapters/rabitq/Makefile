@@ -1,6 +1,6 @@
 # RaBitQ-Library adapter for the benchmark. Run fetch.sh first; `make` then builds the library (its own CMake, static, Release,
 # with native optimization off and -march=x86-64-v3 on x86-64; its AVX2 and AVX-512 kernels are chosen at run time) and build/libbk_rabitq.so. Needs g++, cmake or uvx, and OpenMP.
-RABITQ_ROOT ?= $(HOME)/build-scratch/churn-bench-third/rabitq
+RABITQ_ROOT ?= $(HOME)/build-scratch/streaming-bench-third/rabitq
 include PIN
 CXX ?= g++
 # the same level for every candidate; ARM keeps the default

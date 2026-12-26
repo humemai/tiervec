@@ -49,8 +49,8 @@ fn vectors_of(path: &Path, n: usize, seed: u64, dim: usize) {
     }
 }
 
-fn churn_bench(args: &[&str]) {
-    let out = Command::new(env!("CARGO_BIN_EXE_churn-bench"))
+fn streaming_bench(args: &[&str]) {
+    let out = Command::new(env!("CARGO_BIN_EXE_streaming-bench"))
         .args(args)
         .output()
         .unwrap();
@@ -81,8 +81,8 @@ fn run(d: &Path, so: &str, params: &str) -> Value {
         "--tune-queries",
         "50",
     ];
-    churn_bench(&[&["gen"], &same[..], &["--out", &truth]].concat());
-    churn_bench(
+    streaming_bench(&[&["gen"], &same[..], &["--out", &truth]].concat());
+    streaming_bench(
         &[
             &["run"],
             &same[..],
@@ -222,7 +222,7 @@ fn a_page_fault_of_the_pool_is_not_the_librarys_time() {
         "--tune-queries",
         "10",
     ];
-    churn_bench(&[&["gen"], &same[..], &["--out", &truth]].concat());
+    streaming_bench(&[&["gen"], &same[..], &["--out", &truth]].concat());
     drop_pages(&pool);
     // the initial rows are read back in, as a sequential read of the file leaves them, so that the build does not read ahead into the rows
     // that the stream adds
@@ -234,7 +234,7 @@ fn a_page_fault_of_the_pool_is_not_the_librarys_time() {
             .read_exact(&mut first)
             .unwrap();
     }
-    churn_bench(
+    streaming_bench(
         &[
             &["run"],
             &same[..],

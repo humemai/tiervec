@@ -202,7 +202,7 @@ fn parse_params(text: &str) -> R<Params> {
             },
             |x| x as usize,
         ),
-        rerank_f16: rerank.unwrap_or(true),
+        rerank_f16: repr != "full" && rerank.unwrap_or(true), // the full form ranks by the stored vectors
         pq_chunks: num(o, "pq_chunks")?.map_or(96, |x| x as usize),
         degree: num(o, "R")?.map_or(64, |x| x as usize),
         max_degree: num(o, "max_degree")?.map(|x| x as usize),
@@ -308,9 +308,19 @@ unsafe fn vec_of<'a>(p: *const f32, dim: usize) -> R<&'a [f32]> {
     Ok(v)
 }
 
+/// A component above the largest float16 would be stored as infinity (cosine rows have unit length, so they always fit).
+fn in_range(ix: &bk_index, v: &[f32]) -> R<()> {
+    let limited = !ix.cosine && ix.params.repr == "full" && ix.params.bits == 16;
+    if limited && v.iter().any(|x| x.abs() > f16::MAX.to_f32()) {
+        return arg("a component is too large for float16");
+    }
+    Ok(())
+}
+
 /// The vector the library sees: as given for L2, unit length for cosine (zero vector: BK_E_ARG).
 fn prepared<'a>(ix: &bk_index, v: &'a [f32], buf: &'a mut Vec<f32>) -> R<&'a [f32]> {
     if !ix.cosine {
+        in_range(ix, v)?;
         return Ok(v);
     }
     let n = v
@@ -654,6 +664,7 @@ unsafe fn build_rows(
         if vs.iter().any(|x| !x.is_finite()) {
             return arg("a vector has a non-finite component");
         }
+        in_range(ix, vs)?;
         // every row, not only the sampled ones: a zero row found by a worker would end as BK_E_INTERNAL
         if ix.cosine && vs.chunks_exact(ix.dim).any(|r| r.iter().all(|x| *x == 0.0)) {
             return arg("a zero vector under cosine");

@@ -40,7 +40,7 @@ No results yet.
 - Read recall first: the times of a library that lost recall are not comparable.
 - "Peak memory in use" is the library's own memory without what the test program holds. "Rows not found" counts new rows that a search for their own vector did not return.
 - A line marked "reference" is there to compare against and is not a competitor.
-- The runs shared one machine with other runs. Read small differences as equal.
+- Several runs went side by side on one machine, never more than its cores allow. Read small differences as equal.
 
 ## Libraries
 

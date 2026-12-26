@@ -44,7 +44,7 @@ Three runs of every library and test. If search p50, add p50, update p50, load t
 
 ## When a run does not count
 
-A run is repeated, not counted, when it was stopped from outside, the disk failed, rows of the data left memory during the run, or the processor was slowed by heat for more than 5% of the measured time (the tables show the share when it is above 1%). A crash of the library, a kill by the memory limit, and a returned deleted row are the library's results and are counted.
+A run is repeated, not counted, when it was stopped from outside, the disk failed, rows of the data left memory during the run, more runs went at the same time than the cores of their kind allow, or the processor was slowed by heat for more than 5% of the measured time (the tables show the share when it is above 1%). A crash of the library, a kill by the memory limit, and a returned deleted row are the library's results and are counted.
 
 ## Running it
 

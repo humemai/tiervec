@@ -20,6 +20,8 @@ The version pins are in each adapter's `PIN` file or `Cargo.toml`. Settings and 
 | zvec | 0.9.0 | 16-bit floats | Library's upsert | Library's upsert | Delete by id | `optimize()` at a tenth dead, beside searches and writes |
 | FAISS exact scan (reference) | 1.16.1 | 8-bit scalar | Library's add | Remove and add | Library's remove | None |
 
+DiskANN3's in-memory index has no save and load, so its disk cell in the tables says "none": there is nothing to measure.
+
 The rule for the vector form: a library starts with its 8-bit form. If no search effort reaches recall .97 right after the load, it takes its next wider form (16 bit, then 32 bit). Build values stay the library's defaults. What happens to recall while the vectors change is the result, and nothing is tuned for it.
 
 These libraries did not reach .97 in their 8-bit form, at any search effort:

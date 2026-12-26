@@ -201,11 +201,12 @@ case "$OUT" in
         fi
         mkdir -p "$BUILD/target" "$BUILD/fake" "$BUILD/passed" "$WORK/third"; : > "$R/build.log"
         (cd "$SRC/driver" && cat src/truth.rs stream-common/src/{aging,data,filter,lib}.rs) | sha256sum | cut -c1-16 > "$BUILD/truth-key"
+        # only its own libraries: another copy of the kit may have built others here
+        for l in "${LIBS[@]}"; do rm -f "${BUILD:?}/passed/$l"; done
         (cd "$SRC/driver" && CARGO_TARGET_DIR="$BUILD/target/churn-bench" cargo build --release --locked) >> "$R/build.log" 2>&1 || { tail -n 30 "$R/build.log"; fail "build of the driver"; }
         bad=(); built=(); : > "$R/cpu.txt"
         for l in "${LIBS[@]}"; do
             built+=("lib=$l:${ADAPTER[$l]}")
-            rm -f "${BUILD:?}/passed/$l" # only its own: another copy of the kit may have built other libraries here
             a="${ADAPTER[$l]}"; dir="$SRC/adapters/$a"; so="$(so_of "$a")"
             # the conformance check runs with the adapter's defaults, or with adapters/<adapter>/conformance.json
             params='{}'; [ ! -f "$dir/conformance.json" ] || params="$(cat "$dir/conformance.json")"

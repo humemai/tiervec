@@ -2,9 +2,9 @@
 
     uv run --no-project python -I order.py --heavy "a b" --cpu 2 --claims 100k-write:8:p,... <library>...
 
-A round of a test is every library once. Start the runs in this order, as many at a time as the machine has cores and memory for. At 1m a round has two halves, with
-the libraries that need the most memory spread over both. The order turns from round to round, and so does the half that starts first. Runs at the same time
-share the machine.
+A round of a test is every library once. Start the runs in this order, never more at a time than the cores of their kind divided by --cpu, and
+only as many as memory allows: runs that share cores get slower searches. At 1m a round has two halves, with the libraries that need the most memory spread
+over both. The order turns from round to round, and so does the half that starts first.
 """
 
 import argparse
@@ -46,7 +46,7 @@ def main():
         test, mem, core = claim.split(":")
         size, mix = test.split("-")
         print(
-            f"\n{test}: each run {a.cpu} cpus, {mem} GiB, core kind {core or 'any'}. Start them in this order, as many at a time as fit; they share the machine."
+            f"\n{test}: each run {a.cpu} cpus, {mem} GiB, core kind {core or 'any'}. Start them in this order, at most (cores of that kind / {a.cpu}) at a time."
         )
         for r, groups in enumerate(rounds(a.libraries, a.heavy.split(), size), 1):
             for half, group in enumerate(groups, 1):

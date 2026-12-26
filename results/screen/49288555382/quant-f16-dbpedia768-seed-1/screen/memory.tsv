@@ -1,8 +1,0 @@
-item	diskBytesPerVector	heapBytesPerVector
-full.f32	3072.00	3061.84
-full.f16	1536.00	1593.84
-full.bf16	1536.00	1593.84
-sq8 codes, base and delta	776.00	-
-sq8 codes + full.f32	3848.00	-
-sq8 codes + full.f16	2312.00	-
-sq8 codes + full.bf16	2312.00	-

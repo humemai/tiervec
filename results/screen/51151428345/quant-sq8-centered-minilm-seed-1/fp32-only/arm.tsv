@@ -1,2 +1,0 @@
-arm	rows	dim	seed	buildSeconds	constructionReadBytesPerVector	heapAfterBuild	heapPeakDuringBuild	name	arch	kernel	cpu
-fp32-only	100000	384	1	48.10	1536.0	80650240	622125056	minilm	x86_64	avx2-fma	AMD EPYC 9V45 96-Core Processor

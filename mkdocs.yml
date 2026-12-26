@@ -1,139 +1,24 @@
-site_name: tiervec
-site_url: https://docs.humem.ai/tiervec/
-site_description: Documentation for tiervec, a tiered vector index for agent-memory databases, in Rust (experimental)
-site_author: HumemAI
-repo_url: https://github.com/humemai/tiervec
-repo_name: humemai/tiervec
-edit_uri: edit/main/docs/
-
-copyright: Copyright &copy; 2026 HumemAI
-
+# The documentation site: README.md and docs/*.md, built by .github/workflows/docs.yml. The repository's name appears in URLs here only.
+site_name: vector-churn-bench
+site_url: https://humemai.github.io/vector-churn-bench/
+repo_url: https://github.com/humemai/vector-churn-bench
+docs_dir: _site_src
+site_dir: _site
 theme:
-  name: material
-  language: en
-  # HumemAI design system (github.com/humemai/design-system), vendored in
-  # docs/brand: oxblood palette, Schibsted Grotesk + DM Mono (Newsreader
-  # headings come from brand/css/mkdocs.css), the white mark in the header.
-  font:
-    text: Schibsted Grotesk
-    code: DM Mono
-  logo: brand/logo/mark-white.svg
-  favicon: brand/export/favicon.svg
-  palette:
-    - scheme: default
-      primary: custom
-      accent: custom
-      toggle:
-        icon: material/brightness-7
-        name: Switch to dark mode
-    - scheme: slate
-      primary: custom
-      accent: custom
-      toggle:
-        icon: material/brightness-4
-        name: Switch to light mode
-  features:
-    - navigation.instant
-    - navigation.tracking
-    - navigation.tabs
-    - navigation.tabs.sticky
-    - navigation.sections
-    - navigation.path
-    - navigation.top
-    - navigation.footer
-    - search.suggest
-    - search.highlight
-    - content.code.copy
-    - toc.follow
-  icon:
-    repo: fontawesome/brands/github
-    edit: material/pencil
-
-plugins:
-  - search
-
-# docs-site/hooks.py builds the pages that live in the repository root (the README is the
-# home page, then CHANGELOG, CONTRIBUTING, SECURITY, SUPPORT and THIRD_PARTY), rewrites the
-# links that leave the docs folder, and puts the experimental banner on every page.
-hooks:
-  - docs-site/hooks.py
-
-# A link that MkDocs cannot resolve is a warning, so `mkdocs build --strict` fails on it.
-validation:
-  omitted_files: warn
-  absolute_links: warn
-  unrecognized_links: warn
-  anchors: warn
-
-markdown_extensions:
-  - admonition
-  - attr_list
-  - def_list
-  - footnotes
-  - md_in_html
-  - toc:
-      permalink: true
-      toc_depth: 3
-  - pymdownx.details
-  - pymdownx.highlight:
-      anchor_linenums: true
-      pygments_lang_class: true
-  - pymdownx.inlinehilite
-  - pymdownx.superfences
-  - pymdownx.tabbed:
-      alternate_style: true
-  - pymdownx.tasklist:
-      custom_checkbox: true
-
-extra:
-  social:
-    - icon: fontawesome/brands/github
-      link: https://github.com/humemai/tiervec
-  version:
-    provider: mike
-
-# The vendored design system's bookkeeping stays out of the built site.
-exclude_docs: |
-  brand/VERSION.md
-  brand/verify.sh
-
+  name: mkdocs
 extra_css:
-  - brand/css/mkdocs.css
-  - stylesheets/tiervec.css
-
+  - docs/extra.css
 nav:
-  - Home: index.md
-  - Status:
-      - Status: STATUS.md
-      - Roadmap: ROADMAP.md
-  - Design:
-      - Design: DESIGN.md
-      - Hardware and quantization: QUANTIZATION.md
-      - Id epoch and replay: ID-EPOCH-AND-REPLAY.md
-      - ArcadeDB integration notes: ARCADEDB-INTEGRATION.md
-      - Segment files: SEGMENT-FORMAT.md
-      - Fuzzing: FUZZING.md
-      - Rust parity with Java (record): RUST-PARITY.md
-      - Conformance set: CONFORMANCE.md
-      - The graph build: GRAPH-BUILD.md
-      - Rust write path design: RUST-WRITE-PATH-DESIGN.md
-  - Reference:
-      - API and stability policy: API.md
-      - Host contract: HOST-CONTRACT.md
-      - SQLite adapter design: SQLITE-ADAPTER-DESIGN.md
-      - Benchmark harness: BENCHMARKS.md
-  - Research:
-      - How SQLite vec1 works inside: VEC1-INTERNALS.md
-      - Reuse survey of 2026-12-18: REUSE-SURVEY-2026-12-18.md
-      - Vector libraries (core bake-off): VECTOR-LIBRARIES.md
-      - Tier policy (proposal): TIER-POLICY.md
-      - Agent-memory benchmark: AGENT-MEMORY-BENCHMARK.md
-      - Screen ideas: SCREEN-IDEAS.md
-      - Evidence: EVIDENCE.md
-  - Project:
-      - Releasing: RELEASING.md
-      - Changelog: CHANGELOG.md
-      - Contributing: CONTRIBUTING.md
-      - Security: SECURITY.md
-      - Support: SUPPORT.md
-      - Third-party code: THIRD_PARTY.md
+  - Overview: index.md
+  - Full tables: docs/results.md
+  - Method: docs/method.md
+  - Fairness: docs/fairness.md
+  - Libraries: docs/libraries.md
+  - Machine: docs/machine.md
+  - Limits: docs/limits.md
+  - Related work: docs/related-work.md
+  - Adding a library: docs/adding-a-library.md
+validation:
+  links:
+    not_found: warn
+    anchors: warn

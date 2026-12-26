@@ -1,8 +1,0 @@
-built 2000 x 768 in 0 s
-ROUNDS epoch_start 1797586432.131
-ROUND 1 rows 2000 dim 768 mode sq8 off_us 121.11 on_us 131.57
-ROUND 2 rows 2000 dim 768 mode sq8 off_us 120.89 on_us 131.30
-ROUND 3 rows 2000 dim 768 mode sq8 off_us 120.66 on_us 130.76
-ROUNDS epoch_end 1797586432.207
-SUMMARY rows 2000 dim 768 mode sq8 rounds 3 off_us q1 120.66 med 120.89 q3 121.11 on_us q1 130.76 med 131.30 q3 131.57 ratio_off_over_on q1 0.920 med 0.921 q3 0.923 hits_equal_every_round true
-rows 2000 dim 768 mode sq8 ef 100 queries 100 rounds 3: median us per search, without 120.9, with 131.3, ratio 0.921; hits equal in every round

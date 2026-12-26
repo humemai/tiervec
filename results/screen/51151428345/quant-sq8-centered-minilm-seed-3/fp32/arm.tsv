@@ -1,2 +1,0 @@
-arm	rows	dim	seed	buildSeconds	constructionReadBytesPerVector	heapAfterBuild	heapPeakDuringBuild	name	arch	kernel	cpu
-fp32	100000	384	3	63.60	1536.0	234246144	774840320	minilm	x86_64	avx2-fma	Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz

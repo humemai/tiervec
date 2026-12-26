@@ -1,3 +1,0 @@
-fair-752-tune-100k-20261224b (humemai/tiervec#752): the tuning of the fair round. Six libraries, six settings each (settings.tsv), 100,000 vectors, 60,000 operations of the write stream with seed 2, 8-bit codes only, at most 32 links at the bottom level, 3 build threads.
-Claim: core_type performance, 4 cpu, no core numbers. Labels: build, truth, smoke, then every <setting>-write (36), summary. At most two of them at once, by the first setting of every library, then the second, and so on; load.tsv keeps what else ran.
-Set the pins in config.env, then: sha256sum README.txt config.env run_ab.sh settings.tsv > SHA256SUMS

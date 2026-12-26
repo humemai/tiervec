@@ -1,6 +1,0 @@
-{"harness":"corretto-25-hotspot","case":"nanotime_pair","rows":0,"samples":20000,"per_sample_calls":1,"median_ns":29.0,"p99_ns":66.0}
-{"harness":"corretto-25-hotspot","case":"empty","rows":0,"samples":2000,"per_sample_calls":1000,"median_ns":13.2,"p99_ns":19.2}
-{"harness":"corretto-25-hotspot","case":"empty_critical","rows":0,"samples":2000,"per_sample_calls":1000,"median_ns":87.4,"p99_ns":129.9}
-{"harness":"corretto-25-hotspot","case":"empty_addr_arg","rows":0,"samples":2000,"per_sample_calls":1000,"median_ns":10.8,"p99_ns":40.8}
-{"harness":"corretto-25-hotspot","case":"search_flat_sq8","rows":1000000,"samples":300,"per_sample_calls":1,"median_ns":390537326.0,"p99_ns":406115417.0}
-{"harness":"corretto-25-hotspot","case":"rerank_100x768","rows":0,"samples":20000,"per_sample_calls":1,"median_ns":9447.0,"p99_ns":11367.0}

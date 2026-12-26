@@ -1,0 +1,39 @@
+# One line for each library: name<TAB>adapter folder<TAB>params (one JSON object)[<TAB>flags]. Flags, comma separated: reference (a line to compare against, not
+# a competitor), threads=N, so=FILE (the built file, if not libbk_<adapter>.so), grid=A:B:C (the effort values, where the effort is not a beam width), heap=A:B
+# (the Java heap in MB at 100k and at 1m). A new library needs its adapter folder and one line here. The vector form: A library starts with its 8-bit form. If
+# no search effort reaches recall .97 right after the load, it takes its next wider form (16 bit, then 32 bit). Build values stay the library's defaults. What
+# happens to recall while the vectors change is the result, and nothing is tuned for it. The source of the values is in the comment above each line. TODO as
+# params: the kit refuses to run it. HEAP_MB in params is filled from the heap flag: each Java library gets the smallest of 1, 2, 4, 8, or 12 GB with which it
+# finishes the tests (the smoke uses the first value).
+# https://github.com/nmslib/hnswlib/blob/ca426729609b3221563047ceb269cc1213e0d376/hnswlib/hnswalg.h (constructor defaults; float32 only)
+hnswlib	hnswlib	{"M":16,"ef_construction":200}
+# https://github.com/unum-cloud/usearch/blob/v2.26.6/include/usearch/index.hpp (default_connectivity, default_expansion_add)
+# usearch 8-bit (i8): best recall@10 after the load .861, so 16 bit (f16).
+usearch	usearch	{"dtype":"f16","connectivity":16,"expansion_add":128}
+# https://github.com/NGT-labs/NGT/blob/v2.9.3/lib/NGT/Index.h (edge size for creation 10, epsilon 0.1) 8-bit: best recall@10 after the load .922, so 16 bit.
+ngt	ngt	{"object":"f16","edges":10,"epsilon_build":0.1}	grid=1.0:1.02:1.05:1.08:1.1:1.15:1.2:1.3:1.5:1.75:2.0:2.5:3.0:4.0:5.0:6.0:8.0:10.0:14.0:20.0
+# https://github.com/google-research/google-research/blob/b58316bfe718ba898b4a6f332624186b17140061/scann/docs/algorithms.md (partition, score, reorder) 8-bit: best recall@10 after the load .959, so 16 bit.
+scann	scann	{"reorder":"bfloat16"}	grid=1:2:4:8:12:16:24:32:48:64:96:128:192:256:384:512:768:1024:2048:5000
+# https://github.com/apache/lucene/blob/releases/lucene/10.6.1/lucene/core/src/java/org/apache/lucene/codecs/lucene99/Lucene99HnswVectorsFormat.java (DEFAULT_MAX_CONN, DEFAULT_BEAM_WIDTH)
+lucene	lucene	{"format":"sq","encoding":"UNSIGNED_BYTE","M":16,"beam_width":100,"rescore":false,"heap_mb":HEAP_MB}	heap=1024:4096
+# https://github.com/facebookresearch/faiss/blob/44f29b1cbd60a48af764a37d2eacf3fbe3bd004f/faiss/impl/HNSW.h (M 32, efConstruction 40)
+faiss	faiss	{"index":"hnswsq","M":32,"ef_construction":40,"rerank_k":0,"rebuild_dead_frac":0.1}
+# https://docs.rs/crate/qdrant-edge/0.10.0/source/src/segment/types.rs (DEFAULT_HNSW_EF_CONSTRUCT 100, m 16)
+qdrant	qdrant	{"m":16,"ef_construct":100,"quantization":"tq8only","rescore":false}
+# https://github.com/VectorDB-NTU/RaBitQ-Library/blob/68724b362c34fa9e27bab00708735a5195024845/docs/docs/index/hnsw.md
+rabitq	rabitq	{"nbits":8,"M":16,"ef_construction":200,"num_clusters":16,"rebuild_dead_frac":0.1}
+# https://github.com/antgroup/vsag/blob/e18db3eb05b645b26a122c34196bd1af58a1c778/docs/docs/en/src/indexes/hgraph.md (max_degree 64, ef_construction 400)
+vsag	vsag	{"base":"sq8","rerank":"none","max_degree":64,"ef_construction":400,"remove_batch":16}
+# https://github.com/microsoft/DiskANN/blob/b5030451cabbba0bd66cc3f7155a0d99051317ce/diskann-benchmark/example/inmem2-stream.json (no degree default: the stream example)
+# diskann3 8-bit (scalar codes at the library's default of 2 standard deviations): best recall@10 after the load .964, so 16 bit.
+diskann3	diskann3	{"repr":"full","bits":16,"R":28,"max_degree":32,"L_build":100,"alpha":1.2}
+# https://github.com/lance-format/lance/blob/v15.0.0/rust/lance-index/src/vector/hnsw/builder.rs (HnswBuildParams default: m 20, ef_construction 150; one partition) 8-bit: best recall@10 after the load .960, so the next wider form; its HNSW has no 16-bit form, so 32 bit.
+lance	lance	{"quantization":"none","m":20,"ef_construction":150,"partitions":1,"nprobes":1,"rescore":false}
+# https://github.com/datastax/jvector/blob/4.1.0-rc.2/README.md (GraphIndexBuilder example values; no 8 or 16 bit codes for the graph in memory)
+jvector	jvector	{"repr":"full","M":32,"beam_width":100,"cleanup_deleted_pct":10,"heap_mb":HEAP_MB}	heap=2048:8192
+# https://github.com/intel/ScalableVectorSearch/blob/v0.5.1/include/svs/index/vamana/build_params.h (window 200, max degree 32) 8-bit: best recall@10 after the load .947, so 16 bit, with the library's concurrent index, which has no 8-bit form and cleans up beside searches and writes.
+svs	svs	{"repr":"f16","R":32,"L_build":200}
+# https://github.com/facebookresearch/faiss/blob/44f29b1cbd60a48af764a37d2eacf3fbe3bd004f/faiss/IndexScalarQuantizer.h (reference line: exact scan of the 8-bit codes, one IVF list, real removal)
+faiss-flat	faiss	{"index":"ivfsq","nlist":1,"train_n":100000,"rerank_k":0}	reference
+# https://github.com/alibaba/zvec/blob/af852205742305ed2500ecd6c4ed9d1c1c3797cb/src/include/zvec/core/interface/constants.h#L38-L39 (kDefaultHnswNeighborCount 50, kDefaultHnswEfConstruction 500; quantize_type is the option for the vector form) 8-bit: best recall@10 after the load .951, so 16 bit.
+zvec	zvec	{"quantize":"fp16","M":50,"ef_construction":500}

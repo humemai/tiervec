@@ -1,2 +1,0 @@
-arm	rows	dim	seed	buildSeconds	constructionReadBytesPerVector	heapAfterBuild	heapPeakDuringBuild	name	arch	kernel	cpu
-fp32	100000	1024	1	136.66	4096.0	553287680	1927987200	mxbai-large	x86_64	avx2-fma	Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz

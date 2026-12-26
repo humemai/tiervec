@@ -1,1 +1,0 @@
-provider check: 117 QueryBench runs report NativeVectorizationProvider, 0 report another

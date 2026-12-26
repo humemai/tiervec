@@ -1,2 +1,0 @@
-arm	rows	dim	seed	buildSeconds	constructionReadBytesPerVector	heapAfterBuild	heapPeakDuringBuild	name	arch	kernel	cpu
-sq8sym-centered	100000	384	1	37.54	400.0	235585536	776437760	minilm	x86_64	avx512vnni	AMD EPYC 9V45 96-Core Processor

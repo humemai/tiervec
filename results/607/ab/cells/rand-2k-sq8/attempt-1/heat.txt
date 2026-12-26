@@ -1,1 +1,0 @@
-HEAT verdict=no-samples reason=samples-do-not-cover-span start=1797521342 end=1797521344 period=61.6

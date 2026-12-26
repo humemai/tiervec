@@ -1,0 +1,19 @@
+# The package the Makefile puts into the fetched ScaNN tree (scann/bk_adapter/), with adapter.cpp and bakeoff.h beside it.
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+
+cc_binary(
+    name = "libbk_scann.so",
+    srcs = [
+        "adapter.cpp",
+        "bakeoff.h",
+        "cpu.h",
+    ],
+    linkshared = 1,
+    deps = [
+        "//scann/data_format:datapoint",
+        "//scann/data_format:dataset",
+        "//scann/scann_ops/cc:scann",
+        "//scann/utils:threads",
+        "@com_google_protobuf//:protobuf",
+    ],
+)

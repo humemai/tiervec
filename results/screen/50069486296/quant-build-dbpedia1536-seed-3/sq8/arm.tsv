@@ -1,2 +1,0 @@
-arm	rows	dim	seed	buildSeconds	constructionReadBytesPerVector	heapAfterBuild	heapPeakDuringBuild	name
-sq8	100000	1536	3	655.46	1548.0	1187092336	2529450112	dbpedia1536

@@ -1,2 +1,0 @@
-arm	rows	dim	seed	buildSeconds	constructionReadBytesPerVector	heapAfterBuild	heapPeakDuringBuild	name	arch	kernel	cpu
-sq8sym	100000	384	2	41.50	400.0	234643456	775319552	minilm	x86_64	avx2	AMD EPYC 7763 64-Core Processor

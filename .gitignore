@@ -1,11 +1,7 @@
-target/
-build/
-out/
-*.class
-*.jfr
-.idea/
-.vscode/
-.notes/
-/site/
 __pycache__/
-
+target/
+adapters/*/build/
+_site/
+_site_src/
+*.so
+/kit/results/

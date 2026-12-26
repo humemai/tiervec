@@ -1,7 +1,0 @@
-node_modules/
-# written by `napi build`
-index.js
-index.d.ts
-*.node
-npm/
-artifacts/

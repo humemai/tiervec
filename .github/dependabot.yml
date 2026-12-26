@@ -13,9 +13,9 @@ updates:
       github-actions:
         patterns:
           - "*"
-  # The crate of the Rust build (rust/Cargo.toml): arc-swap, the system crates of the directory lock, and the test tools proptest, loom and shuttle.
   - package-ecosystem: cargo
-    directory: /rust
+    directories:
+      - /driver
     schedule:
       interval: daily
     cooldown:
@@ -24,53 +24,5 @@ updates:
       prefix: build
     groups:
       cargo:
-        patterns:
-          - "*"
-  # The fuzz targets of the Rust build (rust/fuzz/Cargo.toml, its own workspace): libfuzzer-sys.
-  - package-ecosystem: cargo
-    directory: /rust/fuzz
-    schedule:
-      interval: daily
-    cooldown:
-      default-days: 2
-    commit-message:
-      prefix: build
-    groups:
-      cargo:
-        patterns:
-          - "*"
-  # The Node binding of the Rust build (rust/node/package.json): the pinned napi-rs command line tool.
-  - package-ecosystem: npm
-    directory: /rust/node
-    schedule:
-      interval: daily
-    cooldown:
-      default-days: 2
-    commit-message:
-      prefix: build
-    groups:
-      npm:
-        patterns:
-          - "*"
-  # The pinned toolchain of the Rust build (rust/rust-toolchain.toml).
-  - package-ecosystem: rust-toolchain
-    directory: /rust
-    schedule:
-      interval: daily
-    cooldown:
-      default-days: 2
-    commit-message:
-      prefix: build
-  # The pins of the documentation build (MkDocs Material and mike). The build check shows what a bump breaks.
-  - package-ecosystem: pip
-    directory: /docs-site
-    schedule:
-      interval: daily
-    cooldown:
-      default-days: 2
-    commit-message:
-      prefix: docs
-    groups:
-      docs-build:
         patterns:
           - "*"

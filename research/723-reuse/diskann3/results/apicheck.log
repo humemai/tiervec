@@ -1,4 +1,0 @@
-0.60.0: error[E0046]: not all trait items implemented, missing: `to_external_id`
-0.60.0: error: could not compile `apicheck` (lib) due to 1 previous error
-0.62.0:     Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.67s
-0.63.0:     Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.82s

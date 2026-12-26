@@ -1,5 +1,5 @@
 # Workflow hygiene: every action reference must be pinned to a full commit SHA. A floating tag is a supply-chain hole, because the
-# tag's owner can repoint it at any commit. Same check as humemai/dbbench.
+# tag's owner can repoint it at any commit.
 name: Lint Workflows
 
 on:
@@ -12,7 +12,7 @@ on:
 permissions:
   contents: read
 
-# A newer push to a pull request cancels the run of the older one (issue #205).
+# A newer push to a pull request cancels the run of the older one.
 concurrency:
   group: lint-workflows-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

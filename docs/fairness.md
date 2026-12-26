@@ -8,7 +8,7 @@
 - Each library is built with its own default settings. The source of every value is in the comment above its line in `kit/settings.tsv`. Nothing is tuned.
 - Only the search effort is chosen, by the same rule, on queries that are separate from the scored ones.
 - The same limit on how busy the machine is: never more runs at once than the cores allow, at 2 CPUs for each run.
-- Three runs each, up to five when they differ by more than 5%.
+- Three runs each, and two more when a library misses a limit in some runs and meets it in others.
 - A library that misses a limit is shown with the limit it missed.
 
 ## What is not equal

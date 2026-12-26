@@ -8,6 +8,7 @@ theme:
   name: mkdocs
 nav:
   - Overview: index.md
+  - Full tables: docs/results.md
   - Method: docs/method.md
   - Fairness: docs/fairness.md
   - Libraries: docs/libraries.md

@@ -47,15 +47,20 @@ def test_halves_split_the_heavy_libraries_and_keep_every_library():
 def test_missed_limits_and_events_are_shown(tmp_path):
     run(tmp_path, "a-100k-write-r1", row(recall_min=0.9))
     run(tmp_path, "b-100k-write-r1", ran="killed by the memory limit")
-    text, due = summary.table(summary.counted([tmp_path]), ["a", "b", "c"], "100k", "write")
+    _, text, due = summary.table(summary.counted([tmp_path]), ["a", "b", "c"], "100k", "write")
     assert "recall below 0.95" in text and "killed by the memory limit" in text and "| c | 0 | none | not run |" in text
     assert due[0] == "a-100k-write-r2 a-100k-write-r3"
 
 
-def test_runs_that_differ_need_five(tmp_path):
-    for i, load in enumerate((5.0, 5.0, 6.0), 1):
+def test_only_a_limit_missed_in_some_runs_asks_for_five(tmp_path):
+    for i, (load, recall) in enumerate(((5.0, 0.98), (5.0, 0.98), (6.0, 0.94)), 1):
         run(tmp_path, f"a-1m-aging-r{i}", row(load_s=load))
-    assert summary.table(summary.counted([tmp_path]), ["a"], "1m", "aging")[1] == ["a-1m-aging-r4 a-1m-aging-r5"]
+        run(tmp_path, f"b-1m-aging-r{i}", row(recall_min=recall))
+        run(tmp_path, f"c-1m-aging-r{i}", row(recall_min=0.9))
+    short, _, due = summary.table(summary.counted([tmp_path]), ["b", "c", "a"], "1m", "aging")
+    assert due == ["b-1m-aging-r4 b-1m-aging-r5"]
+    assert "| b | recall below 0.95 (1 of 3 runs) |" in short and "| c | recall below 0.95 |" in short
+    assert short.index("| a |") < short.index("| b |")  # a library that met every limit comes first
 
 
 def test_several_folders_are_read_as_one_and_a_label_counted_twice_is_an_error(tmp_path):
@@ -76,11 +81,19 @@ def test_tables_go_between_their_markers(tmp_path):
     results = tmp_path / "results"
     results.mkdir()
     run(results, "a-100k-write-r1", row())
-    page = tmp_path / "README.md"
-    page.write_text("".join(f"<!-- table:{s}-{t} -->\nold\n<!-- /table -->\n" for s, t in summary.TESTS))
+    pages = {"table": tmp_path / "README.md", "full": tmp_path / "results.md"}
+    for kind, page in pages.items():
+        page.write_text("".join(f"<!-- {kind}:{s}-{t} -->\nold\n<!-- /table -->\n" for s, t in summary.TESTS))
     (tmp_path / "s.tsv").write_text("a\ta\t{}\treference\n")
-    summary.main([str(results), "--settings", str(tmp_path / "s.tsv"), "--into", str(page)])
-    assert "old" not in page.read_text() and "| a (reference) | 1 | none | none |" in page.read_text()
+    summary.main(
+        [str(results), "--settings", str(tmp_path / "s.tsv"), *[x for p in pages.values() for x in ("--into", str(p))]]
+    )
+    text, full = (p.read_text() for p in pages.values())
+    assert "old" not in text + full
+    assert "| a (reference) | none | 0.9800 |" in text and "| a (reference) | 1 | none | none | 0.9800 |" in full
+    pages["full"].write_text("no place")
+    with pytest.raises(SystemExit, match="needs one place"):
+        summary.main([str(results), "--settings", str(tmp_path / "s.tsv"), "--into", str(pages["full"])])
 
 
 def test_scored_and_effort_queries_must_not_overlap(tmp_path):
@@ -109,10 +122,10 @@ def test_runs_of_different_lines_are_not_mixed_and_trials_are_left_out(tmp_path)
     for i, line in ((1, "a x"), (2, "a y")):
         run(tmp_path, f"a-100k-write-r{i}", row())
         (tmp_path / f"a-100k-write-r{i}" / "LINE").write_text(line)
-    text, due = summary.table(summary.counted([tmp_path]), ["a"], "100k", "write")
+    _, text, due = summary.table(summary.counted([tmp_path]), ["a"], "100k", "write")
     assert "not comparable" in text and len(due) == 1 and "(r1, r2): run the older ones again" in due[0]
     (tmp_path / "a-100k-write-r2" / "env.txt").write_text("KIT overrides: KIT_ANY_MEM \n")
-    text, due = summary.table(summary.counted([tmp_path]), ["a"], "100k", "write")
+    _, text, due = summary.table(summary.counted([tmp_path]), ["a"], "100k", "write")
     assert "not comparable" not in text and due == ["a-100k-write-r2 a-100k-write-r3"]
 
 

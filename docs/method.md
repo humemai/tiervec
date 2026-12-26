@@ -40,7 +40,7 @@ Recall@10 of at least 0.95 at every checkpoint, search p99 in the stream of at m
 
 ## Repeats
 
-Three runs of every library and test. If search p50, add p50, update p50, load time, CPU, or peak memory differ by more than 5% of the median, two more runs are made. `OUT=summary` names the runs that are still due.
+Three runs of every library and test. If a library misses a limit in some of them and meets it in others, two more runs are made. The [full tables](results.md) give the lowest and the highest run beside the median, so the spread is visible. `OUT=summary` names the runs that are still due.
 
 ## When a run does not count
 

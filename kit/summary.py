@@ -185,9 +185,9 @@ def heat(runs, lib, size, test):
 
 
 def lines_of(head, body):
-    """A Markdown table. Spaces inside a cell do not break the line, except after a comma or colon and before "(1 of 3 runs)": a narrow page keeps
+    """A Markdown table. Spaces inside a cell do not break the line, except after a comma, colon, or semicolon and before "(1 of 3 runs)": a narrow page keeps
     "0.95 (0.94 to 0.96)" whole."""
-    body = [[re.sub(r"(?<![,:]) (?!\(\d+ (?:of|with) )", "\u00a0", c) for c in x] for x in body]
+    body = [[re.sub(r"(?<![,:;]) (?!\(\d+ (?:of|with) )", "\u00a0", c) for c in x] for x in body]
     return "\n".join("| " + " | ".join(x) + " |" for x in [head, ["---"] * len(head), *body])
 
 

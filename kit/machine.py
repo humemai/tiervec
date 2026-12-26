@@ -20,10 +20,10 @@ def text(path):
         return None
 
 
-def said(*cmd):
+def said(*cmd, cwd=None):
     """The first line that a program prints, or None."""
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=60, cwd=cwd)
     except (OSError, subprocess.TimeoutExpired):
         return None
     lines = (p.stdout.strip() or p.stderr.strip()).splitlines()
@@ -72,7 +72,7 @@ def collect(out, src, work, libs):
         "governor": text("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"),
         "energy preference": text("/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference"),
         "platform profile": text("/sys/firmware/acpi/platform_profile"),
-        "turbo off": text("/sys/devices/system/cpu/intel_pstate/no_turbo"),
+        "turbo": {"0": "on", "1": "off"}.get(text("/sys/devices/system/cpu/intel_pstate/no_turbo")),
     }
     facts = {
         "CPU": model[1] if model else platform.machine(),
@@ -86,7 +86,9 @@ def collect(out, src, work, libs):
         "power": ", ".join(f"{k} {v}" for k, v in power.items() if v is not None) or "not readable",
         "C compiler": said("cc", "--version"),
         "C++ compiler": said("c++", "--version"),
-        "Rust": said("rustc", "--version"),
+        "Rust": said(
+            "rustc", "--version", cwd=Path(src) / "driver"
+        ),  # the toolchain file of the driver names the version
         "Python": platform.python_version(),
         "Java": said("java", "--version"),
     }

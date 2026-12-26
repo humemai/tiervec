@@ -34,13 +34,20 @@ def idle(q):
     return lambda r: median(c[f"idle_{q}_us"] for c in r["checkpoints"]) / 1000
 
 
+def borrowed(stats):
+    """Bytes of the vectors that a library leaves with the test program and still needs."""
+    return (stats or {}).get("borrowed_bytes") or 0
+
+
 def peak(*phases):
     """MiB of the library's own memory at its peak in these phases, with the vectors it leaves with the test program and still needs ("borrowed_bytes")."""
 
     def mib(r):
-        kept = [(c.get("adapter_stats") or {}).get("borrowed_bytes") or 0 for c in r["checkpoints"]]
-        first = next((x for x in kept if x), 0)  # after the load; the stream has its own peak
-        held = {p: first if p == "load" else max(kept) for p in phases}
+        load = borrowed(r.get("adapter_stats_load"))
+        stream = max(
+            load, borrowed(r.get("adapter_stats_end")), *(borrowed(c.get("adapter_stats")) for c in r["checkpoints"])
+        )
+        held = {p: load if p in ("load", "save") else stream for p in phases}
         return max(r["mem"][f"library_peak_{p}"]["total_kib"] / 1024 + held[p] / 1048576 for p in phases)
 
     return mib
@@ -48,7 +55,7 @@ def peak(*phases):
 
 def at_end(r):
     """MiB at the end of the stream after malloc_trim: what the library holds, without freed memory that the C allocator had kept."""
-    held = (r["checkpoints"][-1].get("adapter_stats") or {}).get("borrowed_bytes") or 0
+    held = borrowed(r.get("adapter_stats_end"))
     end = r["mem"].get("library_end_trimmed")
     return end["total_kib"] / 1024 + held / 1048576 if end else None
 

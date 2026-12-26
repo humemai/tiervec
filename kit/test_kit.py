@@ -60,8 +60,14 @@ def test_missed_limits_and_events_are_shown(tmp_path):
 
 def test_vectors_left_with_the_test_program_are_counted():
     marks = [{"recall": 1.0}, *({"recall": 1.0, "adapter_stats": {"borrowed_bytes": x << 20}} for x in (30, 50, 40))]
-    r = row(checkpoints=marks)
-    assert summary.peak("load")(r) == 130 and summary.peak(*summary.PHASES)(r) == 150
+    r = row(
+        checkpoints=marks,
+        adapter_stats_load={"borrowed_bytes": 20 << 20},
+        adapter_stats_end={"borrowed_bytes": 40 << 20},
+    )
+    r["mem"]["library_end_trimmed"] = {"total_kib": 1024 * 60}
+    assert summary.at_end(r) == 100
+    assert summary.peak("load")(r) == 120 and summary.peak(*summary.PHASES)(r) == 150
     assert summary.peak("load")(row()) == 100
 
 

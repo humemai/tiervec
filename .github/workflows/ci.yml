@@ -29,6 +29,7 @@ jobs:
       - run: cd kit && sha256sum -c SHA256SUMS && uv run --no-project --with pytest==8.4.2 pytest -q test_kit.py
 
   driver:
+    name: rust (all)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -47,8 +48,23 @@ jobs:
         run: |
           (cd driver && cargo test --workspace --release --locked)
           (cd adapters/diskann3 && cargo test --release --locked)
+
+  conformance:
+    name: conformance (rust)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            driver/target
+            adapters/diskann3/target
+          key: cargo-conformance-${{ runner.os }}-${{ hashFiles('**/Cargo.lock', '**/rust-toolchain.toml') }}
       - name: Conformance
         run: |
+          (cd driver && cargo build --workspace --release --locked)
           # the test adapter takes 8 dimensions only and is covered by the driver's tests above
           bash adapters/hnswlib/fetch.sh && make -C adapters/hnswlib
           (cd adapters/diskann3 && cargo build --release --locked)

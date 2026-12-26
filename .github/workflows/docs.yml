@@ -1,0 +1,27 @@
+name: docs
+
+# Finds broken links between README.md and docs/: mkdocs builds them in strict mode and the output is thrown away. There is no documentation site.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: docs build (strict)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.4"
+      - name: Build
+        run: |
+          mkdir _site_src
+          cp README.md _site_src/index.md
+          cp -r docs _site_src/docs
+          uvx mkdocs==1.6.1 build --strict

@@ -1,0 +1,10 @@
+# Only for the link check in .github/workflows/docs.yml; no site is published.
+site_name: streaming-vector-bench
+docs_dir: _site_src
+site_dir: _site
+theme:
+  name: mkdocs
+validation:
+  links:
+    not_found: warn
+    anchors: warn

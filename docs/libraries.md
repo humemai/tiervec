@@ -38,10 +38,11 @@ These libraries did not reach .97 in their 8-bit form, at any search effort:
 
 ## Reading the memory figures
 
-"Peak memory" is what the process needed at its highest point, which is what an application has to have free. The full tables also give the memory at the end, after the C allocator has returned what was already freed. Three cases need a word:
+"Peak memory" is what the process needed at its highest point, which is what an application has to have free. The full tables also give the memory at the end, after the C allocator has returned what was already freed. Some libraries need a word:
 
-- **SVS** takes memory in large blocks by default. At 100,000 vectors the blocks are mostly empty, so look at 1,000,000 vectors for its cost per vector.
+- **SVS** takes the memory of its graph in one block of about 530 MiB, so at 100,000 vectors half of its figure is an almost empty block. Its concurrent index, the one that can change while it is searched, also keeps a list of incoming links for each row, and by default each list takes a memory page of its own: 4 KiB a row, or 3.8 GiB at 1,000,000 vectors. The library's own memory report counts only the used part of these pages.
 - **RaBitQ-Library** stores its codes only, and the rebuild reads the original vectors from the test program. They are added to its figure.
+- **zvec** maps its files into memory. Part of its figure is file pages, which the system can take back when it needs memory.
 - **Lucene and JVector** show the heap they were given more than what they hold.
 
 ## Not in the test, and why

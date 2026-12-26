@@ -13,6 +13,8 @@ Every library runs in one process, on the CPU, through the same two tests at 100
 
 One table for each size, with both tests side by side. A library passes only when it meets every limit in both tests.
 
+All runs are on one machine. Within a test every library runs on the same kind of core: performance cores for write-heavy, the slower efficiency cores for the sliding window. So compare the libraries within a test, not the times of one test with those of the other.
+
 ### 100,000 vectors
 
 <!-- table:100k -->
@@ -42,7 +44,7 @@ DiskANN3, FAISS, hnswlib, JVector, Lance, Lucene, NGT, Qdrant (Edge), RaBitQ-Lib
 
 ## How the comparison is kept fair
 
-Same rows, same stream, same pace, same 2 cores and 2 threads, same recall target. Each library is built with its own default settings (the source of every value is in `kit/settings.tsv`); only the search effort is chosen, on queries that are not scored. Not everything is equal: vector forms differ, the adapters are mine, and some libraries are Java. Details: [fairness](docs/fairness.md).
+Within a test: same rows, same stream, same pace, same kind of core, 2 CPUs and 2 threads, same recall target. Each library is built with its own default settings (the source of every value is in `kit/settings.tsv`); only the search effort is chosen, on queries that are not scored. Not everything is equal: vector forms differ, the adapters are mine, and some libraries are Java. Details: [fairness](docs/fairness.md).
 
 ## How to run it
 

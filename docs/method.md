@@ -4,7 +4,7 @@
 
 The two tests are separate runs, each from a fresh load, because they ask different things: whether a library keeps up while its collection grows under many writes, and whether it stays good when its rows have been replaced many times. Both load the collection, replay a seeded stream of operations at 300 operations per second, and score ten or more checkpoints against exact answers computed beforehand. Every library gets the same stream: the same operations on the same rows in the same order. Latency is counted from the moment an operation was due, so a library that falls behind pays for it.
 
-One thread sends the operations in order, one at a time. The second thread is for the library's clean-up, when the library allows it beside other calls. So a write that waits for a clean-up also holds up the searches that are due after it, even in a library whose searches can run beside its clean-up. JVector is the clearest case: only its writes have to wait for `cleanup()`, and its long search waits in the stream come from the writes before them. The tables show the search call alone beside the figure with waits, so the two can be told apart.
+One thread sends the operations in order, one at a time. The second thread is for the library's clean-up, when the library allows it beside other calls. So a write that waits for a clean-up also holds up the searches that are due after it, even in a library whose searches can run beside its clean-up. JVector is the clearest case: only its writes have to wait for `cleanup()`, and its long search waits in the stream come from the writes before them. The [full tables](results.md) show the search call alone beside the figure with waits, so the two can be told apart.
 
 | Test | The stream | Collection |
 | --- | --- | --- |

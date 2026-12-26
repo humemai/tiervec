@@ -186,6 +186,17 @@ def test_a_run_whose_searches_waited_for_the_disk_is_due_again(tmp_path):
         )
     _, due = summary.full_table(summary.counted([tmp_path]), ["a"], "100k", "write")
     assert due == ["a-100k-write-r2"]
+    d = tmp_path / "a-100k-write-r2"
+    (d / "RAN").write_text("a deleted row came back\n")  # the library's own failure is counted all the same
+    assert d.name in summary.counted([tmp_path])
+    (d / "RAN").write_text("result\n")
+    assert d.name not in summary.counted([tmp_path])
+    (d / "env.txt").write_text("driver exit 0; memory.events: low 0 high 0 max 0 oom 0 \n")
+    assert d.name not in summary.counted([tmp_path])
+    (d / "env.txt").write_text(
+        "driver exit 0; memory.events: low 0 high 0 max 7 oom 0 \n"
+    )  # it was at its own memory limit
+    assert d.name in summary.counted([tmp_path])
 
 
 def test_a_library_passes_only_with_the_very_file_that_was_checked(tmp_path):

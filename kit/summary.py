@@ -138,10 +138,17 @@ def cell(values, digits, ends=True):
 
 def read_from_disk(folder):
     """The share of the searches that took over 2 ms and had to read a page of a mapped file from the disk. The kernel throws such pages out when the
-    machine is short of memory; no run comes near its own memory limit, so it is the neighbors' doing and not the library's."""
-    f = folder / "result.jsonl"
+    machine is short of memory, which is the neighbors' doing. It is 0, so the run is counted, for what is the library's own: a run that reached its own
+    memory limit (memory.events max), one that failed, and one that returned a deleted row."""
+    f, env = folder / "result.jsonl", folder / "env.txt"
     lines = f.read_text().splitlines() if f.is_file() else []
-    s = json.loads(lines[-1])["search"] if lines else {}
+    at_limit = re.search(r"memory\.events:.*\bmax [1-9]", env.read_text()) if env.is_file() else None
+    if not lines or at_limit or (folder / "RAN").read_text().strip() != "result":
+        return 0
+    r = json.loads(lines[-1])
+    if r["violations_deleted_returned"]:
+        return 0
+    s = r["search"]
     return s.get("over_2ms_with_major_fault", 0) / s["n"] if s.get("n") else 0
 
 
@@ -156,8 +163,7 @@ def counted(folders):
                 continue
             if (share := read_from_disk(d)) > FROM_DISK:
                 print(
-                    f"{d.name}: {share:.2%} of its searches waited for the disk: not counted, move its folder away and run it again",
-                    file=sys.stderr,
+                    f"- {d.name}: {share:.2%} of its searches waited for the disk: not counted. Move its folder away before it is run again",
                 )
                 continue
             if d.name in runs:
@@ -222,7 +228,19 @@ def short_table(runs, libs, size, reference=()):
         )
         name = f"{lib} (reference)" if lib in reference else lib
         counts = " + ".join(x[1] for x in by_test.values())
-        out.append((rank, [name, "no" if misses else "yes", *cells, cell(loads, 1, False), counts, misses or "none"]))
+        out.append(
+            (
+                rank,
+                [
+                    name,
+                    "no" if misses else "yes",
+                    *cells,
+                    cell(loads, 1, False) if loads else "no result",
+                    counts,
+                    misses or "none",
+                ],
+            )
+        )
     titles = [f"{NAMES[t]}: {s}" for t in tests for *_, s in COLUMNS if s]
     head = ["library", "passed both", *titles, "load time (s)", "runs", "limits missed"]
     return lines_of(head, [x for _, x in sorted(out)])

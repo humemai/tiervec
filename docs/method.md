@@ -41,6 +41,8 @@ The vector form of a library follows one rule. A library starts with its 8-bit f
 
 Recall@10 of at least 0.95 at every checkpoint, search p99 with waits of at most 100 ms, no operation above 1 s, the stream finished, and no deleted row returned. A library that misses one is still shown.
 
+A run stops early when an operation ends more than 30 seconds after it was due: the library cannot keep up, or one clean-up took that long. The table then says "stream not finished", and the figures of that run cover only the part before the stop. They can look better than the library is, because the slowest part is missing from them.
+
 ## Repeats
 
 Three runs of every library and test. If a library misses a limit in some of them and meets it in others, two more runs are made. The [full tables](results.md) give the lowest and the highest run beside the median, so the spread is visible. `OUT=summary` names the runs that are still due.

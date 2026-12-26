@@ -26,7 +26,7 @@ After the load, the driver tries the values of one effort grid on queries that a
 
 - Recall@10 at every checkpoint, against exact search over the rows that are live at that moment.
 - Search p50 and p99 back to back at the checkpoints, when nothing else runs in the library.
-- Search p50 and p99 in the stream: the search call alone, while the library also handles writes and its clean-up.
+- Search p50 and p99 in the stream: the search call alone, while the library also handles writes and its clean-up. A wait inside the library, such as on its own lock, is part of the call.
 - Search p99 in the stream with waits, counted from the moment the search was due: it includes the wait behind a slow write or a clean-up. The limit of 100 ms is on this figure.
 - Add and update latency in the stream, counted the same way, and the slowest single operation.
 - CPU seconds per 1,000 operations, and the load time.

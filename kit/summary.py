@@ -139,8 +139,9 @@ def heat(runs, lib, size, test):
 
 
 def lines_of(head, body):
-    """A Markdown table. Spaces inside a cell do not break the line, except after a comma: a narrow page keeps "0.95 (0.94 to 0.96)" whole."""
-    body = [[re.sub(r"(?<!,) ", "\u00a0", c) for c in x] for x in body]
+    """A Markdown table. Spaces inside a cell do not break the line, except after a comma or colon and before "(1 of 3 runs)": a narrow page keeps
+    "0.95 (0.94 to 0.96)" whole."""
+    body = [[re.sub(r"(?<![,:]) (?!\(\d+ (?:of|with) )", "\u00a0", c) for c in x] for x in body]
     return "\n".join("| " + " | ".join(x) + " |" for x in [head, ["---"] * len(head), *body])
 
 
@@ -153,14 +154,15 @@ def table(runs, libs, size, test, reference=()):
         bad = [x if n == len(done) else f"{x} ({n} of {len(done)} runs)" for x, n in sorted(counts.items())]
         if len(ran_with) > 1:  # different settings or builds: no median over them
             rows, bad = [], ["not comparable: the runs differ in settings or build"]
+        count = str(len(done)) if len(rows) == len(done) else f"{len(done)} ({len(rows)} with a result)"
         name = f"{lib} (reference)" if lib in reference else lib
         misses = ", ".join(bad) or ("none" if rows else "not run")
         p99 = [x for x in map(STREAM_P99, rows) if x is not None]  # none: the stream ended before its first search
         rank = (lib in reference, not rows, bool(bad), median(p99) if p99 else math.inf, lib)
         cells = [cell(map(get, rows), digits) if rows else "no result" for _, get, digits, _ in COLUMNS]
-        full.append((rank, [name, str(len(done)), heat(runs, lib, size, test), misses, *cells]))
+        full.append((rank, [name, count, heat(runs, lib, size, test), misses, *cells]))
         cells = [cell(map(get, rows), digits, False) if rows else "no result" for _, get, digits, s in COLUMNS if s]
-        short.append((rank, [name, str(len(done)), misses, *cells]))
+        short.append((rank, [name, count, misses, *cells]))
         want = MORE_RUNS if len(set(verdicts[:RUNS])) > 1 else RUNS
         todo = [f"{lib}-{size}-{test}-r{i}" for i in range(1, want + 1) if i not in done]
         if len(ran_with) > 1:
@@ -203,17 +205,17 @@ def main(argv):
         out[f"table:{size}-{test}"], out[f"full:{size}-{test}"], more = table(runs, libs, size, test, reference)
         due += more
     for page in into:
-        text = page.read_text()
-        kind = "full" if "<!-- full:" in text else "table"
+        text = page.read_text(encoding="utf-8")
+        kinds = tuple(k for k in ("table", "full") if f"<!-- {k}:" in text) or ("table",)
         for name, body in out.items():
-            if not name.startswith(kind):
+            if not name.startswith(kinds):
                 continue
             text, n = re.subn(
                 rf"(<!-- {name} -->\n).*?(<!-- /table -->)", lambda m, b=body: f"{m[1]}{b}\n{m[2]}", text, flags=re.S
             )
             if n != 1:
                 sys.exit(f"{page}: needs one place for {name}, has {n}")
-        page.write_text(text)
+        page.write_text(text, encoding="utf-8")
     for name, body in out.items():
         print(f"## {name}\n\n{body}\n")
     print("## Runs still due\n\n" + ("\n".join(f"- {x}" for x in due) if due else "None."))

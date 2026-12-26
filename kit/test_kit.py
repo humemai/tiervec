@@ -54,6 +54,7 @@ def test_missed_limits_and_events_are_shown(tmp_path):
     _, text, due = summary.table(summary.counted([tmp_path]), ["a", "b", "c"], "100k", "write")
     text = plain(text)
     assert "recall below 0.95" in text and "killed by the memory limit" in text and "| c | 0 | none | not run |" in text
+    assert "| b | 1 (0 with a result) | none | killed by the memory limit |" in text
     assert due[0] == "a-100k-write-r2 a-100k-write-r3"
 
 

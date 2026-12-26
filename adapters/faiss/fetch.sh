@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Fetches FAISS (MIT, https://github.com/facebookresearch/faiss) and OpenBLAS (BSD-3-Clause, https://github.com/OpenMathLib/OpenBLAS) at the
-# commits in PIN into $FAISS_ROOT (default ~/build-scratch/churn-bench-third/faiss-adapter). Sources are never copied into this repository.
+# commits in PIN into $FAISS_ROOT (default ~/build-scratch/streaming-bench-third/faiss-adapter). Sources are never copied into this repository.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-ROOT="${FAISS_ROOT:-$HOME/build-scratch/churn-bench-third/faiss-adapter}"
+ROOT="${FAISS_ROOT:-$HOME/build-scratch/streaming-bench-third/faiss-adapter}"
 source "$HERE/PIN"
 mkdir -p "$ROOT"
 get() { # name url tag commit

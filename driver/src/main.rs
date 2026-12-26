@@ -18,9 +18,9 @@ mod maint;
 mod memstat;
 mod truth;
 
-use churn_stream::Res;
-use churn_stream::aging::{AgingSpec, ROWS_PER_CLUSTER, build_pool};
-use churn_stream::filter::{FilterSpec, Spread, write_truth_filter};
+use vector_stream::Res;
+use vector_stream::aging::{AgingSpec, ROWS_PER_CLUSTER, build_pool};
+use vector_stream::filter::{FilterSpec, Spread, write_truth_filter};
 
 pub struct Args(Vec<(String, String)>);
 impl Args {
@@ -118,7 +118,7 @@ fn gen_cmd(a: &Args) -> Res<()> {
 fn main() {
     let v: Vec<String> = std::env::args().collect();
     if v.len() < 2 {
-        die("usage: churn-bench gen|run|beside|filtered|conformance|caps --key value ...");
+        die("usage: streaming-bench gen|run|beside|filtered|conformance|caps --key value ...");
     }
     if !v.len().is_multiple_of(2) {
         die("every --key needs a value");

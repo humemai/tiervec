@@ -51,7 +51,7 @@ def test_halves_split_the_heavy_libraries_and_keep_every_library():
 def test_missed_limits_and_events_are_shown(tmp_path):
     run(tmp_path, "a-100k-write-r1", row(recall_min=0.9))
     run(tmp_path, "b-100k-write-r1", ran="killed by the memory limit")
-    _, text, due = summary.table(summary.counted([tmp_path]), ["a", "b", "c"], "100k", "write")
+    text, due = summary.full_table(summary.counted([tmp_path]), ["a", "b", "c"], "100k", "write")
     text = plain(text)
     assert "recall below 0.95" in text and "killed by the memory limit" in text and "| c | 0 | none | not run |" in text
     assert "| b | 1 (0 with a result) | none | killed by the memory limit |" in text
@@ -76,11 +76,26 @@ def test_only_a_limit_missed_in_some_runs_asks_for_five(tmp_path):
         run(tmp_path, f"a-1m-aging-r{i}", row(load_s=load))
         run(tmp_path, f"b-1m-aging-r{i}", row(recall_min=recall))
         run(tmp_path, f"c-1m-aging-r{i}", row(recall_min=0.9))
-    short, _, due = summary.table(summary.counted([tmp_path]), ["b", "c", "a"], "1m", "aging")
+    full, due = summary.full_table(summary.counted([tmp_path]), ["b", "c", "a"], "1m", "aging")
     assert due == ["b-1m-aging-r4 b-1m-aging-r5"]
-    short = plain(short)
-    assert "| b | 3 | recall below 0.95 (1 of 3 runs) |" in short and "| c | 3 | recall below 0.95 |" in short
-    assert short.index("| a |") < short.index("| b |")  # a library that met every limit comes first
+    full = plain(full)
+    assert "| b | 3 | none | recall below 0.95 (1 of 3 runs) |" in full
+    assert "| c | 3 | none | recall below 0.95 |" in full
+    assert full.index("| a |") < full.index("| b |")  # a library that met every limit comes first
+
+
+def test_the_short_table_has_both_tests_and_a_library_passes_only_with_both(tmp_path):
+    for i in (1, 2, 3):
+        for lib, write, aging in (("a", 0.9, 0.98), ("b", 0.98, 0.98), ("c", 0.98, None)):
+            run(tmp_path, f"{lib}-1m-write-r{i}", row(recall_min=write))
+            if aging:
+                run(tmp_path, f"{lib}-1m-aging-r{i}", row(recall_min=aging))
+    lines = plain(summary.short_table(summary.counted([tmp_path]), ["a", "b", "c"], "1m")).splitlines()
+    assert lines[0].count("write-heavy: ") == lines[0].count("sliding window: ") == 4
+    assert [x.split(" | ")[0] for x in lines[2:]] == ["| b", "| a", "| c"]
+    assert lines[2].startswith("| b | yes |") and lines[2].endswith("| 3 + 3 | none |")
+    assert lines[3].startswith("| a | no |") and lines[3].endswith("| 3 + 3 | write-heavy: recall below 0.95 |")
+    assert lines[4].startswith("| c | no |") and lines[4].endswith("| 3 + 0 | sliding window: not run |")
 
 
 def test_a_stream_that_ended_before_its_first_search_is_shown_after_the_others(tmp_path):
@@ -88,9 +103,9 @@ def test_a_stream_that_ended_before_its_first_search_is_shown_after_the_others(t
     for i in (1, 2, 3):
         run(tmp_path, f"a-1m-write-r{i}", row(search=none, add=none, update=none, delete=none, ops_done=0))
         run(tmp_path, f"b-1m-write-r{i}", row(recall_min=0.9))
-    short, full, _ = summary.table(summary.counted([tmp_path]), ["a", "b"], "1m", "write")
-    assert "stream not finished" in plain(short) and "stream not finished" in plain(full)
-    assert short.index("| b |") < short.index("| a |")
+    full, _ = summary.full_table(summary.counted([tmp_path]), ["a", "b"], "1m", "write")
+    assert "stream not finished" in plain(full)
+    assert full.index("| b |") < full.index("| a |")
 
 
 def test_several_folders_are_read_as_one_and_a_label_counted_twice_is_an_error(tmp_path):
@@ -112,15 +127,16 @@ def test_tables_go_between_their_markers(tmp_path):
     results.mkdir()
     run(results, "a-100k-write-r1", row())
     pages = {"table": tmp_path / "README.md", "full": tmp_path / "results.md"}
+    names = {"table": ["100k", "1m"], "full": [f"{s}-{t}" for s, t in summary.TESTS]}
     for kind, page in pages.items():
-        page.write_text("".join(f"<!-- {kind}:{s}-{t} -->\nold\n<!-- /table -->\n" for s, t in summary.TESTS))
+        page.write_text("".join(f"<!-- {kind}:{x} -->\nold\n<!-- /table -->\n" for x in names[kind]))
     (tmp_path / "s.tsv").write_text("a\ta\t{}\treference\n")
     summary.main(
         [str(results), "--settings", str(tmp_path / "s.tsv"), *[x for p in pages.values() for x in ("--into", str(p))]]
     )
     text, full = (plain(p.read_text()) for p in pages.values())
     assert "old" not in text + full
-    assert "| a (reference) | 1 | none | 0.9800 |" in text and "| a (reference) | 1 | none | none | 0.9800 |" in full
+    assert "| a (reference) | no | 0.9800 |" in text and "| a (reference) | 1 | none | none | 0.9800 |" in full
     twice = pages["full"].read_text().replace("full:1m-aging", "full:1m-write")  # one table twice, another one missing
     for wrong in ("no place", twice):
         pages["full"].write_text(wrong)
@@ -154,11 +170,33 @@ def test_runs_of_different_lines_are_not_mixed_and_trials_are_left_out(tmp_path)
     for i, line in ((1, "a x"), (2, "a y")):
         run(tmp_path, f"a-100k-write-r{i}", row())
         (tmp_path / f"a-100k-write-r{i}" / "LINE").write_text(line)
-    _, text, due = summary.table(summary.counted([tmp_path]), ["a"], "100k", "write")
+    text, due = summary.full_table(summary.counted([tmp_path]), ["a"], "100k", "write")
     assert "not comparable" in plain(text) and len(due) == 1 and "(r1, r2): run the older ones again" in due[0]
     (tmp_path / "a-100k-write-r2" / "env.txt").write_text("KIT overrides: KIT_ANY_MEM \n")
-    _, text, due = summary.table(summary.counted([tmp_path]), ["a"], "100k", "write")
+    text, due = summary.full_table(summary.counted([tmp_path]), ["a"], "100k", "write")
     assert "not comparable" not in text and due == ["a-100k-write-r2 a-100k-write-r3"]
+
+
+def test_a_run_whose_searches_waited_for_the_disk_is_due_again(tmp_path):
+    for i, waited in ((1, 1), (2, 2), (3, 0)):
+        run(
+            tmp_path,
+            f"a-100k-write-r{i}",
+            row(search=row()["search"] | {"n": 1000, "over_2ms_with_major_fault": waited}),
+        )
+    _, due = summary.full_table(summary.counted([tmp_path]), ["a"], "100k", "write")
+    assert due == ["a-100k-write-r2"]
+    d = tmp_path / "a-100k-write-r2"
+    (d / "RAN").write_text("a deleted row came back\n")  # the library's own failure is counted all the same
+    assert d.name in summary.counted([tmp_path])
+    (d / "RAN").write_text("result\n")
+    assert d.name not in summary.counted([tmp_path])
+    (d / "env.txt").write_text("driver exit 0; memory.events: low 0 high 0 max 0 oom 0 \n")
+    assert d.name not in summary.counted([tmp_path])
+    (d / "env.txt").write_text(
+        "driver exit 0; memory.events: low 0 high 0 max 7 oom 0 \n"
+    )  # it was at its own memory limit
+    assert d.name in summary.counted([tmp_path])
 
 
 def test_a_library_passes_only_with_the_very_file_that_was_checked(tmp_path):

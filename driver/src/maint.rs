@@ -3,10 +3,10 @@
 use crate::driver::MaintThread;
 use crate::ffi::Index;
 use crate::memstat::ThreadClock;
-use churn_stream::proc::cpu_s;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use vector_stream::proc::cpu_s;
 
 /// An idle process: less than a tenth of a core over a window.
 const IDLE_WINDOW: Duration = Duration::from_millis(500);

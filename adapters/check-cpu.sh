@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# check-cpu.sh <churn-bench driver> <adapter.so>...: run by the build step of a kit, after the builds. On x86-64 every adapter given must be compiled for
+# check-cpu.sh <streaming-bench driver> <adapter.so>...: run by the build step of a kit, after the builds. On x86-64 every adapter given must be compiled for
 # x86-64-v3 ("cpu_features": AVX2, and nothing above it such as AVX-VNNI or AVX-512), and a library that says what it chose at run time
 # ("library_simd": FAISS, VSAG, RaBitQ-Library) must have chosen an AVX form. Above v3 at run time is the library's own business.
 # "cpu_features" is the adapter's own translation unit or crate; that FAISS and VSAG were built at the same level is checked by their

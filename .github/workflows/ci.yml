@@ -71,5 +71,5 @@ jobs:
           for so in adapters/hnswlib/build/libbk_hnswlib.so adapters/diskann3/target/release/libbk_diskann3.so; do
               # with the parameters the kit's build checks, where the adapter names them
               params='{}'; f="$(cut -d/ -f1,2 <<< "$so")/conformance.json"; [ ! -f "$f" ] || params="$(cat "$f")"
-              driver/target/release/churn-bench conformance --adapter "$PWD/$so" --work "$RUNNER_TEMP" --params "$params"
+              driver/target/release/streaming-bench conformance --adapter "$PWD/$so" --work "$RUNNER_TEMP" --params "$params"
           done

@@ -1226,7 +1226,7 @@ mod tests {
         }
     }
     /// capacity = the rows of the build plus `margin`: the streams' remove and add, one thread, with and without bk_maintain beside it.
-    fn churn_at(margin: usize, maintain: bool) {
+    fn replace_all_at(margin: usize, maintain: bool) {
         use super::*;
         let (dim, n) = (32usize, 3000usize);
         let data: Vec<f32> = (0..(4 * n) * dim)
@@ -1303,8 +1303,8 @@ mod tests {
     #[test]
     fn full_index_waits_for_retired_slots_and_refuses_beyond() {
         for maintain in [false, true] {
-            churn_at(0, maintain);
-            churn_at(16, maintain);
+            replace_all_at(0, maintain);
+            replace_all_at(16, maintain);
         }
     }
     #[test]

@@ -4,11 +4,11 @@ use crate::Args;
 use crate::beside::Gate;
 use crate::driver::metric_code;
 use crate::ffi::{self, Adapter, Index};
-use churn_stream::Res;
 use std::collections::HashSet;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
+use vector_stream::Res;
 
 const DIM: usize = 32;
 const NBASE: usize = 1500;

@@ -2,13 +2,13 @@
 //! `gen` writes for it: a header that says all of this, then the exact answers. `run` and `beside` build the same header from their own
 //! arguments and refuse a file whose header differs, so that answers of another stream, pool, or query range cannot be scored against.
 use crate::Args;
-use churn_stream::Res;
-use churn_stream::aging::{Aging, AgingSpec};
-use churn_stream::data::{Bin, K, Op, Workload, check_ops, dot, exact, read_queries};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Write;
+use vector_stream::Res;
+use vector_stream::aging::{Aging, AgingSpec};
+use vector_stream::data::{Bin, K, Op, Workload, check_ops, dot, exact, read_queries};
 
 const MAGIC: &[u8; 4] = b"BKT2";
 pub const VERSION: u64 = 2;
@@ -303,7 +303,7 @@ pub fn header(
 /// Rows of the pool that `exact_blocks` normalizes at a time.
 const BLOCK: usize = 1000;
 
-/// `churn_stream::data::exact` without a copy of the live rows: they are read from the pool file a block at a time into one buffer. The
+/// `vector_stream::data::exact` without a copy of the live rows: they are read from the pool file a block at a time into one buffer. The
 /// same arithmetic, and every query meets the rows in the same order (ascending ids), so the ids are the same, ties included.
 pub fn exact_blocks(
     pool: &Bin,
@@ -720,7 +720,7 @@ mod tests {
         ]);
         let s = Stream::from_args(&a, "aging").unwrap();
         let r = Ranges::from_args(&a).unwrap();
-        churn_stream::aging::build_pool(&p("src.bin"), &p("aged.bin"), s.aging().unwrap(), 100, 0)
+        vector_stream::aging::build_pool(&p("src.bin"), &p("aged.bin"), s.aging().unwrap(), 100, 0)
             .unwrap();
         write(&s, &r, &p("aged.bin"), &p("q.bin"), "cosine", &p("t.bin")).unwrap();
         assert_eq!(settle_ops(&p("t.bin")).unwrap(), 300);

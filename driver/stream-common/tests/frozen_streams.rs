@@ -1,8 +1,8 @@
 //! The streams `read` and `write` are frozen: every result uses them. These tests pin the exact operations of
 //! both mixes, the exact answers (`exact`), and the bytes of a truth file (`write_truth`) to hashes taken before the `aging` workload was
 //! added. A change that moves one bit of any of them fails here.
-use churn_stream::data::{Bin, NCK, TruthSpec, Workload, exact, write_truth};
 use std::io::Write;
+use vector_stream::data::{Bin, NCK, TruthSpec, Workload, exact, write_truth};
 
 fn fnv(h: &mut u64, bytes: &[u8]) {
     for b in bytes {

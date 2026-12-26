@@ -1,6 +1,6 @@
 # FAISS adapter for the benchmark. Run fetch.sh and build-deps.sh first (they put FAISS and OpenBLAS under FAISS_ROOT, no root needed);
 # `make` then builds build/libbk_faiss.so. The OpenBLAS directory goes into the rpath, so the library loads without LD_LIBRARY_PATH.
-FAISS_ROOT ?= $(HOME)/build-scratch/churn-bench-third/faiss-adapter
+FAISS_ROOT ?= $(HOME)/build-scratch/streaming-bench-third/faiss-adapter
 INST := $(FAISS_ROOT)/install
 include PIN
 CXX ?= g++

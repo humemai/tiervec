@@ -1,6 +1,6 @@
 name: docs
 
-# The documentation site from README.md and docs/: built on every pull request, deployed from main only (Pages must be turned on in the repository settings).
+# Finds broken links between README.md and docs/: mkdocs builds them in strict mode and the output is thrown away. There is no documentation site.
 on:
   pull_request:
   push:
@@ -25,22 +25,3 @@ jobs:
           cp README.md _site_src/index.md
           cp -r docs _site_src/docs
           uvx mkdocs==1.6.1 build --strict
-      - if: github.ref == 'refs/heads/main'
-        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
-        with:
-          path: _site
-
-  deploy:
-    needs: build
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
-    steps:
-      - id: deploy
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

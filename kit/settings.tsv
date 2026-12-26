@@ -18,6 +18,8 @@ scann	scann	{"reorder":"bfloat16"}	grid=1:2:4:8:12:16:24:32:48:64:96:128:192:256
 lucene	lucene	{"format":"sq","encoding":"UNSIGNED_BYTE","M":16,"beam_width":100,"rescore":false,"heap_mb":HEAP_MB}	heap=1024:4096
 # https://github.com/facebookresearch/faiss/blob/44f29b1cbd60a48af764a37d2eacf3fbe3bd004f/faiss/impl/HNSW.h (M 32, efConstruction 40)
 faiss	faiss	{"index":"hnswsq","M":32,"ef_construction":40,"rerank_k":0,"rebuild_dead_frac":0.1}
+# https://github.com/facebookresearch/faiss/wiki/Guidelines-to-choose-an-index (IVF with 4 to 16 times sqrt(n) lists; the library has no default: the power of two nearest to 4 times sqrt(n)). FAISS's HNSW cannot delete, its IVF can, so both are here.
+faiss-ivf	faiss	{"index":"ivfsq","rerank_k":0}	grid=1:2:3:4:6:8:12:16:24:32:48:64:96:128:192:256:384:512:768:1024:1536:2048
 # https://docs.rs/crate/qdrant-edge/0.10.0/source/src/segment/types.rs (DEFAULT_HNSW_EF_CONSTRUCT 100, m 16)
 qdrant	qdrant	{"m":16,"ef_construct":100,"quantization":"tq8only","rescore":false}
 # https://github.com/VectorDB-NTU/RaBitQ-Library/blob/68724b362c34fa9e27bab00708735a5195024845/docs/docs/index/hnsw.md

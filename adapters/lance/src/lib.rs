@@ -8,8 +8,8 @@
 //!
 //! `bk_maintain` is Lance's own maintenance, in the order LanceDB's `optimize` uses: `compact_files` (rewrites small fragments and fragments with more
 //! than 10 percent deleted rows), `optimize_indices` (brings the new rows into the vector and id indexes) and `cleanup_old_versions` (removes the files
-//! of old versions, here those older than `keep_versions_s`). It runs once `optimize_every` writes are pending (default 100: LanceDB advises optimizing after 20 changing operations or 100,000 changed
-//! rows, and a check at 100,000 vectors did best at 100 among 20, 100 and 1,000). `optimize_indices` appends one delta segment per call, so past
+//! of old versions, here those older than `keep_versions_s`). It runs once `optimize_every` writes are pending (default 100; the benchmark's settings line has 20, because LanceDB advises optimizing after 20 changing operations or 100,000 changed
+//! rows). `optimize_indices` appends one delta segment per call, so past
 //! `max_deltas` (8) the deltas are merged into one. It runs beside writes and searches, as
 //! Lance allows concurrent writers: a maintenance step whose commit loses against the writes (a compaction against a delete in one of its fragments,
 //! or retries that time out after 30 s) is counted in the stats and tried again at the next call. The library has no time budget for these steps, so

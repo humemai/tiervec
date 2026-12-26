@@ -4,8 +4,8 @@
 // bk_close destroys. M and ef_construction are zvec's defaults, 50 and 500 (src/include/zvec/core/interface/constants.h lines 38 and 39).
 // The index is INT8 quantized ("quantize":"none" keeps FP32); cosine and L2 are zvec's own metrics.
 // bk_build inserts in batches and calls optimize(), which seals the writing segment and builds the HNSW index. Later writes go to a new
-// writing segment. bk_update is zvec's upsert, bk_remove its delete by primary key. bk_maintain calls optimize() when the rows deleted or
-// replaced since the last one reach 10 percent; optimize() itself purges deleted rows only above 30 percent (src/db/common/constants.h
+// writing segment. bk_update is zvec's upsert, bk_remove its delete by primary key. bk_maintain calls optimize() when the rows added, deleted,
+// or replaced since the last one reach 10 percent (added rows are searched one by one until then); optimize() itself purges deleted rows only above 30 percent (src/db/common/constants.h
 // line 44). No "search_beside_write": zvec's documentation makes no such promise.
 #include <algorithm>
 #include <atomic>
@@ -300,6 +300,7 @@ int bk_add(bk_index* h, uint64_t id, const float* vector) {
   if (int rc = write_rows(h, &id, vector, 1, false); rc != BK_OK) return rc;
   h->live.insert(id);
   ++h->nlive;
+  ++h->dead;
   return BK_OK;
   GUARD_END(h)
 }

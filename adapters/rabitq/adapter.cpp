@@ -28,7 +28,7 @@
 // "rebuild_batch", default 10000), as the library advises: one add of all rows makes a normalized copy of all of them, about 2.9 GiB at
 // 1,000,000 rows of 768 dimensions. The sample is a tenth of the rows, at least 10,000 and 256 for each centroid, evenly over them. The price:
 // only the first batch is linked by exact distances, the others through their codes, and it takes longer (a rebuild of 100,000 rows in ten
-// batches about twice as long). 0 takes one block, and so does an index of no more rows than a batch. The old and the new graph are both held
+// batches about twice as long). The benchmark's settings line has 0 for a rebuild. 0 takes one block, and so does an index of no more rows than a batch. The old and the new graph are both held
 // until the swap. After bk_build and after each rebuild the adapter calls malloc_trim(0), outside the lock, so that freed memory is returned.
 
 #include <algorithm>
@@ -535,7 +535,9 @@ int bk_search(bk_index* h, const float* query, uint32_t k, double effort, uint64
   std::vector<rabitqlib::Id> ids(k);
   std::vector<float> dist(k);
   rabitqlib::GraphSearchOptions o;
-  o.ef_search = (size_t)std::max(1.0, std::min(effort, 4294967295.0));  // the library refuses 0
+  // removed rows take places in the candidate list, so the effort grows with their share, as the library's hnsw.md ("Choosing ef_search after removals") says
+  const double stored = (double)g.ext.size(), share = stored / (stored - (double)g.n_dead);  // live rows remain, or the search returned above
+  o.ef_search = (size_t)std::max(1.0, std::min(std::ceil(std::max(effort, (double)k) * share), 4294967295.0));  // the library refuses 0
   o.num_threads = 1;
   g.ix->search(q, 1, k, ids.data(), dist.data(), o);
   uint32_t n = 0;

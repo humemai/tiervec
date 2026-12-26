@@ -14,7 +14,7 @@
 // off by default: with reuse the storage stays about as large as the live rows plus the deletes waiting for a consolidate). bk_maintain runs consolidate
 // when the deletes waiting reach `consolidate_at` of the live rows, and compact when the Empty slots reach `compact_at` (0: never).
 // No update in the library (the driver removes and adds). No filter of removed ids here: the library does not return a Deleted slot.
-// Cosine: SVS has inner product and L2; the adapter stores unit vectors, uses inner product and returns 1 - dot (the library picks alpha 0.95 for it).
+// Cosine: the adapter stores unit vectors, uses SVS's inner product and returns 1 - dot (the library picks alpha 0.95 for it).
 // SIMD: SVS dispatches its distance kernels at run time between AVX2 and AVX-512 objects (multi-arch/x86/avx2.cpp, avx512.cpp, compiled by the
 // Makefile); the rest is built with -march=native (as the library's own CMake does), so build on the host that runs it.
 // LVQ and LeanVec exist in current releases only in Intel's binary-only library: not used, not compared.
@@ -478,10 +478,13 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors)
   std::vector<size_t> idv(ids, ids + n);
   std::unique_ptr<svs::DynamicVamana> p;
   if (h->cosine) {
-    // unit copies of the rows, as one block (cosine only; L2 reads the caller's rows without a copy)
-    std::vector<float> unit(n * h->dim);
-    parallel(n, h->threads, [&](size_t i) { prepare(h, vectors + i * h->dim, unit.data() + i * h->dim); });
-    p = make_index(h, n, idv, [&](size_t i) { return unit.data() + i * h->dim; });
+    // each row is normalized as it is copied into the index's own storage, so no second copy of all rows is held
+    p = make_index(h, n, idv, [&](size_t i) {
+      static thread_local std::vector<float> unit;
+      unit.resize(h->dim);
+      prepare(h, vectors + i * h->dim, unit.data());
+      return (const float*)unit.data();
+    });
   } else {
     p = make_index(h, n, idv, [&](size_t i) { return vectors + i * h->dim; });
   }

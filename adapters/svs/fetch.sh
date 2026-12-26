@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fetches Intel SVS (Apache-2.0, https://github.com/intel/ScalableVectorSearch) at the release in PIN (v0.5.1) and the five header libraries that its CMake would fetch, each at the
+# Fetches Intel SVS (Apache-2.0, https://github.com/intel/ScalableVectorSearch) at the release in PIN (v0.6.0) and the five header libraries that its CMake would fetch, each at the
 # commit in PIN, into $SVS_ROOT (default ~/build-scratch/bakeoff-third/svs-src; the sources are in $SVS_ROOT/<name>). Nothing is copied into this repository.
 # SVS patches toml++ (its own cmake/patches/tomlplusplus_v330.patch); the same patch is applied here. No root and no cmake are needed.
 set -euo pipefail

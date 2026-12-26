@@ -9,8 +9,8 @@ CXX ?= g++
 ARCH ?= $(if $(filter x86_64,$(shell uname -m)),-march=x86-64-v3)
 INC := -I$(SVS_ROOT)/svs/include -I$(SVS_ROOT)/eve/include -I$(SVS_ROOT)/robin-map/include -I$(SVS_ROOT)/fmt/include -I$(SVS_ROOT)/spdlog/include -I$(SVS_ROOT)/tomlplusplus/include
 DEF := -DFMT_HEADER_ONLY=1 -DSPDLOG_HEADER_ONLY -DSPDLOG_FMT_EXTERNAL -DSVS_ENABLE_NUMA=0 -DSVS_ENABLE_IVF=0 -DSVS_INITIALIZE_LOGGER=0 -DSVS_CHECK_BOUNDS=0 \
-       -DSVS_VERSION_MAJOR=0 -DSVS_VERSION_MINOR=5 -DSVS_VERSION_PATCH=1 -DSVS_COMMIT='"$(SVS_COMMIT)"'
-CXXFLAGS ?= -O3 -std=c++20 -fPIC -w
+       -DSVS_VERSION_MAJOR=0 -DSVS_VERSION_MINOR=6 -DSVS_VERSION_PATCH=0 -DSVS_COMMIT='"$(SVS_COMMIT)"'
+CXXFLAGS ?= -O3 -DNDEBUG -std=c++20 -fPIC -w
 KERNELS := build/avx2.o build/avx512.o
 
 all: build/libbk_svs.so build/libbk_svs_plain.so

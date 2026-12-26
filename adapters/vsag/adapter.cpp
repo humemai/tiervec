@@ -32,7 +32,8 @@
 // the graph) is the exception: vsag's other split layout cannot add to a built index without the full vectors, and the fused one has no force
 // remove. So its deletes are never followed by a batch, whatever remove_batch says: the marked rows stay in memory until a rebuild (there is none), a re-added id
 // takes a new label, and bk_save writes the marks to marks.txt, which bk_load applies again.
-// Updates: no call here; the driver removes and adds (vsag's UpdateVector rewrites the vector without this repair, so it is not used).
+// Updates: UpdateVector without force, as vsag's documentation (index_lifecycle.md) says: it rewrites the vector in place when no neighbour is nearer to the
+// new vector than the old one is, and refuses otherwise; then the adapter removes and adds.
 // Threads: searches run beside adds and removes ("search_beside_write"). The library says so itself: HGraph declares SUPPORT_SEARCH_CONCURRENT,
 // SUPPORT_ADD_SEARCH_CONCURRENT and SUPPORT_ADD_SEARCH_DELETE_CONCURRENT (src/algorithm/hgraph/hgraph_build.cpp at the commit in PIN), and a
 // force remove takes its exclusive lock against searches. The adapter guards what it adds: the label maps and the error text.
@@ -257,7 +258,7 @@ struct bk_index {
   Params prm;
   vsag::IndexPtr index;
   bool built = false;
-  uint64_t force_removes = 0, remove_batches = 0, relabelled_adds = 0;
+  uint64_t force_removes = 0, remove_batches = 0, relabelled_adds = 0, in_place_updates = 0;
   double cleanup_ms = 0, cleanup_cpu_ms = 0;  // of the FORCE_REMOVE calls
   FairMutex write_mu;  // one of bk_add, bk_remove, a removal batch, bk_stats at a time (Deletes at the top)
   std::vector<int64_t> pending;               // labels marked, not yet force removed
@@ -539,7 +540,7 @@ const char* bk_capabilities(void) {
   static const std::string caps = std::string("{" BK_CPU_FEATURES_JSON ",\"library_simd\":") + library_simd() + ",\"name\":\"vsag\",\"version\":\"" VSAG_TAG "\",\"commit\":\"" VSAG_COMMIT "\",\"license\":\"Apache-2.0\",\"language\":\"c++\","
          "\"metrics\":[\"l2\",\"cosine\"],\"code_widths\":[4,8,16,32],\"code_note\":\"HGraph; scalar codes trained per dimension, or base rabitq8: a 1-bit RaBitQ filter code and 7 more bits\","
          "\"rerank\":\"a float16 (or float32) copy in ram, or none: by params\",\"vectors\":\"ram\",\"borrows_vectors\":false,"
-         "\"native_update\":false,\"native_delete\":true,"
+         "\"native_update\":true,\"native_delete\":true,"
          "\"delete_note\":\"a delete only marks (never returned by a search); bk_maintain force removes remove_batch marked rows in one call: "
          "neighbours are pruned again, the last rows move into the holes, storage shrinks. base rabitq8 or remove_batch 0: the marks stay, the space is not reclaimed\","
          "\"search_beside_write\":true,"
@@ -628,9 +629,35 @@ int bk_add(bk_index* h, uint64_t id, const float* vector) {
   GUARD_END(h)
 }
 
-int bk_update(bk_index* h, uint64_t, const float*) {
+int bk_update(bk_index* h, uint64_t id, const float* vector) {
   if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
-  return fail(h, BK_E_UNSUPPORTED, "no update: remove and add");
+  GUARD_BEGIN
+  if (!vector) return fail(h, BK_E_ARG, "vector is NULL");
+  if (id >= h->id_limit()) return fail(h, BK_E_ARG, "id too large (below 2^62)");
+  if (!finite_vec(vector, h->dim)) return fail(h, BK_E_ARG, "a vector has a non-finite component");
+  if (h->cosine && !has_length(vector, h->dim)) return fail(h, BK_E_ARG, "a zero vector under cosine");
+  uint32_t tag = 0;
+  {
+    std::lock_guard<FairMutex> writing(h->write_mu);
+    const int64_t label = h->label_of(id);
+    if (!h->built || !h->index->CheckIdExist(label)) return fail(h, BK_E_NOT_FOUND, "id is not live");
+    tag = h->tags.get(id);
+    if (!h->fused()) {
+      std::vector<float> normalized;
+      auto r = h->index->UpdateVector(label, rows(h, 1, &label, unit(h, vector, 1, normalized)), false);
+      if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag update: " + r.error().message);
+      if (r.value()) { ++h->in_place_updates; return BK_OK; }
+    }
+  }
+  // the new vector is too far from the old one: vsag's documentation (index_lifecycle.md) says to remove and add
+  if (int rc = bk_remove(h, id); rc != BK_OK) return rc;
+  if (int rc = bk_add(h, id, vector); rc != BK_OK) return rc;
+  if (tag != 0) {
+    std::lock_guard<FairMutex> writing(h->write_mu);
+    h->retag(id, tag);
+  }
+  return BK_OK;
+  GUARD_END(h)
 }
 
 int bk_remove(bk_index* h, uint64_t id) {
@@ -764,7 +791,7 @@ int bk_stats(bk_index* h, char* buf, size_t cap, size_t* needed) {
                   ",\"max_degree\":" + std::to_string(h->prm.max_degree) + ",\"ef_construction\":" + std::to_string(h->prm.ef_construction) +
                   ",\"force_removes\":" + std::to_string(h->force_removes) + ",\"adapter_write_lock\":" + (h->fused() ? "true" : "false") + ",\"remove_batch\":" + std::to_string(h->prm.remove_batch) + ",\"graph_type\":\"" + h->prm.graph_type + "\",\"block_bytes\":" + std::to_string(kBlockBytes) +
                   ",\"remove_batches\":" + std::to_string(h->remove_batches) + ",\"removes_pending\":" + std::to_string(h->pending.size()) +
-                  ",\"relabelled_adds\":" + std::to_string(h->relabelled_adds) +
+                  ",\"in_place_updates\":" + std::to_string(h->in_place_updates) + ",\"relabelled_adds\":" + std::to_string(h->relabelled_adds) +
                   ",\"dead_rows\":" + std::to_string(h->pending.size()) + ",\"full_cleanups\":" + std::to_string(h->remove_batches) +
                   ",\"full_cleanup_ms\":" + std::to_string((uint64_t)h->cleanup_ms) + ",\"full_cleanup_cpu_ms\":" + std::to_string((uint64_t)h->cleanup_cpu_ms) +
                   ",\"bytes_held\":" + std::to_string(h->built ? h->index->GetMemoryUsage() : 0) +

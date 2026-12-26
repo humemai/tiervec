@@ -512,7 +512,6 @@ void make_index(bk_index* h, size_t n) {
   } else {
     h->hnsw->hnsw.efConstruction = (int)p.ef_construction;
     h->hnsw->keep_max_size_level0 = p.keep_max_size_level0;
-    h->hnsw->use_visited_hashset = true;  // a single add would otherwise clear a ntotal-byte visited table
     h->index.reset(h->hnsw);
   }
 }
@@ -1033,7 +1032,6 @@ int bk_maintain(bk_index* h, uint64_t budget_us, uint32_t* did_work) {
     }
     h->rb_index->hnsw.efConstruction = (int)h->prm.ef_construction;
     h->rb_index->keep_max_size_level0 = h->prm.keep_max_size_level0;
-    h->rb_index->use_visited_hashset = true;
     h->rb_next = 0;
     const size_t room = std::max<size_t>(total + total / 8, graph_room(h, total - h->n_dead));  // so that no array moves under the lock
     reserve_graph(*h->rb_index, room);
@@ -1210,7 +1208,7 @@ int bk_load(const char* path, uint32_t dim, int metric, const char* params_json,
       if (h->prm.rabitq_qb > 0) st->qb = (uint8_t)h->prm.rabitq_qb;
     }
     if (h->hnsw && (dynamic_cast<faiss::IndexHNSWRaBitQ*>(h->hnsw) != nullptr) != (h->prm.kind == Kind::HNSWRaBitQ)) return fail(nullptr, BK_E_ARG, "params.index does not match the saved index");
-    if (h->hnsw) { h->hnsw->use_visited_hashset = true; h->hnsw->hnsw.efConstruction = (int)h->prm.ef_construction; h->hnsw->keep_max_size_level0 = h->prm.keep_max_size_level0; }
+    if (h->hnsw) { h->hnsw->hnsw.efConstruction = (int)h->prm.ef_construction; h->hnsw->keep_max_size_level0 = h->prm.keep_max_size_level0; }
     h->live.reserve(nlive + nlive / 8);
     std::vector<std::pair<uint64_t, uint32_t>> rows;
     std::vector<float> stored;

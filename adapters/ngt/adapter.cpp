@@ -3,7 +3,7 @@
 //
 // Index: an ANNG graph with NGT's vantage-point tree for the start nodes (NGT::Index, GraphAndTree, in memory). QG is not used: it is a conversion of a
 // finished graph and has no add or delete. QBG is not used: its remove searches for the blob and rewrites it, and it needs BLAS and LAPACK; not tried.
-// params: {"object":"f16" (default)|"qsuint8"|"f32", "edges":16, "epsilon_build":0.1}.
+// params: {"object":"f16" (default)|"qsuint8"|"f32", "edges":16, "epsilon_build":0.1, "search_edges":0}.
 //   object  how a row is stored. "qsuint8": NGT's scalar 8-bit integers, one scale and offset, fixed from the rows of bk_build. There is no exact copy.
 //   edges   edgeSizeForCreation: each new row links to its `edges` nearest and they link back, so the mean degree is about 2 * edges (16 gives the 32 links
 //           of the other libraries; ANNG has no maximum degree and no build beam, the build effort is epsilon_build).
@@ -46,6 +46,7 @@ thread_local std::string tls_error;
 struct Params {
   std::string object = "f16";
   size_t edges = 16;
+  size_t search_edges = 0;  // edgeSizeForSearch: links of a node that a search follows; 0, the C++ default: all
   double epsilon_build = 0.1;
 };
 
@@ -152,6 +153,7 @@ bool parse_params(const char* json, Params* prm) {
   bool bad = false;
   double v;
   if (num(kv, "edges", 4, 200, &v, &bad)) prm->edges = (size_t)v;
+  if (num(kv, "search_edges", 0, 1000, &v, &bad)) prm->search_edges = (size_t)v;
   if (num(kv, "epsilon_build", 0, 1, &v, &bad)) prm->epsilon_build = v;
   auto it = kv.find("object");
   if (it != kv.end()) {
@@ -244,7 +246,7 @@ int make(uint32_t dim, int metric, const char* params, uint32_t threads, bk_inde
     prop.indexType = NGT::Index::Property::IndexType::GraphAndTree;
     prop.graphType = NGT::NeighborhoodGraph::GraphTypeANNG;
     prop.edgeSizeForCreation = (int16_t)h->prm.edges;
-    prop.edgeSizeForSearch = 0;  // all links of a node
+    prop.edgeSizeForSearch = (int16_t)h->prm.search_edges;
     prop.insertionRadiusCoefficient = (float)(1.0 + h->prm.epsilon_build);
     h->index = std::make_unique<NGT::Index>(prop);
   }

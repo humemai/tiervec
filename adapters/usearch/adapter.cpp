@@ -1,8 +1,8 @@
 // usearch behind the C interface of bakeoff.h. Library: usearch 2.26.6 (commit in PIN), C++ header API (index_dense_t), SIMD
 // kernels from NumKong with run-time CPU dispatch. The `main` branch of usearch is a 3.0 rewrite without delete: not used.
 //
-// Index: HNSW (one graph, vectors stored beside it). Stored scalar kind by params: "dtype": "f32" (default), "f16" or "i8". f16 is what usearch's own
-// documentation recommends on modern hardware; i8 is lossy by design (see below). Settings: "connectivity" (M, default 16, usearch's default),
+// Index: HNSW (one graph, vectors stored beside it). Stored scalar kind by params: "dtype": "f32" (default), "bf16", "f16" or "i8". bf16 is what usearch's
+// README recommends for modern CPUs; i8 is lossy by design (see below). Settings: "connectivity" (M, default 16, usearch's default),
 // "expansion_add" (default 128, usearch's default), "build_threads" (default 1, see Threads), "capacity_hint".
 // Metrics: cosine (usearch cos_k: 1 - cosine similarity, computed on the stored scalars with norms, so the adapter does not normalize) and L2
 // (l2sq_k, squared). dtype i8 is valid for cosine only: usearch stores trunc(127 * x / ||x||) and drops the length; with L2 the open fails (BK_E_ARG).
@@ -145,7 +145,7 @@ struct Json {
         else if (key == "capacity_hint") out->capacity = (size_t)v;
         else out->build_threads = (size_t)v;
       } else if (key == "dtype") {
-        if (!is_string || (sval != "f32" && sval != "f16" && sval != "i8")) return false;
+        if (!is_string || (sval != "f32" && sval != "bf16" && sval != "f16" && sval != "i8")) return false;
         out->dtype = sval;
       }
       ws();
@@ -156,8 +156,8 @@ struct Json {
   }
 };
 
-scalar_kind_t kind_of(const std::string& d) { return d == "f16" ? scalar_kind_t::f16_k : d == "i8" ? scalar_kind_t::i8_k : scalar_kind_t::f32_k; }
-int bits_of(const std::string& d) { return d == "f16" ? 16 : d == "i8" ? 8 : 32; }
+scalar_kind_t kind_of(const std::string& d) { return d == "bf16" ? scalar_kind_t::bf16_k : d == "f16" ? scalar_kind_t::f16_k : d == "i8" ? scalar_kind_t::i8_k : scalar_kind_t::f32_k; }
+int bits_of(const std::string& d) { return d == "f16" || d == "bf16" ? 16 : d == "i8" ? 8 : 32; }
 
 }  // namespace
 
@@ -221,7 +221,7 @@ int make(uint32_t dim, int metric, const char* params, uint32_t threads, bk_inde
   h->dim = dim; h->metric = metric; h->cosine = metric == BK_METRIC_COSINE; h->threads = threads;
   if (params && *params) {
     Json j{params, params + std::strlen(params)};
-    if (!j.parse(&h->prm)) return fail(nullptr, BK_E_ARG, "params is not a JSON object of plain values (dtype is f32, f16 or i8)");
+    if (!j.parse(&h->prm)) return fail(nullptr, BK_E_ARG, "params is not a JSON object of plain values (dtype is f32, bf16, f16 or i8)");
   }
   if (h->prm.connectivity < 2 || h->prm.connectivity > 1000 || h->prm.expansion_add < 1) return fail(nullptr, BK_E_ARG, "connectivity must be 2..1000 and expansion_add >= 1");
   if (h->prm.dtype == "i8" && !h->cosine) return fail(nullptr, BK_E_ARG, "dtype i8 is valid for cosine only (usearch normalizes and drops the length)");
@@ -232,7 +232,7 @@ int make(uint32_t dim, int metric, const char* params, uint32_t threads, bk_inde
     uint32_t sdim = 0;
     int smetric = -1;
     uint64_t sfree = 0;
-    if (!(meta >> tag >> sdim >> smetric >> dt >> sfree) || tag != "bk-usearch-1" || (dt != "f32" && dt != "f16" && dt != "i8"))
+    if (!(meta >> tag >> sdim >> smetric >> dt >> sfree) || tag != "bk-usearch-1" || (dt != "f32" && dt != "bf16" && dt != "f16" && dt != "i8"))
       return fail(nullptr, BK_E_IO, "no saved usearch index at this path");
     if (sdim != dim || smetric != metric) return fail(nullptr, BK_E_ARG, "the saved index has another dimension or metric");
     int rc = make_index(h.get(), dt);  // the saved dtype wins over the params
@@ -270,7 +270,7 @@ uint32_t bk_abi_version(void) { return BK_ABI_VERSION; }
 const char* bk_capabilities(void) {
   return "{\"name\":\"usearch\",\"version\":\"2.26.6\",\"commit\":\"" USEARCH_COMMIT "\",\"license\":\"Apache-2.0\",\"language\":\"c++\","
          "\"metrics\":[\"l2\",\"cosine\"],\"code_widths\":[32,16,8],"
-         "\"code_note\":\"params dtype: f32 (default), f16, i8. i8 is cosine only: usearch stores trunc(127*x/|x|), so it drops the length and keeps about 5 levels per component at 768 dimensions\","
+         "\"code_note\":\"params dtype: f32 (default), bf16, f16, i8. i8 is cosine only: usearch stores trunc(127*x/|x|), so it drops the length and keeps about 5 levels per component at 768 dimensions\","
          "\"rerank\":\"none: the graph walk and the result distances use the stored scalars\",\"vectors\":\"ram\",\"borrows_vectors\":false,"
          "\"native_update\":false,\"native_delete\":true,"
          "\"delete_note\":\"remove puts the slot on the free list and marks the node; searches skip it, it stays in the graph; the next add takes the oldest free slot and re-links it (stale incoming edges stay: a TODO in usearch's update); compact reorders slots and keeps freed nodes, isolate is a full scan that only helps between a remove and the add that reuses the slot, so neither is used; memory is never returned\","

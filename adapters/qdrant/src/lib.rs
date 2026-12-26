@@ -11,8 +11,7 @@
 //!
 //! Replaced segments are released (files and memory) only by a flush. The server flushes in the background every 5 s; the public API of the
 //! crate has only a synchronous flush, which holds the read lock of every segment while it syncs, so a write can wait for it. `bk_maintain`
-//! therefore flushes only when an optimize has replaced something, and at most once in 5 s. Nothing else is synced while the stream runs:
-//! without a write-ahead log the writes since the last flush are durable at `bk_save`, as with the other adapters. The interface has no call that
+//! therefore flushes only when an optimize has replaced something, and at most once in 5 s. Nothing else is synced while the stream runs. The interface has no call that
 //! says the stream is over, but with `maintain_concurrent` the driver calls `bk_maintain` on a second thread during the stream and on its own
 //! thread (the one that opened the index) only in the drain after it, so a `bk_maintain` on that thread flushes what is owed without the 5 s
 //! wait. (Saying "there is work" until the 5 s are over instead would make the driver spin on it.)
@@ -27,12 +26,12 @@
 //! `quantization` `tq1tq8` is the library's look at 1-bit codes followed by a check at 8 bits, with no float32 vector anywhere: the vectors are
 //! stored as TurboQuant 8 bit (`datatype: turbo8`), the graph and the unindexed segment are searched by TurboQuant 1-bit codes beside them, and
 //! what the search returns is scored again from the 8-bit store (the library's default for 1-bit codes). The library's default oversampling is
-//! none: only the `k` results of the 1-bit search are scored again; `oversampling` (a factor, or `beam` for `ef` / `k`) asks for more. The one departure is where the graph links live: on the heap (`memory: pinned`) and not in a mapped file, so that they
-//! count as the index's own memory.
+//! none: only the `k` results of the 1-bit search are scored again; `oversampling` (a factor, or `beam` for `ef` / `k`) asks for more.
 //!
 //!
 //! `quantization` `tq8only` is that 8-bit store with nothing beside it: the graph is built on it and it is searched directly.
-//! A search runs on the calling thread (`search_threads` 1, the crate's inline path); more threads search the segments in the crate's pool.
+//! The search threads are the library's own number (a search visits the segments in the crate's pool); `search_threads` 1 keeps a search on the calling thread.
+//! The write-ahead log is on, the crate's default (`wal`).
 //! `malloc_trim(0)` runs after the build and after the flush that releases replaced segments.
 //!
 //! The adapter adds no filter of its own: an id that the library returned after its delete would reach the driver.
@@ -84,7 +83,8 @@ struct Settings {
     /// a TurboQuant 8-bit vector store and nothing beside it (no float32, no second codes)
     tq8only: bool,
     /// threads of the library's search pool; 1 searches on the calling thread
-    search_threads: usize,
+    /// None: the library's own count
+    search_threads: Option<usize>,
     oversampling: Oversampling,
     quantile: f32,
     rescore: bool,
@@ -243,12 +243,15 @@ fn settings(o: &Params) -> R<Settings> {
         tq8,
         tq1tq8,
         tq8only,
-        search_threads: shim::num(o, "search_threads", 1.0)? as usize,
+        search_threads: match shim::num(o, "search_threads", 0.0)? as usize {
+            0 => None,
+            n => Some(n),
+        },
         oversampling,
         quantile: shim::num(o, "quantile", 0.99)? as f32,
         rescore,
         algorithm,
-        wal: shim::flag(o, "wal", false)?,
+        wal: shim::flag(o, "wal", true)?,
         // codes only: the float32 vectors are read by no search, so they are not loaded into memory either
         // (the 8-bit store of `tq1tq8` is read by every search, so it stays in memory)
         vectors_cold: shim::flag(o, "vectors_cold", sq8 && !rescore && !tq1tq8)?,
@@ -258,9 +261,6 @@ fn settings(o: &Params) -> R<Settings> {
     };
     if quant != "sq8" && o.get("quantile").is_some_and(|v| !v.is_null()) {
         return arg("params: `quantile` is a setting of the int8 codes (`quantization` sq8) only");
-    }
-    if s.search_threads == 0 {
-        return arg("params: `search_threads` is positive");
     }
     if s.m == 0 || s.ef_construct == Some(0) || !(0.5..=1.0).contains(&s.quantile) {
         return arg("params: m and ef_construct are positive, quantile is 0.5 to 1");
@@ -290,10 +290,9 @@ fn config(dim: usize, cosine: bool, s: &Settings, threads: usize) -> EdgeConfig 
             max_indexing_threads: threads,
             indexing_algorithm: Some(s.algorithm),
             indexing_effort: s.effort,
-            memory: Some(Memory::Pinned),
             ..Default::default()
         }),
-        max_search_threads: Some(s.search_threads),
+        max_search_threads: s.search_threads,
         wal_enabled: Some(s.wal),
         ..Default::default()
     };
@@ -682,7 +681,7 @@ impl Backend for Qdrant {
             "cpu_features": cpu::cpu_features(),
             "name": "qdrant-edge", "version": env!("QDRANT_EDGE_VERSION"), "commit": env!("QDRANT_EDGE_CHECKSUM"), "license": "Apache-2.0", "language": "rust",
             "metrics": ["l2", "cosine"], "code_widths": [32, 8, 1],
-            "code_note": "params quantization=tq8 (default; TurboQuant 8 bit, codes pinned in RAM), sq8 (int8 scalar quantization, quantile 0.99, pinned), tq1tq8 (TurboQuant 1 bit pinned, then a check against a TurboQuant 8-bit vector store, no float32), tq8only (that 8-bit store alone, searched and indexed directly), or none; params search_threads (default 1: on the calling thread); rows that are not yet in an HNSW segment are searched by their codes under tq8, tq8only (the 8-bit store), and tq1tq8, and as float32 under sq8 and none",
+            "code_note": "params quantization=tq8 (default; TurboQuant 8 bit, codes pinned in RAM), sq8 (int8 scalar quantization, quantile 0.99, pinned), tq1tq8 (TurboQuant 1 bit pinned, then a check against a TurboQuant 8-bit vector store, no float32), tq8only (that 8-bit store alone, searched and indexed directly), or none; params search_threads (default: the library's own number); rows that are not yet in an HNSW segment are searched by their codes under tq8, tq8only (the 8-bit store), and tq1tq8, and as float32 under sq8 and none",
             "rerank": "tq8only and none: none; tq8 and sq8: codes only (rescore false, default), or fp32 mapped, the whole beam (rescore true); tq1tq8: the 8-bit store (default), oversampling none (default), a factor, or beam",
             "vectors": "mapped", "borrows_vectors": false,
             "native_update": true, "native_delete": true,
@@ -739,10 +738,10 @@ impl Backend for Qdrant {
         }
         // the saved config sizes the search pool: open again with the asked size, and everything else as saved
         let saved = shard.config().clone();
-        if saved.max_search_threads != Some(set.search_threads) {
+        if saved.max_search_threads != set.search_threads {
             drop(shard);
             let asked = EdgeConfig {
-                max_search_threads: Some(set.search_threads),
+                max_search_threads: set.search_threads,
                 ..saved
             };
             shard =
